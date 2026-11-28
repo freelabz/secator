@@ -605,7 +605,7 @@ class TestRunnerPickle(unittest.TestCase):
 	"""Test that Runner objects with dynamic driver hooks can be pickled/unpickled."""
 
 	def test_runner_pickle_survives_with_discovered_module(self):
-		"""Runners pickle/unpickle natively (no __getstate__/__setstate__).
+		"""Runners pickle/unpickle natively (no hook-rebuilding __getstate__/__setstate__).
 
 		Driver hook functions reference dynamically-loaded modules. The worker
 		discovers external drivers at startup (celery.py IN_WORKER), so those

@@ -643,7 +643,7 @@ class Runner:
 		``self._hooks`` (CLI-resolved hooks or library callers passing
 		``hooks=HOOKS``) are not registered twice.
 
-		This replaces the former ``__getstate__``/``__setstate__`` pair: with the
+		This replaces the former hook-rebuilding ``__getstate__``/``__setstate__`` pair: with the
 		driver modules discovered at worker startup (``celery.py`` ``IN_WORKER``),
 		hook functions now pickle/unpickle natively by qualified name, so runners
 		no longer need to strip hooks on pickle and rebuild them on every unpickle
