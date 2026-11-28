@@ -1,3 +1,4 @@
+import copy
 import glob
 import os
 
@@ -355,6 +356,8 @@ class Vuln(Command):
 			vuln = CVEProvider.lookup_external_cve(cve_id)
 			if not vuln:
 				return None
+			# the provider caches this object: copy it so the CPE tags below stay per call
+			vuln = copy.deepcopy(vuln)
 
 		# Match the CPE string against the affected products CPE FS strings from the CVE data if a CPE was passed.
 		# This allow to limit the number of False positives (high) that we get from nmap NSE vuln scripts like vulscan

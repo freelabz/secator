@@ -90,7 +90,10 @@ class TestVulnersProvider(unittest.TestCase):
 			Vuln.lookup_cve.cache_clear()
 			self.addCleanup(Vuln.lookup_cve.cache_clear)
 			vuln = Vuln.lookup_cve('CVE-2023-5568', 'cpe:/o:redhat:enterprise_linux:9')
+			vuln2 = Vuln.lookup_cve('CVE-2023-5568', 'cpe:/a:apache:http_server:2.4.49')
 		self.assertIn('cpe-match', vuln.tags)
+		self.assertNotIn('cpe-match', vuln2.tags)
+		self.assertNotIn('cpe-match', vulners.lookup_cve('CVE-2023-5568').tags)
 
 	def test_lookup_cve_without_api_key(self):
 		with mock.patch.dict(CONFIG.addons.vulners, {'api_key': ''}):
