@@ -1,6 +1,7 @@
 """Unit tests for the `secator query` command and its dispatch helpers."""
 
 import json
+import re
 import shutil
 import tempfile
 import unittest
@@ -144,7 +145,8 @@ class TestQueryDispatch(unittest.TestCase):
 	def test_search_syntax_error_is_reported(self):
 		result, captured = self._invoke(['query', 'sevrity:high', '-ws', WS, '--driver', 'local'])
 		self.assertIsNone(result.exception, str(result.exception))
-		self.assertIn('Did you mean "severity"?', result.output)
+		output = re.sub(r'\x1b\[[0-9;]*m', '', result.output)  # colors on a terminal
+		self.assertIn('Did you mean "severity"?', output)
 		self.assertNotIn('results', captured)
 
 	def test_empty_arg_with_report_filter(self):
