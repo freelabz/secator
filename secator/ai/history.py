@@ -117,7 +117,7 @@ def truncate_to_tokens(
         model: LLM model name for token counting
         hint: Optional guidance appended right after the [TRUNCATED] marker, telling
             the model how to get the rest (the caller knows the result type — e.g. for
-            a task/workflow the findings are queryable by `_context.task_chunk_id`).
+            a task/workflow the findings are queryable by `_context.task_id`).
 
     Returns:
         Original content if under budget, or truncated with [TRUNCATED] marker

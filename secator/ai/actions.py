@@ -358,11 +358,10 @@ def _get_result_context(action, ctx):
 	Stamps the conversation ``session_id`` (parenting link — see the runner-parenting
 	design) and STRIPS the parent's runner-identity keys (`task_id`/`workflow_id`/
 	`scan_id`): a NON-chunk child that inherited them would make `update_runner`/
-	`runner_id` target the PARENT's doc. ``_child_preamble`` then re-links the child as
-	a CHUNK of the parent AI task (its own ``task_chunk_id`` + the parent's ``task_id``),
-	so the hook keys the child's own doc on ``task_chunk_id`` while ``task_id`` groups it
-	under the parent. The child keeps drivers/workspace so it persists into the same
-	workspace, linked to the conversation by ``session_id``. ``has_parent`` is NOT set
+	`runner_id` target the PARENT's doc. ``_child_preamble`` then stamps the child's OWN
+	fresh ``{type}_id``, so every driver keys the child's own run on it. The child keeps
+	drivers/workspace so it persists into the same workspace, linked to the conversation
+	by ``session_id``. ``has_parent`` is NOT set
 	here — it rides on ``run_opts`` (the Runner's single source of truth), see
 	``_child_run_opts``.
 

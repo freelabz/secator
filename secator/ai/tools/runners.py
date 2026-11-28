@@ -259,7 +259,7 @@ class RunShell(BaseTool):
 			# (would nest and drop `env`); import locally to avoid a circular import.
 			from secator.tasks.command import command as CommandTask
 			runner = CommandTask([exec_command], hooks=hooks, context=context, **run_opts)
-			_record_spawn(ctx, runner, context.get("task_chunk_id"), context.get("task_id"))
+			_record_spawn(ctx, runner, context.get("task_id"))
 
 			# Per-command timeout. max_timeout is NOT run_opts-settable (Command.__init__ resolves
 			# it from CONFIG.tasks.overrides); setting the instance attribute here is honored by
@@ -279,9 +279,8 @@ class RunShell(BaseTool):
 				content=command,
 				ai_type="shell",
 				extra_data={
-					# Chunk doc `_id` is keyed on task_chunk_id (task_id now points at the
-					# parent ai task for grouping). See _run_runner for the same ordering.
-					"runner_id": context.get("task_chunk_id") or context.get("task_id", "") or runner.id,
+					# The command's run is keyed on its own task_id (see _child_preamble).
+					"runner_id": context.get("task_id", "") or runner.id,
 					"runner_type": "task",
 					# LLM-supplied human-readable description, rendered in the AI chat row.
 					"description": action.get("description", ""),
@@ -316,7 +315,7 @@ class RunShell(BaseTool):
 				# the command's OWN panel by id — NOT to whatever panel is "current" (in a parallel
 				# batch several actions stream at once, so `current` may be a sibling task's panel).
 				extra_data={
-					"runner_id": context.get("task_chunk_id") or context.get("task_id", "") or runner.id,
+					"runner_id": context.get("task_id", "") or runner.id,
 				},
 				_context=context,
 			)
