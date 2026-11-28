@@ -872,7 +872,7 @@ class Runner:
 		if not is_output_type(item):
 			return False
 		raw = (self.run_opts.get('in_scope'), self.run_opts.get('out_of_scope'))
-		# getattr: runners pickled by an older release lack the scope state; None forces the refresh.
+		# getattr: absent on runners pickled by an older release; None forces the refresh below.
 		if raw != getattr(self, '_scope_raw', None):  # refresh coerced lists on first use and after any opt merge
 			self._scope_raw = raw
 			self._scope_in = as_scope_list(raw[0])

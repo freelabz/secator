@@ -747,7 +747,6 @@ class TestRunnerPickle(unittest.TestCase):
 		finally:
 			del sys.modules['secator.hooks.faketaskdriver']
 
-
 	def test_runner_pickled_by_an_older_release_starts_and_completes(self):
 		"""A runner pickled before newer ``__init__`` state existed still starts and completes.
 
@@ -771,9 +770,12 @@ class TestRunnerPickle(unittest.TestCase):
 		self.assertIs(getattr(restored, 'hooks_ran', True), True)
 		restored.mark_started()
 		restored.run_opts['out_of_scope'] = ['example.com']
-		self.assertTrue(restored._out_of_scope(Url(url='http://example.com')))
+		restored.output_scope_filter = True
+		restored.add_result(Url(url='http://example.com'), print=False)
+		self.assertEqual(restored._scope_dropped, 1)
 		restored.mark_completed()
 		self.assertTrue(restored.done)
+
 
 class TestCeleryRedisHealthCheckInterval(unittest.TestCase):
 	"""The redis result-backend health check must default to disabled (0). Celery's redis
