@@ -17,6 +17,7 @@ from secator.output_types import (
 )
 from secator.runners import PythonRunner
 from secator.rich import console, maybe_status
+from secator.utils import debug
 from secator.ai.actions import (
 	ActionContext, check_guardrails, safe_dispatch_action, _run_batch, USAGE_COUNTERS
 )
@@ -1698,7 +1699,14 @@ class ai(PythonRunner):
 	# -------------------------------------------------------------------------
 
 	def _verify_model(self):
-		"""Check model is configured and that model info is available; yield Error/Warning if not."""
+		"""Check a model is configured; yield an Error if not.
+
+		A missing litellm model-info entry is expected and harmless for custom,
+		self-hosted, OpenRouter or proxied models: the context window simply falls
+		back to `addons.ai.context_window` (already logged by `get_context_window`).
+		So we no longer surface it as a user-facing Warning on every run — it is only
+		traced at debug level.
+		"""
 		if not self.model:
 			yield Error(message='No AI model configured. Run `secator ai setup` or set `addons.ai.default_model`.')
 			return
@@ -1706,16 +1714,15 @@ class ai(PythonRunner):
 			import litellm
 			info = litellm.get_model_info(self.model)
 			if not info:
-				yield Warning(
-					message=f'Model info not found for "{self.model}" in litellm registry. '
-					f'Context window defaults to {CONFIG.addons.ai.context_window} tokens. '
-					'If this is a custom/self-hosted model, set `addons.ai.context_window` accordingly.'
-				)
-		except Exception:
-			yield Warning(
-				message=f'Could not retrieve model info for "{self.model}". '
-				f'Context window defaults to {CONFIG.addons.ai.context_window} tokens.'
-			)
+				debug(
+					f'no litellm model info for "{self.model}"; context window falls back to '
+					f'{CONFIG.addons.ai.context_window} tokens',
+					sub='runner.ai.model', obj={'model': self.model})
+		except Exception as e:
+			debug(
+				f'could not retrieve litellm model info for "{self.model}" ({e}); context window '
+				f'falls back to {CONFIG.addons.ai.context_window} tokens',
+				sub='runner.ai.model', obj={'model': self.model})
 
 	# -------------------------------------------------------------------------
 	# Mode detection
