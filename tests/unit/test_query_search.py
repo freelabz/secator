@@ -23,7 +23,7 @@ def _f(uuid, _type, **fields):
 
 FINDINGS = [
 	_f('v1', 'vulnerability', name='Apache Log4j2 RCE', id='CVE-2021-44228', matched_at='https://api.example.com/',
-		severity='critical', cvss_score=10.0, tags=['exploitable']),
+		severity='critical', cvss_score=10.0, tags=['exploitable'], _source='nuclei'),
 	_f('v2', 'vulnerability', name='nginx off-by-one', id='CVE-2021-23017', matched_at='https://www.example.com/',
 		severity='high', cvss_score=7.5, tags=[]),
 	_f('v3', 'vulnerability', name='Server banner', id='', matched_at='http://dev.example.org/',
@@ -87,6 +87,7 @@ def _uuids(backend, q, _type=None):
 	('after:7d', 'vulnerability', ['v1', 'v2']),
 	('before:7d', 'vulnerability', ['v3']),
 	('tag:exploit', 'vulnerability', ['v1']),
+	('source:nuc', None, ['v1']),
 	# Expressions keep working through the same entry point.
 	('vulnerability.cvss_score > 7', None, ['v1', 'v2']),
 	('port.port in [25, 443]', None, ['p1', 'p2']),

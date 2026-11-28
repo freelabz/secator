@@ -33,6 +33,7 @@ from secator.query.utils import (
 TEXT_FIELDS = {
 	'vulnerability': ['name', 'id', 'matched_at'],
 	'exploit': ['name', 'id', 'matched_at', 'cves'],
+	'exploit_attempt': ['name', 'matched_at', 'vuln_name'],
 	'port': ['host', 'ip', 'service_name'],
 	'url': ['url', 'host', 'title'],
 	'subdomain': ['host'],
@@ -87,12 +88,13 @@ def _scope(_type):
 		cls = next((c for c in OUTPUT_TYPES if c.get_name() == _type), None)
 		if cls is None:
 			raise QuerySyntaxError(f'Unknown type "{_type}"')
-		return _type, cls.field_types(), TEXT_FIELDS.get(_type, [])
+		return _type, {**cls.field_types(), '_source': str}, TEXT_FIELDS.get(_type, [])
 	types = {cls.get_name(): cls for cls in FINDING_TYPES}
 	fields = {}
 	for cls in FINDING_TYPES:
 		for name, typ in cls.field_types().items():
 			fields.setdefault(name, typ)
+	fields['_source'] = str  # the tool that found it, on every finding
 	fields.pop('type', None)  # `type:` is the finding type here (a record's own `type` needs type:record)
 	text = list(dict.fromkeys(f for name in types for f in TEXT_FIELDS.get(name, [])))
 	return '', fields, text
