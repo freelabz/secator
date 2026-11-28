@@ -1294,9 +1294,9 @@ _QUERY_EXPR_OPERATORS = ('==', '!=', '<=', '>=', '~=', '<', '>', '&&', '||')
 # 'field in [...]' list-membership operator. Require the bracket so plain English
 # "in" (e.g. "what's in my workspace?") is not mistaken for a query expression.
 _QUERY_EXPR_IN_RE = re.compile(r'\bin\s*\[')
-# A `field:value` search term (`severity:high`, `-host:dev*`); a colon followed by a space
-# ("note: ..."), a URL or a host:port ("is example.com:8080 vulnerable?") stays natural language.
-_QUERY_TERM_RE = re.compile(r'(?:^|\s)-?[A-Za-z_]\w*:(?!//)\S')
+# A `field:value` search term (`severity:high`, `-host:dev*`, `response_headers.Server:nginx`);
+# a colon followed by a space ("note: ...") or a URL stays natural language.
+_QUERY_TERM_RE = re.compile(r'(?:^|\s)-?([A-Za-z_][\w.]*):(?!//)\S')
 
 
 def _looks_like_query_expr(value):
@@ -1317,12 +1317,21 @@ def _looks_like_query_expr(value):
 		return False
 	if any(op in value for op in _QUERY_EXPR_OPERATORS):
 		return True
-	if _QUERY_EXPR_IN_RE.search(value) or _QUERY_TERM_RE.search(value):
+	if _QUERY_EXPR_IN_RE.search(value):
 		return True
 	if re.fullmatch(r'\w+(?:\.\w+)+', value.strip()):
 		return True
 	from secator.output_types import OUTPUT_TYPES
 
+	# A dotted name is a nested field only under a known field: `example.com:8080` is a host.
+	fields = None
+	for name in _QUERY_TERM_RE.findall(value):
+		if '.' not in name:
+			return True
+		if fields is None:
+			fields = {f for cls in OUTPUT_TYPES for f in cls.field_types()}
+		if name.split('.')[0] in fields:
+			return True
 	return value.strip() in {cls.get_name() for cls in OUTPUT_TYPES}
 
 

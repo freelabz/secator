@@ -50,6 +50,8 @@ class TestLooksLikeQueryExpr(unittest.TestCase):
 			"-severity:info nginx",
 			"port:>1000",
 			'name:"admin panel"',
+			'response_headers.Server:nginx',
+			'url:https://example.com',
 		]
 		for expr in exprs:
 			with self.subTest(expr=expr):
