@@ -973,3 +973,7 @@ loading: the key is ignored with a one-time notice, and `secator config` drops i
 `addons.ai.enabled`, `addons.ai.max_tokens`, `addons.ai.max_results`, `addons.discord.enabled`,
 `addons.api.enabled`, `addons.mongodb.enabled` (use `celery.result_extended` to store extended task results).
 Drivers and exporters are selected with `--driver` / `-o` or `drivers.defaults`.
+
+`addons.mongodb.enabled` used to turn Celery's extended results **off** when set (they were on by default).
+Extended results are now off by default: set `celery.result_extended: true` to keep the old default behaviour.
+A config that had `addons.mongodb.enabled: true` needs no change.
