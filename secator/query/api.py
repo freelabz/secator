@@ -165,11 +165,23 @@ class ApiBackend(QueryBackend):
             raise RuntimeError(f"API finding update failed for all {len(errors)} matching finding(s): {errors[-1]}")
         return written
 
-    def _iter_search_all(self, query: dict, page_size: int = 1000) -> Iterator[Dict[str, Any]]:
+    _VULN_COUNT_EXCLUDE_FIELDS = [
+        'description', 'remediation', 'impact', 'poc', 'references', 'extra_data', '_related',
+    ]
+
+    def _iter_search_all(
+        self, query: dict, page_size: int = 1000, exclude_fields: list = None
+    ) -> Iterator[Dict[str, Any]]:
         """Yield findings matching ``query`` page by page, retaining only their IDs."""
         seen = set()
         while True:
-            page = self._search_items(query, limit=page_size, offset=len(seen), raise_errors=True)
+            page = self._search_items(
+                query,
+                limit=page_size,
+                exclude_fields=exclude_fields,
+                offset=len(seen),
+                raise_errors=True,
+            )
             new = [d for d in page if isinstance(d, dict) and d.get("_id") not in seen]
             if not new:
                 return
@@ -185,26 +197,22 @@ class ApiBackend(QueryBackend):
         """
         return list(self._iter_search_all(query, page_size=page_size))
 
-    def vuln_counts_by_runner(self, runner_ids_by_type: dict) -> dict:
-        """Fetch matching vulnerabilities in pages and group their counts locally.
+    def _execute_iterate(self, query: dict, batch_size: int = 1000, exclude_fields: list = None):
+        """Stream API search pages in batches without buffering every finding in memory."""
+        batch = []
+        for doc in self._iter_search_all(query, page_size=batch_size, exclude_fields=exclude_fields):
+            doc.pop('_id', None)
+            batch.append(doc)
+            if len(batch) >= batch_size:
+                yield batch
+                batch = []
+        if batch:
+            yield batch
 
-        The remote search API exposes filtering and totals, but no group-by endpoint.
-        One filtered search across all requested runner ids avoids a request per runner.
-        """
-        query = self._vulnerability_query(runner_ids_by_type)
-        if not query:
-            return {}
-        counts = {}
-        runner_id_sets = self._runner_id_sets_by_type(runner_ids_by_type)
-        try:
-            safe_query = self._merge_query(query)
-            for finding in self._iter_search_all(safe_query):
-                self._add_vulnerability_count(counts, finding, runner_id_sets)
-        except QueryBackendError:
-            raise
-        except Exception as e:
-            console.print(Warning(message=f"API vulnerability count aggregation failed: {e}"))
-        return counts
+    def _iter_count_batches(self, query: dict):
+        """Stream findings for counting without fetching heavy body fields."""
+        safe_query = self._merge_query(query)
+        yield from self._execute_iterate(safe_query, exclude_fields=self._VULN_COUNT_EXCLUDE_FIELDS)
 
     def _execute_create_note(self, note: dict) -> int:
         """POST the note to the remote notes endpoint.
