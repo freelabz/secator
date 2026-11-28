@@ -289,8 +289,8 @@ def register_runner(cli_endpoint, config):
 		if 'local' in drivers:
 			drivers = []
 		# json = implicit local default: guarantee a queryable store when no store
-		# backend (mongodb/sqlite/api driver, or the mongodb addon) is otherwise active.
-		drivers = apply_default_drivers(drivers, CONFIG.addons.mongodb.enabled)
+		# backend (mongodb/sqlite/api driver) is otherwise active.
+		drivers = apply_default_drivers(drivers)
 		supported_drivers = get_available_drivers()
 		context['drivers'] = []
 		for driver in drivers:

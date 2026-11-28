@@ -71,6 +71,7 @@ DEPRECATED_KEYS = {
 	'addons.ai.max_results': 'unused',
 	'addons.discord.enabled': 'unused, the discord driver is selected with --driver discord or drivers.defaults',
 	'addons.api.enabled': 'unused, the api driver is selected with --driver api or drivers.defaults',
+	'addons.mongodb.enabled': 'unused, extended Celery task results are stored with celery.result_extended',
 }
 DEPRECATED_ENV_VARS = {'SECATOR_' + key.upper().replace('.', '_'): key for key in DEPRECATED_KEYS}
 DEPRECATED_ENV_VARS['SECATOR_ADDONS_WORKER_ENABLED'] = 'addons.worker'
@@ -267,6 +268,8 @@ class Celery(StrictModel):
 	result_backend: StrExpandHome = ''
 	result_backend_transport_options: str = ''
 	result_expires: int = 86400  # 1 day
+	# Store task name, args, kwargs, worker, retries and queue alongside each result. Nothing in secator reads them.
+	result_extended: bool = False
 	# Interval (seconds) for the redis result-backend health check; 0 disables it.
 	# MUST stay 0: Celery's redis ResultConsumer drives a single pubsub connection and
 	# issues a SUBSCRIBE/UNSUBSCRIBE on it per task result. When redis-py's health check
@@ -404,7 +407,6 @@ class GoogleCloudStorageAddon(StrictModel):
 
 
 class MongodbAddon(StrictModel):
-	enabled: bool = False
 	url: str = 'mongodb://localhost'
 	max_pool_size: int = 10
 	server_selection_timeout_ms: int = 5000

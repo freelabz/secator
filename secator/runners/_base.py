@@ -230,11 +230,6 @@ class Runner:
 
 		# Add prior results to runner results
 		self.debug(f'adding {len(results)} prior results to runner', sub='init')
-		if CONFIG.addons.mongodb.enabled:
-			self.debug(f'loading {len(results)} results from MongoDB', sub='init')
-			from secator.hooks.mongodb import get_results
-
-			results = get_results(results)
 		for result in results:
 			self.add_result(result, print=False, output=False, hooks=False, queue=not self.has_parent)
 
@@ -635,9 +630,9 @@ class Runner:
 		"""
 		from secator.loader import apply_default_drivers, discover_external_drivers, order_drivers
 		# json is the CORE default store: EVERY run — CLI and library (Workflow(...).run(), tests) —
-		# is store-backed, so `results` (the StreamView) always has a store to read. mongodb still
+		# is store-backed, so `results` (the StreamView) always has a store to read. A mongodb driver still
 		# wins when active (authority order). Stamped into context so descendants inherit it.
-		drivers = apply_default_drivers(self.context.get('drivers', []), CONFIG.addons.mongodb.enabled)
+		drivers = apply_default_drivers(self.context.get('drivers', []))
 		self.context['drivers'] = drivers
 		if not drivers:
 			return

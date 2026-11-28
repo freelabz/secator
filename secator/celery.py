@@ -74,7 +74,7 @@ app.conf.update(
 		'result_backend': CONFIG.celery.result_backend,
 		'result_expires': CONFIG.celery.result_expires,
 		'result_backend_transport_options': json.loads(CONFIG.celery.result_backend_transport_options) if CONFIG.celery.result_backend_transport_options else {},  # noqa: E501
-		'result_extended': not CONFIG.addons.mongodb.enabled,
+		'result_extended': CONFIG.celery.result_extended,
 		'result_backend_thread_safe': True,
 		'result_serializer': 'pickle',
 		'result_accept_content': ['application/x-python-serialize'],
