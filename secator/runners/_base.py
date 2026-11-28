@@ -614,6 +614,23 @@ class Runner:
 		"""
 		return list(self.__iter__())
 
+	def __setstate__(self, state):
+		"""Restore a pickled runner, defaulting state attributes absent from older pickles.
+
+		A Celery message can be produced by one secator release and consumed by a newer one
+		(e.g. a task queued before an upgrade, or a chord callback signature built when the run
+		started). Attributes that ``__init__`` gained since are missing from such a pickle, and
+		code reading them unconditionally fails (``run_hooks`` -> ``self.hooks_ran``), so the run
+		never starts or never finishes. Give them their ``__init__`` value. When adding runner
+		state that is read without a guard, add its default here too.
+		"""
+		state.setdefault('hooks_ran', set())
+		state.setdefault('_scope_raw', None)
+		state.setdefault('_scope_in', [])
+		state.setdefault('_scope_out', [])
+		state.setdefault('_scope_dropped', 0)
+		self.__dict__.update(state)
+
 	def _apply_context_drivers(self):
 		"""Register hooks for drivers named in ``context['drivers']``.
 

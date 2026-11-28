@@ -747,6 +747,30 @@ class TestRunnerPickle(unittest.TestCase):
 		finally:
 			del sys.modules['secator.hooks.faketaskdriver']
 
+	def test_runner_unpickles_state_from_an_older_release(self):
+		"""A runner pickled before newer ``__init__`` state existed still runs its hooks.
+
+		Simulates a message produced by an older release: the pickled state lacks attributes
+		added since. Without defaults, ``mark_started`` -> ``run_hooks`` raised AttributeError
+		on ``hooks_ran``, so the run never left PENDING."""
+		import pickle
+		from secator.runners import Workflow
+		from secator.loader import get_configs_by_type
+
+		workflows = get_configs_by_type('workflow')
+		if not workflows:
+			self.skipTest('No workflows configured')
+
+		runner = Workflow(workflows[0], inputs=['example.com'], context={})
+		for attr in ('hooks_ran', '_scope_raw', '_scope_in', '_scope_out', '_scope_dropped'):
+			delattr(runner, attr)
+		restored = pickle.loads(pickle.dumps(runner))
+
+		self.assertEqual(restored.hooks_ran, set())
+		self.assertEqual(restored._scope_dropped, 0)
+		restored.run_hooks('on_start', once=True)
+		self.assertIn('on_start', restored.hooks_ran)
+
 
 class TestCeleryRedisHealthCheckInterval(unittest.TestCase):
 	"""The redis result-backend health check must default to disabled (0). Celery's redis
