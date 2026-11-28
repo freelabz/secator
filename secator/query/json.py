@@ -56,6 +56,9 @@ def resolve_local_report_paths(report_query, workspace_name):
 def _regex_match(field, pattern):
 	if field is None:
 		return False
+	if isinstance(field, list):
+		# Like Mongo: a list matches when any of its elements does.
+		return any(_regex_match(item, pattern) for item in field)
 	pattern = strip_leading_glob(pattern)
 	try:
 		return re.search(pattern, str(field)) is not None
