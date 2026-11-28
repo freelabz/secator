@@ -605,7 +605,7 @@ class TestRunnerPickle(unittest.TestCase):
 	"""Test that Runner objects with dynamic driver hooks can be pickled/unpickled."""
 
 	def test_runner_pickle_survives_with_discovered_module(self):
-		"""Runners pickle/unpickle natively (no hook-rebuilding __getstate__/__setstate__).
+		"""Runners pickle/unpickle natively (no __getstate__/__setstate__).
 
 		Driver hook functions reference dynamically-loaded modules. The worker
 		discovers external drivers at startup (celery.py IN_WORKER), so those
@@ -747,13 +747,15 @@ class TestRunnerPickle(unittest.TestCase):
 		finally:
 			del sys.modules['secator.hooks.faketaskdriver']
 
-	def test_runner_unpickles_state_from_an_older_release(self):
-		"""A runner pickled before newer ``__init__`` state existed still runs its hooks.
+
+	def test_runner_pickled_by_an_older_release_starts_and_completes(self):
+		"""A runner pickled before newer ``__init__`` state existed still starts and completes.
 
 		Simulates a message produced by an older release: the pickled state lacks attributes
-		added since. Without defaults, ``mark_started`` -> ``run_hooks`` raised AttributeError
-		on ``hooks_ran``, so the run never left PENDING."""
+		added since. Reading them unguarded raised AttributeError in ``mark_started`` (``hooks_ran``)
+		and ``mark_completed`` (``_scope_dropped``), so the run never left PENDING / RUNNING."""
 		import pickle
+		from secator.output_types import Url
 		from secator.runners import Workflow
 		from secator.loader import get_configs_by_type
 
@@ -761,16 +763,17 @@ class TestRunnerPickle(unittest.TestCase):
 		if not workflows:
 			self.skipTest('No workflows configured')
 
-		runner = Workflow(workflows[0], inputs=['example.com'], context={})
+		runner = Workflow(workflows[0], inputs=['example.com'], run_opts={'enable_reports': False}, context={})
 		for attr in ('hooks_ran', '_scope_raw', '_scope_in', '_scope_out', '_scope_dropped'):
 			delattr(runner, attr)
 		restored = pickle.loads(pickle.dumps(runner))
 
-		self.assertEqual(restored.hooks_ran, set())
-		self.assertEqual(restored._scope_dropped, 0)
-		restored.run_hooks('on_start', once=True)
-		self.assertIn('on_start', restored.hooks_ran)
-
+		self.assertIs(getattr(restored, 'hooks_ran', True), True)
+		restored.mark_started()
+		restored.run_opts['out_of_scope'] = ['example.com']
+		self.assertTrue(restored._out_of_scope(Url(url='http://example.com')))
+		restored.mark_completed()
+		self.assertTrue(restored.done)
 
 class TestCeleryRedisHealthCheckInterval(unittest.TestCase):
 	"""The redis result-backend health check must default to disabled (0). Celery's redis
