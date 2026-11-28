@@ -1,0 +1,27 @@
+{
+  "id": "CVE-2023-5568",
+  "type": "cve",
+  "bulletinFamily": "NVD",
+  "title": "Samba: heap buffer overflow with freshness tokens in the heimdal kdc",
+  "description": "A heap-based buffer overflow flaw was found in the way the Heimdal KDC handled freshness tokens.",
+  "published": "2023-11-03T08:15:07",
+  "modified": "2024-01-21T01:46:13",
+  "cvss": {
+    "version": "3.1",
+    "score": 5.9,
+    "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H",
+    "severity": "MEDIUM",
+    "source": "NVD"
+  },
+  "epss": [
+    {"cve": "CVE-2023-5568", "date": "2024-01-20", "epss": 0.00203, "percentile": 0.58}
+  ],
+  "cwe": ["CWE-122"],
+  "cpe": ["cpe:/o:redhat:enterprise_linux:9"],
+  "cpe23": ["cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*"],
+  "references": [
+    "https://access.redhat.com/security/cve/CVE-2023-5568",
+    "https://bugzilla.redhat.com/show_bug.cgi?id=2247283"
+  ],
+  "href": "https://web.nvd.nist.gov/view/vuln/detail?vulnId=CVE-2023-5568"
+}
