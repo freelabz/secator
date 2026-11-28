@@ -1222,7 +1222,7 @@ class TestYieldToolResultsRunnerScoping(unittest.TestCase):
 		name, tc_id, content = stored[0]
 		self.assertEqual(name, "run_task")
 		# Uniform contract: the model re-reads by `_context.task_id` == runner.id,
-		# NOT task_chunk_id (an internal doc id that differs from runner.id).
+		# NOT task_chunk_id (a real chunk's internal doc id, which differs from runner.id).
 		self.assertIn("task-abc", content)
 		self.assertIn("_context.task_id", content)
 		self.assertNotIn("task_chunk_id", content)

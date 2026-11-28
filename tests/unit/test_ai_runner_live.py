@@ -184,11 +184,11 @@ class TestStopRunner(unittest.TestCase):
 		return doc
 
 	def test_own_in_process_runner_stops_without_asking(self):
-		runner = _runner(task_chunk_id="chunk-1", task_id="tid-1")
+		# A task the ai task spawned is recorded and stored under its own task_id.
+		runner = _runner(task_id="tid-1")
 		runner.process = object()  # a command process is running
-		self.ctx.record_runner(runner, "chunk-1", "tid-1")
-		self._doc("chunk-1", task_chunk_id="chunk-1")
-		self.docs[("chunk-1", "task")]["context"]["task_id"] = "tid-1"
+		self.ctx.record_runner(runner, "tid-1")
+		self._doc("tid-1")
 		backend = MagicMock()
 		dicts, errors = self._stop("tid-1", backend)
 		self.assertEqual(errors, [])
@@ -198,10 +198,10 @@ class TestStopRunner(unittest.TestCase):
 		runner.stop_process.assert_called()
 
 	def test_own_runner_with_nothing_to_stop_says_so(self):
-		runner = _runner(task_chunk_id="chunk-1", task_id="tid-1")  # sync, no process right now
-		self.ctx.record_runner(runner, "chunk-1", "tid-1")
-		self._doc("chunk-1")
-		dicts, _ = self._stop("chunk-1", MagicMock())
+		runner = _runner(task_id="tid-1")  # sync, no process right now
+		self.ctx.record_runner(runner, "tid-1")
+		self._doc("tid-1")
+		dicts, _ = self._stop("tid-1", MagicMock())
 		self.assertFalse(dicts[0]["stopped"])
 		self.assertIn("Could not stop", dicts[0]["message"])
 		self.assertIn("runs synchronously in this turn and cannot be stopped from here yet", dicts[0]["message"])
@@ -210,19 +210,19 @@ class TestStopRunner(unittest.TestCase):
 		runner.stop_process.assert_not_called()
 
 	def test_own_async_runner_with_nothing_to_stop_says_so(self):
-		runner = _runner(sync=False, task_chunk_id="chunk-1", task_id="tid-1")  # no Celery task yet
-		self.ctx.record_runner(runner, "chunk-1", "tid-1")
-		self._doc("chunk-1")
-		dicts, _ = self._stop("chunk-1", MagicMock())
+		runner = _runner(sync=False, task_id="tid-1")  # no Celery task yet
+		self.ctx.record_runner(runner, "tid-1")
+		self._doc("tid-1")
+		dicts, _ = self._stop("tid-1", MagicMock())
 		self.assertFalse(dicts[0]["stopped"])
 		self.assertIn("no command or Celery task to stop right now", dicts[0]["refused_reason"])
 
 	def test_own_dispatched_runner_revokes_its_celery_tasks(self):
-		runner = _runner(sync=False, celery_ids=["cel-1", "cel-2"], task_chunk_id="chunk-1", task_id="tid-1")
-		self.ctx.record_runner(runner, "chunk-1", "tid-1")
-		self._doc("chunk-1")
-		self.docs[("chunk-1", "task")]["status"] = "RUNNING"
-		dicts, _ = self._stop("chunk-1", MagicMock())
+		runner = _runner(sync=False, celery_ids=["cel-1", "cel-2"], task_id="tid-1")
+		self.ctx.record_runner(runner, "tid-1")
+		self._doc("tid-1")
+		self.docs[("tid-1", "task")]["status"] = "RUNNING"
+		dicts, _ = self._stop("tid-1", MagicMock())
 		runner.stop_celery_tasks.assert_called_once()
 		self.assertEqual(dicts[0]["revoked_celery_ids"], ["cel-1", "cel-2"])
 		self.assertIn("still reads RUNNING", dicts[0]["message"])  # what the store says after the stop

@@ -361,9 +361,8 @@ def _get_result_context(action, ctx):
 	`runner_id` target the PARENT's doc. ``_child_preamble`` then stamps the child's OWN
 	fresh ``{type}_id``, so every driver keys the child's own run on it. The child keeps
 	drivers/workspace so it persists into the same workspace, linked to the conversation
-	by ``session_id``. ``has_parent`` is NOT set
-	here — it rides on ``run_opts`` (the Runner's single source of truth), see
-	``_child_run_opts``.
+	by ``session_id``. ``has_parent`` is NOT set here — it rides on ``run_opts`` (the
+	Runner's single source of truth), see ``_child_run_opts``.
 
 	Also STRIPS the parent's per-run accounting keys (``_PER_RUN_CONTEXT_KEYS``): the
 	usage counters and the subagent budget describe the PARENT run, so a child that

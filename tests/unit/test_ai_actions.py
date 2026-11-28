@@ -2318,7 +2318,7 @@ class TestRunRunnerNameValidation(unittest.TestCase):
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
-class TestChildPreambleChunkId(unittest.TestCase):
+class TestChildPreambleRunId(unittest.TestCase):
 	"""An AI child's own doc key must match its runner type.
 
 	Every child (task, workflow, scan) is a STANDALONE runner, not a chunk, and gets a

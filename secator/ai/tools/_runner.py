@@ -276,7 +276,7 @@ def _child_preamble(
 	# STANDALONE runner, not a chunk: key it on `{type}_id`, the id every store keys a
 	# non-chunk run on and the id the run-end event names. The Task wrapper keeps a
 	# pre-set task_id and its inner command copies it, so both write the same run, as for
-	# any task; a real chunked task still gets its chunks' `task_chunk_id` from on_build.
+	# any task; a real chunked task still gives its chunks their own `task_chunk_id`.
 	# (A `task_chunk_id` here made the mongodb store key the doc on an id that no other
 	# store, nor the run-end event, used.) has_parent (run_opts, see _child_run_opts)
 	# already drops these children from the root runners list.
