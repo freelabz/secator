@@ -686,8 +686,9 @@ def config_set(key, value, strategy):
 
 	\b
 	  secator config set debug ''                                           # set a scalar field
-	  secator config set drivers.defaults redis                            # replace list field
-	  secator config set drivers.defaults redis --append                   # append to list field
+	  secator config set drivers redis                                     # replace list field
+	  secator config set drivers redis --append                            # append to list field
+	  secator config set providers.cve vulners                             # set a dict subkey
 	  secator config set wordlists.defaults.http mylist                    # set a dict subkey
 	  secator config set workspaces.profiles.my_ws aggressive,passive  # set workspace profiles
 	  secator config set workspaces.profiles.my_ws test --append   # append to workspace profiles
@@ -718,7 +719,7 @@ def config_unset(key, value=None):
 
 	\b
 	  secator config unset debug                                      # reset scalar to default
-	  secator config unset drivers.defaults redis                     # remove item from list
+	  secator config unset drivers redis                              # remove item from list
 	  secator config unset wordlists.defaults.http                    # remove dict subkey
 	  secator config unset workspaces.profiles.my_ws test     # remove profile from workspace list
 	  secator config unset workspaces.profiles.my_ws          # remove workspace profile list entirely
@@ -835,7 +836,7 @@ def workspace_list(driver):
 @click.option('--driver', '-driver', type=click.Choice(['local', 'mongodb', 'api', 'sqlite']), default=None, help='Query backend driver')  # noqa: E501
 def workspace_use(name, driver):
 	"""Use a workspace (set as default). With the api driver, also creates it remotely."""
-	# When the api driver is active (via --driver or drivers.defaults), make sure the
+	# When the api driver is active (via --driver or the drivers config key), make sure the
 	# workspace exists remotely so subsequent api-backed runs/queries resolve it — the
 	# API keys workspaces by id, so a name has to map to a real remote workspace.
 	effective_driver = QueryEngine.resolve_backend(driver)
@@ -1335,7 +1336,7 @@ def run_report_show(report_query, output, time_delta, query, fmt, workspace, dri
 	current = get_file_timestamp()
 	workspace_name = workspace or CONFIG.workspaces.current or 'default'
 
-	# Resolve the backend from --driver or drivers.defaults once, up-front — reused below to
+	# Resolve the backend from --driver or the drivers config key once, up-front — reused below to
 	# translate local report paths and to build the runner context drivers list.
 	effective_driver = QueryEngine.resolve_backend(driver)
 
@@ -1381,7 +1382,7 @@ def run_report_show(report_query, output, time_delta, query, fmt, workspace, dri
 
 	# 5. Build runner context for QueryEngine backend selection
 	# Build the context drivers list from the *resolved* backend (not the raw --driver) — otherwise a
-	# drivers.defaults=api setup resolves the workspace via the API but still queries
+	# drivers=[api] setup resolves the workspace via the API but still queries
 	# the local JSON backend (drivers stays empty).
 	drivers = [effective_driver] if effective_driver != 'local' else []
 	# Resolve the workspace name to its id for the API backend (findings are filtered
@@ -2337,7 +2338,7 @@ s host [blue]-ws[/] [bright_magenta]prod[/] example.com                         
 [grey42]# Use different backends for results[/]
 s host [blue]-driver[/] [bright_magenta]mongodb[/] example.com                  [grey42]# save results using driver mongodb[/]
 s host [blue]-driver[/] [bright_magenta]api[/] example.com                      [grey42]# save results using driver api (Secator Cloud)[/]
-c set --append [blue]drivers.defaults[/] [bright_magenta]api[/]                 [grey42]# use driver api driver by default[/]
+c set --append [blue]drivers[/] [bright_magenta]api[/]                          [grey42]# use driver api driver by default[/]
 
 [grey42]# Input types are flexible ...[/]
 s host [cyan]example.com[/]                                  [grey42]# single input[/]
@@ -2389,8 +2390,8 @@ c get addons.ai                                              [grey42]# get part 
 c get --user                                                 [grey42]# get user config value[/]
 c edit                                                       [grey42]# edit user config in editor[/]
 c set tasks.overrides.nuclei.input_chunk_size                [grey42]# override nuclei input chunk size defined in code[/]
-c set --append profiles.defaults aggressive                  [grey42]# add 'aggressive' profile to defaults[/]
-c set --append drivers.defaults mongodb                      [grey42]# add 'mongodb' driver to defaults[/]
+c set --append profiles aggressive                           [grey42]# add 'aggressive' profile to defaults[/]
+c set --append drivers mongodb                               [grey42]# add 'mongodb' driver to defaults[/]
 c set --append wordlists.templates.my_wordlist <REMOTE_URL>  [grey42]# add new wordlist to config[/]
 c set wordlists.defaults.http my_wordlist                    [grey42]# set new wordlist as default for http fuzzing[/]
 """,  # noqa: E501
@@ -2647,7 +2648,7 @@ def install_vulners():
 		title='Vulners addon',
 		next_steps=[
 			'Run [bold green4]secator config set addons.vulners.api_key <API_KEY>[/].',
-			'Set [bold green4]secator config set providers.cve_default_provider vulners[/].',
+			'Set [bold green4]secator config set providers.cve vulners[/].',
 		],
 	)
 

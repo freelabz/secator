@@ -36,12 +36,12 @@ class CVEProvider:
 
 	@staticmethod
 	@cache_success
-	def lookup_external_cve(cve_id, provider=CONFIG.providers.defaults['cve']):
+	def lookup_external_cve(cve_id, provider=CONFIG.providers['cve']):
 		"""Search for a CVE info and return vulnerability data.
 
 		Args:
 			cve_id (str): CVE ID in the form CVE-*
-			provider (str): Provider name, default is CONFIG.providers.defaults['cve'].
+			provider (str): Provider name, default is CONFIG.providers['cve'].
 
 		Returns:
 			Vulnerability | None: vulnerability data, None if no response or empty response.
@@ -82,12 +82,12 @@ class ExploitProvider:
 
 	@cache
 	@staticmethod
-	def lookup_external_exploit(exploit_id, provider=CONFIG.providers.defaults['exploit']):
+	def lookup_external_exploit(exploit_id, provider=CONFIG.providers['exploit']):
 		"""Search for a exploit info and return exploit data.
 
 		Args:
 			exploit_id (str): Exploit ID in the form EXPLOIT-*
-			provider (str): Provider name, default is CONFIG.providers.defaults['exploit'].
+			provider (str): Provider name, default is CONFIG.providers['exploit'].
 
 		Returns:
 			Exploit | None: exploit data, None if no response or empty response.

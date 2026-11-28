@@ -486,13 +486,9 @@ wordlists:
 
 ## profiles
 
-**Type:** `object`
+**Type:** `list[str]` · **Default:** `[]` · **Env:** `SECATOR_PROFILES`
 
-Execution profiles that preset task options.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `profiles.defaults` | `list[str]` | `[]` | Profiles applied automatically |
+Execution profiles (presets of task options) applied automatically to every run.
 
 **Built-in profiles** (in `secator/configs/profiles/`):
 
@@ -508,25 +504,19 @@ Execution profiles that preset task options.
 | `http_record` | HTTP scanning with recording |
 
 ```yaml
-profiles:
-  defaults: [polite]
+profiles: [polite]
 ```
 
 ---
 
 ## drivers
 
-**Type:** `object`
+**Type:** `list[str]` · **Default:** `[]` · **Env:** `SECATOR_DRIVERS`
 
-Execution driver settings.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `drivers.defaults` | `list[str]` | `[]` | Default execution drivers |
+Drivers applied automatically to every run, in addition to the ones passed with `--driver`.
 
 ```yaml
-drivers:
-  defaults: [docker]
+drivers: [mongodb]
 ```
 
 ---
@@ -727,13 +717,9 @@ addons:
 
 ## providers
 
-**Type:** `object`
+**Type:** `dict[str, str]` · **Default:** `{cve: circl, exploit: exploitdb}` · **Env:** `SECATOR_PROVIDERS_<TYPE>` (e.g. `SECATOR_PROVIDERS_CVE=vulners`)
 
-Data provider defaults.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `providers.defaults` | `dict[str, str]` | `{cve: circl, exploit: exploitdb}` | Default provider per data type |
+Default provider per data type.
 
 **Supported providers by type:**
 
@@ -744,9 +730,8 @@ Data provider defaults.
 
 ```yaml
 providers:
-  defaults:
-    cve: vulners
-    exploit: exploitdb
+  cve: vulners
+  exploit: exploitdb
 ```
 
 ---
@@ -939,8 +924,7 @@ workspace:
   default: my-project
 
 providers:
-  defaults:
-    cve: vulners
+  cve: vulners
 
 addons:
   mongodb:
@@ -973,4 +957,16 @@ loading: the key is ignored with a one-time notice, and `secator config` drops i
 `wordlists.lists`, `addons.gdrive.enabled`, `addons.gcs.enabled`, `addons.worker` (the whole section),
 `addons.mongodb.update_frequency` (use `runners.backend_update_frequency`), `addons.sqlite.enabled`,
 `addons.ai.enabled`, `addons.ai.max_tokens`, `addons.ai.max_results`, `addons.discord.enabled`,
-`addons.api.enabled`. Drivers and exporters are selected with `--driver` / `-o` or `drivers.defaults`.
+`addons.api.enabled`. Drivers and exporters are selected with `--driver` / `-o` or the `drivers` key.
+
+## Renamed keys
+
+These keys were renamed. A config file, `SECATOR_*` variable or `secator config` command that still uses the old
+name keeps working: the value is moved to the new key with a one-time notice, and `secator config` writes the new
+key on the next save.
+
+| Old key | New key | Old env var | New env var |
+|---------|---------|-------------|-------------|
+| `drivers.defaults` | `drivers` | `SECATOR_DRIVERS_DEFAULTS` | `SECATOR_DRIVERS` |
+| `profiles.defaults` | `profiles` | `SECATOR_PROFILES_DEFAULTS` | `SECATOR_PROFILES` |
+| `providers.defaults.<type>` | `providers.<type>` | `SECATOR_PROVIDERS_DEFAULTS_<TYPE>` | `SECATOR_PROVIDERS_<TYPE>` |

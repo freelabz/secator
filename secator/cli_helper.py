@@ -25,8 +25,8 @@ WORKSPACES = next(os.walk(CONFIG.dirs.reports))[1]
 WORKSPACES_STR = '|'.join([f'[dim yellow3]{_}[/]' for _ in WORKSPACES])
 PROFILES_STR = ','.join([f'[dim yellow3]{_.name}[/]' for _ in get_configs_by_type('profile')])
 DRIVERS_STR = ','.join([f'[dim yellow3]{_}[/]' for _ in ['local'] + get_available_drivers()])
-DRIVER_DEFAULTS_STR = ','.join(CONFIG.drivers.defaults) if CONFIG.drivers.defaults else None
-PROFILE_DEFAULTS_STR = ','.join(CONFIG.profiles.defaults) if CONFIG.profiles.defaults else None
+DRIVER_DEFAULTS_STR = ','.join(CONFIG.drivers) if CONFIG.drivers else None
+PROFILE_DEFAULTS_STR = ','.join(CONFIG.profiles) if CONFIG.profiles else None
 WORKSPACE_DEFAULT_STR = CONFIG.workspaces.current if CONFIG.workspaces.current else 'default'
 EXPORTERS_STR = ','.join([f'[dim yellow3]{_}[/]' for _ in get_available_exporters()])
 
@@ -255,7 +255,7 @@ def register_runner(cli_endpoint, config):
 			tree_opts = dict(opts)
 			profiles_str = tree_opts.get('profiles') or ''
 			profile_names = [p.strip() for p in profiles_str.split(',') if p.strip()]
-			for dp in CONFIG.profiles.defaults or []:
+			for dp in CONFIG.profiles or []:
 				if dp not in profile_names:
 					profile_names.append(dp)
 			if profile_names:
@@ -283,7 +283,7 @@ def register_runner(cli_endpoint, config):
 		# Build hooks from driver name
 		hooks = []
 		drivers = driver.split(',') if driver else []
-		drivers = list(dict.fromkeys(CONFIG.drivers.defaults + drivers))
+		drivers = list(dict.fromkeys(CONFIG.drivers + drivers))
 		# 'local' is a sentinel meaning "no remote drivers": it overrides the configured
 		# defaults so a run can opt out of e.g. the default api driver and stay local.
 		if 'local' in drivers:
