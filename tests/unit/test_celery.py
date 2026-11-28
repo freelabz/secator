@@ -769,12 +769,12 @@ class TestRunnerPickle(unittest.TestCase):
 
 		self.assertIs(getattr(restored, 'hooks_ran', True), True)
 		restored.mark_started()
+		restored.mark_completed()  # before add_result, which would set _scope_dropped
+		self.assertTrue(restored.done)
 		restored.run_opts['out_of_scope'] = ['example.com']
 		restored.output_scope_filter = True
 		restored.add_result(Url(url='http://example.com'), print=False)
 		self.assertEqual(restored._scope_dropped, 1)
-		restored.mark_completed()
-		self.assertTrue(restored.done)
 
 
 class TestCeleryRedisHealthCheckInterval(unittest.TestCase):
