@@ -19,6 +19,7 @@ from click.testing import CliRunner  # noqa: E402
 
 from secator.config import CONFIG  # noqa: E402
 from secator.query import QueryEngine  # noqa: E402
+from secator.serializers.dataclass import DataclassEncoder  # noqa: E402
 from secator.workspace_migrate import WorkspaceMigration  # noqa: E402
 
 WS, COPY = 'acme', 'acme-copy'
@@ -66,6 +67,7 @@ def build_workspace(reports):
 		_finding('u-dup', 'url', httpx_ctx, ts=T0 - 1, url='https://example.com/login', _duplicate=True),
 		_finding('u-url', 'url', httpx_ctx, url='https://example.com/login', status_code=0, _related=['u-dup']),
 		_finding('u-port', 'port', httpx_ctx, ip='192.0.2.10', port=443),
+		_finding('u-target', 'target', httpx_ctx, name='example.com'),
 		_finding('u-url', 'url', httpx_ctx, url='https://example.com/login', status_code=200, _related=['u-dup']),
 	])
 	# The same runner stored twice: a stale child copy and its finished copy.
@@ -92,14 +94,15 @@ def build_workspace(reports):
 	write('notes.ndjson', [
 		{'target_type': 'url', 'target_key': {'url': 'https://example.com/login'}, 'body': 'login form',
 			'author_id': 'ai', 'created_at': '2026-01-01T00:05:00+00:00', '_context': {'workspace_id': WS}},
-		{'target_type': 'ip', 'target_key': {'ip': '192.0.2.20'}, 'body': 'gateway', 'author_id': 'ai',
-			'created_at': '2026-01-01T00:06:00+00:00', '_context': {'workspace_id': WS}},
+		{'target_type': 'ip', 'target_key': {'ip': '192.0.2.20'}, 'body': 'gateway', 'author_id': 'u1',
+			'author_email': 'alice@example.com', 'created_at': '2026-01-01T00:06:00+00:00',
+			'edited_at': '2026-01-01T00:07:00+00:00', '_context': {'workspace_id': WS}},
 	])
 
 
 SOURCE_COUNTS = {
 	'scans': 1, 'workflows': 1, 'tasks': 5, 'notes': 2,
-	'findings: ai': 5, 'findings: ip': 1, 'findings: port': 1, 'findings: url': 2,
+	'findings: ai': 5, 'findings: ip': 1, 'findings: port': 1, 'findings: target': 1, 'findings: url': 2,
 }
 
 
@@ -109,17 +112,19 @@ def _bulk_write(collection, ops, **kwargs):
 
 
 class FakeApi:
-	"""The api driver's remote store over mongomock. It drops the runner context keys it does not
-	know, here the migration marker."""
+	"""The api driver's remote store over mongomock. A ``legacy`` server keeps no migration marker
+	on runners and cannot list notes."""
 
-	def __init__(self):
+	def __init__(self, legacy=False):
 		self.db = mongomock.MongoClient().main
 		self.workspaces = []
+		self.legacy = legacy
+		self.searches = []
 
 	def __call__(self, method, endpoint, data=None):
 		path, _, qs = endpoint.partition('?')
 		params = dict(p.split('=', 1) for p in qs.split('&') if p)
-		data = json.loads(json.dumps(data, default=str)) if data is not None else None
+		data = json.loads(json.dumps(data, cls=DataclassEncoder)) if data is not None else None  # as sent
 		if path == 'workspaces':
 			if method == 'POST':
 				self.workspaces.append({'_id': str(ObjectId()), 'name': data['name']})
@@ -127,29 +132,49 @@ class FakeApi:
 			return self.workspaces
 		if path.startswith('workspace/'):
 			return next(w for w in self.workspaces if w['_id'] == path.split('/')[1])
-		if path in ('runners', 'findings', 'notes') and method == 'POST':
+		if path == 'notes' and method == 'POST':
+			# the poster is the author; a copied note keeps its dates and marker
+			note = {k: data[k] for k in ('target_type', 'target_key', 'body')}
+			note['_context'] = {'workspace_id': data['workspace_id']}
+			if data.get('migrated_from') and not self.legacy:
+				note['_context']['migrated_from'] = data['migrated_from']
+				note.update({k: data[k] for k in ('created_at', 'edited_at', 'imported_author_email') if k in data})
+			self.db.notes.insert_one(note)
+			return {}
+		if path == 'notes/all' and not self.legacy:
+			notes = self.db.notes.find({'_context.workspace_id': params['workspace_id']})
+			return {'notes': [{**n, '_id': str(n['_id'])} for n in notes]}
+		if path in ('runners', 'findings') and method == 'POST':
 			oid = ObjectId()
 			coll = f'{data["config"]["type"]}s' if path == 'runners' else path
 			if path == 'runners':
 				key = data['config']['type'] + ('_chunk_id' if data.get('chunk') else '_id')
 				data['context'][key] = str(oid)
-				data['context'].pop('migrated_from', None)
+				if self.legacy:
+					data['context'].pop('migrated_from', None)
+			else:
+				data['_uuid'] = str(oid)
 			self.db[coll].insert_one({**data, '_id': oid})
 			return {'id': str(oid)}
 		if path.startswith('runner/') and method == 'PUT':
 			oid = ObjectId(path.split('/')[1])
 			coll = f'{data["config"]["type"]}s'
 			old = self.db[coll].find_one({'_id': oid})
-			for k in ('task_id', 'task_chunk_id', 'workflow_id', 'scan_id'):
+			for k in ('task_id', 'task_chunk_id', 'workflow_id', 'scan_id', 'migrated_from'):
 				data['context'][k] = old['context'].get(k)
-			data['context'].pop('migrated_from', None)
 			self.db[coll].replace_one({'_id': oid}, data)
 			return {}
 		if path.startswith('finding/') and method == 'PUT':
 			self.db.findings.update_one({'_id': ObjectId(path.split('/')[1])}, {'$set': data})
 			return {}
 		if path == 'findings/_search':
-			docs = list(self.db.findings.find(data or {}).skip(int(params.get('skip', 0))))
+			self.searches.append(params)
+			query = data or {}
+			if params.get('include_internal') == 'true':
+				assert params['workspace_id'] == query['_context.workspace_id']
+			else:  # the server hides the placeholder maps unless asked
+				query = {'$and': [query, {'ai_type': {'$ne': 'pii_map'}}]}
+			docs = list(self.db.findings.find(query).skip(int(params.get('skip', 0))))
 			return {'items': [{**d, '_id': str(d['_id'])} for d in docs]}
 		if path == 'runners/any':
 			ws = params.get('workspace_id')
@@ -342,23 +367,34 @@ class MigrateFromMongodb(_MigrateCase):
 		self.assertEqual(len(migration.runners), 7)
 
 
-class MigrateToApi(_MigrateCase):
+class MigrateToApi(MigrateToSqlite):
 	dst = 'api'
 
-	def test_copy(self):
-		migration = self.migrate()
-		counts = migration.destination_counts()
-		self.assertEqual({k: counts[k] for k in ('scans', 'workflows', 'tasks', 'findings: ai', 'findings: url')},
-			{k: SOURCE_COUNTS[k] for k in ('scans', 'workflows', 'tasks', 'findings: ai', 'findings: url')})
+	def test_ids_are_remote_ids(self):
+		self.migrate()
 		findings = self.findings()
 		dup_id = str(self.api.db.findings.find_one({'_context.migrated_from': 'u-dup'})['_id'])
+		self.assertEqual(findings['u-dup']['_uuid'], dup_id)
 		self.assertEqual(findings['u-url']['_related'], [dup_id])
-		chat_id = self.api.db.tasks.find_one({'name': 'ai', 'status': 'SUCCESS'})['context']['task_id']
-		self.assertEqual(findings['a-prompt']['_context']['session_id'], chat_id)
-		self.assertEqual(self.api.db.notes.count_documents({}), 2)
+		self.assertTrue(ObjectId.is_valid(self.runners()[CHAT_A]['context']['task_id']))
 
-	def test_rerun_refused(self):
-		# The remote store drops the runners' migration marker and cannot list notes.
+	def test_notes_keep_their_dates(self):
+		self.migrate()
+		note = self.api.db.notes.find_one({'body': 'gateway'})
+		self.assertEqual((note['created_at'], note['edited_at'], note['imported_author_email']),
+			('2026-01-01T00:06:00+00:00', '2026-01-01T00:07:00+00:00', 'alice@example.com'))
+		self.assertTrue(note['_context']['migrated_from'])
+
+	def test_only_internal_reads_ask_for_internal_docs(self):
+		self.migrate()
+		self.api.searches.clear()
+		self.engine().search({})
+		self.assertNotIn('include_internal', self.api.searches[-1])
+		self.findings()
+		self.assertEqual(self.api.searches[-1]['include_internal'], 'true')
+
+	def test_rerun_refused_without_server_markers(self):
+		self.api.legacy = True
 		self.migrate()
 		with self.assertRaisesRegex(RuntimeError, 'runners .* notes'):
 			self.migrate()
@@ -377,7 +413,7 @@ class MigrateCli(_MigrateCase):
 		self.assertEqual(self.findings(), {})
 		result = runner.invoke(cli, args + ['--apply'])
 		self.assertEqual(result.exit_code, 0, result.output)
-		self.assertEqual(len(self.findings()), 9)
+		self.assertEqual(len(self.findings()), 10)
 
 	def test_same_workspace_refused(self):
 		from secator.cli import cli

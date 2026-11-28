@@ -6,7 +6,8 @@ from urllib.parse import urlencode
 
 
 from secator.output_types import Warning
-from secator.query._base import QueryBackend, QueryBackendError, sort_runners_chronologically, validate_runner_order
+from secator.query._base import (
+    QueryBackend, QueryBackendError, internal_docs_filter, sort_runners_chronologically, validate_runner_order)
 from secator.config import CONFIG
 from secator.requests import get_api_session
 from secator.rich import console
@@ -93,6 +94,11 @@ class ApiBackend(QueryBackend):
             endpoint = f"{self.search_endpoint}?skip={offset}&limit={limit}"
             if exclude_fields:
                 endpoint += f"&exclude_fields={','.join(exclude_fields)}"
+            ws_id = query.get('_context.workspace_id')
+            if internal_docs_filter() not in (query.get('$and') or []) and self._is_object_id(ws_id):
+                # An include_internal read (_merge_query added no exclusion): the server hides
+                # internal docs unless asked, and serves them for one workspace id only.
+                endpoint += f"&{urlencode({'include_internal': 'true', 'workspace_id': ws_id})}"
             result = self._make_request('POST', endpoint, query)
 
             if isinstance(result, list):
@@ -185,7 +191,8 @@ class ApiBackend(QueryBackend):
 
         Author identity + timestamps are set SERVER-SIDE from the session there, so only
         the target identity + content are sent (``target_type``/``target_key``/``body``/
-        ``changes`` + the workspace scope). Mirrors the ``update`` PATCH pattern.
+        ``changes`` + the workspace scope), plus the original dates and author of a copied
+        note. Mirrors the ``update`` PATCH pattern.
         """
         try:
             payload = {
@@ -196,6 +203,16 @@ class ApiBackend(QueryBackend):
             }
             if note.get("changes"):
                 payload["changes"] = note["changes"]
+            migrated_from = (note.get("_context") or {}).get("migrated_from")
+            if migrated_from:
+                # A copied note (`secator workspace migrate`) keeps its dates and original author
+                # (as display data: the poster stays the author).
+                payload.update({k: v for k, v in {
+                    "migrated_from": migrated_from,
+                    "created_at": note.get("created_at"),
+                    "edited_at": note.get("edited_at"),
+                    "imported_author_email": note.get("imported_author_email") or note.get("author_email"),
+                }.items() if v})
             self._make_request("POST", "notes", data=payload)
             return 1
         except QueryBackendError:
@@ -203,6 +220,18 @@ class ApiBackend(QueryBackend):
         except Exception as e:
             console.print(Warning(message=f"API create_note failed: {e}"))
             return 0
+
+    def list_notes(self):
+        """Notes of the workspace from the remote notes endpoint (None if the read fails: an
+        empty list would claim the workspace has none)."""
+        try:
+            result = self._make_request("GET", f"notes/all?{urlencode({'workspace_id': self.workspace_id})}")
+        except QueryBackendError:
+            raise
+        except Exception as e:
+            console.print(Warning(message=f"API list_notes failed: {e}"))
+            return None
+        return result.get("notes") if isinstance(result, dict) else None
 
     def list_workspaces(self):
         """List workspaces from API."""

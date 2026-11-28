@@ -1004,7 +1004,7 @@ def workspace_migrate(name, src, dst, new_name, keep_status, apply):
 	the CLI (or its id, e.g. an ObjectId); on the api driver, a name is resolved to its remote id.
 
 	Dry run by default. Re-running updates the docs a previous run wrote instead of duplicating them;
-	it is refused on a driver that does not return them (the api driver keeps no runner marker).
+	it is refused on a driver that does not return them (an api server without migration support).
 	"""
 	from secator.workspace_migrate import WorkspaceMigration
 	try:

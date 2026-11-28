@@ -74,6 +74,7 @@ class StoredRunner:
 	context, toDict(), reports_folder...), so they can write it like a run they persist."""
 
 	print_reports_message = False
+	copies_execution_results = True  # the api driver stores findings only, unless copying
 	fqn = Runner.fqn
 
 	def __init__(self, doc, workspace_name, parent=None, reports_folder=None):
@@ -389,7 +390,8 @@ class WorkspaceMigration:
 		engine = self._engine(self.dst, self.dst_ws, self.new_name)
 		runners = engine.list_runners(workspace_id=self.dst_ws)
 		marked = [r for r in runners if (r.get('context') or {}).get('migrated_from') in self.runners]
-		# a driver that keeps no runner marker (api): count the workspace's runners
+		# a driver that keeps no runner marker (an api server without migration support): count the
+		# workspace's runners
 		counts = Counter(f'{r["config"]["type"]}s' for r in marked or runners if r.get('config'))
 		counts.update(
 			f'findings: {r.get("_type")}' for r in engine.search({}, scope_only=True, include_internal=True)
