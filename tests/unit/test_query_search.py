@@ -188,3 +188,16 @@ def test_wildcards_do_not_backtrack():
 	import re
 	re.search(query['host']['$regex'], 'a' * 60)
 	assert time.time() - start < 1
+
+
+@pytest.mark.parametrize('driver', ['json', 'sqlite'])
+def test_regex_on_object_field_matches_its_text(driver):
+	# Element-wise matching is for lists only: on the json and sqlite drivers an object field
+	# is still matched as its text, as before (mongodb never matches a regex on an object).
+	docs = [_f('u1', 'url', url='https://a.example.com', response_headers={'Server': 'nginx'})]
+	b = _Backends(docs)
+	try:
+		backend = getattr(b, driver)()
+		assert [r['_uuid'] for r in backend.search({'response_headers': {'$regex': 'Server'}})] == ['u1']
+	finally:
+		b.close()

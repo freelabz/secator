@@ -758,12 +758,14 @@ class TestSqliteTranslator(unittest.TestCase):
 		self.assertEqual(params, ['(?i)lo%gin'])
 
 	def test_regex_op(self):
-		# Element-wise like Mongo: a list field matches when any element does.
+		# Element-wise like Mongo on a list; any other value is matched whole.
+		values = ("CASE json_type(data, '$.url') WHEN 'array' THEN json_extract(data, '$.url') "
+			"ELSE json_array(json_extract(data, '$.url')) END")
 		sql, params = self._where({'url': {'$regex': r'example\.com'}})
-		self.assertEqual(sql, "EXISTS (SELECT 1 FROM json_each(data, '$.url') WHERE value REGEXP ?)")
+		self.assertEqual(sql, f"EXISTS (SELECT 1 FROM json_each({values}) WHERE value REGEXP ?)")
 		self.assertEqual(params, [r'example\.com'])
 		sql, _ = self._where({'url': {'$not': {'$regex': 'x'}}})
-		self.assertEqual(sql, "NOT EXISTS (SELECT 1 FROM json_each(data, '$.url') WHERE value REGEXP ?)")
+		self.assertEqual(sql, f"NOT EXISTS (SELECT 1 FROM json_each({values}) WHERE value REGEXP ?)")
 
 	def test_and(self):
 		sql, params = self._where({'$and': [{'_type': 'url'}, {'name': 'x'}]})

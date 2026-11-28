@@ -46,11 +46,13 @@ def _col_expr(field: str) -> str:
 
 
 def _regex_clause(field: str, expr: str) -> str:
-	"""`field REGEXP ?`, matching a list field element by element like Mongo does (json_each
-	yields a scalar's single value, a list's elements, and no row for a missing field)."""
+	"""`field REGEXP ?`, matching a list field element by element like Mongo does. Any other
+	value (scalar, object as JSON text, missing as NULL) is matched whole, as before."""
 	if field in MIRRORED_COLUMNS:
 		return f'{expr} REGEXP ?'
-	return f"EXISTS (SELECT 1 FROM json_each(data, '$.{field}') WHERE value REGEXP ?)"
+	path = f"'$.{field}'"
+	values = f"CASE json_type(data, {path}) WHEN 'array' THEN {expr} ELSE json_array({expr}) END"
+	return f'EXISTS (SELECT 1 FROM json_each({values}) WHERE value REGEXP ?)'
 
 
 def _build_where(query: dict):
