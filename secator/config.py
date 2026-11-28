@@ -1088,6 +1088,11 @@ class Config(DotMap):
 		# Deprecated keys: accept and ignore them
 		_drop_deprecated_keys(data)
 
+		# An empty legacy section (e.g. `drivers: {}`, no defaults key) falls back to the schema default
+		for key in set(RENAMED_KEYS.values()):
+			if data.get(key) == {}:
+				del data[key]
+
 		# Deprecated: 'workspaces.routes' was removed; accept and ignore it
 		if isinstance(ws_data, dict) and ws_data.pop('routes', None):
 			_warn_routes_deprecated()

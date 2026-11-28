@@ -121,6 +121,14 @@ class TestRenamedKeys(unittest.TestCase):
 		for old, new in RENAMED_KEYS.items():
 			self.assertIn(f'Config key "{old}" is deprecated, use "{new}" instead', printed)
 
+	def test_yaml_empty_old_sections(self):
+		data = {'drivers': {}, 'profiles': {}, 'providers': {}}
+		config = Config.parse(data=data)
+		self.assertIsNotNone(config)
+		self.assertEqual(config.drivers, [])
+		self.assertEqual(config.profiles, [])
+		self.assertEqual(config.providers.toDict(), {'cve': 'circl', 'exploit': 'exploitdb'})
+
 	def test_yaml_new_keys(self):
 		data = {'drivers': ['mongodb'], 'profiles': ['aggressive'], 'providers': {'cve': 'vulners', 'exploit': 'exploitdb'}}
 		with mock.patch.object(config_mod.console, 'print') as mock_print:
