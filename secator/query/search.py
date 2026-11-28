@@ -25,7 +25,8 @@ import difflib
 import re
 from datetime import datetime, timezone
 
-from secator.query.utils import _TRUTHY, _has_in_op_outside_quotes, _loose_neg, python_expr_to_mongo
+from secator.query.utils import (
+	_TRUTHY, _has_in_op_outside_quotes, _loose_neg, _normalize_logical_ops, python_expr_to_mongo)
 
 # Fields bare text is matched against, per type. PII-bearing fields (a tag's
 # value, an account's email) are deliberately not searched by bare text.
@@ -132,8 +133,15 @@ def _values(raw):
 	return [v for v in out if v]
 
 
+MAX_WILDCARDS = 3
+
+
 def _prefix_regex(values):
 	"""Case-insensitive regex anchored at the start: `*` is a wildcard, the rest is literal."""
+	values = [re.sub(r'\*+', '*', v) for v in values]
+	if any(v.count('*') > MAX_WILDCARDS for v in values):
+		# Each `*` is a `.*`: many of them backtrack badly on Python's regex engine.
+		raise QuerySyntaxError(f'At most {MAX_WILDCARDS} * per value')
 	alts = ['.*'.join(re.escape(part) for part in v.rstrip('*').split('*')) for v in values]
 	body = alts[0] if len(alts) == 1 else '(?:' + '|'.join(alts) + ')'
 	return '(?i)^' + body
@@ -153,9 +161,12 @@ def _date(field, value):
 	"""An ISO date/time, or a duration back from now (`7d`, `2h`)."""
 	if _DURATION_RE.match(value):
 		from secator.utils import human_to_timedelta
-		delta = human_to_timedelta(value.replace(' ', ''))
-		if delta:
-			return datetime.now(timezone.utc) - delta
+		try:
+			delta = human_to_timedelta(value.replace(' ', ''))
+			if delta:
+				return datetime.now(timezone.utc) - delta
+		except (OverflowError, ValueError):
+			raise QuerySyntaxError(f'"{field}" is out of range: "{value}"') from None
 	try:
 		dt = datetime.fromisoformat(value)
 	except ValueError:
@@ -165,7 +176,7 @@ def _date(field, value):
 
 def _condition(field, typ, raw, negated):
 	"""The {field: condition} clause of one qualifier on one field."""
-	if raw == '*':
+	if raw and not raw.strip('*'):
 		return _has(field, typ, negated)
 	m = _COMPARE_RE.match(raw)
 	if m:
@@ -189,7 +200,8 @@ def _condition(field, typ, raw, negated):
 		raise QuerySyntaxError(f'"{field}" is a date: compare it, e.g. {field}:>=2026-11-01')
 	else:
 		regex = {'$regex': _prefix_regex(values)}
-		return {field: {'$not': regex} if negated else regex}
+		# Like `!~=`: an excluded value also drops results without the field.
+		return {field: _loose_neg(None, {'$not': regex}) if negated else regex}
 	if negated:
 		neg = {'$nin': cond['$in']} if isinstance(cond, dict) else {'$ne': cond}
 		return {field: _loose_neg(None, neg)}
@@ -232,6 +244,8 @@ def _special(name, raw, negated, scope_name, fields):
 		from secator.output_types import FINDING_TYPES
 		known = [cls.get_name() for cls in FINDING_TYPES]
 		values = _values(raw)
+		if not values:
+			raise QuerySyntaxError('Missing value after "type:"')
 		for v in values:
 			if v not in known:
 				close = difflib.get_close_matches(v, known, n=1)
@@ -268,7 +282,17 @@ def is_expression(q):
 	if s.startswith('{') or _DOTTED_RE.match(s) or _has_in_op_outside_quotes(s):
 		return True
 	unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', '', s)
-	return bool(_EXPR_RE.search(unquoted))
+	# `field:a>b` is a qualifier, not a comparison: leave qualifiers out of the operator check.
+	if _EXPR_RE.search(' '.join(t for t in unquoted.split() if not _QUALIFIER_RE.match(t.lstrip('-')))):
+		return True
+	# `url or vulnerability`, `subdomain.verified and not url.alive`: word operators between
+	# type names and dotted paths (plain words around and/or stay text).
+	if re.search(r'\s(and|or)\s', unquoted, re.IGNORECASE):
+		from secator.output_types import OUTPUT_TYPES
+		types = {cls.get_name() for cls in OUTPUT_TYPES}
+		operands = re.split(r'&&|\|\|', _normalize_logical_ops(s))
+		return all(o.strip(' ()') in types or _DOTTED_RE.match(o.strip(' ()')) for o in operands)
+	return False
 
 
 def search_to_query(q, _type=None):

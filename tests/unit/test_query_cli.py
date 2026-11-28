@@ -64,6 +64,8 @@ class TestLooksLikeQueryExpr(unittest.TestCase):
 			"subdomains and ips",
 			"show me urls or vulnerabilities",
 			"note: summarize the findings",
+			"what ports are open on https://example.com",
+			"is example.com:8080 vulnerable?",
 			"",
 		]
 		for phrase in phrases:

@@ -1295,8 +1295,8 @@ _QUERY_EXPR_OPERATORS = ('==', '!=', '<=', '>=', '~=', '<', '>', '&&', '||')
 # "in" (e.g. "what's in my workspace?") is not mistaken for a query expression.
 _QUERY_EXPR_IN_RE = re.compile(r'\bin\s*\[')
 # A `field:value` search term (`severity:high`, `-host:dev*`); a colon followed by a space
-# ("note: ...") stays natural language.
-_QUERY_TERM_RE = re.compile(r'(?:^|\s)-?[A-Za-z_][\w.]*:\S')
+# ("note: ..."), a URL or a host:port ("is example.com:8080 vulnerable?") stays natural language.
+_QUERY_TERM_RE = re.compile(r'(?:^|\s)-?[A-Za-z_]\w*:(?!//)\S')
 
 
 def _looks_like_query_expr(value):

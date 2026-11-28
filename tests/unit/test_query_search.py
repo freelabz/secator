@@ -69,6 +69,8 @@ def _uuids(backend, q, _type=None):
 	('severity:critical,high', 'vulnerability', ['v1', 'v2']),
 	('sev:CRIT', 'vulnerability', ['v1']),
 	('-severity:info', 'vulnerability', ['v1', 'v2']),
+	('-severity:info', None, ['v1', 'v2']),  # like !~=: findings without a severity are dropped too
+	('host:**', 'port', ['p1', 'p2', 'p3']),
 	('cvss:>=7.5', 'vulnerability', ['v1', 'v2']),
 	('-cvss_score:>7', 'vulnerability', ['v3']),
 	('port:443,8443', 'port', ['p1', 'p3']),
@@ -103,6 +105,10 @@ def test_search_parity(backends, driver, q, _type, expected):
 	('type:vulnerabilty', 'Did you mean "vulnerability"?'),
 	('after:yesterday', 'needs a date'),
 	('verified:maybe', 'true or false'),
+	('after:99999999999d', 'out of range'),
+	('name:a*b*c*d*e', 'At most 3'),
+	('type:,', 'Missing value after "type:"'),
+	('before:100000y', 'out of range'),
 ])
 def test_errors(q, message):
 	_type = 'port' if q.startswith('port') else 'vulnerability' if 'type:' not in q else None
@@ -147,6 +153,8 @@ def test_record_type_field():
 	'{"_type": "url"}',
 	'url',
 	'vulnerability.severity in ["high", "critical"]',
+	'url or vulnerability',
+	'subdomain.verified and not url.alive',
 ])
 def test_expressions_unchanged(q):
 	assert is_expression(q) or q == 'url'
@@ -154,7 +162,8 @@ def test_expressions_unchanged(q):
 
 
 def test_search_terms_are_not_expressions():
-	for q in ('cvss:>=7', 'port:<1024 host:api', 'nginx', '-severity:info', '"a == b"'):
+	for q in ('cvss:>=7', 'port:<1024 host:api', 'nginx', '-severity:info', '"a == b"', 'name:a>b',
+			'apache and nginx', 'cats or dogs'):
 		assert not is_expression(q), q
 
 
@@ -169,3 +178,12 @@ def test_types_without_text_fields():
 		search_to_query('hello', 'ai')
 	with pytest.raises(QuerySyntaxError, match='Unknown type'):
 		search_to_query('x', 'nope')
+
+
+def test_wildcards_do_not_backtrack():
+	start = time.time()
+	query = search_to_query('host:a*a*a*' + 'a' * 40 + 'b', 'port')
+	assert query['host']['$regex'].count('.*') == 3
+	import re
+	re.search(query['host']['$regex'], 'a' * 60)
+	assert time.time() - start < 1
