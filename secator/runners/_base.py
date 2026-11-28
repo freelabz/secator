@@ -1649,7 +1649,7 @@ class Runner:
 				existing_profile_names.add(p.name)
 
 		# Add global default profiles
-		for p in list(CONFIG.profiles.defaults):
+		for p in list(CONFIG.profiles):
 			if p not in existing_profile_names:
 				profiles.append(p)
 				existing_profile_names.add(p)

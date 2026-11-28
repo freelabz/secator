@@ -62,18 +62,29 @@ DEPRECATED_KEYS = {
 	'runners.skip_exploit_search': 'unused',
 	'wordlists.lists': 'unused, use wordlists.templates',
 	'addons.gdrive.enabled': 'unused, the gdrive exporter is selected with -o gdrive',
-	'addons.gcs.enabled': 'unused, the gcs driver is selected with --driver gcs or drivers.defaults',
+	'addons.gcs.enabled': 'unused, the gcs driver is selected with --driver gcs or the drivers key',
 	'addons.worker': 'unused, worker support only requires the worker extra',
 	'addons.mongodb.update_frequency': 'unused, use runners.backend_update_frequency',
-	'addons.sqlite.enabled': 'unused, the sqlite driver is selected with --driver sqlite or drivers.defaults',
+	'addons.sqlite.enabled': 'unused, the sqlite driver is selected with --driver sqlite or the drivers key',
 	'addons.ai.enabled': 'unused, AI support only requires the ai extra',
 	'addons.ai.max_tokens': 'unused',
 	'addons.ai.max_results': 'unused',
-	'addons.discord.enabled': 'unused, the discord driver is selected with --driver discord or drivers.defaults',
-	'addons.api.enabled': 'unused, the api driver is selected with --driver api or drivers.defaults',
+	'addons.discord.enabled': 'unused, the discord driver is selected with --driver discord or the drivers key',
+	'addons.api.enabled': 'unused, the api driver is selected with --driver api or the drivers key',
 }
 DEPRECATED_ENV_VARS = {'SECATOR_' + key.upper().replace('.', '_'): key for key in DEPRECATED_KEYS}
 DEPRECATED_ENV_VARS['SECATOR_ADDONS_WORKER_ENABLED'] = 'addons.worker'
+# Config keys renamed: the old key (or SECATOR_* env var, or a sub-key of either) keeps working, moved
+# to the new key with a one-time notice.
+RENAMED_KEYS = {
+	'drivers.defaults': 'drivers',
+	'profiles.defaults': 'profiles',
+	'providers.defaults': 'providers',
+}
+RENAMED_ENV_VARS = {
+	'SECATOR_' + old.upper().replace('.', '_'): 'SECATOR_' + new.upper().replace('.', '_')
+	for old, new in RENAMED_KEYS.items()
+}
 _DEPRECATED_WARNED = set()
 
 
@@ -85,8 +96,30 @@ def _warn_deprecated_key(key, source=None):
 	console.print(f'[bold orange1]Config key "{key}"{where} is deprecated and ignored: {DEPRECATED_KEYS[key]}.[/]')
 
 
+def _rename_deprecated_key(key, renames=RENAMED_KEYS, sep='.'):
+	"""Return a key with a renamed prefix replaced by its new name, warning once per key.
+
+	Args:
+		key (str): Dotted config key (or env var name, with renames=RENAMED_ENV_VARS and sep='_').
+		renames (dict): Old prefix -> new prefix.
+		sep (str): Key separator.
+
+	Returns:
+		str: The new key, or the key unchanged if it was not renamed.
+	"""
+	for old, new in renames.items():
+		if key == old or key.startswith(old + sep):
+			new_key = new + key[len(old):]
+			if key not in _DEPRECATED_WARNED:
+				_DEPRECATED_WARNED.add(key)
+				console.print(f'[bold orange1]Config key "{key}" is deprecated, use "{new_key}" instead.[/]')
+			return new_key
+	return key
+
+
 def _drop_deprecated_keys(data):
-	"""Remove deprecated keys from a config dict in place, warning once per key.
+	"""Remove deprecated keys from a config dict in place, warning once per key. Renamed keys are moved
+	to their new key instead.
 
 	Args:
 		data (dict): Config data.
@@ -95,7 +128,7 @@ def _drop_deprecated_keys(data):
 		bool: True if a key was removed.
 	"""
 	removed = False
-	for key in DEPRECATED_KEYS:
+	for key in (*DEPRECATED_KEYS, *RENAMED_KEYS):
 		*parents, leaf = key.split('.')
 		node = data
 		for part in parents:
@@ -103,9 +136,16 @@ def _drop_deprecated_keys(data):
 			if node is None:
 				break
 		if isinstance(node, dict) and leaf in node:
-			del node[leaf]
-			_warn_deprecated_key(key)
+			value = node.pop(leaf)
 			removed = True
+			if key not in RENAMED_KEYS:
+				_warn_deprecated_key(key)
+				continue
+			*parents, leaf = _rename_deprecated_key(key).split('.')
+			node = data
+			for part in parents:
+				node = node.setdefault(part, {})
+			node[leaf] = value
 	return removed
 
 
@@ -362,14 +402,6 @@ class Scans(StrictModel):
 	exporters: List[str] = ['csv', 'txt', 'markdown']
 
 
-class Profiles(StrictModel):
-	defaults: List[str] = []
-
-
-class Drivers(StrictModel):
-	defaults: List[str] = []
-
-
 class Workspace(StrictModel):
 	current: str = ''
 	profiles: Dict[str, List[str]] = {}
@@ -564,10 +596,6 @@ class AiAddon(StrictModel):
 	web_proxy_url: str = ''
 
 
-class Providers(StrictModel):
-	defaults: Dict[str, str] = {'cve': 'circl', 'exploit': 'exploitdb'}
-
-
 class Kev(StrictModel):
 	# CISA KEV catalog downloaded by `secator update`. Default: the mirror bundled on main, so the
 	# startup update check can compare it by git blob sha. The nightly workflow sets the cisa.gov feed.
@@ -643,12 +671,12 @@ class SecatorConfig(StrictModel):
 	scans: Scans = Scans()
 	payloads: Payloads = Payloads()
 	wordlists: Wordlists = Wordlists()
-	profiles: Profiles = Profiles()
-	drivers: Drivers = Drivers()
+	profiles: List[str] = []  # profiles applied to every run
+	drivers: List[str] = []  # drivers applied to every run
 	workspaces: Workspace = Workspace()
 	addons: Addons = Addons()
 	security: Security = Security()
-	providers: Providers = Providers()
+	providers: Dict[str, str] = {'cve': 'circl', 'exploit': 'exploitdb'}  # default provider per data type
 	kev: Kev = Kev()
 	cve_names: CveNames = CveNames()
 	queries: Dict[str, str] = {}
@@ -686,6 +714,7 @@ class Config(DotMap):
 		"""
 		value = self
 		if key:
+			key = _rename_deprecated_key(key)
 			for part in key.split('.'):
 				value = value[part]
 		if value is None:
@@ -712,6 +741,7 @@ class Config(DotMap):
 				'append': append value to existing list, or add key to existing dict.
 				'remove': remove value from existing list, or remove key from existing dict.
 		"""
+		key = _rename_deprecated_key(key)
 		# Convert dotted key path to the corresponding uppercase key used in _keymap
 		map_key = key.upper().replace('.', '_')
 
@@ -809,7 +839,7 @@ class Config(DotMap):
 				pass
 
 		# Validate profile names before setting
-		if key in ('profiles.defaults',):
+		if key == 'profiles':
 			profile_names = value if isinstance(value, list) else ([value] if value else [])
 			if profile_names and not Config._validate_profile_names(profile_names):
 				return
@@ -818,6 +848,7 @@ class Config(DotMap):
 			if value is None or value == target[final_key]:
 				if final_key in partial:
 					del partial[final_key]
+				self._sync_partial_dict_field(self._keymap[map_key])
 				return
 			else:
 				partial[final_key] = value
@@ -968,6 +999,7 @@ class Config(DotMap):
 				If the field is a dict, this is ignored (use the key to specify the dict subkey to remove).
 			set_partial (bool): Set in partial config.
 		"""
+		key = _rename_deprecated_key(key)
 		if value is not None:
 			# Remove item from list
 			self.set(key, value, set_partial=set_partial, strategy='remove')
@@ -1284,7 +1316,10 @@ class Config(DotMap):
 				if print_errors:
 					_warn_deprecated_key(DEPRECATED_ENV_VARS[var], source=var)
 				continue
-			key = var[len(prefix):]  # remove prefix
+			new_var = _rename_deprecated_key(var, RENAMED_ENV_VARS, sep='_')
+			if new_var != var and new_var in os.environ:
+				continue  # the new env var wins over the renamed one
+			key = new_var[len(prefix):]  # remove prefix
 			path = self._resolve_env_key(key)
 			if path is None:
 				# Unknown / invalid override key: skip it (don't let one bad env var break the config).

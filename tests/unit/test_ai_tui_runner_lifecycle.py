@@ -9,7 +9,7 @@ stopped before the AI loop and the TUI showed nothing, as if the AI never answer
 - quitting the TUI (Ctrl+C) ended the process without the runner leaving its loop, so no
 ``on_end`` hook ran and every driver kept the run RUNNING.
 
-The CLI parity test also pins that a driver from ``drivers.defaults`` and the same driver
+The CLI parity test also pins that a driver from the ``drivers`` config key and the same driver
 passed with ``--driver`` give the TUI the same drivers, hooks and context.
 """
 import threading
@@ -219,7 +219,7 @@ class TestAiTuiStartsRunnerOnce(unittest.TestCase):
 
 
 class TestAiCliDriverParity(unittest.TestCase):
-	"""A driver from drivers.defaults must set up the TUI exactly like --driver."""
+	"""A driver from the drivers config key must set up the TUI exactly like --driver."""
 
 	def _invoke(self, args):
 		from click.testing import CliRunner
@@ -236,7 +236,7 @@ class TestAiCliDriverParity(unittest.TestCase):
 
 		with mock.patch.object(tui_ai, 'run_ai_tui', fake_run_ai_tui), \
 			mock.patch.object(hooks_api, 'resolve_workspace', return_value=('a' * 24, 'ws')), \
-			mock.patch.object(CONFIG.drivers, 'defaults', ['api']), \
+			mock.patch.dict(CONFIG, {'drivers': ['api']}), \
 			mock.patch.object(click.testing._NamedTextIOWrapper, 'isatty', return_value=True, create=True):
 			result = CliRunner().invoke(cli, ['x', 'ai', 'example.com', '-p', 'hi', '-ws', 'ws', *args], catch_exceptions=False)
 		self.assertEqual(result.exit_code, 0, result.output)

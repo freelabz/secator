@@ -492,7 +492,7 @@ class TestReportListInteresting(unittest.TestCase):
 	def _invoke(self, args):
 		from secator.cli import cli
 		# Pin --driver local so the filesystem branch is used regardless of the ambient
-		# drivers.defaults config. Assertions check the runner id (e.g. 'tasks/1'), which is
+		# drivers config. Assertions check the runner id (e.g. 'tasks/1'), which is
 		# plain text in the table — unlike the full path, which only appears via a file://
 		# hyperlink that rich renders only when the console is detected as a terminal.
 		# COLUMNS keeps the table wide so the id isn't wrapped across lines.

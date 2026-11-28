@@ -192,7 +192,7 @@ class TestDefaultDrivers(unittest.TestCase):
 		self.assertEqual(QueryEngine.resolve_backend_from_drivers(drivers), 'mongodb')
 
 	def test_mongodb_addon_without_explicit_driver_defaults_to_json(self):
-		# Addon enabled but no explicit store driver in drivers.defaults: with the result
+		# Addon enabled but no explicit store driver in the drivers key: with the result
 		# payload dropped, something must still write the store, so json is the default
 		# (data integrity) — same as a bare local run.
 		from secator.loader import apply_default_drivers

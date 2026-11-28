@@ -241,33 +241,66 @@ class TestConfig(unittest.TestCase):
 	def test_set_list_field_replace(self):
 		from secator.config import Config
 		config = Config.parse(path=self.config_test)
-		config.set('drivers.defaults', 'mongodb')
-		self.assertEqual(config.drivers.defaults, ['mongodb'])
-		config.set('drivers.defaults', 'redis')
-		self.assertEqual(config.drivers.defaults, ['redis'])
+		config.set('drivers', 'mongodb')
+		self.assertEqual(config.drivers, ['mongodb'])
+		config.set('drivers', 'redis')
+		self.assertEqual(config.drivers, ['redis'])
 
 	def test_set_list_field_append(self):
 		from secator.config import Config
 		config = Config.parse(path=self.config_test)
-		config.set('drivers.defaults', 'mongodb', strategy='append')
-		self.assertEqual(config.drivers.defaults, ['mongodb'])
-		config.set('drivers.defaults', 'redis', strategy='append')
-		self.assertEqual(config.drivers.defaults, ['mongodb', 'redis'])
+		config.set('drivers', 'mongodb', strategy='append')
+		self.assertEqual(config.drivers, ['mongodb'])
+		config.set('drivers', 'redis', strategy='append')
+		self.assertEqual(config.drivers, ['mongodb', 'redis'])
 		# Duplicate should not be added
-		config.set('drivers.defaults', 'redis', strategy='append')
-		self.assertEqual(config.drivers.defaults, ['mongodb', 'redis'])
+		config.set('drivers', 'redis', strategy='append')
+		self.assertEqual(config.drivers, ['mongodb', 'redis'])
 
 	def test_unset_list_field_item(self):
 		from secator.config import Config
 		config = Config.parse(path=self.config_test)
-		config.set('drivers.defaults', 'mongodb', strategy='append')
-		config.set('drivers.defaults', 'redis', strategy='append')
-		self.assertEqual(config.drivers.defaults, ['mongodb', 'redis'])
-		config.unset('drivers.defaults', value='mongodb')
-		self.assertEqual(config.drivers.defaults, ['redis'])
+		config.set('drivers', 'mongodb', strategy='append')
+		config.set('drivers', 'redis', strategy='append')
+		self.assertEqual(config.drivers, ['mongodb', 'redis'])
+		config.unset('drivers', value='mongodb')
+		self.assertEqual(config.drivers, ['redis'])
 		config.save()
 		yaml_data = Config.read_yaml(self.config_test)
-		self.assertEqual(yaml_data['drivers']['defaults'], ['redis'])
+		self.assertEqual(yaml_data['drivers'], ['redis'])
+
+	def test_set_list_field_profiles(self):
+		from secator.config import Config
+		config = Config.parse(path=self.config_test)
+		with mock.patch('secator.config.Config._validate_profile_names', return_value=True):
+			config.set('profiles', 'aggressive', strategy='append')
+			config.set('profiles', 'passive', strategy='append')
+		self.assertEqual(config.profiles, ['aggressive', 'passive'])
+		config.unset('profiles', value='aggressive')
+		self.assertEqual(config.profiles, ['passive'])
+		config.save()
+		self.assertEqual(Config.read_yaml(self.config_test)['profiles'], ['passive'])
+
+	def test_set_profiles_validates_names(self):
+		from secator.config import Config
+		config = Config.parse(path=self.config_test)
+		with mock.patch('secator.config.Config._validate_profile_names', return_value=False) as validate:
+			config.set('profiles', 'notaprofile', strategy='append')
+		validate.assert_called_once_with(['notaprofile'])
+		self.assertEqual(config.profiles, [])
+
+	def test_set_unset_providers_subkey(self):
+		from secator.config import Config
+		config = Config.parse(path=self.config_test)
+		config.set('providers.cve', 'vulners')
+		self.assertEqual(config.providers.toDict(), {'cve': 'vulners', 'exploit': 'exploitdb'})
+		config.save()
+		self.assertEqual(Config.read_yaml(self.config_test)['providers'], {'cve': 'vulners', 'exploit': 'exploitdb'})
+		# unsetting a subkey resets it to its default and keeps the other subkeys on reload
+		config.unset('providers.cve')
+		config.save()
+		reloaded = Config.parse(path=self.config_test)
+		self.assertEqual(reloaded.providers.toDict(), {'cve': 'circl', 'exploit': 'exploitdb'})
 
 	def test_set_dict_subkey(self):
 		from secator.config import Config

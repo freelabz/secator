@@ -589,7 +589,7 @@ def apply_default_drivers(drivers, mongodb_enabled):
 	if STORE_DRIVERS & set(drivers):
 		return drivers
 	# No explicit store driver (even with the mongodb addon on but mongodb absent from
-	# drivers.defaults): default to json so SOMETHING writes the store. With the celery
+	# the drivers config key): default to json so SOMETHING writes the store. With the celery
 	# result payload dropped, an empty drivers list registers no persistence hooks and
 	# the StreamView would read an empty backend (data integrity).
 	if 'json' not in drivers:

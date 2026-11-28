@@ -34,12 +34,12 @@ class QueryEngine:
         """Resolve the effective query backend driver name.
 
         Uses the passed --driver if it corresponds to an available backend, else the
-        first driver in CONFIG.drivers.defaults that does, else 'local'.
+        first driver in CONFIG.drivers that does, else 'local'.
         """
         from secator.config import CONFIG
         if driver in cls.BACKENDS:
             return driver
-        for d in CONFIG.drivers.defaults:
+        for d in CONFIG.drivers:
             if d in cls.BACKENDS:
                 return d
         return 'local'
