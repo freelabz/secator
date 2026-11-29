@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.58.1](https://github.com/freelabz/secator/compare/v0.58.0...v0.58.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **ai:** apply a mode switch sent with a steer or answer to the live run ([#1792](https://github.com/freelabz/secator/issues/1792)) ([4756b11](https://github.com/freelabz/secator/commit/4756b11ae10c1f8ea554dc3e51daf05bb28b4ec1))
+* **ai:** stop warning on every run when litellm has no model info ([#1785](https://github.com/freelabz/secator/issues/1785)) ([ce01bf1](https://github.com/freelabz/secator/commit/ce01bf1a65fbddfae8d511ee240f783561dc0171))
+* **runners:** tolerate runner state missing from older-release pickles ([#1789](https://github.com/freelabz/secator/issues/1789)) ([d13728b](https://github.com/freelabz/secator/commit/d13728b93232c4be2b389f68ca6ea06615e8fc94))
+
 ## [0.58.0](https://github.com/freelabz/secator/compare/v0.57.1...v0.58.0) (2026-11-28)
 
 
