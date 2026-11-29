@@ -51,6 +51,7 @@ class TestEncryptAfterEscapes(unittest.TestCase):
 		self._check(f"ok\n{token}", token, "secret")
 		self._check("ok\npassword=hunter2xyz", "hunter2xyz", "password")
 		self._check("ok\nAuthorization: Bearer opaque-value-1", "opaque-value-1", "secret")
+		self._check("\u00e9password=hunter2xyz", "hunter2xyz", "password")
 
 	def test_values_in_escaped_quotes(self):
 		# JSON inside a serialized tool result: its quotes reach the encryptor as \"...\".
@@ -59,14 +60,29 @@ class TestEncryptAfterEscapes(unittest.TestCase):
 		self._check('curl -H "Authorization: Bearer opaque-value-2" x', "opaque-value-2", "secret")
 
 	def test_escaped_backslash_then_letter(self):
-		# ``\\n`` is a backslash followed by the letter n, not a newline: the n stays readable.
-		out = self._check("C:\\n203.0.113.10", "203.0.113.10", "ipv4")
-		self.assertIn("\\\\n[IPV4:", out)
+		# ``\\n`` is a backslash followed by the letter n, not a newline: the n is the host's.
+		self.enc.encrypt(json.dumps({"content": "C:\\napi.example.com"}))
+		self.assertEqual(list(self.enc.pii_map.values()), ["napi.example.com"])
 
-	def test_ipv4_after_letter_or_underscore(self):
-		for raw in ("ip_203.0.113.10", "host203.0.113.10", "x=203.0.113.10;"):
+	def test_ipv4_after_underscore(self):
+		self._check("ip_203.0.113.10", "203.0.113.10", "ipv4")
+		self._check("203.0.113.10_x", "203.0.113.10", "ipv4")
+		# A letter still makes it part of a word, like a version string.
+		self.assertEqual(self.enc.encrypt("release v1.2.3.4"), "release v1.2.3.4")
+
+	def test_escapes_inside_secret_values_kept(self):
+		# Escapes inside a secret are part of it, serialized or raw.
+		self._check('{"password": "abc\ndef"}', "abc\\ndef", "password")
+		self._check("password=p\u00e4ssw\u00f6rd1 next", "p\\u00e4ssw\\u00f6rd1", "password")
+		for raw, secret in (("password=abc\\tdef", "abc\\tdef"), ('password="abc\\ndef"', "abc\\ndef")):
 			with self.subTest(raw=raw):
-				self._check(raw, "203.0.113.10", "ipv4")
+				out = self.enc.encrypt(raw)
+				self.assertEqual(out, raw.replace(secret, self.enc._hash_value(secret, "password")))
+
+	def test_escaped_quote_inside_escaped_quotes(self):
+		# JSON in JSON: an escaped quote inside the value is ``\\\\\\"`` and does not close it.
+		inner = json.dumps({"password": 'ab"cd xyz'})
+		self._check(inner, 'ab\\\\\\"cd xyz', "password")
 
 
 if __name__ == "__main__":
