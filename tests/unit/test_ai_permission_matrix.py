@@ -340,6 +340,9 @@ class TestCommandTaskNeedsApproval(unittest.TestCase):
 		self.assertEqual(engine.check_action(self.ACTION).decision, "deny")
 		engine = self._engine(deny=["shell(echo)"])
 		self.assertEqual(engine.check_action(self.ACTION).decision, "deny")
+		# each target line is checked on its own, not as one joined script
+		lines = {"action": "task", "name": "command", "targets": ["cat <<'EOF'", "echo hello", "EOF"]}
+		self.assertEqual(engine.check_action(lines).decision, "deny")
 		result = self._engine().check_action({"action": "task", "name": "command", "targets": []})
 		self.assertEqual(result.decision, "deny")
 

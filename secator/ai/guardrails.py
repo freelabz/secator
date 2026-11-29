@@ -1619,13 +1619,16 @@ class PermissionEngine:
 			# run_shell (and its sandbox when isolated), so `task(*)` must not allow it
 			# silently: ask like an unknown shell command (denied when nobody can answer).
 			if action_type == "task" and name.split("/")[0] == "command" and result.decision != "deny":
-				command = "\n".join(str(t) for t in action.get("targets") or [])
-				# shell deny rules, the empty-command deny and this run's approvals apply as for run_shell
-				shell_result = self._check_action_type("shell", {"command": command})
-				if shell_result.decision == "deny" and not _is_default_deny(shell_result):
-					return shell_result
+				lines = [str(t) for t in action.get("targets") or []]
+				# each line runs as its own command: apply shell deny rules (and the
+				# empty-command deny) to every line, as for run_shell
+				for line in lines or [""]:
+					shell_result = self._check_action_type("shell", {"command": line})
+					if shell_result.decision == "deny" and not _is_default_deny(shell_result):
+						return shell_result
+				command = "\n".join(lines)
 				if command.strip() in self.approved_shell_commands:
-					return shell_result
+					return PermissionResult(decision="allow", reason="shell command approved this run")
 				return PermissionResult(
 					decision="ask",
 					reason="The command task runs a raw shell command",
