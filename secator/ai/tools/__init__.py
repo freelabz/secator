@@ -3,8 +3,8 @@
 Each tool is one self-contained :class:`~secator.ai.tools.base.BaseTool` subclass. The
 built-in tools are grouped by the resource they act on: ``runners.py`` (run_task,
 run_workflow, run_shell, run_subagent, list_runners, get_runner, stop_runner), ``findings.py`` (query_workspace,
-add_finding, update_finding, mark_vuln_*, add_note), ``web.py`` (fetch_url, web_search)
-and ``session.py`` (update_plan, change_mode, stop). The class
+add_finding, update_finding, mark_vuln_*, add_note), ``web.py`` (fetch_url, web_search),
+``session.py`` (update_plan, change_mode, stop) and ``reports.py`` (create_report, api driver only). The class
 carries everything that used to be hand-synced across 5 places (schema, dispatch
 action, mode exposure, permission auto-allow, handler), and every drift-prone view
 derives from the ``TOOLS`` registry:
@@ -39,6 +39,7 @@ from secator.ai.tools.findings import (
 	UpdateFinding, AddNote,
 )
 from secator.ai.tools.web import FetchUrl, WebSearch
+from secator.ai.tools.reports import CreateReport
 from secator.ai.tools.session import UpdatePlan, ChangeMode, Stop
 
 
@@ -63,6 +64,7 @@ _TOOL_CLASSES = [
 	ListRunners,
 	GetRunner,
 	StopRunner,
+	CreateReport,
 	ChangeMode,
 	Stop,
 ]
@@ -273,7 +275,7 @@ def _is_glob(pattern):
 
 
 def build_tool_schemas(mode: str, is_subagent: bool = False, backend=None, mode_is_auto: bool = True,
-                       extra_tools=None) -> list:
+                       extra_tools=None, drivers=None) -> list:
 	"""Return list of tool schemas exposed in a mode (derived from the registry).
 
 	Triggers external-tool discovery once (cached in the loader) so a tool dropped into
@@ -298,6 +300,8 @@ def build_tool_schemas(mode: str, is_subagent: bool = False, backend=None, mode_
 			``["sysreptor_*"]``). Merged with ``CONFIG.addons.ai.extra_tools``; every exact name
 			must resolve to a loaded tool, a glob expands to the matching EXTERNAL tools only
 			(see :func:`resolve_extra_tools`).
+		drivers: The run's ``context['drivers']``. A tool with ``requires_driver`` is exposed
+			only when that driver is listed (e.g. ``create_report`` needs ``api``).
 
 	Returns:
 		List of OpenAI-format tool schema dicts.
@@ -331,6 +335,8 @@ def build_tool_schemas(mode: str, is_subagent: bool = False, backend=None, mode_
 	schemas = []
 	for t in TOOLS:
 		if t.injected or t.name in excluded:
+			continue
+		if t.requires_driver and t.requires_driver not in (drivers or ()):
 			continue
 		in_baseline = tool_matches_mode(t.name, patterns, external=t.external)
 		in_extras = t.name in extras and not mode_excludes_tool(t.name, patterns)

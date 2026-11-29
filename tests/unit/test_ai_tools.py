@@ -20,7 +20,7 @@ class TestToolSchemas(unittest.TestCase):
 		            "fetch_url", "update_plan", "web_search", "list_runners",
 		            "run_subagent", "add_finding", "mark_vuln_exploited", "mark_vuln_false_positive",
 		            "mark_vuln_fixed", "mark_vuln_exploit_failed", "update_finding", "add_note", "change_mode",
-		            "get_runner", "stop_runner"}
+		            "get_runner", "stop_runner", "create_report"}
 		self.assertEqual(set(TOOL_SCHEMAS.keys()), expected)
 
 	def test_tool_schemas_openai_format(self):
@@ -119,7 +119,7 @@ class TestBuildToolSchemas(unittest.TestCase):
 
 	def test_scan_mode_returns_all_tools(self):
 		from secator.ai.tools import build_tool_schemas, TOOL_SCHEMAS
-		schemas = build_tool_schemas("scan")
+		schemas = build_tool_schemas("scan", drivers=["api"])
 		self.assertEqual(len(schemas), len(TOOL_SCHEMAS))
 		names = {s["function"]["name"] for s in schemas}
 		self.assertEqual(names, set(TOOL_SCHEMAS.keys()))

@@ -370,12 +370,13 @@ class TestPrompts(unittest.TestCase):
 		# web_search, list_runners), plan (update_plan), delegate a same-mode helper
 		# (subagent), stop. `change_mode` lets an AUTO-resolved chat turn self-escalate — it
 		# is withheld from a user-PINNED chat in build_tool_schemas (see
-		# test_ai_tools.test_change_mode_gated_by_pin), so read-only stays read-only. Nothing
-		# else here acts on the world or the data.
+		# test_ai_tools.test_change_mode_gated_by_pin), so read-only stays read-only. The one
+		# write is `create_report` (api driver only, after the user approves it): it stores a
+		# report, never touches a finding or a target.
 		self.assertEqual(
 			set(actions),
 			{"query", "fetch_url", "web_search", "list_runners", "get_runner", "update_plan",
-			 "subagent", "change_mode", "stop"},
+			 "create_report", "subagent", "change_mode", "stop"},
 		)
 		for a in ["shell", "task", "workflow", "add_finding", "update_finding", "stop_runner",
 		          "mark_vuln_exploited", "mark_vuln_false_positive", "mark_vuln_exploit_failed"]:

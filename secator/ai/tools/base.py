@@ -122,6 +122,8 @@ class BaseTool:
 		external: Set True by the loader for a tool discovered from the templates dir.
 			External tools are never matched by a mode's ``tools:`` globs; they are added
 			per-run via ``extra_tools`` (or ``CONFIG.addons.ai.extra_tools``).
+		requires_driver: Name of a driver the tool needs (e.g. ``api``). When set, the tool
+			is offered only to a run whose ``context['drivers']`` lists that driver.
 
 	Every tool — built-in or external — implements its handler as :meth:`run` in its own
 	file; dispatch is identical for both.
@@ -133,6 +135,7 @@ class BaseTool:
 	auto_allow: bool = False
 	injected: bool = False
 	external: bool = False
+	requires_driver: str = ""
 
 	def handle(self, action, ctx):
 		"""Dispatch to the tool's handler, its :meth:`run` generator.

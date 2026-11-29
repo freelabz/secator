@@ -138,13 +138,15 @@ class CLIBackend(InteractivityBackend):
 		engine = context.get("engine")
 		ptype = context.get("permission_type")
 		value = context.get("value", "")
-		if ptype == "stop_runner":
-			# Stopping a runner this run did not start (see the stop_runner tool): a plain
-			# one-shot yes/no, no rule to remember, so it does not need the permission engine.
+		if ptype in ("stop_runner", "create_report"):
+			# Stopping a runner this run did not start (see the stop_runner tool) or creating a
+			# report (create_report): a plain one-shot yes/no, no rule to remember, so it does
+			# not need the permission engine.
 			from secator.rich import InteractiveMenu
+			labels = ["Stop it", "Deny (keep it running)"] if ptype == "stop_runner" else ["Create it", "Deny"]
 			res = InteractiveMenu(
 				context.get("question") or f"Stop runner {value}?",
-				[{"label": "Stop it"}, {"label": "Deny (keep it running)"}],
+				[{"label": label} for label in labels],
 				description=context.get("command") or "").show()
 			return {"answer": "allow" if res is not None and res[0] == 0 else "deny"}
 		if not engine:
