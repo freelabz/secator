@@ -164,23 +164,22 @@ class search_vulns(Vuln):
 				exploits = exploits[:3]
 			for exploit in exploits:
 				extra_data = common_extra_data.copy()
-				parts = exploit.replace('http://', '').replace('https://', '').replace('github.com', 'github').split('/')
 				hostname = urlparse(exploit).hostname
 				tags = [hostname]
 				provider = hostname.split('.')[-2]
-				is_github = 'github.com' in exploit
-				if is_github:
-					user = parts[1]
-					repo = parts[2]
-					name = 'Github'
-					extra_data.update({'user': user, 'repo': repo})
-				else:
-					hostname = urlparse(exploit).hostname
-					name = provider.capitalize()
-				name = name + ' exploit'
-				last_part = exploit.split('/')[-1]
+				name = provider.capitalize() + ' exploit'
 				id = f'{cve_id}-exploit'
-				if last_part.isnumeric():
+				last_part = exploit.split('/')[-1]
+				if 'github.com' in exploit:
+					# Name GitHub exploits by user/repo so distinct PoC repos for one CVE stay distinct
+					# (e.g. https://github.com/user/repo/tree/main -> 'user/repo').
+					user, _, repo = urlparse(exploit).path.strip('/').partition('/')
+					repo = repo.split('/')[0].removesuffix('.git')
+					if user:
+						name = f'{user}/{repo}' if repo else user
+						id = f'{cve_id}-{name}'
+						extra_data.update({'user': user, 'repo': repo})
+				elif last_part.isnumeric():
 					id = last_part
 					name += f' {id}'
 				for matched_at in matched_ats:
