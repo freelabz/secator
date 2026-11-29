@@ -55,7 +55,9 @@ class Task(Runner):
 		opts['print_start'] = False
 		opts['print_end'] = False
 		opts['print_target'] = False
-		opts['has_parent'] = False
+		# The worker-side task IS this runner (same doc), so it keeps this runner's parent link:
+		# a task started by another runner stays a child when it runs in a worker.
+		opts['has_parent'] = self.has_parent
 		opts['skip_if_no_inputs'] = False
 		opts['caller'] = 'Task'
 
