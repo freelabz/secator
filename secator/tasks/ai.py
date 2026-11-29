@@ -1165,14 +1165,15 @@ class ai(PythonRunner):
 			iteration += 1
 
 			try:
-				# Mid-flight guardrail/mode toggles the user requested from the TUI meta bar
-				# (Shift+Tab / Alt+Shift+Tab). Applied before the next LLM turn.
-				yield from self._apply_tui_control()
-
 				# Mid-flight steering: drain any user messages sent WHILE the agent
 				# was running and inject them into history so the next turn redirects.
 				# Cheap query per iteration; robust (never crashes the loop).
 				yield from self._drain_steers()
+
+				# Mid-flight guardrail/mode toggles the user requested from the TUI meta bar
+				# (Shift+Tab / Alt+Shift+Tab) or with a steer / answer (remote). Applied after
+				# the steers so a mode sent with one is in force for the next LLM turn.
+				yield from self._apply_tui_control()
 
 				# Auto-summarize when context > 85% threshold
 				yield from self._summarize_auto()
@@ -1869,7 +1870,8 @@ class ai(PythonRunner):
 			self.debug(f'meta report failed: {e}', sub='llm')
 
 	def _apply_tui_control(self):
-		"""Apply mid-flight guardrail/mode changes the user requested from the TUI meta bar.
+		"""Apply mid-flight guardrail/mode changes the user requested from the TUI meta bar,
+		or a mode switch the remote backend read off a steer / answer.
 
 		Generator (``yield from``-compatible with the loop): yields a note / mode_changed Ai
 		item so the change is visible in the transcript. Best-effort; never crashes the run.
@@ -1877,14 +1879,18 @@ class ai(PythonRunner):
 		if self.is_subagent:
 			return
 		try:
+			ctrl = dict(self.backend.poll_control() or {})
 			from secator.rich import get_tui
 			tui = get_tui()
-			if tui is None or not hasattr(tui, 'tui_poll_control'):
-				return
-			ctrl = tui.tui_poll_control() or {}
+			if tui is not None and hasattr(tui, 'tui_poll_control'):
+				ctrl.update(tui.tui_poll_control() or {})
 		except Exception as e:  # noqa: BLE001
 			self.debug(f'control poll failed: {e}', sub='llm')
 			return
+		is_auto = getattr(self, "mode_is_auto", True)
+		if 'mode' in ctrl and (is_auto if ctrl['mode'] == "auto" else (
+				not is_auto and normalize_mode(ctrl['mode']) == self.mode)):
+			del ctrl['mode']  # already in that mode
 		if 'dangerous' in ctrl:
 			self.dangerous = bool(ctrl['dangerous'])
 			# keep the live action context in sync so child runners stop (or resume) getting the
