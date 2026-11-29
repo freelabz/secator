@@ -1674,12 +1674,25 @@ class TestRemoteModeSwitch(unittest.TestCase):
 		self.assertTrue(task._isolation_ctx.mode_is_auto)
 
 	def test_same_or_unknown_mode_is_a_noop(self):
-		for switch in ("chat", "bogus", None):
+		for switch in ("chat", "bogus", None, {"$ne": 1}):
 			task = self._make_task(self._steer_backend([
 				{"content": "hi", "switch_mode": switch, "_timestamp": 1, "_uuid": "s1"},
 			]))
 			self.assertEqual(self._checkpoint(task), [], switch)
 			self.assertEqual((task.mode, task.mode_is_auto), ("chat", False))
+
+	def test_steer_during_a_blocked_prompt_applies_at_next_checkpoint(self):
+		"""A steer that breaks a blocked prompt wait carries its switch to the loop top."""
+		from secator.ai.interactivity import RemoteBackend
+		engine = MagicMock()
+		# answered-prompt search: none; steer search: one steer with a switch
+		engine.search.side_effect = [[], [{"content": "Done", "switch_mode": "attack", "_timestamp": 1, "_uuid": "s1"}]]
+		backend = RemoteBackend(timeout=60, query_engine=engine, poll_interval=0.01)
+		self.assertEqual(backend._poll_for_answer("mode-sess", "stopped", prompt_uuid="p1"), "Done")
+		task = self._make_task(backend)
+		with patch("secator.rich.get_tui", return_value=None):
+			list(task._apply_tui_control())
+		self.assertEqual((task.mode, task._isolation_ctx.mode), ("scan", "scan"))
 
 	def test_answer_switch_mode_applies_at_next_checkpoint(self):
 		from secator.ai.interactivity import RemoteBackend

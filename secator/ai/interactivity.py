@@ -197,7 +197,9 @@ class RemoteBackend(InteractivityBackend):
 	def _note_switch_mode(self, doc):
 		"""Remember the mode a steer / answer doc asks to switch to ("auto" or a known mode)."""
 		from secator.ai.prompts import MODES, normalize_mode
-		mode = normalize_mode(doc.get("switch_mode"))
+		if not isinstance(doc.get("switch_mode"), str):
+			return
+		mode = normalize_mode(doc["switch_mode"])
 		if mode == "auto" or mode in MODES:
 			self._switch_mode = mode
 
