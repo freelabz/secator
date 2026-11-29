@@ -872,7 +872,8 @@ class Runner:
 		if not is_output_type(item):
 			return False
 		raw = (self.run_opts.get('in_scope'), self.run_opts.get('out_of_scope'))
-		if raw != self._scope_raw:  # refresh coerced lists on first use and after any opt merge
+		# getattr: absent on runners pickled by an older release; None forces the refresh below.
+		if raw != getattr(self, '_scope_raw', None):  # refresh coerced lists on first use and after any opt merge
 			self._scope_raw = raw
 			self._scope_in = as_scope_list(raw[0])
 			self._scope_out = as_scope_list(raw[1])
@@ -896,7 +897,7 @@ class Runner:
 
 		# Output-side scope guard (see _out_of_scope): drop out-of-scope findings before any persist hook.
 		if self.output_scope_filter and self._out_of_scope(item):
-			self._scope_dropped += 1
+			self._scope_dropped = getattr(self, '_scope_dropped', 0) + 1
 			return
 
 		# Update context with runner info
@@ -1233,10 +1234,13 @@ class Runner:
 		if hook_type == 'on_interval' and not should_update(CONFIG.runners.backend_update_frequency, self.last_updated_db):  # noqa: E501
 			self.debug('hook skipped (backend update frequency)', obj={'name': hook_type}, sub=sub, verbose=True)  # noqa: E501
 			return result
-		if once and hook_type in self.hooks_ran:
+		# Absent on runners pickled by an older release, whose once-hooks are assumed to have run.
+		hooks_ran = getattr(self, 'hooks_ran', True)
+		if once and (hooks_ran is True or hook_type in hooks_ran):
 			self.debug('hook skipped (already ran)', obj={'name': hook_type}, sub=sub, verbose=True)  # noqa: E501
 			return result
-		self.hooks_ran.add(hook_type)
+		if hooks_ran is not True:
+			hooks_ran.add(hook_type)
 		for hook in hooks:
 			if phase and get_hook_phase(hook) != phase:
 				continue
@@ -1373,8 +1377,9 @@ class Runner:
 		self.done = True
 		self.progress = 100
 		self.end_time = end_time or datetime.fromtimestamp(time(), timezone.utc)
-		if self._scope_dropped:
-			self.debug(f'scope guard dropped {self._scope_dropped} out-of-scope finding(s)', sub='scope')
+		scope_dropped = getattr(self, '_scope_dropped', 0)  # absent on runners pickled by an older release
+		if scope_dropped:
+			self.debug(f'scope guard dropped {scope_dropped} out-of-scope finding(s)', sub='scope')
 		# Lazy: `self.status` (a store count query) is computed ONLY when the 'end' debug sub is
 		# active — the lazy callback runs after debug()'s enable-gate, so it's free when debug is off.
 		self.debug('completed', sub='end', lazy=lambda m: f'{m} (status: {self.status}, sync: {self.sync}, reports: {self.enable_reports}, hooks: {self.enable_hooks})')  # noqa: E501
