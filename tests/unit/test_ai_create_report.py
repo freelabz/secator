@@ -113,10 +113,28 @@ class TestCreateReportTool(unittest.TestCase):
 		self.assertEqual(backend.create_report.call_args.args[1], {'_uuid': {'$in': ['u1']}})
 
 	def test_finding_uuids_of_a_wrong_type(self):
+		for bad in ({'u1': 1}, {}, 0, False):
+			with self.subTest(finding_uuids=bad):
+				ctx, backend, _ = self._ctx()
+				out = self._run(ctx, finding_uuids=bad)
+				backend.create_report.assert_not_called()
+				self.assertTrue(any(isinstance(o, Error) for o in out))
+
+	def test_requires_executive_summary(self):
 		ctx, backend, _ = self._ctx()
-		out = self._run(ctx, finding_uuids={'u1': 1})
+		out = self._run(ctx, executive_summary=' ')
 		backend.create_report.assert_not_called()
 		self.assertTrue(any(isinstance(o, Error) for o in out))
+
+	def test_dry_run_writes_nothing(self):
+		for dangerous in (False, True):
+			with self.subTest(dangerous=dangerous):
+				ctx, backend, ui = self._ctx(dangerous=dangerous)
+				ctx.dry_run = True
+				out = self._run(ctx)
+				ui.ask_user.assert_not_called()
+				backend.create_report.assert_not_called()
+				self.assertIn('[DRY RUN]', out[-1].message)
 
 	def test_nothing_matched_asks_nothing(self):
 		ctx, backend, ui = self._ctx()
@@ -190,6 +208,7 @@ class TestApiBackendCreateReport(unittest.TestCase):
 		{'_id': 'f3', '_type': 'vulnerability', 'name': 'CVE-2'},
 		{'_type': 'port'},  # no remote id: skipped
 		{'_id': 'f4', '_type': 'exploit'},  # no report section: skipped
+		{'_id': 'f5', '_type': 'vulnerability', '_context': {'workspace_duplicate': True}},  # left out
 	]
 
 	def _backend(self, docs=None, created=None, page_size=1000):

@@ -210,7 +210,8 @@ class ApiBackend(QueryBackend):
         Only this backend can do it: the report store lives on the api driver's remote backend,
         the local stores have none. ``report`` holds the report fields (name, type, language...).
         The matching findings (workspace-scoped by the base query, at most ``limit``) are embedded
-        in the report section of their type, with their remote ``_id``.
+        in the report section of their type, with their remote ``_id``; workspace duplicates
+        (``_context.workspace_duplicate``, a field callers cannot filter on) are left out.
 
         Returns ``{"_id", "url", "counts", "truncated", "skipped"}``: ``url`` links to the report
         (empty when it cannot be derived), ``counts`` the embedded findings per section, ``skipped``
@@ -227,6 +228,8 @@ class ApiBackend(QueryBackend):
         payload = {**report, 'workspace_id': self.workspace_id}
         counts, skipped = {}, 0
         for doc in docs[:limit]:
+            if (doc.get('_context') or {}).get('workspace_duplicate'):
+                continue
             section = _REPORT_SECTIONS.get(doc.get('_type'))
             if section and doc.get('_id'):
                 payload.setdefault(section, []).append(doc)

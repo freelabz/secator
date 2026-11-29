@@ -12,7 +12,7 @@ from typing import Dict, Generator
 from secator.ai.actions import ActionContext, _get_result_context
 from secator.ai.tools.base import BaseTool
 from secator.ai.utils import _decrypt_dict
-from secator.output_types import Ai, Error, Warning
+from secator.output_types import Ai, Error, Info, Warning
 
 # Report types the remote report builder knows (anything else is shown as a custom type).
 _REPORT_TYPES = ["external_pentest", "internal_pentest", "web_application", "red_team", "vulnerability_assessment"]
@@ -90,8 +90,10 @@ class CreateReport(BaseTool):
 		from secator.ai.interactivity import RemoteBackend
 		context = _get_result_context(action, ctx)
 		fields = {key: str(action.get(arg) or "").strip() for arg, key in _TEXT_FIELDS.items()}
-		uuids = action.get("finding_uuids") or []
-		if isinstance(uuids, str):
+		uuids = action.get("finding_uuids")
+		if uuids is None:
+			uuids = []
+		elif isinstance(uuids, str):
 			uuids = [uuids]
 		if not isinstance(uuids, list):
 			yield Error(message="create_report `finding_uuids` must be a list of `_uuid` strings.", _context=context)
@@ -99,8 +101,8 @@ class CreateReport(BaseTool):
 		uuids = [str(u).strip() for u in uuids if str(u).strip()]
 		if ctx.encryptor:
 			fields = _decrypt_dict(fields, ctx.encryptor)
-		if not fields["name"]:
-			yield Error(message="create_report requires a report `name`.", _context=context)
+		if not fields["name"] or not fields["executiveSummary"]:
+			yield Error(message="create_report requires a report `name` and an `executive_summary`.", _context=context)
 			return
 		engine = ctx.get_query_engine()
 		if getattr(engine.backend, "name", "") != "api":
@@ -120,6 +122,11 @@ class CreateReport(BaseTool):
 			yield Error(message=(
 				"create_report found no matching finding in this workspace (false positives are excluded): "
 				"check the `finding_uuids` from query_workspace results."), _context=context)
+			return
+
+		if ctx.dry_run:
+			yield Info(message=f"[DRY RUN] Would create report '{fields['name']}' from {matched} finding(s)",
+			           _context=context)
 			return
 
 		if not ctx.dangerous:
