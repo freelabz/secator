@@ -601,6 +601,30 @@ class TestWorkerLossRetryCap(unittest.TestCase):
 		)
 
 
+class TestCeleryResultExtended(unittest.TestCase):
+	"""Extended task metadata (name, args, kwargs, worker, retries, queue) is only stored on opt-in."""
+
+	def test_default_is_off(self):
+		from secator.config import Config
+		self.assertFalse(Config.parse(print_errors=False).celery.result_extended)
+
+	def test_app_conf_reads_config_value(self):
+		from secator.config import CONFIG
+		self.assertEqual(app.conf.result_extended, CONFIG.celery.result_extended)
+
+	def test_runner_init_does_not_touch_mongodb(self):
+		"""Prior results are added as-is: building a runner never imports the mongodb hooks, so an
+		unreachable MongoDB cannot fail a run that does not use the mongodb driver."""
+		import sys
+		from unittest import mock
+		from secator.runners import Task
+		from secator.template import TemplateLoader
+		config = TemplateLoader(input={'type': 'task', 'name': 'httpx'})
+		with mock.patch.dict(sys.modules, {'secator.hooks.mongodb': None}):
+			runner = Task(config, inputs=['example.com'], results=[Url(url='http://example.com')])
+		self.assertNotIn('mongodb', runner.context['drivers'])
+
+
 class TestRunnerPickle(unittest.TestCase):
 	"""Test that Runner objects with dynamic driver hooks can be pickled/unpickled."""
 

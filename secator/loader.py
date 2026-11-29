@@ -563,24 +563,22 @@ def order_drivers(drivers):
 	return sorted(dict.fromkeys(drivers), key=driver_sort_key)
 
 
-# Backend drivers that provide their own queryable store. If one of these (or the
-# mongodb addon) is active, we must NOT force the local json driver on top of it.
+# Backend drivers that provide their own queryable store. If one of these is active,
+# we must NOT force the local json driver on top of it.
 STORE_DRIVERS = {'mongodb', 'sqlite', 'api'}
 
 
-def apply_default_drivers(drivers, mongodb_enabled):
+def apply_default_drivers(drivers):
 	"""Default local runs to the ``json`` driver so there is ALWAYS a queryable store.
 
 	Once the inter-task result payload is dropped, every consumer reads findings from
 	the store instead of the returned results. Locally that store is the per-runner
 	``report.json`` written live by the json driver — so a bare run needs the json
-	driver active. Applied ONLY when no store backend is otherwise active: no
-	mongodb/sqlite/api driver in ``drivers`` and the mongodb addon disabled. In server mode
-	(mongodb addon enabled) mongodb still wins and json is not forced.
+	driver active. Applied ONLY when no store backend (mongodb/sqlite/api driver) is
+	already in ``drivers``.
 
 	Args:
 		drivers (list[str]): Resolved driver names (config defaults + CLI --driver).
-		mongodb_enabled (bool): Whether the mongodb addon is enabled.
 
 	Returns:
 		list[str]: Drivers unchanged if a store backend is already active; otherwise
@@ -588,8 +586,7 @@ def apply_default_drivers(drivers, mongodb_enabled):
 	"""
 	if STORE_DRIVERS & set(drivers):
 		return drivers
-	# No explicit store driver (even with the mongodb addon on but mongodb absent from
-	# drivers.defaults): default to json so SOMETHING writes the store. With the celery
+	# No explicit store driver: default to json so SOMETHING writes the store. With the celery
 	# result payload dropped, an empty drivers list registers no persistence hooks and
 	# the StreamView would read an empty backend (data integrity).
 	if 'json' not in drivers:

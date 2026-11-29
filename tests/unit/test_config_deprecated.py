@@ -74,6 +74,26 @@ class TestDeprecatedKeys(unittest.TestCase):
 			Config.parse(data={'addons': {'api': {'enabled': True}}})
 		self.assertEqual(_printed(mock_print).count('Config key "addons.api.enabled"'), 1)
 
+	def test_mongodb_enabled(self):
+		with mock.patch.object(config_mod.console, 'print') as mock_print:
+			config = Config.parse(data={'addons': {'mongodb': {'enabled': True, 'url': 'mongodb://db'}}})
+		self.assertIsNotNone(config)
+		self.assertEqual(config.addons.mongodb.url, 'mongodb://db')
+		self.assertNotIn('enabled', config.addons.mongodb)
+		self.assertFalse(config.celery.result_extended)
+		printed = _printed(mock_print)
+		self.assertIn('Config key "addons.mongodb.enabled"', printed)
+		self.assertIn('celery.result_extended', printed)
+
+	def test_mongodb_enabled_env_var(self):
+		with mock.patch.dict(os.environ, {'SECATOR_ADDONS_MONGODB_ENABLED': '1'}):
+			with mock.patch.object(config_mod.console, 'print') as mock_print:
+				config = Config.parse()
+		self.assertIsNotNone(config)
+		printed = _printed(mock_print)
+		self.assertIn('Config key "addons.mongodb.enabled" (SECATOR_ADDONS_MONGODB_ENABLED) is deprecated', printed)
+		self.assertNotIn('unknown config key', printed)
+
 	def test_env_var(self):
 		self.assertEqual(DEPRECATED_ENV_VARS['SECATOR_ADDONS_GCS_ENABLED'], 'addons.gcs.enabled')
 		self.assertEqual(DEPRECATED_ENV_VARS['SECATOR_ADDONS_WORKER_ENABLED'], 'addons.worker')
