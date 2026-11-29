@@ -52,12 +52,17 @@ class TestEncryptAfterEscapes(unittest.TestCase):
 		self._check("ok\npassword=hunter2xyz", "hunter2xyz", "password")
 		self._check("ok\nAuthorization: Bearer opaque-value-1", "opaque-value-1", "secret")
 		self._check("\u00e9password=hunter2xyz", "hunter2xyz", "password")
+		# A token whose prefix starts with an escape letter, after a newline or a raw backslash.
+		npm = "npm_" + "B" * 36
+		self._check(f"ok\n{npm}", npm, "secret")
+		self.assertNotIn(npm, self.enc.encrypt(f"C:\\{npm}"))
 
 	def test_values_in_escaped_quotes(self):
 		# JSON inside a serialized tool result: its quotes reach the encryptor as \"...\".
 		self._check('{"password": "hunter2 xyz"}', "hunter2 xyz", "password")
 		self._check('PASS="s3cr3t-value"; password="s3cr3t-value"', "s3cr3t-value", "password")
 		self._check('curl -H "Authorization: Bearer opaque-value-2" x', "opaque-value-2", "secret")
+		self._check('{"Authorization": "Bearer opaque-value-3"}', "opaque-value-3", "secret")
 
 	def test_escaped_backslash_then_letter(self):
 		# ``\\n`` is a backslash followed by the letter n, not a newline: the n is the host's.

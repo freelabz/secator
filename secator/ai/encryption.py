@@ -66,7 +66,7 @@ PII_PATTERNS = {
 	# Authorization / Proxy-Authorization header values, with or without a scheme (Bearer, Basic,
 	# ...): the rest of the header up to the end of line or closing quote (``\"`` in serialized text).
 	"auth_header": re.compile(
-		r"(?:\b|" + _AFTER_ESCAPE + r")authorization[\"']?[ \t]*[:=][ \t]*[\"']?"
+		r"(?:\b|" + _AFTER_ESCAPE + r")authorization(?:\\?[\"'])?[ \t]*[:=][ \t]*(?:\\?[\"'])?"
 		r"(?:(?:bearer|basic|token|negotiate|ntlm)[ \t]+)?"
 		r"(?P<v>[^\s\"'](?:[^\r\n\"']*[^\s\"'\\])?)",
 		re.IGNORECASE,
@@ -79,7 +79,7 @@ PII_PATTERNS = {
 	# Well-known API key / token formats. Fixed prefixes only, so hashes, UUIDs and random
 	# base64 blobs are never matched.
 	"token": re.compile(
-		r"(?<![A-Za-z0-9_-])(?:"
+		r"(?:(?<![A-Za-z0-9_-])|" + _AFTER_ESCAPE + r")(?:"
 		r"(?:AKIA|ASIA)[0-9A-Z]{16}"                   # AWS access key id
 		r"|gh[opsur]_[A-Za-z0-9]{36,}"                  # GitHub tokens
 		r"|github_pat_[A-Za-z0-9_]{22,}"                # GitHub fine-grained PAT
@@ -204,9 +204,11 @@ _DECRYPT_TOKEN_RE = re.compile(
 # are encrypted). ``\\`` is matched first so ``\\n`` stays a backslash plus ``n``.
 _ESCAPE_RE = re.compile(r"\\(?:u[0-9A-Fa-f]{4}|[bfnrt\\])")
 # Patterns whose values never hold a backslash: they match on _unescaped_view, so the letter
-# of an escape (``n`` of ``\n``) is never read as part of the value after it. The others keep
-# escapes inside their values (a quoted password with ``\n``) and match on the text.
-_ESCAPE_SEPARATED = frozenset({"token", "email", "ipv6", "ipv4", "host"})
+# of an escape (``n`` of ``\n``) is never read as part of the value after it. The others match
+# on the text and accept an escape right before (``_AFTER_ESCAPE``): key/value secrets keep
+# escapes inside their values (``"a\nb"``), and a token prefix may start with an escape
+# letter (``C:\npm_...``).
+_ESCAPE_SEPARATED = frozenset({"email", "ipv6", "ipv4", "host"})
 
 
 def _unescaped_view(text: str) -> str:
