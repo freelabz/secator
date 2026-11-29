@@ -14,7 +14,9 @@ _KV_SECRET_KEYS = r"(?:secret[_-]?key|secret|token|api[_-]?key|access[_-]?key)"
 # Key start: not inside a word, or a camelCase hump (``dbPassword``, ``clientSecret``).
 _KV_START = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z])(?=[A-Z])))"
 # A quoted value, honouring backslash escapes; the closing quote must match the opening one.
-_KV_QUOTED = r"(?:\"(?P<{0}>(?:[^\"\\\r\n]|\\.)+)\"|'(?P<{1}>(?:[^'\\\r\n]|\\.)+)')"
+# ``\"...\"`` is a value quoted inside serialized (JSON) text, e.g. JSON in a tool result.
+_KV_QUOTED = (r"(?:\"(?P<{0}>(?:[^\"\\\r\n]|\\.)+)\"|'(?P<{1}>(?:[^'\\\r\n]|\\.)+)'"
+	r"|\\\"(?P<{2}>(?:[^\"\\\r\n]|\\[^\"\r\n])+)\\\")")
 
 
 # Short password labels, ``key=value`` form only (``user=x&pass=y``, ``mysql_pwd=x``). The bare
@@ -29,20 +31,20 @@ def _kv_pattern(keys: str, eq_only_keys: Optional[str] = None) -> re.Pattern:
 	``eq_only_keys`` are matched in the ``key=value`` form only (labels too short or common to
 	trust after a colon, e.g. ``pass: 3 tests``).
 	"""
-	def _eq(a, b, c):
+	def _eq(a, b, c, d):
 		# key=value (query strings, env files, CLI flags); `==` is a comparison, not a value
-		return (r"[ \t]*=(?!=)[ \t]*(?:" + _KV_QUOTED.format(a, b)
+		return (r"[ \t]*=(?!=)[ \t]*(?:" + _KV_QUOTED.format(a, b, d)
 			+ r"|(?P<" + c + r">[^\s\"'&;,<>=][^\s\"'&;<>]*))")
 	body = (
-		keys + r"(?:" + _eq("v1", "v2", "v3")
+		keys + r"(?:" + _eq("v1", "v2", "v3", "v10")
 		# key: value / "key": "value" (JSON, YAML, headers, tool output like `login: x password: y`).
 		# A bare 12-hex value is a bracket-stripped placeholder hash, never re-encrypted.
-		+ r"|[\"']?[ \t]*:[ \t]*(?:" + _KV_QUOTED.format("v4", "v5")
+		+ r"|(?:\\?[\"'])?[ \t]*:[ \t]*(?:" + _KV_QUOTED.format("v4", "v5", "v11")
 		+ r"|(?![0-9a-f]{12}(?![0-9A-Za-z]))(?P<v6>[^\s\"'&;,<>]+))"
 		r")"
 	)
 	if eq_only_keys:
-		body = r"(?:" + body + r"|" + eq_only_keys + _eq("v7", "v8", "v9") + r")"
+		body = r"(?:" + body + r"|" + eq_only_keys + _eq("v7", "v8", "v9", "v12") + r")"
 	return re.compile(_KV_START + body, re.IGNORECASE)
 
 
@@ -59,10 +61,10 @@ PII_PATTERNS = {
 		r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?P<v>(?:[^-]|-(?!----)){16,16384})"
 	),
 	# Authorization / Proxy-Authorization header values, with or without a scheme (Bearer, Basic,
-	# ...): the rest of the header up to the end of line or closing quote.
+	# ...): the rest of the header up to the end of line or closing quote (``\"`` in serialized text).
 	"auth_header": re.compile(
 		r"\bauthorization[\"']?[ \t]*[:=][ \t]*[\"']?(?:(?:bearer|basic|token|negotiate|ntlm)[ \t]+)?"
-		r"(?P<v>[^\s\"'](?:[^\r\n\"']*[^\s\"'])?)",
+		r"(?P<v>[^\s\"'](?:[^\r\n\"']*[^\s\"'\\])?)",
 		re.IGNORECASE,
 	),
 	# Password in a URL userinfo: scheme://[user]:PASS@host (an `@` in the password is kept with
@@ -104,8 +106,10 @@ PII_PATTERNS = {
 		r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(?:\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}|[0-9A-Fa-f]{0,4})"
 		r"(?![0-9A-Za-z:])"
 	),
+	# Bounded by digits only: a letter or ``_`` right before an IP (``ip_10.0.0.1``) must not
+	# hide it, as a word boundary would.
 	"ipv4": re.compile(
-		r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b"
+		r"(?<![0-9])(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(?![0-9])"
 	),
 	"host": re.compile(
 		r"\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b"
@@ -190,6 +194,26 @@ _DECRYPT_TOKEN_RE = re.compile(
 	r"|(?<![0-9A-Za-z])" + _PH_TYPES + r":[0-9a-f]{12}(?![0-9A-Za-z])"
 	r"|(?<![0-9A-Za-z])[0-9a-f]{12}(?![0-9A-Za-z])"
 )
+
+
+# Backslash escapes as JSON serialization writes them (tool results are serialized before they
+# are encrypted). ``\\`` is matched first so ``\\n`` stays a backslash plus ``n``.
+_ESCAPE_RE = re.compile(r"\\(?:u[0-9A-Fa-f]{4}|[bfnrt\\])")
+# Same-length stand-in for each escape in the text patterns match on (default: spaces): an
+# escape separates values like the character it encodes, instead of gluing its letter (``n``
+# of ``\n``) to the value after it. An escaped quote is left to the patterns (``_KV_QUOTED``).
+_ESCAPE_FILL = {"n": "\n\n", "r": "\r\r", "t": "\t\t", "\\": "\\\\"}
+
+
+def _unescaped_view(text: str) -> str:
+	"""Return ``text`` with each backslash escape replaced by a same-length stand-in.
+
+	Match positions in the view are the same as in ``text``, so a match found on the view is
+	replaced in ``text`` by its span.
+	"""
+	if "\\" not in text:
+		return text
+	return _ESCAPE_RE.sub(lambda m: _ESCAPE_FILL.get(m.group()[1], " " * len(m.group())), text)
 
 
 # A secret finding's value shorter than this is not replaced inside other fields (too likely
@@ -282,7 +306,7 @@ class SensitiveDataEncryptor:
 			g for g in pattern.groupindex if g == "v" or (g[:1] == "v" and g[1:].isdigit())]
 
 		def _repl(match):
-			original = match.group()
+			original = text[match.start():match.end()]
 			if not original:
 				return original
 			if pii_type == "host" and _is_hash_filename(original):
@@ -306,12 +330,14 @@ class SensitiveDataEncryptor:
 			# Match on the full string bounded by pos/endpos (not a slice), so anchors and
 			# lookbehinds still see the real surrounding text.
 			last = start
-			for match in pattern.finditer(text, start, end):
+			for match in pattern.finditer(view, start, end):
 				out.append(text[last:match.start()])
 				out.append(_repl(match))
 				last = match.end()
 			out.append(text[last:end])
 
+		# Patterns match on a view where backslash escapes are whitespace (same positions).
+		view = _unescaped_view(text)
 		out = []
 		last = 0
 		for ph in _MINTED_PLACEHOLDER_RE.finditer(text):
