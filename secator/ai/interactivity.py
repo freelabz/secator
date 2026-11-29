@@ -95,6 +95,10 @@ class InteractivityBackend:
 		"""Drain pending mid-flight steers. No channel by default (CLI/Auto)."""
 		return []
 
+	def poll_control(self) -> dict:
+		"""Drain a pending mid-flight control change (e.g. ``{"mode": "scan"}``). None by default."""
+		return {}
+
 	@property
 	def owns_display(self) -> bool:
 		"""True if this backend owns the terminal (e.g. a full-screen TUI), so the
@@ -182,6 +186,20 @@ class RemoteBackend(InteractivityBackend):
 		# prompt_uuid of every prompt this backend persisted, so the run can park
 		# the ones still unanswered when it ends (park_raised_prompts).
 		self._raised_prompt_uuids = set()
+		# Mode the user switched to, read off the latest steer / answer doc that carried
+		# a `switch_mode`; drained by poll_control at the next loop checkpoint.
+		self._switch_mode = None
+
+	def poll_control(self):
+		mode, self._switch_mode = self._switch_mode, None
+		return {"mode": mode} if mode else {}
+
+	def _note_switch_mode(self, doc):
+		"""Remember the mode a steer / answer doc asks to switch to ("auto" or a known mode)."""
+		from secator.ai.prompts import MODES, normalize_mode
+		mode = normalize_mode(doc.get("switch_mode"))
+		if mode == "auto" or mode in MODES:
+			self._switch_mode = mode
 
 	def get_initial_prompt(self, inputs, **context):
 		# remote runs in a worker; the first prompt arrives via context/resume, never
@@ -318,6 +336,7 @@ class RemoteBackend(InteractivityBackend):
 			if u and content:
 				contents.append(content)
 				uuids.append(u)
+				self._note_switch_mode(doc)
 		# Consume EXACTLY the docs we fetched (by _uuid), not the broad pending filter: a steer
 		# that arrives between the search and this update would otherwise be flipped to consumed
 		# without ever being injected (lost). Scoping to the fetched uuids also makes every
@@ -475,6 +494,8 @@ class RemoteBackend(InteractivityBackend):
 		if not results:
 			return None
 		newest = max(results, key=lambda r: r.get("_timestamp", 0))
+		if newest.get("answer") is not None:
+			self._note_switch_mode(newest)
 		return newest.get("answer")
 
 	def _expire_stale_pending(self, session_id, ai_type=None):

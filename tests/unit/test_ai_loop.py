@@ -1599,6 +1599,100 @@ class TestDrainSteers(unittest.TestCase):
 		self.assertEqual(task.history.to_messages(), [])
 
 
+@unittest.skipUnless(HAS_AI, "ai addon required")
+class TestRemoteModeSwitch(unittest.TestCase):
+	"""A mode switch sent with a steer / answer reaches the live run.
+
+	The remote channel carries the user's new mode as `switch_mode` on the steer or
+	answered prompt doc. The run applies it at its next loop checkpoint, before the
+	next LLM turn, and the action context (which the subagent spawn policy reads)
+	follows it.
+	"""
+
+	def _make_task(self, backend, mode="chat", mode_is_auto=False):
+		from secator.tasks.ai import ai
+		task = object.__new__(ai)
+		task.backend = backend
+		task.session_id = "mode-sess"
+		task.encryptor = None
+		task.history = ChatHistory()
+		task.debug = lambda *a, **k: None
+		task.is_subagent = False
+		task.mode = mode
+		task.mode_is_auto = mode_is_auto
+		task.context = {"ai_mode_is_auto": mode_is_auto}
+		task.system_prompt = ""
+		task._isolation_ctx = ActionContext(targets=["x"], model="m", mode=mode, mode_is_auto=mode_is_auto)
+		task._rebuild_prompt_and_tools = lambda: None
+		task._detect_mode = lambda force=False: None
+		return task
+
+	def _checkpoint(self, task):
+		"""The loop's checkpoint: drain steers, then apply control changes."""
+		with patch("secator.rich.get_tui", return_value=None):
+			return list(task._drain_steers()) + list(task._apply_tui_control())
+
+	def _steer_backend(self, docs):
+		from secator.ai.interactivity import RemoteBackend
+		engine = MagicMock()
+		engine.search.side_effect = [docs, []]
+		return RemoteBackend(timeout=60, query_engine=engine, poll_interval=0.01)
+
+	def test_steer_switch_mode_pins_the_live_run(self):
+		task = self._make_task(self._steer_backend([
+			{"content": "Done", "switch_mode": "attack", "_timestamp": 1, "_uuid": "s1"},
+		]))
+		items = self._checkpoint(task)
+		self.assertEqual(task.mode, "scan")  # "attack" is the legacy name of scan
+		self.assertFalse(task.mode_is_auto)
+		self.assertEqual((task._isolation_ctx.mode, task._isolation_ctx.mode_is_auto), ("scan", False))
+		self.assertEqual([(i.ai_type, i.content) for i in items], [("mode_changed", "scan")])
+		# the switch is drained once
+		self.assertEqual(list(task._apply_tui_control()), [])
+
+	def test_switched_session_can_spawn_an_acting_subagent(self):
+		"""The reported failure: a chat-pinned session switched to attack must no longer
+		refuse a scan subagent as if it were still in chat."""
+		from secator.output_types import Error
+		import secator.ai.tools.runners as runners_mod
+		task = self._make_task(self._steer_backend([
+			{"content": "Done", "switch_mode": "attack", "_timestamp": 1, "_uuid": "s1"},
+		]))
+		self._checkpoint(task)
+		with patch.object(runners_mod, "_run_runner", lambda a, c, t: iter([a])):
+			out = list(runners_mod.RunSubagent().run(
+				{"objective": "o", "targets": ["x"], "description": "d", "mode": "scan"}, task._isolation_ctx))
+		self.assertFalse([i for i in out if isinstance(i, Error)])
+		self.assertEqual(out[0]["opts"]["mode"], "scan")
+
+	def test_steer_switch_to_auto_unpins(self):
+		task = self._make_task(self._steer_backend([
+			{"content": "go", "switch_mode": "auto", "_timestamp": 1, "_uuid": "s1"},
+		]))
+		self._checkpoint(task)
+		self.assertTrue(task.mode_is_auto)
+		self.assertTrue(task._isolation_ctx.mode_is_auto)
+
+	def test_same_or_unknown_mode_is_a_noop(self):
+		for switch in ("chat", "bogus", None):
+			task = self._make_task(self._steer_backend([
+				{"content": "hi", "switch_mode": switch, "_timestamp": 1, "_uuid": "s1"},
+			]))
+			self.assertEqual(self._checkpoint(task), [], switch)
+			self.assertEqual((task.mode, task.mode_is_auto), ("chat", False))
+
+	def test_answer_switch_mode_applies_at_next_checkpoint(self):
+		from secator.ai.interactivity import RemoteBackend
+		engine = MagicMock()
+		engine.search.return_value = [{"answer": "allow_all", "switch_mode": "exploit", "_timestamp": 1}]
+		backend = RemoteBackend(timeout=60, query_engine=engine, poll_interval=0.01)
+		self.assertEqual(backend._poll_for_answer("mode-sess", "permission", prompt_uuid="p1"), "allow_all")
+		task = self._make_task(backend)
+		with patch("secator.rich.get_tui", return_value=None):
+			list(task._apply_tui_control())
+		self.assertEqual((task.mode, task.mode_is_auto), ("exploit", False))
+
+
 @unittest.skipUnless(HAS_AI, "AI addon not installed")
 class TestYieldToolResultsUuid(unittest.TestCase):
 	"""query_workspace results must keep `_uuid` (the handle add_vuln_poc requires);
