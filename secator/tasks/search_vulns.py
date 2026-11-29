@@ -170,7 +170,7 @@ class search_vulns(Vuln):
 				name = provider.capitalize() + ' exploit'
 				id = f'{cve_id}-exploit'
 				last_part = exploit.split('/')[-1]
-				if 'github.com' in exploit:
+				if hostname == 'github.com' or hostname.endswith('.github.com'):
 					# Name GitHub exploits by user/repo so distinct PoC repos for one CVE stay distinct
 					# (e.g. https://github.com/user/repo/tree/main -> 'user/repo').
 					user, _, repo = urlparse(exploit).path.strip('/').partition('/')
@@ -178,7 +178,7 @@ class search_vulns(Vuln):
 					if user:
 						name = f'{user}/{repo}' if repo else user
 						id = f'{cve_id}-{name}'
-						extra_data.update({'user': user, 'repo': repo})
+						extra_data.update({'user': user, **({'repo': repo} if repo else {})})
 				elif last_part.isnumeric():
 					id = last_part
 					name += f' {id}'

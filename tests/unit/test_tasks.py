@@ -356,7 +356,6 @@ class TestSearchVulnsGrouping(unittest.TestCase):
 		matched_ats = {v.matched_at for v in vulns}
 		self.assertEqual(matched_ats, {'10.0.0.1:80', '10.0.0.2:80'})
 
-
 	def _exploits(self, urls, cve_id='CVE-2000-0001'):
 		task = search_vulns.__new__(search_vulns)
 		task.inputs = ['example 1.0']
@@ -385,6 +384,7 @@ class TestSearchVulnsGrouping(unittest.TestCase):
 			'https://github.com/alice/poc/tree/main/src': 'alice/poc',
 			'https://github.com/alice/poc/blob/main/exploit.py': 'alice/poc',
 			'https://gist.github.com/alice/0123abcd': 'alice/0123abcd',
+			'https://github.com/alice/poc.git/tree/main': 'alice/poc',
 			'https://github.com/alice': 'alice',
 			'https://github.com/': 'Github exploit',
 		}
@@ -398,6 +398,8 @@ class TestSearchVulnsGrouping(unittest.TestCase):
 		"""Exploit-DB style numeric ids keep their '<Provider> exploit <id>' name and numeric id."""
 		exploit, = self._exploits(['https://www.exploit-db.com/exploits/12345'])
 		self.assertEqual((exploit.name, exploit.id), ('Exploit-db exploit 12345', '12345'))
+		exploit, = self._exploits(['https://notgithub.com/alice/poc'])
+		self.assertEqual((exploit.name, exploit.id), ('Notgithub exploit', 'CVE-2000-0001-exploit'))
 
 
 class TestNmapIdsConfidence(unittest.TestCase):
