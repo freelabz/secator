@@ -204,6 +204,55 @@ class ApiBackend(QueryBackend):
             console.print(Warning(message=f"API create_note failed: {e}"))
             return 0
 
+    def create_report(self, report: dict, finding_query: dict, limit: int = 500) -> dict:
+        """Create a report on the remote backend from the workspace findings matching ``finding_query``.
+
+        Only this backend can do it: the report store lives on the api driver's remote backend,
+        the local stores have none. ``report`` holds the report fields (name, type, language...).
+        The matching findings (workspace-scoped by the base query, at most ``limit``) are embedded
+        in the report section of their type, with their remote ``_id``; workspace duplicates
+        (``_context.workspace_duplicate``, a field callers cannot filter on) are left out.
+
+        Returns ``{"_id", "url", "counts", "truncated", "skipped"}``: ``url`` links to the report
+        (empty when it cannot be derived), ``counts`` the embedded findings per section, ``skipped``
+        the matches of a type no report section holds. Raises when no finding can be embedded.
+        """
+        query, docs, seen = self._merge_query(finding_query), [], set()
+        while len(docs) <= limit:  # page like _search_all: the endpoint may serve fewer than asked
+            page = self._search_items(query, limit=limit + 1 - len(docs), offset=len(docs), raise_errors=True)
+            page = [d for d in page if isinstance(d, dict) and d.get('_id') not in seen]
+            if not page:
+                break
+            seen.update(d.get('_id') for d in page)
+            docs.extend(page)
+        payload = {**report, 'workspace_id': self.workspace_id}
+        counts, skipped = {}, 0
+        for doc in docs[:limit]:
+            if (doc.get('_context') or {}).get('workspace_duplicate'):
+                continue
+            section = _REPORT_SECTIONS.get(doc.get('_type'))
+            if section and doc.get('_id'):
+                payload.setdefault(section, []).append(doc)
+                counts[section] = counts.get(section, 0) + 1
+            else:
+                skipped += 1
+        if not counts:
+            raise QueryBackendError('no matching finding can be put in a report', backend=self.name)
+        result = self._make_request('POST', CONFIG.addons.api.report_create_endpoint, payload)
+        report_id = (result or {}).get('_id') or (result or {}).get('id')
+        if not report_id:
+            raise QueryBackendError('the report endpoint returned no report id', backend=self.name)
+        url = CONFIG.addons.api.report_url
+        if not url and self.api_url.rstrip('/').endswith('/api'):
+            url = self.api_url.rstrip('/')[:-len('/api')] + '/report/{report_id}'
+        return {
+            '_id': str(report_id),
+            'url': url.format(report_id=report_id) if url else '',
+            'counts': counts,
+            'truncated': len(docs) > limit,
+            'skipped': skipped,
+        }
+
     def list_workspaces(self):
         """List workspaces from API."""
         try:
@@ -300,6 +349,19 @@ class ApiBackend(QueryBackend):
         except Exception as e:
             console.print(Warning(message=f'API list_runners failed: {e}'))
             return []
+
+
+# Report section holding each finding type (the remote report's field names).
+_REPORT_SECTIONS = {
+    'vulnerability': 'vulnerabilities',
+    'subdomain': 'subdomains',
+    'domain': 'domains',
+    'target': 'hosts',
+    'port': 'ports',
+    'url': 'urls',
+    'technology': 'technologies',
+    'tag': 'tags',
+}
 
 
 def _fold_dotted_fields(doc: dict, set_fields: dict) -> dict:

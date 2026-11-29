@@ -723,7 +723,7 @@ class ai(PythonRunner):
 
 		Returns the ``(system_prompt, tool_schemas)`` pair for callers that want it."""
 		self.system_prompt = self._system_prompt_for(self.mode)
-		self.tool_schemas = build_tool_schemas(self.mode, is_subagent=self.is_subagent, backend=self.backend, mode_is_auto=getattr(self, "mode_is_auto", True), extra_tools=getattr(self, "extra_tools", None))  # noqa: E501
+		self.tool_schemas = build_tool_schemas(self.mode, is_subagent=self.is_subagent, backend=self.backend, mode_is_auto=getattr(self, "mode_is_auto", True), extra_tools=getattr(self, "extra_tools", None), drivers=(getattr(self, "context", None) or {}).get("drivers"))  # noqa: E501
 		return self.system_prompt, self.tool_schemas
 
 	def _resolve_prompt(self):
@@ -1811,7 +1811,7 @@ class ai(PythonRunner):
 			self.max_iterations = max(self.max_iterations, mode_max, config_max)
 		self.system_prompt = self._system_prompt_for(self.mode)
 		if not hasattr(self, 'tool_schemas') or not old_mode or old_mode != self.mode:
-			self.tool_schemas = build_tool_schemas(self.mode, is_subagent=self.is_subagent, backend=self.backend, mode_is_auto=getattr(self, "mode_is_auto", True), extra_tools=getattr(self, "extra_tools", None))  # noqa: E501
+			self.tool_schemas = build_tool_schemas(self.mode, is_subagent=self.is_subagent, backend=self.backend, mode_is_auto=getattr(self, "mode_is_auto", True), extra_tools=getattr(self, "extra_tools", None), drivers=(getattr(self, "context", None) or {}).get("drivers"))  # noqa: E501
 
 	# -------------------------------------------------------------------------
 	# Workspace helpers

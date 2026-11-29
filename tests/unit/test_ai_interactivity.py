@@ -54,7 +54,8 @@ class TestAutoBackend(unittest.TestCase):
 	def test_excluded_tools(self):
 		from secator.ai.interactivity import AutoBackend
 		backend = AutoBackend()
-		self.assertEqual(backend.get_excluded_tools(), set())
+		# create_report waits for an approval no user can give here.
+		self.assertEqual(backend.get_excluded_tools(), {"create_report"})
 
 	def test_extra_tools_has_choiceless_stop(self):
 		from secator.ai.interactivity import AutoBackend

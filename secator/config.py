@@ -619,6 +619,8 @@ class ApiAddon(StrictModel):
 	workspace_delete_endpoint: str = 'workspace/{workspace_id}'
 	runners_list_endpoint: str = 'runners/any'
 	runner_delete_endpoint: str = 'runner/{runner_id}?type={runner_type}'
+	report_create_endpoint: str = 'reports'
+	report_url: str = ''  # web link to a created report, e.g. https://example.com/report/{report_id}; empty = url without its /api suffix + /report/{report_id}  # noqa: E501
 
 
 class Addons(StrictModel):
