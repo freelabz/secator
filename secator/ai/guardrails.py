@@ -1422,6 +1422,10 @@ class PermissionEngine:
 		* Isolation (``self.isolated``): the sandbox container is the command/filesystem
 		  boundary, so the shell-command and path layers are dropped to ``allow``. Target
 		  (network egress) and sensitive-env layers are UNAFFECTED — those still gate.
+		  For a shell action the target layer reads hosts from the command TEXT, so a host
+		  built at run time (shell variables, command substitution, decoded strings) is not
+		  seen: it keeps ordinary commands in scope, but it is not a network boundary. A strict
+		  scope for isolated shells needs an egress policy on the sandbox network.
 		* Fail-safe: a fault in the sub-steps (rule/regex matching, path/env detection —
 		  all over LLM-shaped input) resolves deterministically to a non-``ask`` verdict,
 		  never an ``ask`` (which would spin the caller's prompt loop) and never a
@@ -1612,7 +1616,22 @@ class PermissionEngine:
 			return most_restrictive or PermissionResult(decision="deny", reason="Empty command")
 		elif action_type in ("task", "workflow"):
 			name = action.get("name", "")
-			return self._check_value(action_type, name)
+			result = self._check_value(action_type, name)
+			# The `command` task runs its targets as raw shell lines on the host, outside
+			# run_shell (and its sandbox when isolated), so `task(*)` must not allow it
+			# silently: ask like an unknown shell command (denied when nobody can answer).
+			if action_type == "task" and name.split("/")[0] == "command" and result.decision != "deny":
+				command = "\n".join(str(t) for t in action.get("targets") or [])
+				if not command.strip():
+					return PermissionResult(decision="deny", reason="Empty command")
+				if command.strip() in self.approved_shell_commands:
+					return PermissionResult(decision="allow", reason="shell command approved this run")
+				return PermissionResult(
+					decision="ask",
+					reason="The command task runs a raw shell command",
+					shell_command=command,
+				)
+			return result
 		# Auto-allow is sourced from the tool registry (`tool.auto_allow`), the single
 		# source of truth — not a hand-synced tuple here (that drift is what rotted the
 		# add_vuln_poc rename). Auto-allowed actions are control/meta (`subagent`/`stop`/

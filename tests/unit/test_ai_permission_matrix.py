@@ -294,5 +294,53 @@ class TestObservedRegressions(unittest.TestCase):
 		self.assertEqual(pending, 0)
 
 
+@unittest.skipUnless(HAS_AI, "ai addon required")
+class TestCommandTaskNeedsApproval(unittest.TestCase):
+	"""`task(*)` allows scan tasks, but the `command` task runs raw shell lines: it is
+	asked like an unknown shell command, in every mode, isolated or not."""
+
+	ACTION = {"action": "task", "name": "command", "targets": ["echo hello"]}
+
+	def _engine(self, **cfg):
+		cfg = {"allow": ["task(*)", "target(192.0.2.1)"], "deny": [], "ask": ["target(*)"], **cfg}
+		return PermissionEngine(cfg, targets=[], workspace="/tmp/ws")
+
+	def test_other_tasks_still_allowed(self):
+		engine = self._engine()
+		result = engine.check_action({"action": "task", "name": "nmap", "targets": ["192.0.2.1"]})
+		self.assertEqual(result.decision, "allow")
+
+	def test_command_task_asks(self):
+		for isolated in (False, True):
+			engine = self._engine()
+			engine.isolated = isolated
+			result = engine.check_action(self.ACTION)
+			self.assertEqual(result.decision, "ask", f"isolated={isolated}")
+			self.assertEqual(result.shell_command, "echo hello")
+
+	def test_auto_and_subagent_deny(self):
+		for isolated in (False, True):
+			backend = SpyAuto()
+			denial, _ = _guard(self.ACTION, isolated=isolated, backend=backend, engine=self._engine())
+			self.assertIsNotNone(denial, f"isolated={isolated}")
+			self.assertLessEqual(backend.ask_calls, 1)
+
+	def test_interactive_prompts_once(self):
+		backend = SpyCLI(answer="allow")
+		denial, _ = _guard(self.ACTION, isolated=True, backend=backend, engine=self._engine())
+		self.assertIsNone(denial)
+		self.assertEqual(backend.ask_calls, 1)
+		backend = SpyCLI(answer="deny")
+		denial, _ = _guard(self.ACTION, isolated=False, backend=backend, engine=self._engine())
+		self.assertIsNotNone(denial)
+		self.assertEqual(backend.ask_calls, 1)
+
+	def test_explicit_deny_and_empty(self):
+		engine = self._engine(deny=["task(command)"])
+		self.assertEqual(engine.check_action(self.ACTION).decision, "deny")
+		result = self._engine().check_action({"action": "task", "name": "command", "targets": []})
+		self.assertEqual(result.decision, "deny")
+
+
 if __name__ == "__main__":
 	unittest.main()
