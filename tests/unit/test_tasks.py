@@ -6,7 +6,7 @@ import unittest.mock
 import warnings
 
 from secator.definitions import DEBUG
-from secator.output_types import Info, Vulnerability
+from secator.output_types import Exploit, Info, Vulnerability
 from secator.rich import console
 from secator.tasks.search_vulns import search_vulns
 from secator.utils import setup_logging
@@ -355,6 +355,51 @@ class TestSearchVulnsGrouping(unittest.TestCase):
 		self.assertEqual(len(vulns), cve_count * 2)
 		matched_ats = {v.matched_at for v in vulns}
 		self.assertEqual(matched_ats, {'10.0.0.1:80', '10.0.0.2:80'})
+
+	def _exploits(self, urls, cve_id='CVE-2000-0001'):
+		task = search_vulns.__new__(search_vulns)
+		task.inputs = ['example 1.0']
+		task.matched_at = '10.0.0.1:80'
+		task.run_opts = {}
+		task.get_opt_value = lambda k: False
+		item = {'example 1.0': {'vulns': {cve_id: {
+			'severity': {'CVSS': {'score': '5.0'}}, 'exploits': urls}}}}
+		return [r for r in search_vulns.on_json_loaded(task, item) if isinstance(r, Exploit)]
+
+	def test_github_exploits_named_by_user_repo(self):
+		"""Two GitHub PoC repos for one CVE get distinct names and ids (user/repo), not a shared one."""
+		exploits = self._exploits([
+			'https://github.com/alice/poc-one',
+			'https://github.com/bob/poc-two.git',
+		])
+		self.assertEqual([e.name for e in exploits], ['alice/poc-one', 'bob/poc-two'])
+		self.assertEqual([e.id for e in exploits], ['CVE-2000-0001-alice/poc-one', 'CVE-2000-0001-bob/poc-two'])
+		self.assertNotEqual(exploits[0], exploits[1])
+		self.assertEqual(exploits[1].extra_data, {'user': 'bob', 'repo': 'poc-two'})
+
+	def test_github_exploit_url_variants(self):
+		"""Trailing slashes, /tree, /blob, gists and a missing repo part are parsed without crashing."""
+		cases = {
+			'https://github.com/alice/poc/': 'alice/poc',
+			'https://github.com/alice/poc/tree/main/src': 'alice/poc',
+			'https://github.com/alice/poc/blob/main/exploit.py': 'alice/poc',
+			'https://gist.github.com/alice/0123abcd': 'alice/0123abcd',
+			'https://github.com/alice/poc.git/tree/main': 'alice/poc',
+			'https://github.com/alice': 'alice',
+			'https://github.com/': 'Github exploit',
+		}
+		for url, name in cases.items():
+			with self.subTest(url=url):
+				exploit, = self._exploits([url])
+				self.assertEqual(exploit.name, name)
+				self.assertEqual(exploit.provider, 'github')
+
+	def test_non_github_exploit_naming_unchanged(self):
+		"""Exploit-DB style numeric ids keep their '<Provider> exploit <id>' name and numeric id."""
+		exploit, = self._exploits(['https://www.exploit-db.com/exploits/12345'])
+		self.assertEqual((exploit.name, exploit.id), ('Exploit-db exploit 12345', '12345'))
+		exploit, = self._exploits(['https://notgithub.com/alice/poc'])
+		self.assertEqual((exploit.name, exploit.id), ('Notgithub exploit', 'CVE-2000-0001-exploit'))
 
 
 class TestNmapIdsConfidence(unittest.TestCase):
