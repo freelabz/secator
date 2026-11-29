@@ -301,11 +301,13 @@ def build_tool_schemas(mode: str, is_subagent: bool = False, backend=None, mode_
 			must resolve to a loaded tool, a glob expands to the matching EXTERNAL tools only
 			(see :func:`resolve_extra_tools`).
 		drivers: The run's ``context['drivers']``. A tool with ``requires_driver`` is exposed
-			only when that driver is listed (e.g. ``create_report`` needs ``api``).
+			only when the query backend they resolve to is that driver (e.g. ``create_report``
+			needs ``api``).
 
 	Returns:
 		List of OpenAI-format tool schema dicts.
 	"""
+	from secator.query import QueryEngine
 	try:
 		from secator.loader import discover_ai_tools
 		discover_ai_tools()
@@ -336,7 +338,7 @@ def build_tool_schemas(mode: str, is_subagent: bool = False, backend=None, mode_
 	for t in TOOLS:
 		if t.injected or t.name in excluded:
 			continue
-		if t.requires_driver and t.requires_driver not in (drivers or ()):
+		if t.requires_driver and QueryEngine.resolve_backend_from_drivers(drivers) != t.requires_driver:
 			continue
 		in_baseline = tool_matches_mode(t.name, patterns, external=t.external)
 		in_extras = t.name in extras and not mode_excludes_tool(t.name, patterns)

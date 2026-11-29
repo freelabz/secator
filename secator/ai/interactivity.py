@@ -145,7 +145,7 @@ class CLIBackend(InteractivityBackend):
 			from secator.rich import InteractiveMenu
 			labels = ["Stop it", "Deny (keep it running)"] if ptype == "stop_runner" else ["Create it", "Deny"]
 			res = InteractiveMenu(
-				context.get("question") or f"Stop runner {value}?",
+				context.get("question") or f"{ptype} {value}?",
 				[{"label": label} for label in labels],
 				description=context.get("command") or "").show()
 			return {"answer": "allow" if res is not None and res[0] == 0 else "deny"}
@@ -583,6 +583,10 @@ class AutoBackend(InteractivityBackend):
 	def get_extra_tools(self) -> list:
 		# A choiceless `stop`: a definitive stop with no user to offer next steps to.
 		return [STOP_TOOL_SCHEMA_SIMPLE]
+
+	def get_excluded_tools(self) -> set:
+		# create_report waits for the user's approval, which a run without a user never gets.
+		return {"create_report"}
 
 	def ask_user(self, question, choices, session_id, prompt_type="stopped", **context):
 		# No user to hand control back to: `stop` (and a content-only reply) ends the run.

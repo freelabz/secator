@@ -35,6 +35,8 @@ depends on whether you have the `change_mode` tool:
   say the request needs scan mode, suggest the user switch the 'mode' to 'scan' (or
   'exploit'), then call `stop` (without that as a `choices` entry — switching a
   pinned mode is the user's action, not a tool call you make).
+Writing a report is NOT one of those: when `create_report` is available, call it from chat
+(the user approves it first).
 </mode>
 ${common}
 ${scope_respect}

@@ -43,7 +43,8 @@ class CreateReport(BaseTool):
 				"offer it at the end of an engagement. The user is asked to approve before it is created. "
 				"First read the findings with query_workspace, then write the `executive_summary` yourself from "
 				"them. By default every non-false-positive vulnerability of the workspace is included; pass "
-				"`finding_uuids` to include an exact set of findings (any type) instead. Returns the report id "
+				"`finding_uuids` to include an exact set of findings instead (vulnerabilities, targets, domains, subdomains, "
+				"ports, urls, technologies, tags). Returns the report id "
 				"and a link to it: give the link to the user."
 			),
 			"parameters": {
@@ -89,7 +90,13 @@ class CreateReport(BaseTool):
 		from secator.ai.interactivity import RemoteBackend
 		context = _get_result_context(action, ctx)
 		fields = {key: str(action.get(arg) or "").strip() for arg, key in _TEXT_FIELDS.items()}
-		uuids = [str(u).strip() for u in action.get("finding_uuids") or [] if str(u).strip()]
+		uuids = action.get("finding_uuids") or []
+		if isinstance(uuids, str):
+			uuids = [uuids]
+		if not isinstance(uuids, list):
+			yield Error(message="create_report `finding_uuids` must be a list of `_uuid` strings.", _context=context)
+			return
+		uuids = [str(u).strip() for u in uuids if str(u).strip()]
 		if ctx.encryptor:
 			fields = _decrypt_dict(fields, ctx.encryptor)
 		if not fields["name"]:
@@ -103,21 +110,27 @@ class CreateReport(BaseTool):
 			return
 		report_type = action.get("report_type") if action.get("report_type") in _REPORT_TYPES else "external_pentest"
 		language = action.get("language") if action.get("language") in ("en", "fr") else "en"
-		if uuids:
-			query = {"_uuid": {"$in": uuids}}
-			scope = f"{len(uuids)} selected finding(s)"
-		else:
-			query = {"_type": "vulnerability", "_duplicate": {"$ne": True}, "_context.workspace_duplicate": {"$ne": True}}
-			scope = "every non-false-positive vulnerability"
+		query = {"_uuid": {"$in": uuids}} if uuids else {"_type": "vulnerability", "_duplicate": {"$ne": True}}
+		try:
+			matched = engine.count(query)
+		except Exception as e:
+			yield Error(message=f"create_report could not read the workspace findings: {e}", _context=context)
+			return
+		if not matched:
+			yield Error(message=(
+				"create_report found no matching finding in this workspace (false positives are excluded): "
+				"check the `finding_uuids` from query_workspace results."), _context=context)
+			return
 
 		if not ctx.dangerous:
+			summary = fields["executiveSummary"]
 			denial = yield from _ask_and_check(
 				ctx, isinstance(ctx.backend, RemoteBackend),
-				question=f"Create report '{fields['name']}' ({report_type}, {language}) from {scope}?",
+				question=f"Create report '{fields['name']}' ({report_type}, {language}) from {matched} finding(s)?",
 				permission_type="create_report",
 				value=fields["name"],
 				deny_message=f"Report not created: the user did not approve creating '{fields['name']}'.",
-				command=f"create_report {fields['name']!r}")
+				command=f"Summary: {summary[:300] + '...' if len(summary) > 300 else summary or '(none)'}")
 			if denial:
 				yield Warning(message=denial, _context=context)
 				return
@@ -133,6 +146,8 @@ class CreateReport(BaseTool):
 		message = f"Report '{fields['name']}' created with {total} finding(s)"
 		if created["truncated"]:
 			message += f" (capped at {_MAX_REPORT_FINDINGS}: pass finding_uuids to choose them)"
+		if created["skipped"]:
+			message += f" ({created['skipped']} finding(s) of a type a report does not hold were left out)"
 		message += f": {created['url']}" if created["url"] else f" (id {created['_id']})"
 		yield Ai(
 			content=message,
@@ -142,6 +157,7 @@ class CreateReport(BaseTool):
 		)
 		yield {
 			"_type": "report_created", "report_id": created["_id"], "url": created["url"], "name": fields["name"],
-			"findings": created["counts"], "truncated": created["truncated"], "message": message,
+			"findings": created["counts"], "truncated": created["truncated"], "skipped": created["skipped"],
+			"message": message,
 			"_context": {**context, "ai_query_result": True},
 		}

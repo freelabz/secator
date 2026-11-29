@@ -212,17 +212,29 @@ class ApiBackend(QueryBackend):
         The matching findings (workspace-scoped by the base query, at most ``limit``) are embedded
         in the report section of their type, with their remote ``_id``.
 
-        Returns ``{"_id", "url", "counts", "truncated"}``: ``url`` links to the report (empty when
-        it cannot be derived), ``counts`` the embedded findings per section.
+        Returns ``{"_id", "url", "counts", "truncated", "skipped"}``: ``url`` links to the report
+        (empty when it cannot be derived), ``counts`` the embedded findings per section, ``skipped``
+        the matches of a type no report section holds. Raises when no finding can be embedded.
         """
-        docs = self._search_items(self._merge_query(finding_query), limit=limit + 1, raise_errors=True)
+        query, docs, seen = self._merge_query(finding_query), [], set()
+        while len(docs) <= limit:  # page like _search_all: the endpoint may serve fewer than asked
+            page = self._search_items(query, limit=limit + 1 - len(docs), offset=len(docs), raise_errors=True)
+            page = [d for d in page if isinstance(d, dict) and d.get('_id') not in seen]
+            if not page:
+                break
+            seen.update(d.get('_id') for d in page)
+            docs.extend(page)
         payload = {**report, 'workspace_id': self.workspace_id}
-        counts = {}
+        counts, skipped = {}, 0
         for doc in docs[:limit]:
             section = _REPORT_SECTIONS.get(doc.get('_type'))
             if section and doc.get('_id'):
                 payload.setdefault(section, []).append(doc)
                 counts[section] = counts.get(section, 0) + 1
+            else:
+                skipped += 1
+        if not counts:
+            raise QueryBackendError('no matching finding can be put in a report', backend=self.name)
         result = self._make_request('POST', CONFIG.addons.api.report_create_endpoint, payload)
         report_id = (result or {}).get('_id') or (result or {}).get('id')
         if not report_id:
@@ -235,6 +247,7 @@ class ApiBackend(QueryBackend):
             'url': url.format(report_id=report_id) if url else '',
             'counts': counts,
             'truncated': len(docs) > limit,
+            'skipped': skipped,
         }
 
     def list_workspaces(self):

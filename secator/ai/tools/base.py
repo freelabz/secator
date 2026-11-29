@@ -123,7 +123,8 @@ class BaseTool:
 			External tools are never matched by a mode's ``tools:`` globs; they are added
 			per-run via ``extra_tools`` (or ``CONFIG.addons.ai.extra_tools``).
 		requires_driver: Name of a driver the tool needs (e.g. ``api``). When set, the tool
-			is offered only to a run whose ``context['drivers']`` lists that driver.
+			is offered only to a run whose query backend (resolved from ``context['drivers']``)
+			is that driver.
 
 	Every tool — built-in or external — implements its handler as :meth:`run` in its own
 	file; dispatch is identical for both.

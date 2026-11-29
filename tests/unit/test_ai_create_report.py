@@ -16,7 +16,7 @@ from secator.query._base import QueryBackendError
 if ADDONS_ENABLED['ai']:
 	from secator.ai.actions import ActionContext, dispatch_action
 	from secator.ai.tools import build_tool_schemas, tool_call_to_action
-	from secator.ai.interactivity import CLIBackend
+	from secator.ai.interactivity import AutoBackend, CLIBackend
 	from secator.output_types import Ai, Error, Warning
 
 WS = '0123456789abcdef01234567'
@@ -43,6 +43,15 @@ class TestCreateReportExposure(unittest.TestCase):
 			with self.subTest(mode=mode):
 				self.assertNotIn('create_report', _names(mode, drivers=['api']))
 
+	def test_follows_the_resolved_query_backend(self):
+		# A local store listed with the api driver is the run's query backend: no report store.
+		self.assertNotIn('create_report', _names('scan', drivers=['mongodb', 'api']))
+		self.assertIn('create_report', _names('scan', drivers=['api', 'gcs']))
+
+	def test_not_offered_without_a_user_to_approve(self):
+		self.assertNotIn('create_report', _names('scan', drivers=['api'], backend=AutoBackend()))
+		self.assertIn('create_report', _names('scan', drivers=['api'], backend=CLIBackend()))
+
 	def test_tool_call_maps_to_action(self):
 		self.assertEqual(tool_call_to_action('create_report', {'name': 'r'})['action'], 'create_report')
 
@@ -52,9 +61,11 @@ class TestCreateReportTool(unittest.TestCase):
 
 	def _ctx(self, backend_name='api', answer='allow', dangerous=False):
 		engine = MagicMock()
+		engine.count.return_value = 2
 		engine.backend.name = backend_name
 		engine.backend.create_report.return_value = {
-			'_id': 'r1', 'url': 'https://example.com/report/r1', 'counts': {'vulnerabilities': 2}, 'truncated': False}
+			'_id': 'r1', 'url': 'https://example.com/report/r1', 'counts': {'vulnerabilities': 2}, 'truncated': False,
+			'skipped': 0}
 		ui = MagicMock()
 		ui.ask_user.return_value = {'answer': answer} if answer else None
 		ctx = ActionContext(targets=[], model='m', context={'workspace_id': WS, 'drivers': ['api']},
@@ -71,6 +82,7 @@ class TestCreateReportTool(unittest.TestCase):
 		out = self._run(ctx, report_type='web_application', language='fr', company_name='Acme')
 		ui.ask_user.assert_called_once()
 		self.assertEqual(ui.ask_user.call_args.kwargs['permission_type'], 'create_report')
+		self.assertIn('Two critical issues.', ui.ask_user.call_args.kwargs['command'])
 		report, query = backend.create_report.call_args.args
 		self.assertEqual(report, {'name': 'Acme pentest', 'executiveSummary': 'Two critical issues.',
 		                          'companyName': 'Acme', 'type': 'web_application', 'language': 'fr'})
@@ -94,6 +106,38 @@ class TestCreateReportTool(unittest.TestCase):
 		self._run(ctx, finding_uuids=['u1', ' ', 'u2'])
 		_, query = backend.create_report.call_args.args
 		self.assertEqual(query, {'_uuid': {'$in': ['u1', 'u2']}})
+
+	def test_finding_uuids_as_a_plain_string(self):
+		ctx, backend, _ = self._ctx()
+		self._run(ctx, finding_uuids='u1')
+		self.assertEqual(backend.create_report.call_args.args[1], {'_uuid': {'$in': ['u1']}})
+
+	def test_finding_uuids_of_a_wrong_type(self):
+		ctx, backend, _ = self._ctx()
+		out = self._run(ctx, finding_uuids={'u1': 1})
+		backend.create_report.assert_not_called()
+		self.assertTrue(any(isinstance(o, Error) for o in out))
+
+	def test_nothing_matched_asks_nothing(self):
+		ctx, backend, ui = self._ctx()
+		ctx._query_engine.count.return_value = 0
+		out = self._run(ctx, finding_uuids=['stale'])
+		ui.ask_user.assert_not_called()
+		backend.create_report.assert_not_called()
+		self.assertIn('no matching finding', [o for o in out if isinstance(o, Error)][0].message)
+
+	def test_placeholders_are_decrypted_before_the_write(self):
+		ctx, backend, _ = self._ctx()
+		ctx.encryptor = MagicMock()
+		ctx.encryptor.decrypt.side_effect = lambda v: v.replace('[HOST_1]', 'app.example.com')
+		self._run(ctx, executive_summary='SQL injection on [HOST_1].')
+		self.assertEqual(backend.create_report.call_args.args[0]['executiveSummary'], 'SQL injection on app.example.com.')
+
+	def test_skipped_findings_are_reported(self):
+		ctx, backend, _ = self._ctx()
+		backend.create_report.return_value['skipped'] = 3
+		out = self._run(ctx)
+		self.assertIn('3 finding(s)', [o for o in out if isinstance(o, dict)][0]['message'])
 
 	def test_denied_creates_nothing(self):
 		for answer in ('deny', None):
@@ -148,7 +192,7 @@ class TestApiBackendCreateReport(unittest.TestCase):
 		{'_id': 'f4', '_type': 'exploit'},  # no report section: skipped
 	]
 
-	def _backend(self, docs=None, created=None):
+	def _backend(self, docs=None, created=None, page_size=1000):
 		backend = ApiBackend(workspace_id=WS)
 		backend.api_url = 'https://example.com/api'
 		calls = []
@@ -156,7 +200,8 @@ class TestApiBackendCreateReport(unittest.TestCase):
 		def request(method, endpoint, data=None):
 			calls.append((method, endpoint, data))
 			if endpoint.startswith(backend.search_endpoint):
-				return {'items': list(self.DOCS if docs is None else docs)}
+				offset = int(endpoint.split('skip=')[1].split('&')[0])
+				return {'items': list(self.DOCS if docs is None else docs)[offset:offset + page_size]}
 			return {'created': True, '_id': 'r1'} if created is None else created
 
 		backend._make_request = request
@@ -166,7 +211,7 @@ class TestApiBackendCreateReport(unittest.TestCase):
 		backend, calls = self._backend()
 		with mock.patch('secator.query.api.CONFIG.addons.api.report_url', ''):
 			res = backend.create_report({'name': 'r', 'type': 'external_pentest'}, {'_type': 'vulnerability'})
-		search, post = calls
+		search, _, post = calls  # the 2nd search page is empty
 		self.assertEqual(search[2]['_context.workspace_id'], WS)
 		self.assertEqual(search[2]['is_false_positive'], {'$ne': True})
 		self.assertEqual(post[:2], ('POST', 'reports'))
@@ -176,7 +221,19 @@ class TestApiBackendCreateReport(unittest.TestCase):
 		self.assertEqual([d['_id'] for d in payload['hosts']], ['f2'])
 		self.assertNotIn('ports', payload)
 		self.assertEqual(res, {'_id': 'r1', 'url': 'https://example.com/report/r1',
-		                       'counts': {'vulnerabilities': 2, 'hosts': 1}, 'truncated': False})
+		                       'counts': {'vulnerabilities': 2, 'hosts': 1}, 'truncated': False, 'skipped': 2})
+
+	def test_pages_through_short_pages(self):
+		backend, calls = self._backend(page_size=2)
+		res = backend.create_report({'name': 'r'}, {})
+		self.assertEqual(res['counts'], {'vulnerabilities': 2, 'hosts': 1})
+		self.assertEqual(len([c for c in calls if c[0] == 'POST' and c[1] == 'reports']), 1)
+
+	def test_nothing_to_embed_raises_before_posting(self):
+		backend, calls = self._backend(docs=[{'_id': 'f4', '_type': 'exploit'}])
+		with self.assertRaises(QueryBackendError):
+			backend.create_report({'name': 'r'}, {})
+		self.assertFalse([c for c in calls if c[1] == 'reports'])
 
 	def test_workspace_scope_cannot_be_overridden(self):
 		backend, calls = self._backend()
@@ -201,6 +258,7 @@ class TestApiBackendCreateReport(unittest.TestCase):
 		res = backend.create_report({'name': 'r'}, {}, limit=2)
 		self.assertTrue(res['truncated'])
 		self.assertIn('limit=3', calls[0][1])
+		self.assertEqual(len([c for c in calls if c[1].startswith(backend.search_endpoint)]), 1)
 		self.assertEqual(sum(res['counts'].values()), 2)
 
 	def test_missing_report_id_raises(self):
