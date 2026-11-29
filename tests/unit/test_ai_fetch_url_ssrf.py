@@ -1,6 +1,8 @@
 """fetch_url: optional strict SSRF mode, clearer errors, dedicated web proxy."""
 import socket
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from secator.definitions import ADDONS_ENABLED
@@ -149,6 +151,89 @@ class TestStrictOn(unittest.TestCase):
 			mock.patch('requests.Session.get', return_value=_Resp()):
 			result, err = fetch_url('https://github.com/', strict=True, proxy_url='http://10.0.0.1:3128')
 		self.assertIsNone(err)
+
+
+class _Handler(BaseHTTPRequestHandler):
+	def do_GET(self):
+		self.server.hits.append(self.path)
+		body = b'<html><title>Local</title><body>ok</body></html>'
+		self.send_response(200)
+		self.send_header('Content-Type', 'text/html')
+		self.send_header('Content-Length', str(len(body)))
+		self.end_headers()
+		self.wfile.write(body)
+
+	def log_message(self, *args):
+		pass
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestConnectedPeerCheck(unittest.TestCase):
+	"""Strict mode checks the address the socket actually connected to, not only the pre-check lookup."""
+
+	PUBLIC = '93.184.215.14'
+
+	def setUp(self):
+		self.server = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+		self.server.hits = []
+		self.port = self.server.server_address[1]
+		threading.Thread(target=self.server.serve_forever, daemon=True).start()
+		self.addCleanup(self.server.server_close)
+		self.addCleanup(self.server.shutdown)
+
+	def _gai(self, precheck_addr, connect_addr):
+		"""Pre-check lookup (port=None) gets ``precheck_addr``; the connect lookup gets ``connect_addr``."""
+		def fake(host, port, *args, **kwargs):
+			if port is None:
+				return _gai(precheck_addr)
+			return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (connect_addr, self.port))]
+		return mock.patch('socket.getaddrinfo', side_effect=fake)
+
+	def test_second_lookup_to_loopback_refused(self):
+		with self._gai(self.PUBLIC, '127.0.0.1'):
+			result, err = fetch_url(f'http://example.com:{self.port}/', strict=True, proxy_url='')
+		self.assertIsNone(result)
+		self.assertIn('connection peer 127.0.0.1 is not a public address', err)
+		self.assertEqual(self.server.hits, [])
+
+	def test_public_peer_fetched(self):
+		# Treat the local test server as public so the full strict path can run without network.
+		with self._gai('127.0.0.1', '127.0.0.1'), mock.patch.object(fu, '_ip_is_public', return_value=True):
+			result, err = fetch_url(f'http://example.com:{self.port}/page', strict=True, proxy_url='')
+		self.assertIsNone(err)
+		self.assertEqual(result['title'], 'Local')
+		self.assertEqual(self.server.hits, ['/page'])
+
+	def test_strict_off_not_checked(self):
+		with self._gai('127.0.0.1', '127.0.0.1'):
+			result, err = fetch_url(f'http://example.com:{self.port}/', strict=False, proxy_url='')
+		self.assertIsNone(err)
+		self.assertEqual(result['title'], 'Local')
+
+	def _new_conn(self, sock):
+		conn = fu._PublicPeerHTTPConnection('example.com', 80)
+		with mock.patch('urllib3.connection.HTTPConnection._new_conn', return_value=sock):
+			return conn._new_conn()
+
+	def test_unknown_peer_refused(self):
+		from urllib3.exceptions import NewConnectionError
+		sock = mock.Mock()
+		sock.getpeername.side_effect = OSError('not connected')
+		with self.assertRaises(NewConnectionError) as ctx:
+			self._new_conn(sock)
+		self.assertIn('(unknown) is not a public address', str(ctx.exception))
+		sock.close.assert_called_once()
+
+	def test_public_peer_socket_kept(self):
+		sock = mock.Mock()
+		sock.getpeername.return_value = (self.PUBLIC, 80)
+		self.assertIs(self._new_conn(sock), sock)
+		sock.close.assert_not_called()
+
+	def test_https_pool_uses_checked_connection(self):
+		s = _build_session(strict=True)
+		pool = s.get_adapter('https://x/').poolmanager.connection_from_url('https://example.com/')
+		self.assertTrue(issubclass(pool.ConnectionCls, fu._PublicPeerMixin))
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')

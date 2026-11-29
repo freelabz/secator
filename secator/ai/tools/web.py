@@ -20,8 +20,9 @@ enable on shared or server-side deployments) additionally:
 is resolved locally and every A/AAAA record must be global. This blocks the cloud metadata
 endpoints (169.254.169.254, 100.100.100.200), loopback (incl. ``localhost``), RFC 1918 and
 other internal addresses;
-- connects through :class:`_PeerValidatingHTTPAdapter`, which re-validates the *connected*
-peer IP and tears the socket down if it is not public (defeats DNS rebinding).
+- connects through :class:`_PeerValidatingHTTPAdapter`, which checks the *connected* peer IP
+right after the socket opens (before TLS or the request) and refuses a non-public or unknown
+peer, so a second DNS answer that differs from the checked one is not used.
 
 With strict mode off, fetch_url is open: no host/address filtering at all.
 
@@ -70,6 +71,9 @@ import html
 import urllib.request
 from urllib.parse import urlparse, urljoin, parse_qs, urlencode
 from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import NewConnectionError
 from typing import Dict, Generator
 from secator.utils import debug
 from secator.output_types import Ai, Error, Info
@@ -191,39 +195,54 @@ def is_safe_public_url(url, strict=True, proxied=False):
 	return True, ''
 
 
+class _PublicPeerMixin:
+	"""urllib3 connection mixin: check the peer IP as soon as the socket is connected.
+
+	The pre-flight :func:`is_safe_public_url` resolves the host and checks the records, but
+	urllib3 resolves the host again when it opens the socket and may get a different answer.
+	Checking the connected socket's peer, before TLS or any request byte, makes the check
+	apply to the address actually used. A peer that cannot be read is refused."""
+
+	def _new_conn(self):
+		sock = super()._new_conn()
+		try:
+			peer = sock.getpeername()[0]
+			public = _ip_is_public(ipaddress.ip_address(peer.split('%')[0]))
+		except (OSError, ValueError, TypeError, IndexError):
+			peer, public = None, False
+		if not public:
+			sock.close()
+			raise NewConnectionError(self, f'connection peer {peer or "(unknown)"} is not a public address')
+		return sock
+
+
+class _PublicPeerHTTPConnection(_PublicPeerMixin, HTTPConnection):
+	pass
+
+
+class _PublicPeerHTTPSConnection(_PublicPeerMixin, HTTPSConnection):
+	pass
+
+
+class _PublicPeerHTTPConnectionPool(HTTPConnectionPool):
+	ConnectionCls = _PublicPeerHTTPConnection
+
+
+class _PublicPeerHTTPSConnectionPool(HTTPSConnectionPool):
+	ConnectionCls = _PublicPeerHTTPSConnection
+
+
 class _PeerValidatingHTTPAdapter(HTTPAdapter):
-	"""HTTPAdapter that re-validates the *connected* peer IP, defeating DNS rebinding.
+	"""HTTPAdapter whose connections refuse a non-public peer at connect time (see
+	:class:`_PublicPeerMixin`). Only used without a proxy: through a proxy the socket peer
+	is the proxy itself, so there is nothing to check here."""
 
-	The pre-flight :func:`is_safe_public_url` resolves the host and checks the records,
-	but ``requests`` resolves the host again when it opens the socket, so a TTL-0 domain
-	could answer with a public IP for the check and an internal IP for the connection
-	(169.254.169.254, an RFC-1918 host, …). This adapter inspects the actual socket's
-	peer address after connect and tears the connection down if it is not public."""
-
-	def send(self, request, *args, **kwargs):
-		resp = super().send(request, *args, **kwargs)
-		sock = getattr(getattr(resp, 'raw', None), '_connection', None)
-		# urllib3 keeps the underlying socket on the connection object (.sock).
-		real_sock = getattr(getattr(resp.raw, '_fp', None), 'fp', None)
-		peer = None
-		for candidate in (getattr(sock, 'sock', None), real_sock):
-			getpeername = getattr(candidate, 'getpeername', None) if candidate else None
-			if getpeername:
-				try:
-					peer = getpeername()[0]
-					break
-				except OSError:
-					continue
-		if peer is not None:
-			try:
-				if not _ip_is_public(ipaddress.ip_address(peer.split('%')[0])):
-					resp.close()
-					raise _requests_lib.RequestException(
-						f'connection peer {peer} is not a public address (SSRF/DNS-rebinding blocked)')
-			except ValueError:
-				resp.close()
-				raise _requests_lib.RequestException(f'connection peer {peer!r} is not a valid IP')
-		return resp
+	def init_poolmanager(self, *args, **kwargs):
+		super().init_poolmanager(*args, **kwargs)
+		self.poolmanager.pool_classes_by_scheme = {
+			'http': _PublicPeerHTTPConnectionPool,
+			'https': _PublicPeerHTTPSConnectionPool,
+		}
 
 
 def _ai_web_settings():
@@ -353,8 +372,8 @@ def fetch_url(url, max_chars=_MAX_CHARS_DEFAULT, timeout=_TIMEOUT, strict=None, 
 			return None, f'refused to fetch {current!r}: {reason}'
 		try:
 			# allow_redirects=False so we re-validate every hop against the SSRF guard;
-			# in strict mode the peer-validating adapter also re-checks the connected IP
-			# (DNS rebinding); ambient proxies are ignored, and no cookies/auth are attached.
+			# in strict mode the peer-validating adapter also checks the connected IP;
+			# ambient proxies are ignored, and no cookies/auth are attached.
 			resp = session.get(
 				current,
 				headers={'User-Agent': _UA, 'Accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8'},
