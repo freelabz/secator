@@ -318,12 +318,12 @@ class TestCommandTaskNeedsApproval(unittest.TestCase):
 			self.assertEqual(result.decision, "ask", f"isolated={isolated}")
 			self.assertEqual(result.shell_command, "echo hello")
 
-	def test_auto_and_subagent_deny(self):
+	def test_auto_denies(self):
 		for isolated in (False, True):
 			backend = SpyAuto()
 			denial, _ = _guard(self.ACTION, isolated=isolated, backend=backend, engine=self._engine())
 			self.assertIsNotNone(denial, f"isolated={isolated}")
-			self.assertLessEqual(backend.ask_calls, 1)
+			self.assertEqual(backend.ask_calls, 1)
 
 	def test_interactive_prompts_once(self):
 		backend = SpyCLI(answer="allow")
@@ -338,8 +338,21 @@ class TestCommandTaskNeedsApproval(unittest.TestCase):
 	def test_explicit_deny_and_empty(self):
 		engine = self._engine(deny=["task(command)"])
 		self.assertEqual(engine.check_action(self.ACTION).decision, "deny")
+		engine = self._engine(deny=["shell(echo)"])
+		self.assertEqual(engine.check_action(self.ACTION).decision, "deny")
 		result = self._engine().check_action({"action": "task", "name": "command", "targets": []})
 		self.assertEqual(result.decision, "deny")
+
+	def test_approved_command_hosts_are_scope_checked(self):
+		engine = PermissionEngine(
+			{"allow": ["task(*)"], "deny": [], "ask": ["target(*)"]}, targets=[], workspace="/tmp/ws",
+			in_scope=["192.0.2.1"])
+		action = {"action": "task", "name": "command", "targets": ["curl http://198.51.100.7/"]}
+		engine.approved_shell_commands.add("curl http://198.51.100.7/")
+		self.assertNotEqual(engine.check_action(action).decision, "allow")
+		action = {"action": "task", "name": "command", "targets": ["curl http://192.0.2.1/"]}
+		engine.approved_shell_commands.add("curl http://192.0.2.1/")
+		self.assertEqual(engine.check_action(action).decision, "allow")
 
 
 if __name__ == "__main__":

@@ -1422,10 +1422,8 @@ class PermissionEngine:
 		* Isolation (``self.isolated``): the sandbox container is the command/filesystem
 		  boundary, so the shell-command and path layers are dropped to ``allow``. Target
 		  (network egress) and sensitive-env layers are UNAFFECTED — those still gate.
-		  For a shell action the target layer reads hosts from the command TEXT, so a host
-		  built at run time (shell variables, command substitution, decoded strings) is not
-		  seen: it keeps ordinary commands in scope, but it is not a network boundary. A strict
-		  scope for isolated shells needs an egress policy on the sandbox network.
+		  For shell actions the target layer is best-effort (it reads the command text); a
+		  strict egress boundary for isolated shells needs a network policy on the sandbox.
 		* Fail-safe: a fault in the sub-steps (rule/regex matching, path/env detection —
 		  all over LLM-shaped input) resolves deterministically to a non-``ask`` verdict,
 		  never an ``ask`` (which would spin the caller's prompt loop) and never a
@@ -1622,10 +1620,12 @@ class PermissionEngine:
 			# silently: ask like an unknown shell command (denied when nobody can answer).
 			if action_type == "task" and name.split("/")[0] == "command" and result.decision != "deny":
 				command = "\n".join(str(t) for t in action.get("targets") or [])
-				if not command.strip():
-					return PermissionResult(decision="deny", reason="Empty command")
+				# shell deny rules, the empty-command deny and this run's approvals apply as for run_shell
+				shell_result = self._check_action_type("shell", {"command": command})
+				if shell_result.decision == "deny" and not _is_default_deny(shell_result):
+					return shell_result
 				if command.strip() in self.approved_shell_commands:
-					return PermissionResult(decision="allow", reason="shell command approved this run")
+					return shell_result
 				return PermissionResult(
 					decision="ask",
 					reason="The command task runs a raw shell command",
@@ -1835,7 +1835,11 @@ class PermissionEngine:
 			# task/workflow/subagent all carry a `targets` list — scope-check them (a
 			# subagent's targets are enforced at spawn, in addition to its child actions
 			# being guardrail-checked inside its own run). Filter out file paths / non-network.
-			return [t for t in action.get("targets", []) if _is_network_target(t) and not _is_file_path(t)]
+			targets = action.get("targets", [])
+			if action_type == "task" and action.get("name", "").split("/")[0] == "command":
+				# command task targets are shell lines: scope-check the hosts they reach, as for shell
+				return [t for line in targets for t in extract_command_targets(str(line))]
+			return [t for t in targets if _is_network_target(t) and not _is_file_path(t)]
 		return []
 
 	def add_runtime_allow(self, rules: List[str]) -> None:
