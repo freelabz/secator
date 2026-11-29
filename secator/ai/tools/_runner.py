@@ -540,14 +540,19 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 	# parent's record of the spawn, NOT internal, so it must not carry it (a nested
 	# subagent's context DOES set it — `_child_preamble` — which would otherwise drop the
 	# card from the very conversation it belongs to). The label rides on extra_data.subagent.
+	# Likewise drop the child's `parent_session_id` (= this conversation): on a card it
+	# would mark the parent conversation as a subagent of itself. A nested subagent's card
+	# keeps its own conversation's parent link.
 	card_context = context
 	if is_ai_subagent:
 		extra_data["subagent"] = subagent_label
 		extra_data["subagent_session_id"] = sub_session
 		card_context = {
-			**{k: v for k, v in context.items() if k != "subagent"},
+			**{k: v for k, v in context.items() if k not in ("subagent", "parent_session_id")},
 			"session_id": parent_session,
 		}
+		if ctx.context.get("parent_session_id"):
+			card_context["parent_session_id"] = ctx.context["parent_session_id"]
 	yield Ai(
 		content=name,
 		ai_type=runner_type,
