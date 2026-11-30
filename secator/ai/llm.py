@@ -17,24 +17,21 @@ from secator.rich import console
 from secator.utils import format_token_count
 
 
-# Module-level state for litellm initialization
 _llm_initialized = False
 
 
 def init_llm(api_key: Optional[str] = None):
-	"""Initialize litellm once (singleton pattern to avoid callback accumulation)."""
+	"""Set the API key of this call, and configure litellm logging on the first one."""
 	global _llm_initialized
 
 	import litellm
 
-	# Set the key of THIS call, clearing any earlier one: litellm.api_key is process-wide, so a
-	# stale key would otherwise be sent to whatever provider a later key-less call targets.
+	# litellm.api_key is process-wide: an earlier key must not reach the provider of a key-less call.
 	litellm.api_key = api_key or None
 
 	if _llm_initialized:
 		return
 
-	# Suppress litellm's own debug logs unless 'litellm.debug' is explicitly set
 	if "litellm.debug" not in CONFIG.debug:
 		litellm.suppress_debug_info = True
 		litellm.set_verbose = False
@@ -53,7 +50,7 @@ def _debug_callbacks():
 	from litellm.integrations.custom_logger import CustomLogger
 
 	class LLMCallbackHandler(CustomLogger):
-		"""Custom handler for logging LLM calls."""
+		"""Prints the messages of each request (the new ones only) and each response."""
 		_last_message_count = 0
 
 		def log_pre_api_call(self, model, messages, kwargs):
@@ -64,8 +61,7 @@ def _debug_callbacks():
 			MAX_LEN = 2000
 			role_styles = {"system": "blue", "user": "green", "assistant": "red", "tool": "yellow"}
 			message_count = len(messages)
-			# Only update counter when conversation is growing (same conversation)
-			# A smaller message list means a side call (e.g. detect_mode) — show all, don't update
+			# A list that did not grow is another conversation (intent detection, compaction): show it all.
 			is_side_call = message_count <= self._last_message_count
 			prev_count = 0 if is_side_call else self._last_message_count
 			if not is_side_call:
@@ -83,7 +79,6 @@ def _debug_callbacks():
 				if "litellm.raw" not in CONFIG.debug:
 					if len(content) > MAX_LEN:
 						content = content[:MAX_LEN] + f"\n\n... ({len(content) - MAX_LEN} chars truncated)"
-				# For assistant messages with tool_calls, show the tool calls
 				if msg.get("role") == "assistant" and msg.get("tool_calls"):
 					parts = [content] if content else []
 					for tc in msg["tool_calls"]:
@@ -95,7 +90,6 @@ def _debug_callbacks():
 				else:
 					renderable = Text(content)
 
-				# For tool results, pretty-print the JSON content
 				title_extra = ""
 				if msg.get("role") == "tool":
 					tool_name = msg.get("name", msg.get("tool_call_id", ""))
@@ -144,12 +138,7 @@ def _debug_callbacks():
 
 
 def _estimate_usage(model: str, messages: List[Dict], content: str, tool_calls) -> Dict:
-	"""Estimate tokens when the provider omits `usage`, so calls are never unmetered.
-
-	Uses litellm's own token counter for the model in use — prompt tokens from the
-	request messages, completion tokens from the response text (+ any tool-call
-	name/arguments). Returns the same shape as the real-usage dict (cost unknown).
-	"""
+	"""Usage counted with litellm's tokenizer, for a reply without ``usage``: no call goes unmetered."""
 	import litellm
 
 	def _count(**kw):
@@ -173,12 +162,7 @@ def _estimate_usage(model: str, messages: List[Dict], content: str, tool_calls) 
 
 
 class OAuth2TokenCache:
-	"""In-memory OAuth2 client-credentials access token for the configured LLM endpoint.
-
-	The token is fetched from ``addons.ai.oauth2_endpoint`` and reused until shortly before
-	its ``expires_in``; ``get(force=True)`` refetches it (e.g. after a 401). It is never
-	logged or persisted.
-	"""
+	"""The OAuth2 client-credentials token of the configured endpoint: kept in memory, refetched before it expires."""
 
 	REFRESH_MARGIN = 30  # seconds before expiry to refetch
 
@@ -297,12 +281,7 @@ def _is_context_overflow(error):
 
 
 def _merge_choices(choices):
-	"""(content, tool_calls, finish_reason) of all ``choices`` (we never ask for ``n`` > 1).
-
-	Some OpenAI-compatible endpoints (and LiteLLM's Responses bridge) return one choice per
-	output message, the tool calls on the last one: a short text then a tool call is two
-	choices, so reading ``choices[0]`` only would drop the tool call.
-	"""
+	"""(content, tool_calls, finish_reason) of all ``choices`` (we never ask for ``n`` > 1)."""
 	content = '\n\n'.join(c.message.content for c in choices if c.message.content)
 	tool_calls, seen = [], set()
 	for tc in (tc for c in choices for tc in (getattr(c.message, 'tool_calls', None) or [])):
@@ -322,14 +301,7 @@ _SPLIT_TOOL_CALL_BASES = set()
 
 
 def _split_text_and_tool_calls(messages):
-	"""Replay an assistant turn with both text and tool calls as two assistant messages.
-
-	Some OpenAI-compatible endpoints convert Chat Completions to the Responses API and drop
-	the tool calls of an assistant message that also has text, then reject the following
-	tool results ("No tool call found for function call output"). The text goes first, then
-	a tool-call-only message, so the tool results still follow their calls. Only used for
-	such endpoints: chat templates that need alternating roles reject two assistant messages.
-	"""
+	"""Replay an assistant turn with both text and tool calls as two assistant messages."""
 	out = []
 	for msg in messages:
 		if msg.get("role") == "assistant" and msg.get("tool_calls") and msg.get("content"):
@@ -348,24 +320,17 @@ def call_llm(
 	tools: Optional[List[Dict]] = None,
 	purpose: str = 'main',
 ) -> Dict:
-	"""Call litellm completion and return response with usage. ``purpose`` names the call in errors."""
+	"""One model call. Returns ``{content, usage, tool_calls, finish_reason}``; ``purpose`` names the call in errors."""
 	import time
 	import litellm
 	from secator.ai.history import OUTPUT_TOKEN_RESERVATION
 
 	max_retries = 3
 
-	# Initialize litellm once (avoids callback accumulation)
 	init_llm(api_key=api_key)
 
-	# Strip secator-internal per-message fields before sending to the model. Each
-	# message may carry bookkeeping keys ChatHistory owns (e.g. `_token_count` /
-	# `_token_model`, its per-model token cache) — not part of the chat-completion
-	# message schema. Some providers reject them or, worse, silently return an empty
-	# response when a message has unknown keys (observed with a local model). We can't
-	# use litellm's drop_params (it only drops top-level params, not nested message
-	# sub-fields), so copy each message without the `_`-prefixed keys. The originals
-	# are untouched, so the caller's token cache / accounting keep working.
+	# Send copies without the `_` keys ChatHistory keeps on messages: some providers reject
+	# unknown message keys, or answer with an empty reply.
 	llm_messages = [
 		{k: v for k, v in m.items() if not str(k).startswith('_')}
 		for m in messages
@@ -404,21 +369,15 @@ def call_llm(
 		if _normalize_api_base(api_base)[1]:
 			raise ValueError('addons.ai.api_base must be https:// (http:// only for a bare localhost host) with OAuth2.')
 		kwargs["api_key"] = _oauth2_tokens.get()
-	# HARD DEBUG (ALL COMPLETE MESSAGES EXCEPT SYSPROMPT)
-	# Remove only when we have a better way to show this
 	if tools is not None:
 		kwargs["tools"] = tools  # tool_choice left unset: "auto" is the default with tools
 
-	# Normalize assistant messages that have tool_calls but no 'content' key.
-	# litellm's trim_messages crashes with KeyError: 'content' on such messages.
-	# An empty content on a tool-call turn (older saved histories) becomes None too:
-	# some Chat-to-Responses converters treat "" as a text message and drop the calls.
+	# litellm needs a `content` key on every assistant message. On a tool-call turn "" becomes
+	# None too: some Chat-to-Responses converters read "" as text and drop the calls.
 	for msg in kwargs["messages"]:
 		if msg.get("role") == "assistant" and ("content" not in msg or (msg.get("tool_calls") and msg["content"] == "")):
 			msg["content"] = None
 
-	# Sanitize orphan tool_use blocks (Anthropic requires every tool_use to have
-	# a matching tool_result). Safety net in case the caller bypassed ChatHistory.
 	_repair_orphan_tool_uses(kwargs["messages"])
 	if model.startswith('openai/') and (api_base or '') in _SPLIT_TOOL_CALL_BASES:
 		kwargs["messages"] = _split_text_and_tool_calls(kwargs["messages"])
@@ -437,18 +396,14 @@ def call_llm(
 			"message then a tool-call message from now on.")))
 		return True
 
-	# 400s are non-transient (malformed request, context_length_exceeded, ...) —
-	# handled separately below and NOT in this transient-retry tuple.
 	retryable = (
 		litellm.InternalServerError, litellm.RateLimitError,
 		litellm.ServiceUnavailableError, litellm.APIConnectionError,
 		litellm.APIError
 	)
 	for attempt in range(1, max_retries + 1):
-		# Chat Completions tool messages have no `name` and strict OpenAI-compatible
-		# endpoints reject it; litellm's other routes match tool results by
-		# `tool_call_id` (Gemini recovers the name from it). Done per attempt, as the
-		# orphan repair inserts tool messages (these dicts are already copies).
+		# Strict OpenAI-compatible endpoints reject `name` on tool messages. Per attempt: the
+		# pair repair below inserts tool messages.
 		for msg in kwargs["messages"]:
 			if msg.get("role") == "tool":
 				msg.pop("name", None)
@@ -456,8 +411,7 @@ def call_llm(
 			response = litellm.completion(**kwargs)
 			break
 		except litellm.BadRequestError as e:
-			# 400s fail fast, except the orphan tool_use case which we repair
-			# and retry without backoff, while attempts remain (else raise it).
+			# A 400 is not retried, unless splitting or repairing the transcript can fix it.
 			if attempt < max_retries and split_after(e):
 				continue
 			err_str = str(e)
@@ -501,8 +455,7 @@ def call_llm(
 			console.print(Error(message=hint))
 			raise
 
-	# An empty `choices` list comes back without an exception: raise one that carries
-	# the response fields saying why (stop reason, provider error, usage).
+	# An empty reply raises an error carrying the response fields that say why.
 	content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
 	empty = not (content or tool_calls)
 	raw = response.model_dump() if empty and hasattr(response, 'model_dump') else {}
@@ -554,22 +507,14 @@ def call_llm(
 			"cost": cost,
 		}
 	else:
-		# usage missing/empty (streaming, some models) — estimate so the call
-		# is still metered instead of silently counting 0 tokens.
 		usage = _estimate_usage(model, kwargs["messages"], content, tool_calls)
 		console.print(Warning(
 			message=f"LLM response missing usage; estimated ~{usage['tokens']} tokens for metering."))
 
-	# finish_reason distinguishes a genuinely-empty turn from a truncated one
-	# (finish_reason == "length") — the caller uses it to report the real cause
-	# of an empty response instead of blaming tool-calling support.
 	return {"content": content, "usage": usage, "tool_calls": tool_calls, "finish_reason": finish_reason}
 
 
-# Some models (Hermes-style / XML tool-calling) emit tool calls as TEXT in the
-# message content instead of native structured `tool_calls`. litellm hands that
-# text back as `content` with an empty `tool_calls`. These regexes recover the
-# calls so the loop can dispatch them like native ones.
+# Some models write their tool calls as text (`<tool_call>` blocks) in the reply content.
 _TOOL_CALL_BLOCK_RE = re.compile(r'<tool_call>\s*(.*?)\s*</tool_call>', re.DOTALL | re.IGNORECASE)
 
 
@@ -583,8 +528,7 @@ _PARAM_RE = re.compile(
 
 
 def _coerce_param_value(raw: str) -> Any:
-	"""A <parameter> value may be JSON (number/bool/object/array/quoted string) or
-	plain text. Try JSON; fall back to the raw string on failure."""
+	"""A ``<parameter>`` value: parsed as JSON when it is, else the text."""
 	if raw == "":
 		return raw
 	try:
@@ -594,12 +538,7 @@ def _coerce_param_value(raw: str) -> Any:
 
 
 def _parse_tool_call_block(block: str, index: int):
-	"""Parse one <tool_call> body into a litellm-shaped call, or None if unparseable.
-
-	Supports both bodies models emit:
-	  * XML-style:  <function=NAME> <parameter=KEY>VALUE</parameter> ...
-	  * JSON-style: {"name": "NAME", "arguments": {...}}
-	"""
+	"""A tool call from one ``<tool_call>`` body (XML-style or JSON), shaped like a native one; None if unparseable."""
 	name = None
 	args: Dict = {}
 	fn = _FUNCTION_RE.search(block)
@@ -623,8 +562,6 @@ def _parse_tool_call_block(block: str, index: int):
 				pass
 	if not name:
 		return None
-	# Shape it exactly like a native litellm tool call (attribute access + JSON-string
-	# arguments) so _process_tool_calls / _add_assistant_to_history consume it unchanged.
 	return SimpleNamespace(
 		id=f"textcall_{index}_{name}",
 		type="function",
@@ -633,14 +570,7 @@ def _parse_tool_call_block(block: str, index: int):
 
 
 def parse_text_tool_calls(content: Optional[str]) -> Tuple[List, Optional[str]]:
-	"""Recover tool calls a model emitted as text inside `content`.
-
-	Returns (tool_calls, cleaned_content):
-	  * tool_calls — litellm-shaped calls (empty if none found / all unparseable);
-	  * cleaned_content — `content` with every consumed <tool_call> block stripped,
-	    so the raw XML is not shown to the user. Unchanged when nothing is parsed.
-	Never raises: malformed blocks are skipped.
-	"""
+	"""``(tool_calls, content without their blocks)`` for a reply whose tool calls came as text."""
 	if not content or '<tool_call>' not in content.lower():
 		return [], content
 	tool_calls = [
@@ -654,8 +584,7 @@ def parse_text_tool_calls(content: Optional[str]) -> Tuple[List, Optional[str]]:
 
 
 def _format_token_breakdown(token_count, ctx_window, by_role):
-	"""Format the token/context-window/per-role strings shared by the LLM status
-	spinner and the prompt_user title recap."""
+	"""``(tokens, context window, per-role tokens)`` as rich markup."""
 	token_str = format_token_count(token_count, icon='arrow_up', compact=True)
 	ctx_str = format_token_count(ctx_window, compact=True)
 	role_parts = []
@@ -667,7 +596,7 @@ def _format_token_breakdown(token_count, ctx_window, by_role):
 
 
 def format_llm_status(token_count, ctx_window, by_role, model=None):
-	"""Format a rich status message for LLM calls with model, token counts and a spinner message."""
+	"""The spinner line shown during a model call: a message, the model and the token counts."""
 	token_str, ctx_str, role_str = _format_token_breakdown(token_count, ctx_window, by_role)
 	model_str = f"{escape(model.rsplit('/', 1)[-1] or model)} • " if model else ""
 	return (
@@ -704,12 +633,7 @@ def _normalize_api_base(raw):
 
 
 def _ssl_verify():
-	"""Whether to verify TLS certs for the setup model-listing call.
-
-	Honors the SAME ``SSL_VERIFY`` env knob litellm reads for the inference call, so a
-	gateway with a self-signed / non-public cert that works for the AI task (``SSL_VERIFY=False``)
-	also works here. Falsey = ``false``/``0``/``no``/``off`` (any case); default is verify.
-	"""
+	"""Whether to verify TLS certificates: the ``SSL_VERIFY`` variable litellm reads too (default: verify)."""
 	val = os.environ.get('SSL_VERIFY')
 	if val is None:
 		return True

@@ -30,11 +30,8 @@ TASKS_PATH = SECATOR_DIR / "tasks"
 WORKFLOWS_PATH = SECATOR_DIR / "configs" / "workflows"
 PROFILES_PATH = SECATOR_DIR / "configs" / "profiles"
 
-# Max result items the AI gets back in ONE page — from a runner tool_result
-# (format_tool_result) AND a query_workspace page. Kept a single constant so "run a task"
-# and "query the workspace" cap alike; a result at this cap is INCOMPLETE and the model is
-# told how to fetch the rest. Mirrors the query backends' default page size
-# (secator/query/*.py `_execute_search(limit=100)`).
+# Items the model gets in one page, from a tool result or a workspace query (the query
+# backends' default page size). A result at this cap is incomplete and says how to get the rest.
 AI_MAX_RESULTS = 100
 
 OPTION_FORMATS = """header|key1:value1;;key2:value2|Multiple headers separated by ;;
@@ -44,21 +41,13 @@ wordlist|name_or_path|Use predefined name or file path
 ports|1-1000,8080,8443|Comma-separated ports or ranges"""
 
 
-# Valid `type:` frontmatter values (see module docstring).
 PROMPT_TYPES = ("mode", "partial", "injected", "utility")
 
-# Frontmatter delimiter: a file may start with `---\n`, the YAML block, then `---`.
-# Same convention as the user AI context files (secator/ai/context.py).
 _FRONTMATTER = re.compile(r'^---\s*\n(.*?)\n---\s*\n?', re.DOTALL)
 
 
 def split_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
-	"""Split a prompt file's text into (frontmatter_dict, body).
-
-	A file with no frontmatter returns ``({}, text)`` unchanged. The body is returned
-	verbatim (no stripping) so the rendered prompt stays byte-for-byte what follows the
-	closing ``---``.
-	"""
+	"""``(frontmatter, body)`` of a prompt file; the body is returned verbatim."""
 	match = _FRONTMATTER.match(text)
 	if not match:
 		return {}, text
@@ -69,28 +58,15 @@ def split_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
 
 
 def load_prompt_meta(path: str) -> Dict[str, Any]:
-	"""Return the frontmatter dict of a prompt file (empty dict if none)."""
+	"""The frontmatter of a prompt file (``{}`` when it has none)."""
 	meta, _ = split_frontmatter((PROMPTS_DIR / path).read_text())
 	return meta
 
 
 def load_prompt(path: str) -> str:
-	"""Load a prompt file (body only) and resolve ${includes} from constraints/.
-
-	The optional YAML frontmatter header is stripped first (it is metadata, never part
-	of the rendered prompt). Include syntax: ``${name}`` resolves to the BODY of
-	``constraints/<name>.md`` (its own frontmatter stripped). Standard ``$variable``
-	substitution is handled later by :class:`string.Template`.
-
-	Args:
-		path: Relative path within the prompts directory (e.g. 'modes/scan.md').
-
-	Returns:
-		Prompt string (body, includes resolved).
-	"""
+	"""The body of a prompt file, each ``${name}`` replaced by the body of ``constraints/<name>.md``."""
 	_, content = split_frontmatter((PROMPTS_DIR / path).read_text())
 
-	# Resolve ${include_name} patterns that match constraints/ files
 	common_dir = PROMPTS_DIR / "constraints"
 	available = {f.stem for f in common_dir.glob("*.md")}
 
@@ -99,7 +75,7 @@ def load_prompt(path: str) -> str:
 		if name in available:
 			_, body = split_frontmatter((common_dir / f"{name}.md").read_text())
 			return body.rstrip()
-		return match.group(0)  # Leave unresolved (it's a Template variable)
+		return match.group(0)  # a Template variable, substituted later
 
 	return re.sub(r'\$\{(\w+)\}', _resolve, content)
 
@@ -127,16 +103,12 @@ MODES = _load_modes()
 
 
 def mode_tool_patterns(mode: str) -> List[str]:
-	"""Return the `tools:` fnmatch patterns declared by a mode (default: all tools)."""
+	"""The ``tools`` patterns of a mode (default: all tools)."""
 	return MODES.get(normalize_mode(mode), {}).get("tools", ["*"])
 
 
 def mode_excludes_tool(tool_name: str, patterns: List[str]) -> bool:
-	"""Whether a mode's ``!`` exclude patterns remove a tool (by fnmatch over its name).
-
-	Used both for baseline tools and for ``extra_tools`` added on top, so a mode can
-	exclude a specific tool from the effective set regardless of how it was included.
-	"""
+	"""Whether a ``!pattern`` of a mode excludes the tool, built-in or not."""
 	for pat in patterns:
 		p = str(pat)
 		if p.startswith("!") and fnmatch.fnmatchcase(tool_name, p[1:]):
@@ -145,18 +117,7 @@ def mode_excludes_tool(tool_name: str, patterns: List[str]) -> bool:
 
 
 def tool_matches_mode(tool_name: str, patterns: List[str], external: bool = False) -> bool:
-	"""Whether a CORE tool is in a mode's baseline given the mode's `tools:` patterns.
-
-	Patterns are fnmatch globs over tool names, in any order: a plain pattern INCLUDES,
-	a leading ``!`` EXCLUDES (applied after includes). A tool is in the baseline iff it
-	matches at least one include and no exclude.
-
-	``external=True`` short-circuits to ``False``: a mode's globs match CORE tools only.
-	External/bundle tools are never pulled in by a mode's `tools:` globs (not even by an
-	exact-name entry) — they are added on top via the `ai` task's ``extra_tools`` option,
-	so a broad ``tools: ["*"]`` can never grant a mode a non-core tool (e.g.
-	``add_suggestion``). See build_tool_schemas (Phase 2).
-	"""
+	"""Whether a built-in tool is exposed by a mode's patterns. External tools never are: they are opted in by name."""
 	if external:
 		return False
 	includes = [str(p) for p in patterns if not str(p).startswith("!")]
@@ -166,13 +127,7 @@ def tool_matches_mode(tool_name: str, patterns: List[str], external: bool = Fals
 
 
 def build_mode_banner(mode: str, mode_config: dict = None) -> str:
-	"""Generate the authoritative "you are in <mode> mode" statement for a mode.
-
-	Derived from the MODES registry, so ANY mode (incl. ones added later, e.g. a
-	`monitor` mode) automatically gets a correct current-mode statement — the model
-	always knows which mode it is in and won't redundantly try to switch to it. The
-	`change_mode` hint is added only when that mode can actually change mode.
-	"""
+	"""The ``<current_mode>`` block that opens the system prompt."""
 	cfg = mode_config or MODES.get(mode, {})
 	desc = cfg.get("description")
 	line = f"You are operating in {mode.upper()} mode"
@@ -183,13 +138,12 @@ def build_mode_banner(mode: str, mode_config: dict = None) -> str:
 	return f"<current_mode>\n{line}\n</current_mode>"
 
 
-# Legacy mode names -> current names, so persisted sessions and older callers that
-# still pass "attack" keep working.
+# Former mode names, still found in stored sessions and passed by older callers.
 MODE_ALIASES = {"attack": "scan"}
 
 
 def normalize_mode(mode):
-	"""Resolve a legacy mode alias (e.g. "attack") to its current name ("scan")."""
+	"""The current name of a mode (``attack`` is ``scan``)."""
 	mode = (mode or "").strip().lower() if isinstance(mode, str) else mode
 	return MODE_ALIASES.get(mode, mode)
 
@@ -200,7 +154,7 @@ def get_mode_config(mode: str) -> dict:
 
 
 def _format_opt_type(opt_config: dict) -> str:
-	"""Format option type as a compact string."""
+	"""The type of an option, as shown in the library reference."""
 	opt_type = opt_config.get('type', 'flag' if opt_config.get('is_flag') else 'unknown')
 	if isinstance(opt_type, type):
 		opt_type = opt_type.__name__
@@ -208,17 +162,7 @@ def _format_opt_type(opt_config: dict) -> str:
 
 
 def _build_runner_reference(config_type: str) -> str:
-	"""Build compact runner reference: name|description|opts|meta:meta_opt_names.
-
-	Meta options (shared across tools) are listed by name only since their
-	definitions appear in the META_OPTIONS section.
-
-	Args:
-		config_type: 'task' or 'workflow'
-
-	Returns:
-		Formatted reference string.
-	"""
+	"""One line per task or workflow: ``name|description|[tags]|options|meta:names``."""
 	from secator.loader import get_configs_by_type
 	from secator.template import get_config_options
 
@@ -247,7 +191,7 @@ def _build_runner_reference(config_type: str) -> str:
 
 
 def build_meta_options_reference() -> str:
-	"""Build meta options reference: name(type) for all meta options across tasks and workflows."""
+	"""``name(type)`` of every meta option of the tasks and workflows."""
 	from secator.loader import get_configs_by_type
 	from secator.template import get_config_options
 
@@ -264,17 +208,17 @@ def build_meta_options_reference() -> str:
 
 
 def build_tasks_reference() -> str:
-	"""Build compact task reference: name|description|options|meta:meta_opts."""
+	"""The library reference lines of the tasks."""
 	return _build_runner_reference('task')
 
 
 def build_workflows_reference() -> str:
-	"""Build compact workflow reference: name|description|options|meta:meta_opts."""
+	"""The library reference lines of the workflows."""
 	return _build_runner_reference('workflow')
 
 
 def build_profiles_reference() -> str:
-	"""Build compact profiles reference: name|description."""
+	"""One ``name|description`` line per profile."""
 	from secator.loader import get_configs_by_type
 	profiles = get_configs_by_type('profile')
 	lines = []
@@ -285,7 +229,7 @@ def build_profiles_reference() -> str:
 
 
 def build_wordlists_reference() -> str:
-	"""Build compact wordlists reference from CONFIG."""
+	"""The configured wordlist names, and a note on remote wordlists."""
 	from secator.config import CONFIG
 	lines = []
 	if CONFIG.wordlists.templates:
@@ -298,7 +242,7 @@ def build_wordlists_reference() -> str:
 
 
 def _type_name(tp) -> str:
-	"""Return a human-readable type name for a dataclass field type."""
+	"""The name of a dataclass field type."""
 	type_names = {str: 'str', int: 'int', float: 'float', dict: 'dict', list: 'list', bool: 'bool'}
 	if tp in type_names:
 		return type_names[tp]
@@ -309,7 +253,7 @@ def _type_name(tp) -> str:
 
 
 def build_output_types_reference() -> str:
-	"""Build compact output types reference: name|field:type,field:type,..."""
+	"""One ``name|field(type),...`` line per finding type."""
 	from secator.output_types import FINDING_TYPES
 	lines = []
 	for cls in FINDING_TYPES:
@@ -327,26 +271,13 @@ def build_output_types_reference() -> str:
 
 
 def build_query_types() -> str:
-	"""Build comma-separated list of queryable _type values from FINDING_TYPES."""
+	"""The ``_type`` values a workspace query can filter on."""
 	from secator.output_types import FINDING_TYPES
 	return ", ".join(cls.get_name() for cls in FINDING_TYPES)
 
 
 def build_scope_section(in_scope=None, out_of_scope=None) -> str:
-	"""Build an authorized-scope section for the system prompt.
-
-	Lists the in-scope (and out-of-scope, if any) targets so the model knows the
-	allowed scope up front — this cuts guardrail-denied retries where the model
-	guesses a target form that isn't allowed. Returns "" when no scope is set
-	(allow-all), so the section is simply omitted.
-
-	Args:
-		in_scope: Allow-list of targets (list or comma-separated string).
-		out_of_scope: Deny-list of targets (list or comma-separated string).
-
-	Returns:
-		A ``<scope>...</scope>`` block, or "" when no scope is configured.
-	"""
+	"""The ``<scope>`` block listing in-scope and out-of-scope targets, or ``''`` without a scope."""
 	from secator.scope import as_scope_list
 	in_scope = as_scope_list(in_scope)
 	out_of_scope = as_scope_list(out_of_scope)
@@ -363,21 +294,12 @@ def build_scope_section(in_scope=None, out_of_scope=None) -> str:
 	return "\n".join(lines)
 
 
-# Cached per-process shell-environment facts (OS / package manager / sudo). These do
-# not change within a process, and a resume on a different machine is a NEW process, so
-# caching here is safe AND gives the "recompute fresh on resume" property for free. Only
-# the clock (date / timestamp) is recomputed on every build. Keyed by `isolated`.
+# Host facts (OS, package manager, sudo) do not change within a process: probed once.
 _SHELL_ENV_CACHE: Dict[bool, List[str]] = {}
 
 
 def _sudo_status_lines() -> List[str]:
-	"""Describe host sudo availability for the AI, without ever prompting or blocking.
-
-	Order mirrors ``Command._prompt_sudo``: root → configured password → passwordless
-	(`sudo -n`, which NEVER prompts) → unavailable. The unavailable line is actionable:
-	it tells the model not to run sudo (it would fail in this non-interactive session)
-	and how the user can enable it.
-	"""
+	"""What the model may do with sudo on this host, found without ever prompting."""
 	import os
 	import shutil
 	import subprocess
@@ -392,7 +314,7 @@ def _sudo_status_lines() -> List[str]:
 	if shutil.which("sudo") is None:
 		return ["Privileges: non-root and sudo is NOT installed — do not use sudo; run only commands that work unprivileged."]
 	try:
-		# `sudo -n` is guaranteed non-interactive (fails instead of prompting); bound it anyway.
+		# `sudo -n` fails instead of prompting.
 		rc = subprocess.run(
 			["sudo", "-n", "true"],
 			stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
@@ -410,7 +332,7 @@ def _sudo_status_lines() -> List[str]:
 
 
 def _host_shell_env_lines() -> List[str]:
-	"""Host OS + package manager (read-only; never triggers an install) + sudo status."""
+	"""The host's OS, package manager and sudo status."""
 	lines = ["Shell environment: this host — run_shell commands execute directly on it."]
 	try:
 		from secator.installer import get_distro_config
@@ -434,21 +356,9 @@ def _host_shell_env_lines() -> List[str]:
 
 
 def build_session_context(isolated: bool = False) -> str:
-	"""Dynamic per-session context block for the system prompt.
+	"""The ``<session_context>`` block: today's date and where run_shell runs.
 
-	Two things the model otherwise guesses wrong:
-	- the current date (it has no clock);
-	- the shell environment its ``run_shell`` commands ACTUALLY run in — the disposable
-	  per-run sandbox when ``--isolated`` (details in ``<shell_environment>``), otherwise THIS host's OS + package
-	  manager + sudo availability. Stops the model defaulting to ``apk`` on a non-Alpine
-	  host, and stops it issuing a sudo command that can only stall/fail.
-
-	DATE ONLY, no clock time: this block sits in the cached system-prompt prefix, so a
-	second-precision timestamp would (a) be stale the moment the session runs past it and
-	(b) risk busting prompt caching if the prompt is ever rebuilt mid-session. A day-granular
-	date stays constant across the session, so the cache holds. The model is told to run
-	``date`` when it needs the exact wall-clock time. Rebuilt on every ``get_system_prompt``
-	call (including resume), so the date rolls over and host facts are re-detected on resume.
+	The date has no time of day: the block is part of the cached prompt prefix.
 	"""
 	from datetime import datetime, timezone
 	lines = [
@@ -469,17 +379,13 @@ def build_session_context(isolated: bool = False) -> str:
 	return "\n".join(lines)
 
 
-# The default sandbox image (freelabz/secator:<version>-lite, Alpine) runs as the unprivileged
-# `secator` user with passwordless sudo for `apk add` only; the full flavor drops that sudo rule
-# (see Dockerfile). Any other configured image is unknown here
-# (the sandbox starts lazily on the first run_shell, after the prompt is built), so the model is
-# told to detect its OS once.
+# The default sandbox image (`-lite`, Alpine) runs unprivileged with sudo for `apk add` only. Any
+# other image is unknown when the prompt is built: the model is told to detect its OS once.
 _DEFAULT_SANDBOX_REPO = "freelabz/secator"
 
 
 def build_sandbox_packages(image: str) -> str:
-	"""Install guidance for the sandbox image: concrete apk commands for the default secator lite
-	image, a detect-once step (OS, package manager, root or not) for any other image."""
+	"""How to install packages in the sandbox image."""
 	java_run = 'run_shell(command="java -jar $runner_dir/.outputs/<tool>/<tool>.jar")'
 	repo, _, tag = image.split("@", 1)[0].partition(":")
 	if repo == _DEFAULT_SANDBOX_REPO and tag.endswith("-lite"):
@@ -498,8 +404,7 @@ def build_sandbox_packages(image: str) -> str:
 
 
 def build_sandbox_loopback() -> str:
-	"""Loopback rule for the sandbox, matching what the permission engine enforces (a private
-	network namespace exempts the sandbox's own loopback; host/container networking does not)."""
+	"""The loopback rule of the sandbox, as the permission engine enforces it."""
 	from secator.ai.guardrails import _sandbox_has_private_loopback
 	if _sandbox_has_private_loopback():
 		return (
@@ -514,8 +419,7 @@ def build_sandbox_loopback() -> str:
 
 
 def build_shell_environment(isolated: bool) -> str:
-	"""The <shell_environment> block, picked from where run_shell really executes: the per-run
-	sandbox container (``--isolated``; image from ``addons.ai.isolated_container_image``) or the host."""
+	"""The ``<shell_environment>`` block for where run_shell runs: the sandbox container or the host."""
 	if not isolated:
 		return load_prompt("constraints/shell_host.md")
 	from secator.ai.tools._sandbox import _sandbox_image
@@ -526,12 +430,7 @@ def build_shell_environment(isolated: bool) -> str:
 
 
 def build_subagent_permissions(engine, isolated: bool = False, max_unapproved: int = 0) -> str:
-	"""The <subagent_permissions> block: what a subagent may do under ``engine`` (see
-	``PermissionEngine.envelope``), so it doesn't spend turns on actions that will be denied.
-
-	``isolated``: run_shell runs in the sandbox, where any command and path is allowed.
-	``max_unapproved``: denials in a row after which the subagent is stopped (0: never).
-	"""
+	"""The ``<subagent_permissions>`` block: what a subagent may do under ``engine``, so it does not try the rest."""
 	env = engine.envelope()
 
 	def _fmt(rule_type, category="allow"):
@@ -556,14 +455,7 @@ def build_subagent_permissions(engine, isolated: bool = False, max_unapproved: i
 
 
 def build_contribute_deliverable(backend=None) -> str:
-	"""The <deliverable> block for contribute mode, chosen from WHERE the run happens.
-
-	- LOCAL (CLI / TUI on the user's machine): the agent can write into the user's checkout and
-	  offer to fork + open the PR directly (the user's git/GitHub creds are available).
-	- HOSTED / non-interactive (a RemoteBackend platform sandbox, or any non-interactive run):
-	  no PR is possible, so every produced file is pasted INLINE as a fenced Markdown code block
-	  headed by its intended repo-relative path, for the user to copy and PR themselves.
-	"""
+	"""The ``<deliverable>`` block of contribute mode: open a change request from a local run, else paste the files."""
 	name = backend.__class__.__name__ if backend is not None else "CLIBackend"
 	interactive = getattr(backend, "interactive", True) if backend is not None else True
 	is_local = interactive and name in ("CLIBackend", "TUIBackend")
@@ -594,31 +486,10 @@ def build_contribute_deliverable(backend=None) -> str:
 def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scope=None, out_of_scope=None,
                       isolated=None, is_subagent: bool = False, workspace_name=None, workspace_id=None,
                       context_includes=None, subagent_permissions: str = "") -> str:
-	"""Get system prompt for mode with library reference filled in.
+	"""The system prompt of a mode.
 
-	Args:
-		mode: One of "scan", "chat", or "exploit"
-		workspace_path: The runner's reports folder (e.g. <reports>/<workspace>/tasks/<id>), rendered
-			in the prompt as ``$runner_dir``. Not the workspace folder itself.
-		backend: Optional interactivity backend to determine interaction rules
-		in_scope: Optional allow-list of targets to surface in the prompt.
-		out_of_scope: Optional deny-list of targets to surface in the prompt.
-		isolated: Whether run_shell executes in the per-run sandbox; picks the
-			``<shell_environment>`` block (None: the ``security.shell_isolated`` default). When not
-			None, also append a dynamic ``<session_context>`` block (clock + shell environment).
-			Left None by callers (e.g. tests) that want a deterministic, static prompt.
-		is_subagent: When True, strip all subagent-delegation guidance (a subagent has no
-			`run_subagent` tool and must not spawn further subagents) and append the
-			subagent persona so it carries out its assigned objective itself.
-		workspace_name: current workspace name, for scoping user AI context files.
-		workspace_id: current workspace id, for scoping user AI context files.
-		context_includes: names / relative paths of user AI context files to force-load (from a
-			profile's ``ai_context``), bypassing frontmatter mode/workspace scope.
-		subagent_permissions: a subagent's <subagent_permissions> block (see
-			``build_subagent_permissions``), appended after the subagent persona.
-
-	Returns:
-		Formatted system prompt string
+	``isolated`` picks the shell environment block (None: the configured default, and no session
+	context block, for a prompt that does not depend on the day or the host).
 	"""
 	mode = normalize_mode(mode)
 	if mode not in MODES:
@@ -631,22 +502,13 @@ def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scop
 	system_prompt = mode_config["system_prompt"]
 	ws = workspace_path or "<workspace>"
 
-	# The queries.txt constraint (included by every mode) references $query_types and
-	# $output_types_reference, so they must be substituted for all modes — derive both
-	# from FINDING_TYPES so they never drift from the registry.
 	subst = dict(query_types=build_query_types(), output_types_reference=build_output_types_reference())
 	if mode in ("scan", "exploit", "contribute", "monitor", "research"):
 		path_vars = dict(tasks_path=str(TASKS_PATH), workflows_path=str(WORKFLOWS_PATH), profiles_path=str(PROFILES_PATH))
 		subst.update(library_reference=build_library_reference(), **path_vars)
 	if mode == "contribute":
-		# How to hand back a finished contribution depends on WHERE this runs: on the user's
-		# own machine (CLI/TUI) the agent can fork + open the PR; on the hosted platform (a
-		# disposable RemoteBackend sandbox, or any non-interactive run) it cannot, so it must
-		# paste the files inline for the user to PR themselves.
 		subst["deliverable"] = build_contribute_deliverable(backend)
 	if mode in ("scan", "exploit", "contribute", "monitor", "research"):
-		# Where run_shell executes (sandbox vs host). `isolated=None` (static callers, tests)
-		# falls back to the configured default for the ai task's --isolated option.
 		if isolated is None:
 			from secator.config import CONFIG
 			shell_isolated = bool(CONFIG.security.shell_isolated)
@@ -655,40 +517,26 @@ def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scop
 		subst["shell_environment"] = build_shell_environment(shell_isolated)
 	result = system_prompt.safe_substitute(**subst)
 
-	# Prepend the programmatic current-mode statement (from the registry) so the model
-	# always knows its active mode — prevents redundant change_mode calls. Auto-covers
-	# any mode added to MODES later.
 	result = build_mode_banner(mode, mode_config) + "\n\n" + result
 
-	# A subagent has no `run_subagent` tool and must not spawn further subagents. Strip the
-	# baked-in delegation guidance (the <subagents> usage block, and in scan mode the
-	# <vulnerability_handling> block that tells the model to hand exploitation to a subagent),
-	# then append the subagent persona so it carries out its objective itself. Strips are
-	# resilient no-ops when a block is absent (e.g. chat mode has no vulnerability_handling).
+	# A subagent cannot delegate: drop the blocks telling it to.
 	if is_subagent:
-		# Anchor the tags to line starts: prompts also mention them inline (e.g. "see
-		# <vulnerability_handling>"), and an unanchored match would strip everything from
-		# that mention to the closing tag.
+		# Tags are anchored to line starts: prompts also mention them inline.
 		result = re.sub(r'\n*^<subagents>$.*?^</subagents>$\n*', '\n\n', result, flags=re.DOTALL | re.MULTILINE)
 		result = re.sub(r'\n*^<vulnerability_handling>$.*?^</vulnerability_handling>$\n*', '\n\n', result, flags=re.DOTALL | re.MULTILINE)
-		# Scan's role line delegates to that block inline; drop the clause with it.
+		# Scan's role line refers to that block.
 		result = re.sub(r'; and hand [^;.]*?\(see <vulnerability_handling>\)[^;.]*', '', result)
 		result += "\n\n" + load_prompt("constraints/subagent.md")
 		if subagent_permissions:
 			result += "\n\n" + subagent_permissions
 
-	# The query rules name get_runner / stop_runner: drop each block in a mode that does not
-	# expose its tool (e.g. read-only chat cannot stop runners).
+	# Drop the rules about a tool the mode does not expose.
 	for tag, needed in (("query_running_runner", "get_runner"), ("stop_runner_rule", "stop_runner")):
 		if not tool_matches_mode(needed, mode_config["tools"]):
 			result = re.sub(rf'\n*^<{tag}>$.*?^</{tag}>$\n*', '\n', result, flags=re.DOTALL | re.MULTILINE)
 
-	# Inject the end-of-turn `stop` rules. `stop` is the single end-of-turn signal in
-	# every mode; which guidance applies depends only on whether the backend has a user
-	# to pause for: interactive backends (CLI/TUI/Remote) get the version that offers
-	# `choices`, a non-interactive AutoBackend the choiceless "decide autonomously" one.
-	# Spliced in BEFORE the <operating_rules> recap so that recap stays in the
-	# high-attention recency tail (see TestOperatingRulesRecap).
+	# The `stop` rules offer choices only when someone can answer. They go before
+	# <operating_rules>, which must stay last.
 	interactive = getattr(backend, "interactive", True) if backend is not None else True
 	stop_rules = load_prompt("constraints/stop.md" if interactive else "constraints/stop_autonomous.md")
 	marker = "<operating_rules>"
@@ -704,35 +552,20 @@ def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scop
 	if isolated is not None:
 		result += "\n\n" + build_session_context(isolated=bool(isolated))
 
-	# Substitute $runner_dir (this runner's reports folder) in the baked-in prompt BEFORE
-	# appending the user context, so a user note's body is treated verbatim (never substituted).
+	# Before the user context is appended: its text is never substituted.
 	result = result.replace("$runner_dir", ws)
 
-	# User-provided engagement context (~/.secator/templates/ai/**/*.md), appended last so
-	# it reads as an authoritative, run-specific overlay on top of the baked-in prompt.
 	from secator.ai.context import load_context_blocks
 	blocks = load_context_blocks(
 		mode, workspace_name=workspace_name, workspace_id=workspace_id, includes=context_includes)
 	if blocks:
-		# Each block is already wrapped in its own <type:relative/path.md> tag (context.py).
 		result += "\n\n" + "\n\n".join(blocks)
 
 	return result
 
 
 def format_tool_result(name: str, status: str, count: int, results: Any, max_items: int = AI_MAX_RESULTS) -> str:
-	"""Format tool result as compact JSON, truncating results if too many.
-
-	Args:
-		name: Tool/task name
-		status: Execution status (success/error)
-		count: Number of results
-		results: Full results from the action
-		max_items: Maximum number of result items to include (default :data:`AI_MAX_RESULTS`)
-
-	Returns:
-		Compact JSON string
-	"""
+	"""A tool result as compact JSON, cut to ``max_items`` results with a hint on how to get the rest."""
 	truncated = False
 	if isinstance(results, list) and len(results) > max_items:
 		results = results[:max_items]
@@ -746,10 +579,6 @@ def format_tool_result(name: str, status: str, count: int, results: Any, max_ite
 	if truncated:
 		data["truncated"] = True
 		data["total_count"] = count
-		# Model-visible narrowing hint: the console Warning below never reaches the
-		# model, so without this the model only sees `truncated`/`total_count` flags and
-		# no guidance. Keep it generic/future-proof (works before an `offset`/paging arg
-		# exists) so it never promises an argument the tool may not yet accept.
 		data["hint"] = (
 			f'Only the first {max_items} of {count} results are shown. Narrow the scope '
 			'to see the rest: add/tighten a filter, target a single runner or item, or '
@@ -764,15 +593,7 @@ def format_tool_result(name: str, status: str, count: int, results: Any, max_ite
 
 
 def format_continue(iteration: int, max_iterations: int, instruction="continue") -> str:
-	"""Format continue message as compact JSON.
-
-	Args:
-		iteration: Current iteration number
-		max_iterations: Maximum iterations allowed
-
-	Returns:
-		Compact JSON string
-	"""
+	"""The control message added after each tool round, as compact JSON."""
 	return json.dumps({
 		"iteration": iteration,
 		"max": max_iterations,
@@ -788,7 +609,7 @@ Format: name|description|[tags]|options|meta:shared_options
 
 
 def build_library_reference() -> str:
-	"""Build complete library reference in compact format."""
+	"""The library reference: tasks, workflows, profiles, wordlists, output types and option formats."""
 	sections = [
 		REFERENCE_FORMAT,
 		f"<meta_options>\n{build_meta_options_reference()}\n</meta_options>",

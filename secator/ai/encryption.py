@@ -1,5 +1,4 @@
-# secator/ai/encryption.py
-"""Sensitive data encryption for AI prompts."""
+"""Placeholders for sensitive values in what the `ai` task sends to a model."""
 import hashlib
 import ipaddress
 import re
@@ -29,11 +28,7 @@ _KV_PASSWORD_EQ_KEYS = r"(?:pass|(?-i:pwd|Pwd|(?<=_)PWD))"
 
 
 def _kv_pattern(keys: str, eq_only_keys: Optional[str] = None) -> re.Pattern:
-	"""Build a ``key=value`` / ``key: value`` pattern; the value is one of the groups ``v1``..``v9``.
-
-	``eq_only_keys`` are matched in the ``key=value`` form only (labels too short or common to
-	trust after a colon, e.g. ``pass: 3 tests``).
-	"""
+	"""Build a ``key=value`` / ``key: value`` pattern; the value is one of the groups ``v1``..``v9``."""
 	def _eq(a, b, c, d):
 		# key=value (query strings, env files, CLI flags); `==` is a comparison, not a value
 		return (r"[ \t]*=(?!=)[ \t]*(?:" + _KV_QUOTED.format(a, b, d)
@@ -154,19 +149,12 @@ def _is_ipv6(value: str) -> bool:
 
 
 def _is_hash_filename(hostname: str) -> bool:
-	"""Return True if the matched hostname looks like a hash filename rather than a real host.
-
-	Prevents false-positive encryption of paths like:
-	  fefdc75b8092569ffdaaf5c91522f10d063a93d2.txt   (SHA-1 hash from httpx)
-	  d41d8cd98f00b204e9800998ecf8427e.json          (MD5 hash)
-	"""
+	"""Whether a host match is a hash-named file (``d41d8cd98f00b204e9800998ecf8427e.json``), not a host."""
 	dot_idx = hostname.rfind('.')
 	if dot_idx < 0:
 		return False
 	label = hostname[:dot_idx].lower()
 	ext = hostname[dot_idx + 1:].lower()
-	# Only skip if TLD is a known file extension and the label is a pure hex string
-	# of a length typical for cryptographic hashes (MD5=32, SHA1=40, SHA256=64, etc.)
 	if ext in _FAKE_HOST_EXTENSIONS and re.fullmatch(r'[0-9a-f]{8,}', label):
 		return True
 	return False
@@ -176,17 +164,16 @@ def _is_hash_filename(hostname: str) -> bool:
 _PH_TYPES = r"(?:EMAIL|IPV4|IPV6|HOST|SECRET|PASSWORD|CUSTOM_\d+)"
 
 
-# A placeholder minted by SensitiveDataEncryptor._hash_value: ``[HOST:1a2b3c4d5e6f]``. Matched
-# loosely (any alphanumeric hash) so a model-garbled token like ``[HOST:shhfurirind]`` is caught
-# too; the bracket-stripped form is only matched with the exact 12-hex hash to avoid false hits.
+# A placeholder as a model may write it back: ``[HOST:1a2b3c4d5e6f]``, with any alphanumeric hash
+# so a garbled one (``[HOST:shhfurirind]``) is caught too, or bracket-stripped with an exact hash.
 _PLACEHOLDER_RE = re.compile(
 	r"\[" + _PH_TYPES + r":[A-Za-z0-9]+\]"
 	r"|\b" + _PH_TYPES + r":[0-9a-f]{12}\b"
 )
 
 
-# A placeholder exactly as minted by SensitiveDataEncryptor._hash_value. encrypt() never
-# matches into these, so a later pattern cannot rewrite part of an earlier placeholder.
+# A placeholder exactly as minted. encrypt() never matches into one, so a later pattern cannot
+# rewrite part of an earlier placeholder.
 _MINTED_PLACEHOLDER_RE = re.compile(r"\[" + _PH_TYPES + r":[0-9a-f]{12}\]")
 
 
@@ -212,11 +199,7 @@ _ESCAPE_SEPARATED = frozenset({"email", "ipv6", "ipv4", "host"})
 
 
 def _unescaped_view(text: str) -> str:
-	"""Return ``text`` with each backslash escape (but ``\\\\``) replaced by same-length spaces.
-
-	Match positions in the view are the same as in ``text``, so a match found on the view is
-	replaced in ``text`` by its span.
-	"""
+	r"""Return ``text`` with each backslash escape (but ``\\``) replaced by same-length spaces."""
 	if "\\" not in text:
 		return text
 	return _ESCAPE_RE.sub(lambda m: m.group() if m.group() == "\\\\" else " " * len(m.group()), text)
@@ -228,12 +211,7 @@ _MIN_INLINE_SECRET_LEN = 4
 
 
 def find_placeholders(value) -> list:
-	"""Return every sensitive-data placeholder left in ``value`` (str / dict / list, recursive).
-
-	Run on tool-call arguments AFTER decryption: anything still matching is a placeholder the
-	session's map can't resolve (unknown, garbled, or from a map that was not restored). Such a
-	call must never run as-is — it would hit e.g. ``http://[HOST:...]`` literally.
-	"""
+	"""The placeholders left in decrypted tool arguments: ones the map cannot resolve, never to run as is."""
 	found = []
 	if isinstance(value, str):
 		found.extend(m.group() for m in _PLACEHOLDER_RE.finditer(value))
@@ -257,7 +235,7 @@ class SensitiveDataEncryptor:
 		self.hash_map: Dict[str, str] = {}  # bare hash -> original
 
 	def _hash_value(self, value: str, pii_type: str) -> str:
-		"""Hash a sensitive value and return a placeholder."""
+		"""Mint (and record) the placeholder of a value. Stored sessions depend on this exact recipe."""
 		hash_input = f"{self.salt}:{pii_type}:{value}"
 		hash_value = hashlib.sha256(hash_input.encode()).hexdigest()[:12]
 		placeholder = f"[{pii_type.upper()}:{hash_value}]"
@@ -266,12 +244,7 @@ class SensitiveDataEncryptor:
 		return placeholder
 
 	def _sub_outside_placeholders(self, text: str, pattern: re.Pattern, pii_type: str) -> str:
-		"""Replace each whole match of ``pattern`` in ``text`` with its placeholder.
-
-		Replacement is by match span (never a substring replace), so a value is only ever
-		replaced where it matched in full: ``10.10.0.1`` never rewrites part of ``10.10.0.12``.
-		Placeholders already in ``text`` are left untouched and never matched into.
-		"""
+		"""Replace each match of ``pattern`` by its placeholder, by span, never inside an earlier placeholder."""
 		value_groups = [g for g in pattern.groupindex if g == "v" or (g[:1] == "v" and g[1:].isdigit())]
 
 		def _repl(match):
@@ -325,16 +298,7 @@ class SensitiveDataEncryptor:
 		return text
 
 	def encrypt_finding(self, item):
-		"""Encrypt the secret value of a secret finding, whatever its format; return a new item.
-
-		Secret scanners report many secrets with no recognizable prefix (generic API keys,
-		``user:pass`` pairs, matched lines), which the text patterns can't tell from other
-		data. A ``tag`` finding with ``category`` ``secret`` carries the secret in its ``value``,
-		so that value is always replaced by a ``[SECRET:…]`` placeholder, and so is every other
-		occurrence of it in the finding (e.g. the matched line in ``extra_data``). The item is
-		copied, never modified in place. Anything else is returned as-is; the text patterns
-		still run on the serialized result afterwards.
-		"""
+		"""A copy of a secret finding (``tag`` of category ``secret``) with its value replaced everywhere in it."""
 		if not isinstance(item, dict) or item.get("_type") != "tag" or item.get("category") != "secret":
 			return item
 		secret = item.get("value")
@@ -359,13 +323,7 @@ class SensitiveDataEncryptor:
 		return out
 
 	def encrypt_known(self, text: str) -> str:
-		"""Encrypt ``text``, also masking the known secret and password values the patterns miss.
-
-		For text rebuilt from decrypted tool arguments and handed to another model: a password
-		in prose or a secret from a finding has no pattern to catch it again. Those values are
-		masked first, whole (never inside a longer word, host or email), longest first and in
-		one pass, then the patterns run on the rest.
-		"""
+		"""Encrypt text rebuilt from decrypted values: known secrets and passwords are masked first, whole."""
 		known = {}  # value -> placeholder type
 		for ph, value in list(self.pii_map.items()):  # copy: another thread may mint meanwhile
 			ph_type = ph[1:].split(":", 1)[0].lower()
@@ -382,13 +340,7 @@ class SensitiveDataEncryptor:
 		return self.encrypt(text)
 
 	def decrypt(self, text: str) -> str:
-		"""Restore original sensitive values from placeholders.
-
-		Handles full placeholders ``[TYPE:hash]``, their bracket-stripped form ``TYPE:hash`` and
-		bare hashes. Done in a single pass (restored values are never re-scanned), longest token
-		first, and bare forms only when not touching a letter or digit, so a hash inside a longer
-		token is kept.
-		"""
+		"""Restore the values of ``[TYPE:hash]``, ``TYPE:hash`` and bare-hash tokens, in one pass."""
 		if not text:
 			return text
 
@@ -419,18 +371,7 @@ class NullEncryptor:
 
 
 def _decrypt_dict(d: Dict, encryptor: Any) -> Dict:
-	"""Recursively decrypt all string values in a dict.
-
-	Args:
-		d: Dictionary to decrypt
-		encryptor: SensitiveDataEncryptor instance
-
-	Returns:
-		Decrypted dictionary
-	"""
-	# Backstop: callers should pass a dict, but a non-dict (e.g. an LLM that
-	# stringified an object arg) must not raise `.items()` here — return it
-	# unchanged rather than crash the whole action.
+	"""Decrypt every string value of a dict, recursively; a non-dict (a stringified argument) is returned as is."""
 	if not isinstance(d, dict):
 		return d
 	result = {}
