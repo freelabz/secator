@@ -297,6 +297,18 @@ def ai_web_proxies():
 	return {'http': proxy, 'https': proxy} if proxy else {}
 
 
+class _NoFollowSession(_requests_lib.Session):
+	"""Session that never follows redirects itself; :func:`fetch_url` handles each hop.
+
+	With ``allow_redirects=False``, ``Session.send`` still runs ``resolve_redirects`` to fill
+	``Response.next``, which reads the whole redirect body (``resp.content``) even when
+	``stream=True``. Reporting no redirect target skips that, so a 3xx body is never read and
+	the caller just closes the response."""
+
+	def get_redirect_target(self, resp):
+		return None
+
+
 def _build_session(strict=True, proxy_url=''):
 	"""A throwaway session for fetch_url.
 
@@ -306,7 +318,7 @@ def _build_session(strict=True, proxy_url=''):
 
 	Strict mode without a proxy mounts the address-pinning adapter (connects only to a checked
 	public address). With a proxy the socket goes to the proxy (often a private IP), so it is not pinned."""
-	session = _requests_lib.Session()
+	session = _NoFollowSession()
 	session.trust_env = False
 	session.proxies = {'http': proxy_url, 'https': proxy_url} if proxy_url else {}
 	adapter = _PeerValidatingHTTPAdapter() if (strict and not proxy_url) else HTTPAdapter()
@@ -415,7 +427,7 @@ def fetch_url(url, max_chars=_MAX_CHARS_DEFAULT, timeout=_TIMEOUT, strict=None, 
 
 		if resp.is_redirect or resp.status_code in (301, 302, 303, 307, 308):
 			loc = resp.headers.get('Location', '')
-			resp.close()
+			resp.close()  # body never read: _NoFollowSession skips requests' redirect drain
 			if not loc:
 				return None, f'redirect from {current!r} with no Location'
 			current = urljoin(current, loc)
