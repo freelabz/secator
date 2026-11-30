@@ -297,7 +297,7 @@ def test_pairing_error_carries_redacted_diagnostics(fake):
 		_call(fake, PAIRED, tools=TOOLS)
 	diag = exc.value.pairing_diagnostics
 	assert diag['messages']['unpaired'] == {'results_without_call': [], 'calls_without_result': []}
-	assert [m['role'] for m in diag['messages']['list']] == ['system', 'user', 'assistant', 'tool']
+	assert [m['role'] for m in diag['messages']['list']] == ['system', 'user', 'assistant', 'assistant', 'tool']
 	sent = diag['sent']
 	assert 'store' not in sent and 'previous_response_id' not in sent
 	assert [(i['type'], i.get('call_id')) for i in sent['input']] == [

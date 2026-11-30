@@ -15,6 +15,8 @@ Mode:
 - In an `auto` or `scan` session you MAY set `mode` to pick the subagent's mode (e.g. hand a confirmed vulnerability to a dedicated `exploit` subagent).
 - In a user-pinned read-only `chat` session the subagent is forced to `chat`; do not set a different mode (if the user wants an acting subagent, they switch the mode to `auto`).
 
+Permissions: the subagent runs non-interactively, so it can't ask the user to approve anything — an action that needs approval is denied there. Declare up front, in `commands`, every shell command it will run with run_shell (plain binary names, e.g. `["nmap", "curl"]`) and pass every host it will reach in `targets`. The user is asked ONCE, before the spawn, for the ones that need approval; approved, they apply to that subagent only. If the user denies, the subagent is not spawned: do the work another way or ask the user. A subagent stopped early on unapproved actions hands back exactly what was blocked: get it approved, then re-run it declaring those, or do the work yourself.
+
 Put ALL context the subagent needs in `objective` (it only sees what you pass):
 - Full vulnerability details (raw JSON), related findings (raw JSON)
 - Auth credentials, service versions, related vulns, etc.
@@ -23,6 +25,7 @@ Put ALL context the subagent needs in `objective` (it only sees what you pass):
 run_subagent(
   objective="Validate and exploit CVE-2021-41773 on 10.0.0.9; record a PoC on the vulnerability.",
   targets=["10.0.0.9"],
+  commands=["curl", "python3"],
   description="Exploit the Apache path traversal",
   mode="exploit"
 )

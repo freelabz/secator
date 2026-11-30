@@ -19,7 +19,8 @@ from secator.runners import PythonRunner
 from secator.rich import console, maybe_status
 from secator.utils import debug
 from secator.ai.actions import (
-	ActionContext, check_guardrails, safe_dispatch_action, _run_batch, USAGE_COUNTERS
+	ActionContext, check_guardrails, safe_dispatch_action, _run_batch, USAGE_COUNTERS, UNANSWERED_ASK,
+	UnansweredDenial,
 )
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import create_backend, DISMISS_ANSWER, RemoteBackend, UserInputTimeout
@@ -27,7 +28,7 @@ from secator.ai.encryption import SensitiveDataEncryptor, find_placeholders, may
 from secator.ai.history import ChatHistory, truncate_to_tokens, get_context_window, cap_message, strip_responses_route
 from secator.ai.prompts import (
 	load_prompt, get_system_prompt, get_mode_config, format_tool_result, format_continue, MODES, MODE_ALIASES,
-	normalize_mode, AI_MAX_RESULTS,
+	normalize_mode, AI_MAX_RESULTS, build_subagent_permissions,
 )
 from secator.ai.tools import build_tool_schemas, tool_call_to_action, coerce_stringified_args, TOOL_SCHEMAS
 from secator.ai.session import (
@@ -138,6 +139,16 @@ def _reject_tool_call(runner, tool_name, tool_call_id, error_msg, reason, blocke
 	          message=cap_message(
 	              {"role": "tool", "tool_call_id": tool_call_id, "name": tool_name, "content": _error_content}),
 	          _context=dict(runner.context))
+
+
+def _subagent_blocked_out(runner):
+	"""Whether a subagent hit ``addons.ai.subagent_max_unapproved`` denials in a row that nobody
+	could approve (see ``ai._track_denial``)."""
+	if getattr(runner, "is_subagent", False) is not True:
+		return False
+	limit = CONFIG.addons.ai.subagent_max_unapproved
+	streak = getattr(runner, "_unapproved_streak", 0)
+	return limit > 0 and isinstance(streak, int) and streak >= limit
 
 
 def _reject_malformed_tool_call(runner, name, tc_id, error, extra_fields, reason):
@@ -713,13 +724,20 @@ class ai(PythonRunner):
 		# Collect ai_context filenames (from applied profiles + inherited from the parent),
 		# so a custom profile pulls its engagement notes in regardless of frontmatter scope.
 		context_includes = self._resolve_context_includes()
+		# A subagent can't get anything approved: tell it what its guardrails allow up front.
+		engine = getattr(self, "permission_engine", None)
+		subagent_permissions = ""
+		if getattr(self, "is_subagent", False) is True and engine is not None and not getattr(self, "dangerous", False):
+			subagent_permissions = build_subagent_permissions(
+				engine, isolated=bool(getattr(self, "isolated", False)),
+				max_unapproved=CONFIG.addons.ai.subagent_max_unapproved)
 		return get_system_prompt(
 			mode, workspace_path=str(self.reports_folder), backend=self.backend,
 			in_scope=getattr(self, "in_scope", None), out_of_scope=getattr(self, "out_of_scope", None),
 			isolated=getattr(self, "isolated", False), is_subagent=getattr(self, "is_subagent", False),
 			workspace_name=getattr(self, "workspace_name", None),
 			workspace_id=(getattr(self, "context", None) or {}).get("workspace_id"),
-			context_includes=context_includes)
+			context_includes=context_includes, subagent_permissions=subagent_permissions)
 
 	def _rebuild_prompt_and_tools(self):
 		"""Rebuild system_prompt + tool_schemas for the current mode and store them.
@@ -1349,6 +1367,20 @@ class ai(PythonRunner):
 				if tool_calls:
 					actions = yield from self._process_tool_calls(tool_calls, ctx)
 
+					# A subagent whose actions keep needing an approval nobody can give stops
+					# here and hands back what was blocked (after running what did pass).
+					if _subagent_blocked_out(self):
+						if actions:
+							yield from self._dispatch_and_collect(actions, ctx)
+							if _is_revoked(self._turn_uuid()):
+								self.revoked = True
+								self._save_history()
+								return
+							self._persist_pii_map()
+						yield self._blocked_handback()
+						self._save_history()
+						return
+
 					if not actions:
 						# All denied or failed → retry
 						retry_msg = format_continue(iteration, self.max_iterations,
@@ -1541,7 +1573,8 @@ class ai(PythonRunner):
 			path = f'(not saved: {e})'
 		sent = diag.get('sent') or {}
 		yield Warning(message=(
-			f"Tool-call pairing error. Our messages: {diag['messages']['unpaired']}. "
+			f"Tool-call pairing error (addons.ai.openai_api={diag.get('openai_api')}, sent model={sent.get('model')}). "
+			f"Our messages: {diag['messages']['unpaired']}. "
 			f"Sent by LiteLLM ({len(sent.get('input') or sent.get('messages') or [])} items, "
 			f"store={sent.get('store')}, previous_response_id={sent.get('previous_response_id', False)}): "
 			f"{sent.get('unpaired')}. Full redacted summary: {path}"))
@@ -1688,14 +1721,21 @@ class ai(PythonRunner):
 			out_of_scope=self.out_of_scope,
 			isolated=self.isolated,
 		)
-		# A subagent inherits the human-approved runtime allow-list from its parent
-		# (run_subagent snapshots it into context). It runs non-interactively and can't
-		# raise its own `ask`, so without this it would deny every target/shell/path the
-		# user already vetted this session. Scope arrives separately via in_scope/out_of_scope.
+		# Fail-fast bookkeeping for a subagent (see _track_denial): denials in a row that no
+		# one could approve, and what was blocked (action display -> reason), by kind.
+		self._unapproved_streak = 0
+		self._blocked = {"unapproved": {}, "denied": {}}
+		# A subagent inherits the human-approved runtime allow-list from its parent: the
+		# parent engine's live list (read by reference, so later parent grants apply too),
+		# plus what the user approved for this subagent at spawn (its own rules). It runs
+		# non-interactively and can't raise its own `ask`, so without this it would deny
+		# every target/shell/path the user already vetted this session. Scope arrives
+		# separately via in_scope/out_of_scope.
 		if self.is_subagent:
-			inherited = self.context.get("ai_inherited_runtime_allow")
-			if inherited:
-				self.permission_engine.add_runtime_allow(inherited)
+			self.permission_engine.inherit_runtime_allow(self.context.get("ai_inherited_runtime_allow"))
+			granted = self.context.get("ai_subagent_granted_allow")
+			if isinstance(granted, list) and granted:
+				self.permission_engine.add_runtime_allow([str(r) for r in granted])
 
 		self._init_usage_counters()
 
@@ -2245,12 +2285,56 @@ class ai(PythonRunner):
 				# (e.g. "Action denied: shell command not approved"). blocked=True so the TUI
 				# skips the "tool call failed" line (the "Blocked" panel above already covers it).
 				yield _reject_tool_call(self, name, tc_id, error_msg, denial, blocked=True)
+				self._track_denial(cmd_display or block_desc, denial)
 				continue
 
+			self._unapproved_streak = 0
 			actions.append(action)
 
 		self.debug(f'actions (parsed): {json.dumps(actions, indent=2)}', sub='llm')
 		return actions
+
+	def _track_denial(self, action_display, denial):
+		"""Record a guardrail denial for a subagent's fail-fast (no-op in a main run).
+
+		A denial that only lacked an approval nobody could give (``UnansweredDenial``) counts
+		toward ``addons.ai.subagent_max_unapproved`` in a row; a hard deny (deny rule, scope)
+		is recorded apart and doesn't count, and an action that passes resets the count.
+		"""
+		if self.is_subagent is not True:
+			return
+		if not hasattr(self, "_blocked"):  # a runner built without _init_options (library use)
+			self._unapproved_streak, self._blocked = 0, {"unapproved": {}, "denied": {}}
+		if isinstance(denial, UnansweredDenial):
+			self._unapproved_streak += 1
+			self._blocked["unapproved"][action_display] = denial.replace(f" ({UNANSWERED_ASK})", "")
+		else:
+			self._blocked["denied"][action_display] = denial
+
+	def _blocked_handback(self):
+		"""The subagent's final response when it stops on unapprovable actions: exactly what
+		was blocked and why, for the parent to get approved (or do itself)."""
+		def _lines(blocked):
+			items = list(blocked.items())
+			lines = [f"- {display}: {reason}" for display, reason in items[:20]]
+			if len(items) > 20:
+				lines.append(f"- ... and {len(items) - 20} more")
+			return lines
+		parts = [
+			f"Stopped early: {self._unapproved_streak} actions in a row were denied because they need user "
+			"approval, and this subagent runs non-interactively (nobody can approve them).",
+			"Blocked, needs approval:", *_lines(self._blocked["unapproved"]),
+		]
+		if self._blocked["denied"]:
+			parts += ["Denied by guardrail rules or scope (approval won't change these):", *_lines(self._blocked["denied"])]
+		parts.append(
+			"To go on: get the user's approval for the blocked commands/targets/paths, then re-run the subagent "
+			"declaring them (run_subagent `commands` / `targets`), or do that work yourself.")
+		content = "\n".join(parts)
+		self.history.add_assistant(maybe_encrypt(content, self.encryptor))
+		return Ai(content=content, ai_type="response", mode=self.mode, model=self.model, summary=True,
+		          extra_data={"blocked_unapproved": list(self._blocked["unapproved"]),
+		                      "blocked_denied": list(self._blocked["denied"])})
 
 	# -------------------------------------------------------------------------
 	# Dispatch and collect results

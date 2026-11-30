@@ -18,7 +18,7 @@ from rich.markup import escape
 
 from secator.rich import console, maybe_status
 from secator.runners import Task
-from secator.utils import format_token_count, to_datetime
+from secator.utils import debug, format_token_count, to_datetime
 
 # Module-level state for litellm initialization
 _llm_initialized = False
@@ -277,6 +277,10 @@ _FORBIDDEN_CHILD_OPT_KEYS = frozenset({
 	"output_path",
 	"reports_folder",
 	"cwd",
+	# scope and process env come from the parent, never from the model
+	"in_scope",
+	"out_of_scope",
+	"env",
 })
 
 # Cap a spawned subagent's iteration budget so it can't be told to loop unbounded.
@@ -1102,6 +1106,7 @@ def pairing_diagnostics(messages, error):
 	items = sent.get('input') if 'input' in sent else sent.get('messages')
 	return {
 		'error': _scrub_secrets(str(error))[:1000],
+		'openai_api': CONFIG.addons.ai.openai_api,
 		'messages': {'unpaired': _unpaired(_summarize_messages(messages)), 'list': _summarize_messages(messages)},
 		'sent': {**sent, 'unpaired': _unpaired(items or [])} if sent else None,
 	}
@@ -1139,13 +1144,30 @@ def _openai_api_route(model):
 def _merge_choices(choices):
 	"""(content, tool_calls, finish_reason) of all ``choices`` (we never ask for ``n`` > 1).
 
-	The Responses bridge returns one choice per output message, the tool calls on the last one:
-	e.g. a commentary message then a tool call is two choices, so reading ``choices[0]`` only
-	would drop the tool call.
+	Some OpenAI-compatible endpoints (and LiteLLM's Responses bridge) return one choice per
+	output message, the tool calls on the last one: a short text then a tool call is two
+	choices, so reading ``choices[0]`` only would drop the tool call.
 	"""
 	content = '\n\n'.join(c.message.content for c in choices if c.message.content)
 	tool_calls = [tc for c in choices for tc in (getattr(c.message, 'tool_calls', None) or [])]
 	return content, tool_calls, getattr(choices[-1], 'finish_reason', None)
+
+
+def _split_text_and_tool_calls(messages):
+	"""Replay an assistant turn with both text and tool calls as two assistant messages.
+
+	Some OpenAI-compatible endpoints convert Chat Completions to the Responses API and drop
+	the tool calls of an assistant message that also has text, then reject the following
+	tool results ("No tool call found for function call output"). The text goes first, then
+	a tool-call-only message, so the tool results still follow their calls.
+	"""
+	out = []
+	for msg in messages:
+		if msg.get("role") == "assistant" and msg.get("tool_calls") and msg.get("content"):
+			out.append({"role": "assistant", "content": msg["content"]})
+			msg = {**msg, "content": None}
+		out.append(msg)
+	return out
 
 
 def call_llm(
@@ -1209,6 +1231,7 @@ def call_llm(
 	# The `responses/` prefix alone is ignored for an id LiteLLM knows as a chat model (e.g. a
 	# Claude id), which would then go to /chat/completions as `responses/<id>`: force the bridge.
 	litellm.route_all_chat_openai_to_responses = CONFIG.addons.ai.openai_api == 'responses'
+	debug(f'{purpose} call: model={kwargs["model"]} openai_api={CONFIG.addons.ai.openai_api}', sub='ai.llm')
 	# OAuth2: (re)checked on every call so a long run never sends an expired token.
 	use_oauth2 = _uses_oauth2(api_base, api_key)
 	oauth2_retried = False
@@ -1232,6 +1255,8 @@ def call_llm(
 	# Sanitize orphan tool_use blocks (Anthropic requires every tool_use to have
 	# a matching tool_result). Safety net in case the caller bypassed ChatHistory.
 	_repair_orphan_tool_uses(kwargs["messages"])
+	if model.startswith('openai/'):  # OpenAI-compatible endpoints only: others merge or reject it
+		kwargs["messages"] = _split_text_and_tool_calls(kwargs["messages"])
 
 	# 400s are non-transient (malformed request, context_length_exceeded, ...) —
 	# handled separately below and NOT in this transient-retry tuple.

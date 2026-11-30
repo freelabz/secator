@@ -1348,7 +1348,7 @@ class TestModeAutoVsPinned(unittest.TestCase):
         from secator.output_types import Error
         captured = {}
 
-        def fake_run_runner(a, c, rtype):
+        def fake_run_runner(a, c, rtype, **kwargs):
             captured["action"] = a
             return iter(())
 
@@ -1659,7 +1659,7 @@ class TestRemoteModeSwitch(unittest.TestCase):
 			{"content": "Done", "switch_mode": "attack", "_timestamp": 1, "_uuid": "s1"},
 		]))
 		self._checkpoint(task)
-		with patch.object(runners_mod, "_run_runner", lambda a, c, t: iter([a])):
+		with patch.object(runners_mod, "_run_runner", lambda a, c, t, **kw: iter([a])):
 			out = list(runners_mod.RunSubagent().run(
 				{"objective": "o", "targets": ["x"], "description": "d", "mode": "scan"}, task._isolation_ctx))
 		self.assertFalse([i for i in out if isinstance(i, Error)])

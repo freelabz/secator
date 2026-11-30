@@ -321,7 +321,7 @@ def _record_spawn(ctx, runner, *ids, subagent_session=None) -> None:
 		sessions.add(subagent_session)
 
 
-def _run_runner(action: Dict, ctx: ActionContext, runner_type: str) -> Generator:
+def _run_runner(action: Dict, ctx: ActionContext, runner_type: str, granted: Optional[list] = None) -> Generator:
 	"""Execute a secator task or workflow (see ``_run_runner_steps``).
 
 	Owns the subagent slot: one admitted by ``_guard_subagent_fanout`` but never turned
@@ -331,13 +331,14 @@ def _run_runner(action: Dict, ctx: ActionContext, runner_type: str) -> Generator
 	"""
 	spawn = {"slot_held": False}
 	try:
-		yield from _run_runner_steps(action, ctx, runner_type, spawn)
+		yield from _run_runner_steps(action, ctx, runner_type, spawn, granted)
 	finally:
 		if spawn["slot_held"]:
 			_release_subagent_slot(ctx)
 
 
-def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn: Dict) -> Generator:
+def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn: Dict,
+                      granted: Optional[list] = None) -> Generator:
 	"""Execute a secator task or workflow.
 
 	Args:
@@ -346,6 +347,8 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		runner_type: Either "task" or "workflow"
 		spawn: Shared with ``_run_runner``; ``slot_held`` is True while an admitted
 			subagent slot has no child yet.
+		granted: For an AI subagent, the rules the user approved for it at spawn (taken by
+			``RunSubagent.run`` from ``ctx.subagent_grants``).
 	"""
 	name = action.get("name", "")
 	targets = action.get("targets", ctx.targets)
@@ -413,11 +416,15 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		# would normally ask (subpaths of an approved host, an approved command, etc.)
 		# auto-denies. Scope (in_scope/out_of_scope) already flows via opts; hand down the
 		# human-granted runtime allow-list too so the child operates within the SAME
-		# envelope the user vetted for the parent.
-		if ctx.permission_engine is not None:
-			inherited = ctx.permission_engine.export_runtime_allow()
-			if inherited:
-				context["ai_inherited_runtime_allow"] = inherited
+		# envelope the user vetted for the parent. It is the parent engine's LIVE list: an
+		# in-process child (the subagent runs in this process) shares it by reference, so a
+		# grant made in the parent after the spawn applies to it too; a child sent to a worker
+		# gets a copy. Plus what the user approved for THIS child at spawn (its declared
+		# commands/targets, see _subagent_preflight): the child's own, never the parent's.
+		# Both keys are always set, so nothing else in the copied context can stand in for them.
+		context["ai_inherited_runtime_allow"] = (
+			ctx.permission_engine.live_runtime_allow() if ctx.permission_engine is not None else [])
+		context["ai_subagent_granted_allow"] = list(granted or [])
 		# Give the subagent the SAME turn budget as the parent (else the exploit/scan
 		# mode floor of 5 iterations starves it). setdefault so an explicit per-subagent
 		# max_iterations the LLM supplied (already clamped to _MAX_CHILD_ITERATIONS by
@@ -504,12 +511,6 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		"tty": not ctx.subagent and ctx.sync,
 		**opts,
 	}
-	# `dangerous` runs free: the LLM-supplied `opts` is merged AFTER _child_run_opts, so it
-	# could re-add in_scope/out_of_scope that _child_run_opts dropped and re-enable the child
-	# scope-gate. Strip them so bypass genuinely means no scope filtering.
-	if ctx.dangerous:
-		run_opts.pop("in_scope", None)
-		run_opts.pop("out_of_scope", None)
 	# Human-readable description the LLM supplied for this action (Runner maps
 	# run_opts['description'] -> self.description -> persisted `descr`, shown by clients
 	# instead of the bare task name). Only set when non-empty so it never blanks out a

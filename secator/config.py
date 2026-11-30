@@ -521,6 +521,11 @@ class AiAddon(StrictModel):
 	# per-turn fan-out cap). Past it, `run_subagent` is refused and the model is told to
 	# do the remaining work itself. 0 disables subagents. Env: SECATOR_ADDONS_AI_MAX_SUBAGENTS.
 	max_subagents: int = Field(default=10, ge=0)
+	# A subagent runs non-interactively: an action needing approval is denied there. After this
+	# many such denials in a row it stops and hands back what was blocked, so its parent can get
+	# them approved (or do the work) instead of the subagent spending turns on actions that can
+	# never pass. 0 never stops it. Env: SECATOR_ADDONS_AI_SUBAGENT_MAX_UNAPPROVED.
+	subagent_max_unapproved: int = Field(default=3, ge=0)
 	# --isolated sandbox container image. `{version}` is replaced at runtime with the running
 	# secator version so the sandbox matches the client. Default is the release-published lite
 	# tag (`freelabz/secator:<version>-lite`, see publish.yml). Env:

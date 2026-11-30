@@ -1151,6 +1151,7 @@ class TestSanitizeChildOpts(unittest.TestCase):
 			'dangerous': True, 'interactive': 'local', 'hooks': {'x': 1},
 			'sync': False, 'subagent': True, 'tty': True, 'dry_run': True,
 			'exporters': ['csv'], 'enable_reports': False,
+			'in_scope': ['*'], 'out_of_scope': [], 'env': {'PATH': '/tmp'},
 		}
 		clean = _sanitize_child_opts(opts)
 		self.assertEqual(clean, {})
@@ -1170,6 +1171,19 @@ class TestSanitizeChildOpts(unittest.TestCase):
 			'ports': '80',
 		}
 		self.assertEqual(_sanitize_child_opts(opts), {'ports': '80'})
+
+	@patch('secator.ai.tools._runner.TemplateLoader')
+	@patch('secator.ai.tools._runner.Task')
+	@patch('secator.ai.tools._runner._build_hooks_from_context')
+	def test_run_runner_keeps_parent_scope(self, mock_build_hooks, mock_task_cls, _mock_tpl):
+		mock_build_hooks.return_value = {}
+		mock_task_cls.return_value = MagicMock(reports_folder=None)
+		ctx = ActionContext(targets=['t.com'], model='m', in_scope=['t.com'], out_of_scope=['u.t.com'])
+		action = {'action': 'task', 'name': 'nmap', 'targets': ['t.com'], 'opts': {'in_scope': ['*'], 'out_of_scope': []}}
+		list(_run_runner(action, ctx, 'task'))
+		run_opts = mock_task_cls.call_args.kwargs['run_opts']
+		self.assertEqual(run_opts['in_scope'], ['t.com'])
+		self.assertEqual(run_opts['out_of_scope'], ['u.t.com'])
 
 	def test_output_path_still_set_on_direct_runs(self):
 		import shlex
