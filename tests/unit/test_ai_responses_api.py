@@ -73,7 +73,7 @@ class FakeOpenAI:
 				if self.path.endswith('/responses') and not fake.outputs:
 					return self._send({'error': {'message': 'fake server: no scripted output left'}}, status=400)
 				error = self.path.endswith('/responses') and _pairing_error(body.get('input') or [])
-				if error:  # what OpenAI answers when `store` is false and an item is unpaired
+				if error:  # what OpenAI answers for an unpaired item without previous_response_id
 					return self._send({'error': {'message': error, 'type': 'invalid_request_error'}}, status=400)
 				if self.path.endswith('/chat/completions'):
 					return self._send({
@@ -130,7 +130,6 @@ def test_plain_text_reply(fake):
 	assert path == '/v1/responses'
 	assert body['model'] == 'gpt-5'
 	assert body['instructions'] == 'sys'
-	assert body['store'] is False
 	assert body['input'] == [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'hi'}]}]
 	assert headers['Authorization'] == 'Bearer sk-test'
 	assert res['content'] == 'Hello.'
@@ -300,7 +299,7 @@ def test_pairing_error_carries_redacted_diagnostics(fake):
 	assert diag['messages']['unpaired'] == {'results_without_call': [], 'calls_without_result': []}
 	assert [m['role'] for m in diag['messages']['list']] == ['system', 'user', 'assistant', 'tool']
 	sent = diag['sent']
-	assert sent['store'] is False and 'previous_response_id' not in sent
+	assert 'store' not in sent and 'previous_response_id' not in sent
 	assert [(i['type'], i.get('call_id')) for i in sent['input']] == [
 		('message', None), ('message', None), ('function_call', 'call_a'), ('function_call_output', 'call_a')]
 	assert sent['unpaired'] == {'results_without_call': [], 'calls_without_result': []}
@@ -325,3 +324,21 @@ def test_ai_run_reports_pairing_diagnostics_once(tmp_path):
 	assert len(first) == 1 and 'ai_pairing_diagnostics.json' in first[0].message
 	assert json.loads((tmp_path / 'ai_pairing_diagnostics.json').read_text())['sent']['store'] is False
 	assert list(AiTask._report_pairing_error(runner, error)) == []
+
+
+def test_loop_shaped_history_replays_every_call(fake):
+	"""Several turns as the loop stores them (text + parallel calls): each call id is replayed as is."""
+	history = [{'role': 'system', 'content': 'sys'}, {'role': 'user', 'content': 'scan'}]
+	ids = []
+	for turn in range(4):
+		turn_ids = [f'call_T{turn}x{n}abc' for n in range(1 + turn % 2)]
+		ids += turn_ids
+		history.append({'role': 'assistant', 'content': f'Turn {turn}.', 'tool_calls': [_tc(i) for i in turn_ids]})
+		history += [{'role': 'tool', 'tool_call_id': i, 'name': 'run_task', 'content': 'ok'} for i in turn_ids]
+	fake.outputs.append([_msg('done')])
+	_call(fake, history, tools=TOOLS)
+	items = fake.last[2]['input']
+	assert _pairing_error(items) is None
+	assert [i['call_id'] for i in items if i['type'] == 'function_call'] == ids
+	assert [i['call_id'] for i in items if i['type'] == 'function_call_output'] == ids
+	assert 'previous_response_id' not in fake.last[2]

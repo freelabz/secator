@@ -1180,9 +1180,8 @@ def call_llm(
 		for m in messages
 	]
 
-	routed_model = _openai_api_route(model)
 	kwargs = dict(
-		model=routed_model,
+		model=_openai_api_route(model),
 		messages=llm_messages,
 		temperature=temperature,
 		# Let litellm drop params the model rejects instead of raising, e.g. a
@@ -1210,9 +1209,6 @@ def call_llm(
 	# The `responses/` prefix alone is ignored for an id LiteLLM knows as a chat model (e.g. a
 	# Claude id), which would then go to /chat/completions as `responses/<id>`: force the bridge.
 	litellm.route_all_chat_openai_to_responses = CONFIG.addons.ai.openai_api == 'responses'
-	if routed_model.startswith('openai/responses/'):
-		# The Responses API stores responses server-side by default; the loop never reads them back.
-		kwargs["store"] = False
 	# OAuth2: (re)checked on every call so a long run never sends an expired token.
 	use_oauth2 = _uses_oauth2(api_base, api_key)
 	oauth2_retried = False
