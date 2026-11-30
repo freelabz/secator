@@ -391,6 +391,9 @@ class RunSubagent(BaseTool):
 		  to an ``exploit`` subagent); omitted means inherit the parent's current mode.
 		``exploit`` mode isn't given this tool at all (see MODES), so a focused exploit run
 		can't fan out."""
+		# What the user approved for this subagent before its spawn (see _subagent_preflight):
+		# taken out first, so a refused spawn can't leave it for another call to pick up.
+		granted = ctx.subagent_grants.pop(action.get("tool_call_id"), None)
 		requested_mode = normalize_mode(action.get("mode") or "") or None
 		pinned_chat = (not getattr(ctx, "mode_is_auto", True)) and ctx.mode == "chat"
 		if pinned_chat:
@@ -419,7 +422,7 @@ class RunSubagent(BaseTool):
 			"tool_call_id": action.get("tool_call_id"),
 			"tool_call_name": action.get("tool_call_name"),
 		}
-		yield from _run_runner(task_action, ctx, "task")
+		yield from _run_runner(task_action, ctx, "task", granted=granted)
 
 
 # ---------- list_runners ----------

@@ -321,7 +321,7 @@ def _record_spawn(ctx, runner, *ids, subagent_session=None) -> None:
 		sessions.add(subagent_session)
 
 
-def _run_runner(action: Dict, ctx: ActionContext, runner_type: str) -> Generator:
+def _run_runner(action: Dict, ctx: ActionContext, runner_type: str, granted: Optional[list] = None) -> Generator:
 	"""Execute a secator task or workflow (see ``_run_runner_steps``).
 
 	Owns the subagent slot: one admitted by ``_guard_subagent_fanout`` but never turned
@@ -331,13 +331,14 @@ def _run_runner(action: Dict, ctx: ActionContext, runner_type: str) -> Generator
 	"""
 	spawn = {"slot_held": False}
 	try:
-		yield from _run_runner_steps(action, ctx, runner_type, spawn)
+		yield from _run_runner_steps(action, ctx, runner_type, spawn, granted)
 	finally:
 		if spawn["slot_held"]:
 			_release_subagent_slot(ctx)
 
 
-def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn: Dict) -> Generator:
+def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn: Dict,
+                      granted: Optional[list] = None) -> Generator:
 	"""Execute a secator task or workflow.
 
 	Args:
@@ -346,6 +347,8 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		runner_type: Either "task" or "workflow"
 		spawn: Shared with ``_run_runner``; ``slot_held`` is True while an admitted
 			subagent slot has no child yet.
+		granted: For an AI subagent, the rules the user approved for it at spawn (taken by
+			``RunSubagent.run`` from ``ctx.subagent_grants``).
 	"""
 	name = action.get("name", "")
 	targets = action.get("targets", ctx.targets)
@@ -418,8 +421,7 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		# Both keys are always set, so nothing else in the copied context can stand in for them.
 		context["ai_inherited_runtime_allow"] = (
 			ctx.permission_engine.live_runtime_allow() if ctx.permission_engine is not None else [])
-		context["ai_subagent_granted_allow"] = list(
-			ctx.subagent_grants.pop(action.get("tool_call_id"), None) or [])
+		context["ai_subagent_granted_allow"] = list(granted or [])
 		# Give the subagent the SAME turn budget as the parent (else the exploit/scan
 		# mode floor of 5 iterations starves it). setdefault so an explicit per-subagent
 		# max_iterations the LLM supplied (already clamped to _MAX_CHILD_ITERATIONS by

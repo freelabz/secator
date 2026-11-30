@@ -19,7 +19,8 @@ from secator.runners import PythonRunner
 from secator.rich import console, maybe_status
 from secator.utils import debug
 from secator.ai.actions import (
-	ActionContext, check_guardrails, safe_dispatch_action, _run_batch, USAGE_COUNTERS, UNANSWERED_ASK
+	ActionContext, check_guardrails, safe_dispatch_action, _run_batch, USAGE_COUNTERS, UNANSWERED_ASK,
+	UnansweredDenial,
 )
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import create_backend, DISMISS_ANSWER, RemoteBackend, UserInputTimeout
@@ -1349,6 +1350,11 @@ class ai(PythonRunner):
 					if _subagent_blocked_out(self):
 						if actions:
 							yield from self._dispatch_and_collect(actions, ctx)
+							if _is_revoked(self._turn_uuid()):
+								self.revoked = True
+								self._save_history()
+								return
+							self._persist_pii_map()
 						yield self._blocked_handback()
 						self._save_history()
 						return
@@ -2221,7 +2227,7 @@ class ai(PythonRunner):
 	def _track_denial(self, action_display, denial):
 		"""Record a guardrail denial for a subagent's fail-fast (no-op in a main run).
 
-		A denial that only lacked an approval nobody could give (``UNANSWERED_ASK``) counts
+		A denial that only lacked an approval nobody could give (``UnansweredDenial``) counts
 		toward ``addons.ai.subagent_max_unapproved`` in a row; a hard deny (deny rule, scope)
 		is recorded apart and doesn't count, and an action that passes resets the count.
 		"""
@@ -2229,7 +2235,7 @@ class ai(PythonRunner):
 			return
 		if not hasattr(self, "_blocked"):  # a runner built without _init_options (library use)
 			self._unapproved_streak, self._blocked = 0, {"unapproved": {}, "denied": {}}
-		if UNANSWERED_ASK in denial:
+		if isinstance(denial, UnansweredDenial):
 			self._unapproved_streak += 1
 			self._blocked["unapproved"][action_display] = denial.replace(f" ({UNANSWERED_ASK})", "")
 		else:

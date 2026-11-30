@@ -25,7 +25,7 @@ HAS_AI = ADDONS_ENABLED.get('ai', False)
 if HAS_AI:
 	from secator.config import CONFIG
 	from secator.ai.actions import (
-		ActionContext, UNANSWERED_ASK, _ask_and_check, check_guardrails_sync as check_guardrails)
+		ActionContext, UNANSWERED_ASK, UnansweredDenial, _ask_and_check, check_guardrails_sync as check_guardrails)
 	from secator.ai.guardrails import PermissionEngine
 	from secator.ai.interactivity import AutoBackend, InteractivityBackend
 	from secator.ai.prompts import build_subagent_permissions
@@ -132,7 +132,7 @@ class TestLiveInheritance(unittest.TestCase):
 class TestSpawnHandsDownPermissions(unittest.TestCase):
 	"""A + B. _run_runner hands the child the parent's LIVE list and only its own spawn grants."""
 
-	def _spawn(self, ctx, action):
+	def _spawn(self, ctx, action, granted=None):
 		with patch('secator.ai.tools._runner.TemplateLoader'), \
 				patch('secator.ai.tools._runner.Task') as task_cls, \
 				patch('secator.ai.tools._runner._build_hooks_from_context', return_value={}), \
@@ -141,22 +141,37 @@ class TestSpawnHandsDownPermissions(unittest.TestCase):
 			runner.id, runner.reports_folder = 'r1', None
 			runner.__iter__.return_value = iter([])
 			task_cls.return_value = runner
-			list(_run_runner(action, ctx, 'task'))
+			list(_run_runner(action, ctx, 'task', granted=granted))
 		return task_cls.call_args[1]['context']
 
 	def test_child_context_carries_live_list_and_own_grants(self):
 		engine = _engine()
 		ctx = ActionContext(targets=['10.0.0.5'], model='m', permission_engine=engine, context={})
-		ctx.subagent_grants['call_1'] = ["shell(python3)"]
-		ctx.subagent_grants['call_2'] = ["shell(perl)"]
 		action = {'action': 'task', 'name': 'ai', 'targets': ['10.0.0.5'], 'opts': {'prompt': 'x'},
 		          'tool_call_id': 'call_1'}
-		context = self._spawn(ctx, action)
+		context = self._spawn(ctx, action, granted=["shell(python3)"])
 		self.assertIs(context['ai_inherited_runtime_allow'], engine.live_runtime_allow())
 		self.assertEqual(context['ai_subagent_granted_allow'], ["shell(python3)"])
-		self.assertNotIn('call_1', ctx.subagent_grants)  # used once
-		self.assertEqual(ctx.subagent_grants['call_2'], ["shell(perl)"])  # another child's grants untouched
 		self.assertEqual(engine.live_runtime_allow(), [])  # the spawn grant is not the parent's
+
+	def test_run_subagent_takes_its_own_grant_once(self):
+		from secator.ai.tools.runners import RunSubagent
+		ctx = ActionContext(targets=['t'], model='m', mode='scan', context={}, permission_engine=_engine())
+		ctx.subagent_grants.update({'call_1': ["shell(python3)"], 'call_2': ["shell(perl)"]})
+		action = {'action': 'subagent', 'objective': 'x', 'targets': ['t'], 'description': 'd', 'tool_call_id': 'call_1'}
+		with patch('secator.ai.tools.runners._run_runner', return_value=iter([])) as run:
+			list(RunSubagent().run(action, ctx))
+		self.assertEqual(run.call_args[1]['granted'], ["shell(python3)"])
+		self.assertEqual(ctx.subagent_grants, {'call_2': ["shell(perl)"]})  # used once, others untouched
+
+	def test_refused_spawn_drops_its_grant(self):
+		from secator.ai.tools.runners import RunSubagent
+		ctx = ActionContext(targets=['t'], model='m', mode='chat', mode_is_auto=False, context={})
+		ctx.subagent_grants['call_1'] = ["shell(python3)"]
+		action = {'action': 'subagent', 'objective': 'x', 'targets': ['t'], 'description': 'd',
+		          'tool_call_id': 'call_1', 'mode': 'exploit'}  # refused: pinned chat
+		list(RunSubagent().run(action, ctx))
+		self.assertEqual(ctx.subagent_grants, {})
 
 	def test_grants_never_come_from_the_action_or_parent_context(self):
 		ctx = ActionContext(targets=['t'], model='m', permission_engine=_engine(),
@@ -222,6 +237,35 @@ class TestSpawnPreflight(unittest.TestCase):
 		self.assertEqual(ctx.subagent_grants['call_1'], ["shell(python3,perl)", "target(10.9.9.9)"])
 		self.assertEqual(engine.runtime_allow, [])  # nothing added to the parent
 		self.assertEqual(engine._check_value("shell", "python3").decision, "ask")
+
+	def test_url_target_is_approved_as_its_exact_host(self):
+		denial, ctx, backend, _ = self._check(targets=['https://example.com'])
+		self.assertIsNone(denial)
+		self.assertEqual(backend.asked[0]['question'], "Subagent 'Probe' will target: example.com. Allow?")
+		child = _engine()
+		child.add_runtime_allow(ctx.subagent_grants['call_1'])
+		self.assertEqual(child._check_value("target", "https://example.com/login").decision, "allow")
+		for other in ("https://example.com.attacker.net/x", "https://example.comevil.org/"):
+			self.assertNotEqual(child._check_value("target", other).decision, "allow")
+
+	def test_ipv6_target_can_be_approved(self):
+		denial, ctx, _, _ = self._check(targets=['[fe80::1]:445'])
+		self.assertIsNone(denial)
+		self.assertEqual(ctx.subagent_grants['call_1'], ["target([fe80::1]:445)"])
+
+	def test_stale_grant_never_reaches_another_spawn(self):
+		engine = _engine()
+		ctx = ActionContext(targets=['10.0.0.5'], model='m', permission_engine=engine, backend=_Backend())
+		ctx.subagent_grants['call_1'] = ["shell(python3)"]  # left by an earlier, refused spawn
+		denial, _ = check_guardrails({'action': 'subagent', 'objective': 'o', 'targets': ['10.0.0.5'],
+		                              'description': 'd', 'tool_call_id': 'call_1'}, ctx)
+		self.assertIsNone(denial)
+		self.assertEqual(ctx.subagent_grants, {})
+
+	def test_no_call_id_refuses_instead_of_dropping_the_approval(self):
+		denial, ctx, backend, _ = self._check(['python3'], tool_call_id=None)
+		self.assertIn("no id", denial)
+		self.assertEqual(backend.asked, [])
 
 	def test_deny_refuses_spawn(self):
 		denial, ctx, backend, _ = self._check(['python3'], backend=_Backend("deny"))
@@ -320,7 +364,9 @@ class TestUnansweredAsk(unittest.TestCase):
 			return e.value
 
 	def test_marker_only_when_nobody_can_answer(self):
+		self.assertIsInstance(self._ask(AutoBackend()), UnansweredDenial)
 		self.assertIn(UNANSWERED_ASK, self._ask(AutoBackend()))
+		self.assertNotIsInstance(self._ask(_Backend("deny")), UnansweredDenial)
 		self.assertEqual(self._ask(_Backend("deny")), "Action denied: shell command not approved")
 		self.assertIsNone(self._ask(_Backend("allow")))
 
@@ -328,9 +374,17 @@ class TestUnansweredAsk(unittest.TestCase):
 	def test_hard_deny_has_no_marker(self):
 		ctx = ActionContext(targets=['t'], model='m', permission_engine=_engine(), backend=AutoBackend())
 		denial, _ = check_guardrails({'action': 'shell', 'command': 'dd if=/dev/zero'}, ctx)
-		self.assertNotIn(UNANSWERED_ASK, denial)
+		self.assertNotIsInstance(denial, UnansweredDenial)
 		denial, _ = check_guardrails({'action': 'task', 'name': 'httpx', 'targets': ['10.9.9.9']}, ctx)
-		self.assertIn(UNANSWERED_ASK, denial)
+		self.assertIsInstance(denial, UnansweredDenial)
+
+	def test_marker_text_in_a_hard_deny_does_not_count(self):
+		"""The model can put the marker text into a denial (e.g. in a target name): only the type counts."""
+		runner = AiTask.__new__(AiTask)
+		runner.is_subagent = True
+		runner._track_denial("x", f"Action denied by guardrails: No rule for x ({UNANSWERED_ASK})")
+		self.assertEqual(runner._unapproved_streak, 0)
+		self.assertEqual(list(runner._blocked["denied"]), ["x"])
 
 
 def _shell_call(n, command):

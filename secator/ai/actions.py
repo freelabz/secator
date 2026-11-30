@@ -105,14 +105,22 @@ class ActionContext:
 
 
 # Appended to a denial when an `ask` could not be put to anyone (non-interactive backend,
-# e.g. a subagent): tells it apart from a hard deny (a deny rule or the scope).
+# e.g. a subagent), for the model to read.
 UNANSWERED_ASK = "needs user approval, but no user can answer in this non-interactive run"
+
+
+class UnansweredDenial(str):
+	"""A denial only because an `ask` could not be put to anyone: told apart from a hard deny
+	(a deny rule or the scope) by its type, never by its text (which can carry model input)."""
+
 
 # What a subagent may declare in run_subagent `commands`: plain binary names (no path, glob,
 # argument or rule syntax, so a declared name can never widen into a pattern).
 _SUBAGENT_COMMAND_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$')
 # Characters a target approved at spawn must not carry: rule syntax and glob wildcards.
-_SUBAGENT_TARGET_FORBIDDEN_RE = re.compile(r'[\s*?,()\[\]]')
+_SUBAGENT_TARGET_FORBIDDEN_RE = re.compile(r'[\s*?,(){}\[\]]')
+# ... except the brackets of an IPv6 authority (`[::1]:445`).
+_BRACKETED_IPV6_RE = re.compile(r'^\[[0-9A-Fa-f:.]+\](:\d+)?$')
 
 
 def check_guardrails_sync(action: Dict, ctx: ActionContext) -> Tuple[Optional[str], List]:
@@ -160,7 +168,7 @@ def _ask_and_check(ctx: ActionContext, is_remote: bool, question: str, permissio
 	response = ctx.backend.ask_user(**ask_kwargs) if ctx.backend else None
 	if not _is_approved(response):
 		if getattr(ctx.backend, "interactive", True) is False:
-			return f"{deny_message} ({UNANSWERED_ASK})"
+			return UnansweredDenial(f"{deny_message} ({UNANSWERED_ASK})")
 		return deny_message
 	return None
 
@@ -179,8 +187,12 @@ def _subagent_preflight(action: Dict, ctx: ActionContext, result, is_remote: boo
 
 	Generator (yields a remote pending prompt). Returns a denial string or None.
 	"""
-	from secator.ai.guardrails import _is_default_deny, build_target_choices
+	from urllib.parse import urlparse
+	from secator.ai.guardrails import _is_default_deny, normalize_target
 	engine = ctx.permission_engine
+	# Only an approval made in THIS check may reach this child: drop anything left under its id.
+	tool_call_id = action.get("tool_call_id")
+	ctx.subagent_grants.pop(tool_call_id, None)
 	commands = action.get("commands") or []
 	if isinstance(commands, str):
 		commands = [commands]
@@ -202,8 +214,20 @@ def _subagent_preflight(action: Dict, ctx: ActionContext, result, is_remote: boo
 	if denied_commands:
 		return (f"Subagent spawn denied: command(s) {', '.join(denied_commands)} are always denied by the "
 		        f"guardrails. Remove them from `commands` and plan the subagent's work without them.")
-	need_targets = list(result.targets or []) if result.decision == "ask" else []
-	bad_targets = [t for t in need_targets if _SUBAGENT_TARGET_FORBIDDEN_RE.search(str(t))]
+	# A URL is approved as its host (what its checks also match), shown as such in the prompt:
+	# an exact rule, never a prefix glob that would also match `<host>.attacker.net`.
+	need_targets = []
+	for target in (result.targets or []) if result.decision == "ask" else []:
+		target = normalize_target(str(target))
+		if target.startswith(("http://", "https://")):
+			try:
+				target = urlparse(target).hostname or target
+			except ValueError:
+				pass
+		if target not in need_targets:
+			need_targets.append(target)
+	bad_targets = [t for t in need_targets
+	               if _SUBAGENT_TARGET_FORBIDDEN_RE.search(t) and not _BRACKETED_IPV6_RE.match(t)]
 	if bad_targets:
 		return f"Subagent spawn denied: target(s) {', '.join(bad_targets)} can't be approved (wildcards or rule syntax)."
 	if not need_commands and not need_targets:
@@ -212,8 +236,10 @@ def _subagent_preflight(action: Dict, ctx: ActionContext, result, is_remote: boo
 		# Nobody to ask. An unapproved target would be denied to the child anyway: refuse
 		# the spawn. Unapproved commands are only listed as denied in the child's prompt.
 		if need_targets:
-			return f"Subagent spawn denied: target(s) {', '.join(need_targets)} {UNANSWERED_ASK}"
+			return UnansweredDenial(f"Subagent spawn denied: target(s) {', '.join(need_targets)} {UNANSWERED_ASK}")
 		return None
+	if not tool_call_id:  # nowhere to keep the approval for this child
+		return "Subagent spawn denied: this call has no id to attach the user's approval to."
 	label = action.get("description") or str(action.get("objective") or "")[:60] or "subagent"
 	if need_commands:
 		question = f"Subagent '{label}' will run: {', '.join(need_commands)}"
@@ -237,11 +263,8 @@ def _subagent_preflight(action: Dict, ctx: ActionContext, result, is_remote: boo
 	if denial:
 		return denial
 	rules = [f"shell({','.join(need_commands)})"] if need_commands else []
-	for target in need_targets:
-		choices = [c for c in build_target_choices(target) if c.get("rules")]
-		rules.extend(choices[0]["rules"] if choices else [f"target({target})"])
-	if action.get("tool_call_id"):
-		ctx.subagent_grants[action["tool_call_id"]] = rules
+	rules += [f"target({target})" for target in need_targets]
+	ctx.subagent_grants[tool_call_id] = rules
 	return None
 
 
