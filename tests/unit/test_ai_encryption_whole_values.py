@@ -179,28 +179,30 @@ class TestDecryptWholeTokens(unittest.TestCase):
 		self.assertEqual(SensitiveDataEncryptor().decrypt("[HOST:abc]"), "[HOST:abc]")
 
 
-class TestMaskKnown(unittest.TestCase):
-	"""mask_known re-masks values the encryptor already masked, as whole values only."""
+class TestEncryptKnown(unittest.TestCase):
+	"""encrypt_known also masks the known secret / password values that no pattern catches."""
 
 	def setUp(self):
 		self.enc = SensitiveDataEncryptor(salt="test")
-		self.ip = self.enc._hash_value("203.0.113.1", "ipv4")
+		self.enc.encrypt("app.example.com 203.0.113.1")
 		self.pw = self.enc._hash_value("s3cret-synthetic", "password")
 
-	def test_masks_known_values_and_round_trips(self):
+	def test_masks_known_password_in_prose_and_round_trips(self):
 		text = "log in to 203.0.113.1 with s3cret-synthetic"
-		out = self.enc.mask_known(text)
-		self.assertEqual(out, f"log in to {self.ip} with {self.pw}")
+		out = self.enc.encrypt_known(text)
+		self.assertEqual(out, f"log in to {self.enc._hash_value('203.0.113.1', 'ipv4')} with {self.pw}")
 		self.assertEqual(self.enc.decrypt(out), text)
 
-	def test_whole_values_only(self):
-		self.assertEqual(self.enc.mask_known("203.0.113.12 and x203.0.113.1"), "203.0.113.12 and x203.0.113.1")
+	def test_known_host_never_masked_inside_a_longer_value(self):
+		out = self.enc.encrypt_known("mail bob@app.example.com, see dev.app.example.com and s3cret-synthetics")
+		self.assertNotIn("bob@", out)
+		self.assertNotIn("dev.", out)
+		self.assertNotIn(self.pw, out)  # not a whole value
 
 	def test_short_values_and_empty(self):
 		self.enc._hash_value("ab", "secret")
-		self.assertEqual(self.enc.mask_known("ab cd"), "ab cd")
-		self.assertEqual(self.enc.mask_known(""), "")
-		self.assertEqual(SensitiveDataEncryptor().mask_known("203.0.113.1"), "203.0.113.1")
+		self.assertEqual(self.enc.encrypt_known("ab cd"), "ab cd")
+		self.assertEqual(self.enc.encrypt_known(""), "")
 
 
 if __name__ == "__main__":

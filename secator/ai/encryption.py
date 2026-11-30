@@ -401,19 +401,22 @@ class SensitiveDataEncryptor:
 		out["value"] = placeholder
 		return out
 
-	def mask_known(self, text: str) -> str:
-		"""Replace every value this encryptor already masked with its placeholder.
+	def encrypt_known(self, text: str) -> str:
+		"""Encrypt ``text``, also masking the known secret and password values the patterns miss.
 
-		For text rebuilt from decrypted tool arguments and handed to another model: values the
-		patterns alone would not catch (a secret from a finding, a password in prose) stay
-		masked. Whole values only (not next to a letter or digit), longest first, in one pass.
+		For text rebuilt from decrypted tool arguments and handed to another model: a password
+		in prose or a secret from a finding has no pattern to catch it again. Those values are
+		matched whole (not next to a letter or digit), longest first, outside placeholders.
 		"""
-		values = {v: ph for ph, v in self.pii_map.items() if len(v) >= _MIN_INLINE_SECRET_LEN}
-		if not text or not values:
-			return text
-		alternation = "|".join(re.escape(v) for v in sorted(values, key=len, reverse=True))
-		pattern = re.compile(r"(?<![0-9A-Za-z])(?:" + alternation + r")(?![0-9A-Za-z])")
-		return pattern.sub(lambda m: values[m.group()], text)
+		text = self.encrypt(text)
+		for ph_type in ("secret", "password"):
+			prefix = f"[{ph_type.upper()}:"
+			values = {v for ph, v in self.pii_map.items() if ph.startswith(prefix) and len(v) >= _MIN_INLINE_SECRET_LEN}
+			if text and values:
+				alternation = "|".join(re.escape(v) for v in sorted(values, key=len, reverse=True))
+				pattern = re.compile(r"(?<![0-9A-Za-z])(?:" + alternation + r")(?![0-9A-Za-z])")
+				text = self._sub_outside_placeholders(text, pattern, ph_type)
+		return text
 
 	def decrypt(self, text: str) -> str:
 		"""Restore original sensitive values from placeholders.

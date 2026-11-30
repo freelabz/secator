@@ -405,9 +405,9 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		# hand the child that map (a sensitive opt: redacted from stored runner docs), so the
 		# child's model sees the parent's placeholders and the child resolves them.
 		if ctx.encryptor:
-			opts["prompt"] = ctx.encryptor.mask_known(opts["prompt"])
+			opts["prompt"] = ctx.encryptor.encrypt_known(opts["prompt"])
 			opts["sensitive"] = True
-			opts["pii_map"] = {"pii_map": dict(ctx.encryptor.pii_map), "hash_map": dict(ctx.encryptor.hash_map)}
+			opts["pii_map"] = dict(ctx.encryptor.pii_map)
 		# Give the subagent its OWN conversation id: its transcript (prompt/responses/tool
 		# calls) and its own child runners persist under this id, keeping the parent
 		# conversation clean. The parent link is preserved for correlation, and the card

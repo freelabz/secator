@@ -1069,9 +1069,9 @@ class ai(PythonRunner):
 		"""
 		if not self.encryptor or not self.encryptor.pii_map:
 			return
-		# A subagent shares its parent's session id but has its own encryptor: an upsert from
-		# it would overwrite the parent's map. Its placeholders reach the parent through the
-		# handback text, which the parent re-encrypts into its own map.
+		# A subagent starts from its parent's map (the `pii_map` option) and never persists its
+		# own: its placeholders reach the parent through the handback text, which the parent
+		# re-encrypts into its own map.
 		if getattr(self, "is_subagent", False) is True:
 			return
 		# Only write when the map grew since the last persist (it never shrinks): avoids a
@@ -1695,9 +1695,9 @@ class ai(PythonRunner):
 		self.encryptor = SensitiveDataEncryptor() if self.sensitive else None
 		# A subagent's prompt keeps its parent's placeholders: seed the parent's map to resolve them.
 		inherited_map = self.get_opt_value("pii_map")
-		if self.encryptor and isinstance(inherited_map, dict):
-			self.encryptor.pii_map.update(inherited_map.get("pii_map") or {})
-			self.encryptor.hash_map.update(inherited_map.get("hash_map") or {})
+		if self.is_subagent and self.encryptor and isinstance(inherited_map, dict):
+			self.encryptor.pii_map.update(inherited_map)
+			self.encryptor.hash_map.update({ph.strip("[]").rsplit(":", 1)[-1]: v for ph, v in inherited_map.items()})
 		if self.interactive == "tui":
 			# the TUI's /model-view renders this history read-only (display only)
 			tui = get_tui()
