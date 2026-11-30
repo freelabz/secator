@@ -6,7 +6,7 @@ from secator.definitions import MAC_ADDRESS
 from secator.definitions import IBAN
 from secator.definitions import GCS_URL
 from secator.definitions import GIT_REPOSITORY
-from secator.definitions import STRING
+from secator.definitions import STRING, HOST_PATH
 
 
 class TestExtractRootDomain(unittest.TestCase):
@@ -72,7 +72,7 @@ class TestExtractRootDomain(unittest.TestCase):
 			("testuniformstring", SLUG),
 			("test uniform string with spaces", STRING),
 			("https://github.com/example/example.git", URL),
-			("github.com/example/example.git", STRING),
+			("github.com/example/example.git", HOST_PATH),
 			("gs://example/example.txt", GCS_URL),
 			("a" * 255, SLUG),
 		]

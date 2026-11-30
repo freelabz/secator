@@ -42,7 +42,7 @@ import yaml
 
 # fmt: off
 from secator.definitions import (DEBUG, VERSION, DEV_PACKAGE, IP, HOST, CIDR_RANGE,
-								 MAC_ADDRESS, SLUG, UUID, EMAIL, IBAN, URL, PATH, HOST_PORT, GCS_URL)
+								 MAC_ADDRESS, SLUG, UUID, EMAIL, IBAN, URL, PATH, HOST_PORT, HOST_PATH, GCS_URL)
 # fmt: on
 from secator.config import CONFIG, ROOT_FOLDER, LIB_FOLDER, download_file
 from secator.rich import console
@@ -1237,6 +1237,12 @@ def autodetect_type(target):
 		return UUID
 	elif len(target) < 255 and Path(target).exists():
 		return PATH
+	elif (
+		(host_path := re.fullmatch(r'(\[[\w:.]+\]|[\w.-]+)(?::\d{1,5})?/[^\s,;~]*', target, re.ASCII))
+		and autodetect_type(host_path[1].strip('[]')) in (HOST, IP)
+	):
+		# Scheme-less 'example.com:80/admin' or '10.0.0.1/admin': a web target the tool picks the scheme for.
+		return HOST_PATH
 	elif validators.slug(target):
 		return SLUG
 
@@ -1255,7 +1261,7 @@ def validate_cidr_range(target):
 
 # Network types that name a routable target (as opposed to slug / email / iban / ...).
 # HOST covers both bare hostnames and registrable domains (autodetect_type returns HOST for both).
-NETWORK_TYPES = (IP, CIDR_RANGE, HOST, HOST_PORT, URL)
+NETWORK_TYPES = (IP, CIDR_RANGE, HOST, HOST_PORT, HOST_PATH, URL)
 
 
 @dataclass
@@ -1411,9 +1417,9 @@ def _is_ip_literal(host):
 
 
 def _target_host(canonical, ttype):
-	"""Extract the DNS-resolvable host from a canonical url / host / host:port token. Pure."""
-	if ttype == URL:
-		return (urlparse(canonical).hostname or '')
+	"""Extract the DNS-resolvable host from a canonical url / host / host:port / host_path token. Pure."""
+	if ttype in (URL, HOST_PATH):
+		return (urlparse(canonical if ttype == URL else '//' + canonical).hostname or '')
 	if ttype == HOST_PORT:
 		return _split_host_port(canonical)[0]
 	return canonical
@@ -1450,9 +1456,9 @@ def classify_target(token, *, resolve=True, timeout=2.0):
 	elif ttype == CIDR_RANGE:
 		info.root = str(ipaddress.ip_network(canonical, strict=False).network_address)
 		info.is_network = info.reachable = True
-	elif ttype in (URL, HOST, HOST_PORT):
+	elif ttype in (URL, HOST, HOST_PORT, HOST_PATH):
 		host = _target_host(canonical, ttype)
-		if ttype == URL:
+		if ttype in (URL, HOST_PATH):
 			info.root = host
 		if _is_ip_literal(host):
 			# An IP literal hiding in url/host:port (8.8.8.8:443, http://8.8.8.8/) is network

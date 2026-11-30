@@ -21,7 +21,7 @@ import logging
 import re
 from urllib.parse import urlparse
 
-from secator.definitions import CIDR_RANGE, IP, URL
+from secator.definitions import CIDR_RANGE, HOST_PATH, IP, URL
 from secator.utils import (
 	NETWORK_TYPES,
 	_is_ip_literal,
@@ -125,10 +125,10 @@ def _target_shape(target):
 	"""
 	info = classify_target(target, resolve=False)
 	is_url = info.type == URL
-	if info.type not in NETWORK_TYPES:
-		# A scheme-less `host/path` is typed `str` by the classifier; it's a URL grant
-		# with an implicit https scheme -- re-parse it as one (wildcards/regexes/paths
-		# excluded). Non-promotable -> genuinely non-network.
+	if info.type not in NETWORK_TYPES or info.type == HOST_PATH:
+		# A scheme-less `host/path` (typed host_path, or str for a single-label host) is a
+		# URL grant with an implicit https scheme -- re-parse it as one (wildcards/regexes/
+		# paths excluded). Non-promotable -> genuinely non-network.
 		promoted = _as_schemeless_url(target)
 		if promoted is None:
 			return None

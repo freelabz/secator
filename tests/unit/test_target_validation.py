@@ -11,7 +11,7 @@ from secator.decorators import task
 from secator.definitions import URL
 from secator.output_types import Info
 from secator.runners import PythonRunner
-from secator.tasks import nmap, nxc_smb
+from secator.tasks import grype, httpx, nmap, nxc_smb
 
 
 @task()
@@ -50,6 +50,7 @@ class TestInternalHostNames(unittest.TestCase):
             self.assertEqual(nxc_smb(['dc01:445']).inputs, ['dc01:445'])
             self.assertEqual(nmap(['dc01:445']).inputs, [])  # host:port not supported by nmap
             resolve.assert_any_call('dc01', 2, system=True)
+            self.assertEqual(httpx(['dc01/app']).inputs, ['dc01/app'])
 
     def test_unresolved_name_skipped(self):
         packed = ['a.test,10.0.0.1', 'a.test 10.0.0.1', 'a.test;10.0.0.1', 'a.test\n10.0.0.1']
@@ -72,6 +73,40 @@ class TestInternalHostNames(unittest.TestCase):
             self.assertEqual(nmap(['dc01'], in_scope=['dc01']).inputs, ['dc01'])
             self.assertEqual(nmap(['dc01'], out_of_scope=['dc01']).inputs, [])
             self.assertEqual(nxc_smb(['DC01:445'], in_scope=['dc01']).inputs, ['DC01:445'])
+
+
+class TestHostPathTargets(unittest.TestCase):
+    """Scheme-less 'host[:port]/path' targets are web targets (host_path), scope-checked on their host."""
+
+    def test_typing(self):
+        from secator.definitions import CIDR_RANGE, HOST_PATH, STRING
+        from secator.utils import autodetect_type
+        for target in ['example.com/test', 'example.com:80/test', '10.0.0.1:8080/admin', '[::1]:8080/x', '[::1]/x',
+                       '10.0.0.1/admin', '10.0.0.1/admin/login.php', '10.0.0.1/24x', 'example.com/?a=1']:
+            self.assertEqual(autodetect_type(target), HOST_PATH, target)
+        # Packed / free text, single-label hosts (resolved where the tool runs) and version strings stay str.
+        packed = ['a.com,10.0.0.1/x', 'a.com 10.0.0.1/x', 'a.com;x/y', 'a.com~x/y', './x', 'dc01/app', 'nginx/1.8']
+        for target in packed:
+            self.assertEqual(autodetect_type(target), STRING, target)
+        self.assertNotEqual(autodetect_type('/etc/passwd'), HOST_PATH)
+        self.assertEqual(autodetect_type('10.0.0.1/24'), CIDR_RANGE)
+
+    def test_task_inputs(self):
+        with mock.patch('secator.runners._base.resolve_host', side_effect=AssertionError('DNS called')):
+            targets = ['example.com/test', '10.0.0.1:8080/admin']
+            self.assertEqual(httpx(targets).inputs, sorted(targets))
+            self.assertEqual(httpx(['a.com,10.0.0.1/x', 'a.com 10.0.0.1/x']).inputs, [])
+            self.assertEqual(nmap(['example.com/test']).inputs, [])
+            self.assertEqual(grype(['quay.io/org/image:1.0']).inputs, ['quay.io/org/image:1.0'])  # still a str target
+
+    def test_scope(self):
+        with mock.patch('secator.runners._base.resolve_host', side_effect=AssertionError('DNS called')):
+            self.assertEqual(httpx(['example.com:80/test'], in_scope=['example.com']).inputs, ['example.com:80/test'])
+            self.assertEqual(httpx(['example.com:80/test'], in_scope=['other.com']).inputs, [])
+            self.assertEqual(httpx(['10.0.0.1/x'], in_scope=['10.0.0.0/24']).inputs, ['10.0.0.1/x'])
+            self.assertEqual(httpx(['10.0.0.1/x'], out_of_scope=['10.0.0.1']).inputs, [])
+        with mock.patch('secator.runners._base.resolve_host', return_value=True):
+            self.assertEqual(httpx(['dc01/app'], in_scope=['corp.local']).inputs, [])
 
 
 if __name__ == '__main__':

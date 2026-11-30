@@ -16,7 +16,7 @@ from rich.errors import MarkupError as RichMarkupError
 import humanize
 from celery.result import allow_join_result
 
-from secator.definitions import ADDONS_ENABLED, HOST, HOST_PORT, PATH, SLUG, STATE_COLORS, STRING
+from secator.definitions import ADDONS_ENABLED, HOST, HOST_PATH, HOST_PORT, PATH, SLUG, STATE_COLORS, STRING
 from secator.celery_utils import CeleryData
 from secator.config import CONFIG
 from secator.output_types import (
@@ -1601,12 +1601,14 @@ class Runner:
 				continue
 			input_type = autodetect_type(_input)
 			input_types = self.config.input_types
+			if input_types and input_type == HOST_PATH and STRING in input_types and HOST_PATH not in input_types:
+				input_type = STRING  # typed str before host_path existed (e.g. 'quay.io/org/image' for grype)
 			if input_types and input_type in (SLUG, STRING) and input_type not in input_types:
-				# An internal name ('dc01', 'dc01:445') may only resolve where the tool runs: keep it when
-				# dispatching, and accept it as a host in the worker (or a local run) if it resolves there.
-				name = re.fullmatch(r'([\w-]+(?:\.[\w-]+)*\.?)(?::(\d{1,5}))?', _input, re.ASCII)
-				host, port = name.groups() if name else (None, None)
-				host_type = HOST_PORT if port else HOST
+				# An internal name ('dc01', 'dc01:445', 'dc01/app') may only resolve where the tool runs: keep it
+				# when dispatching, and accept it as a host in the worker (or a local run) if it resolves there.
+				name = re.fullmatch(r'([\w-]+(?:\.[\w-]+)*\.?)(?::(\d{1,5}))?(/[^\s,;~]*)?', _input, re.ASCII)
+				host, port, path = name.groups() if name else (None, None, None)
+				host_type = HOST_PATH if path else HOST_PORT if port else HOST
 				if host and host_type in input_types:
 					if not self.sync:
 						continue
