@@ -811,7 +811,8 @@ def init_llm(api_key: Optional[str] = None):
 				if count <= prev_count:
 					continue
 				role = msg.get("role", "unknown").upper()
-				content = msg.get("content", "").strip()
+				content = msg.get("content") or ""
+				content = content.strip() if isinstance(content, str) else str(content)
 				style = role_styles.get(msg.get("role", ""), "white")
 				if "litellm.raw" not in CONFIG.debug:
 					if len(content) > MAX_LEN:
@@ -1054,8 +1055,19 @@ def _merge_choices(choices):
 	choices, so reading ``choices[0]`` only would drop the tool call.
 	"""
 	content = '\n\n'.join(c.message.content for c in choices if c.message.content)
-	tool_calls = [tc for c in choices for tc in (getattr(c.message, 'tool_calls', None) or [])]
+	tool_calls, seen = [], set()
+	for tc in (tc for c in choices for tc in (getattr(c.message, 'tool_calls', None) or [])):
+		tc_id = getattr(tc, 'id', None)
+		if tc_id is None or tc_id not in seen:  # an endpoint ignoring `n` could repeat a call
+			seen.add(tc_id)
+			tool_calls.append(tc)
 	return content, tool_calls, getattr(choices[-1], 'finish_reason', None)
+
+
+# Error of an endpoint that lost the tool calls of an assistant message with text.
+_LOST_TOOL_CALLS_RE = re.compile(r'No tool call found for function call output', re.I)
+# API bases (`openai/` route) that answered it: their requests are split from then on.
+_SPLIT_TOOL_CALL_BASES = set()
 
 
 def _split_text_and_tool_calls(messages):
@@ -1064,7 +1076,8 @@ def _split_text_and_tool_calls(messages):
 	Some OpenAI-compatible endpoints convert Chat Completions to the Responses API and drop
 	the tool calls of an assistant message that also has text, then reject the following
 	tool results ("No tool call found for function call output"). The text goes first, then
-	a tool-call-only message, so the tool results still follow their calls.
+	a tool-call-only message, so the tool results still follow their calls. Only used for
+	such endpoints: chat templates that need alternating roles reject two assistant messages.
 	"""
 	out = []
 	for msg in messages:
@@ -1156,8 +1169,22 @@ def call_llm(
 	# Sanitize orphan tool_use blocks (Anthropic requires every tool_use to have
 	# a matching tool_result). Safety net in case the caller bypassed ChatHistory.
 	_repair_orphan_tool_uses(kwargs["messages"])
-	if model.startswith('openai/'):  # OpenAI-compatible endpoints only: others merge or reject it
+	if model.startswith('openai/') and (api_base or '') in _SPLIT_TOOL_CALL_BASES:
 		kwargs["messages"] = _split_text_and_tool_calls(kwargs["messages"])
+
+	def split_after(error):
+		"""Split text + tool-call turns and retry once the endpoint said it lost their calls."""
+		if not model.startswith('openai/') or not _LOST_TOOL_CALLS_RE.search(str(error)):
+			return False
+		split = _split_text_and_tool_calls(kwargs["messages"])
+		if len(split) == len(kwargs["messages"]):
+			return False
+		kwargs["messages"] = split
+		_SPLIT_TOOL_CALL_BASES.add(api_base or '')
+		console.print(Warning(message=(
+			"The endpoint lost the tool calls of a reply with text: sending such replies as a text "
+			"message then a tool-call message from now on.")))
+		return True
 
 	# 400s are non-transient (malformed request, context_length_exceeded, ...) —
 	# handled separately below and NOT in this transient-retry tuple.
@@ -1180,6 +1207,8 @@ def call_llm(
 		except litellm.BadRequestError as e:
 			# 400s fail fast, except the orphan tool_use case which we repair
 			# and retry without backoff, while attempts remain (else raise it).
+			if attempt < max_retries and split_after(e):
+				continue
 			err_str = str(e)
 			if 'tool_use' in err_str and 'tool_result' in err_str:
 				repaired = _repair_orphan_tool_uses(kwargs["messages"])
@@ -1193,6 +1222,8 @@ def call_llm(
 					message=err_str, model=model, llm_provider=getattr(e, 'llm_provider', '')) from e
 			raise
 		except retryable as e:
+			if attempt < max_retries and split_after(e):
+				continue
 			hint = _response_shape_hint(str(e))
 			if hint:  # retrying gets the same body
 				raise ValueError(f"LLM response for model {model} ({purpose} call) is not an OpenAI chat completion: {hint}") from e
