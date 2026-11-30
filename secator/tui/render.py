@@ -1,9 +1,9 @@
 """Rendering helpers for the secator TUI.
 
 Generic (not AI-specific): turn secator items into Textual-ready Rich renderables,
-reusing each OutputType's own ``__rich__`` so findings / info lines look exactly like
-secator's console. Reusable by any TUI frontend (the AI task today, normal task /
-workflow output later).
+reusing each OutputType's own ``__rich__`` so findings look exactly like secator's
+console (info / warning / error get a compact level line instead). Reusable by any TUI
+frontend (the AI task today, normal task / workflow output later).
 """
 import re
 
@@ -105,7 +105,7 @@ LEVEL_STYLES = {
 }
 
 
-def message_text(item, d: dict) -> Text:
+def message_text(item, d: dict, show_source: bool = True) -> Text:
 	"""Render an info/warning/error as one compact line: a level marker, the message (its
 	markup applied, or shown literally when it is not markup) and the dim source. An error's
 	traceback is NOT included: the caller shows it on demand."""
@@ -120,7 +120,7 @@ def message_text(item, d: dict) -> Text:
 	text = Text(f"{marker} ", style=marker_style)
 	text.append_text(body)
 	src = (d.get("_context") or {}).get("node_id") or d.get("_source") or ""
-	if src:
+	if src and show_source:
 		text.append(f"  ({src})", style="#5b6070")
 	return text
 

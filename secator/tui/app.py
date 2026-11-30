@@ -1031,17 +1031,18 @@ class TUIApp(App):
 			return
 		t = d.get("_type")
 		if t in ("info", "warning", "error"):
-			# one compact level line; an error's traceback folds under it (click / Enter)
-			tb = str(d.get("traceback") or "") if t == "error" else ""
-			renderable = LevelLine(message_text(item, d), tb, str(d.get("traceback_title") or ""))
 			src = d.get("_source") or ""
+			own = bool(src) and src == self._parent_source
+			# one compact level line; an error's traceback folds under it (click / Enter)
+			tb, tb_title = (str(d.get("traceback") or ""), str(d.get("traceback_title") or "")) if t == "error" else ("", "")
+			renderable = LevelLine(message_text(item, d, show_source=not own), tb, tb_title,
+			                       classes=("err" if t == "error" else "ai") if own else "out-line")
 			# The parent (ai) task's OWN note/error must show in the conversation — checked
 			# FIRST, before any container/sink route. No card ever renders with the parent's
 			# source, so routing it to a sink (e.g. a query panel, which _sink_for_source
 			# matches for ANY source) or buffering it would hide it forever (e.g. a model
 			# NotFoundError showing nothing).
-			if src and src == self._parent_source:
-				renderable.set_classes("err level-line" if t == "error" else "ai level-line")
+			if own:
 				await self._append(renderable)
 				return
 			is_err = t == "error"   # an error flips the runner's status icon to a red cross
@@ -1088,7 +1089,7 @@ class TUIApp(App):
 				if is_err:
 					self._current.mark_failed()
 			else:
-				renderable.set_classes("ai level-line")
+				renderable.set_classes("ai level-line")   # source-less, no runner: a conversation line
 				await self._append(renderable)
 			return
 		if t in ("progress", "stat", "state", "target"):  # execution / plumbing types

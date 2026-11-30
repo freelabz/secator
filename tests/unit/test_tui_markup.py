@@ -114,9 +114,9 @@ def _run_levels(interact=None):
 
 def test_level_lines_render_compact():
 	screen, err = _run_levels()
-	assert "ℹ Loaded 3 targets  (ai)" in screen
-	assert "! Rate limit reached  (ai)" in screen
-	assert "✗ Connection refused  (ai)  ▶ show traceback" in screen
+	assert "ℹ Loaded 3 targets" in screen and "(ai)" not in screen   # the ai task's own lines: no source
+	assert "! Rate limit reached" in screen
+	assert "✗ Connection refused  ▶ show traceback" in screen
 	assert "[INF]" not in screen and "[WRN]" not in screen and "[ERR]" not in screen
 	assert err.can_focus
 
@@ -131,7 +131,7 @@ def test_error_traceback_shown_on_click():
 	async def click(pilot, err):
 		await pilot.click(err)
 	screen, err = _run_levels(click)
-	assert not err._collapsed
+	assert not err._collapsed and not err.has_focus   # the click leaves focus in the prompt
 	assert "hide traceback" in screen
 	assert "ValueError: boom" in screen and f"stack.extend({CODE})" in screen
 
@@ -142,6 +142,12 @@ def test_error_traceback_toggles_on_enter():
 		await pilot.press("enter")
 	screen, err = _run_levels(enter)
 	assert "ValueError: boom" in screen and "hide traceback" in screen
+
+
+def test_level_line_source_shown():
+	from secator.tui.render import message_text
+	d = {"_type": "warning", "message": "slow host", "_source": "httpx"}
+	assert message_text(None, d).plain == "! slow host  (httpx)"
 
 
 def test_line_without_traceback_is_static():

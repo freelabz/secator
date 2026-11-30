@@ -860,6 +860,9 @@ class LevelLine(Static):
 	def action_toggle(self) -> None:
 		self.toggle()
 
+	def focus_on_click(self) -> bool:
+		return False   # a click toggles but leaves focus in the prompt; Tab + Enter still work
+
 	def on_click(self) -> None:
 		self.toggle()
 
