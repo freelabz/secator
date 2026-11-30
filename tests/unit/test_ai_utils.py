@@ -449,6 +449,24 @@ class TestCallLLM(unittest.TestCase):
         for expected in ("resp-1", "refusal", "upstream rejected the request", "gateway note", "'prompt_tokens': 5"):
             self.assertIn(expected, str(ctx.exception))
 
+    def test_call_llm_drops_temperature_for_models_without_sampling_params(self):
+        """claude-opus-5-5 rejects any temperature, 1 included, on every route."""
+        from secator.ai.utils import call_llm
+        for model in ("claude-opus-5-5", "openai/claude-opus-5-5"):
+            with self.subTest(model=model):
+                patcher, calls = self._real_litellm_completion()
+                with patcher:
+                    call_llm([{"role": "user", "content": "hi"}], model, 1, api_base="https://gw.example.com/v1", api_key="x")
+                self.assertNotIn("temperature", calls[0])
+
+    @patch('litellm.completion')
+    def test_call_llm_empty_choices_names_the_call(self, mock_completion):
+        import litellm
+        from secator.ai.utils import call_llm
+        mock_completion.return_value = litellm.ModelResponse(id="r", choices=[])
+        with self.assertRaisesRegex(ValueError, r"\(compaction call\)"):
+            call_llm([{"role": "user", "content": "hi"}], "test-model", purpose="compaction")
+
     def _real_litellm_completion(self):
         """Patch litellm.completion with the real one (mock_response, no network), so
         litellm's own per-model param validation runs; record each call's kwargs."""

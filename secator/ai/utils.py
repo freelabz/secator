@@ -997,8 +997,9 @@ def call_llm(
 	api_base: Optional[str] = None,
 	api_key: Optional[str] = None,
 	tools: Optional[List[Dict]] = None,
+	purpose: str = 'main',
 ) -> Dict:
-	"""Call litellm completion and return response with usage."""
+	"""Call litellm completion and return response with usage. ``purpose`` names the call in errors."""
 	import time
 	import litellm
 
@@ -1029,10 +1030,13 @@ def call_llm(
 		drop_params=True,
 		api_base=api_base,
 	)
+	# A model without sampling params (e.g. claude-opus-5-5) rejects any temperature, even 1.
 	# drop_params knows only the route's own models: through an OpenAI-compatible base
-	# (`openai/<id>`), ask LiteLLM about the id under its own provider instead.
-	info = _model_info(model.split('/', 1)[1]) if model.startswith('openai/') else {}
-	if info.get('litellm_provider') not in (None, 'openai'):
+	# (`openai/<id>`), also ask LiteLLM about the id under its own provider.
+	info = _model_info(model)
+	if info.get('supports_sampling_params') is False:
+		kwargs.pop('temperature')
+	elif model.startswith('openai/') and info.get('litellm_provider') not in (None, 'openai'):
 		try:
 			sent = litellm.utils.get_optional_params(
 				model=model.split('/')[-1], custom_llm_provider=info['litellm_provider'], temperature=temperature)
@@ -1124,7 +1128,7 @@ def call_llm(
 		raw = response.model_dump()
 		raw['original_response'] = getattr(response, '_hidden_params', {}).get('original_response')
 		details = {k: v for k, v in raw.items() if v and k not in ('choices', 'created', 'object')}
-		raise ValueError(f"LLM returned no choices for model {model}: {str(details)[:2000]}")
+		raise ValueError(f"LLM returned no choices for model {model} ({purpose} call): {str(details)[:2000]}")
 	message = response.choices[0].message
 	content = message.content or ""
 	usage = None
@@ -1974,7 +1978,7 @@ def _step_save(state, saved):
 		try:
 			with console.capture():  # call_llm's own retry / auth logs would bury the result
 				call_llm([{"role": "user", "content": "Reply with only: OK"}], m, temperature=0,
-				         api_base=state['base'], api_key=token)
+				         api_base=state['base'], api_key=token, purpose='setup check')
 			console.print(f"  [green]✓ {escape(m)} replied.[/]")
 		except Exception as e:  # noqa: BLE001 - explained to the user, who decides
 			failed.append(m)

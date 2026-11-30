@@ -1768,7 +1768,9 @@ class ai(PythonRunner):
 				prompt = maybe_encrypt(self.prompt, getattr(self, "encryptor", None))
 				messages = [{"role": "user", "content": f"{selection_prompt}\n{prompt}"}]
 				with maybe_status("[bold orange3]Detecting intent...[/]", spinner="dots"):
-					result = call_llm(messages, self.intent_model, temperature=0.3, api_base=self.api_base, api_key=self.api_key)  # noqa: E501
+					result = call_llm(
+						messages, self.intent_model, temperature=0.3, api_base=self.api_base, api_key=self.api_key,
+						purpose='intent detection')
 				self._account_usage(result.get("usage"))
 				mode = normalize_mode(result["content"])
 				if mode in MODES:  # honor any real mode (incl. exploit), don't discard it
