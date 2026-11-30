@@ -12,6 +12,6 @@ Correct — one sentence of text, then the tool call:
 Wrong — a tool call with empty text (the user cannot follow what you are doing):
 "" + run_task(name="nuclei", targets=["203.0.113.10"], description="Scan for known vulnerabilities")
 Wrong — a paragraph of narration before the tool call (bloats the output):
-"I have analyzed the results of the port scan in depth. The host 203.0.113.10 exposes several services, including SSH on port 22 and a web server on port 80. Before moving on, it is worth considering the different approaches available, such as ... I will now run a vulnerability scan." + run_task(name="nuclei", ...)
+"I have analyzed the port scan in depth. 203.0.113.10 exposes SSH on 22 and a web server on 80. There are several approaches worth considering, such as ... I will now run a vulnerability scan." + run_task(name="nuclei", ...)
 </example>
 </tool_result_analysis>
