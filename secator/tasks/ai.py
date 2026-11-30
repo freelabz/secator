@@ -1491,6 +1491,7 @@ class ai(PythonRunner):
 				return
 
 			except Exception as e:
+				yield from self._report_pairing_error(e)
 				if isinstance(e, litellm.RateLimitError):
 					# call_llm already backed off (~2/4/8s); don't re-sleep. Bound consecutive
 					# 429s so a persistent rate limit can't spin forever; let iteration advance.
@@ -1526,6 +1527,24 @@ class ai(PythonRunner):
 
 		self._save_history()
 		yield Info(message=f"Reached max iterations ({iteration}/{self.max_iterations})")
+
+	def _report_pairing_error(self, error):
+		"""Once per run: save and show the tool-call pairing summary attached by call_llm."""
+		diag = getattr(error, 'pairing_diagnostics', None)
+		if not diag or getattr(self, '_pairing_reported', False):
+			return
+		self._pairing_reported = True
+		path = Path(self.reports_folder or '.') / 'ai_pairing_diagnostics.json'
+		try:
+			path.write_text(json.dumps(diag, indent=2, default=str))
+		except OSError as e:
+			path = f'(not saved: {e})'
+		sent = diag.get('sent') or {}
+		yield Warning(message=(
+			f"Tool-call pairing error. Our messages: {diag['messages']['unpaired']}. "
+			f"Sent by LiteLLM ({len(sent.get('input') or sent.get('messages') or [])} items, "
+			f"store={sent.get('store')}, previous_response_id={sent.get('previous_response_id', False)}): "
+			f"{sent.get('unpaired')}. Full redacted summary: {path}"))
 
 	def _park_raised_prompts(self):
 		"""Park the prompts this run raised that are still unanswered (best-effort).

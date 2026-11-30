@@ -56,6 +56,7 @@ class FakeOpenAI:
 	def __init__(self):
 		self.requests = []  # (path, headers, body)
 		self.outputs = []
+		self.fail = None  # (status, payload) answered to every request
 		self.usage = {'input_tokens': 10, 'output_tokens': 5, 'total_tokens': 15}
 
 		fake = self
@@ -67,6 +68,8 @@ class FakeOpenAI:
 					return self._send({'access_token': 'oauth-tok', 'expires_in': 300})
 				body = json.loads(raw)
 				fake.requests.append((self.path, dict(self.headers), body))
+				if fake.fail:  # a gateway that drops items and fails like its upstream
+					return self._send(fake.fail[1], status=fake.fail[0])
 				if self.path.endswith('/responses') and not fake.outputs:
 					return self._send({'error': {'message': 'fake server: no scripted output left'}}, status=400)
 				error = self.path.endswith('/responses') and _pairing_error(body.get('input') or [])
@@ -275,3 +278,50 @@ def test_unpaired_history_is_sent_paired(fake):
 	items = fake.last[2]['input']
 	assert _pairing_error(items) is None
 	assert [i['call_id'] for i in items if i['type'] == 'function_call_output'] == ['call_a', 'call_b', 'call_c', 'call_s']
+
+
+GATEWAY_ERROR = (500, {'errors': [{'code': 'PROVIDER_BAD_REQUEST', 'message': (
+	'The provider returned a bad request exception: No tool call found for function call output '
+	'with call_id call_a.')}]})
+PAIRED = [
+	{'role': 'system', 'content': 'sys'},
+	{'role': 'user', 'content': 'secret target 10.0.0.1'},
+	{'role': 'assistant', 'content': 'Scanning.', 'tool_calls': [_tc('call_a')]},
+	{'role': 'tool', 'tool_call_id': 'call_a', 'content': 'secret output'},
+]
+
+
+def test_pairing_error_carries_redacted_diagnostics(fake):
+	"""Our messages are paired, the request LiteLLM sent is paired: the item was dropped downstream."""
+	fake.fail = GATEWAY_ERROR
+	with patch('time.sleep', lambda s: None), pytest.raises(Exception) as exc:
+		_call(fake, PAIRED, tools=TOOLS)
+	diag = exc.value.pairing_diagnostics
+	assert diag['messages']['unpaired'] == {'results_without_call': [], 'calls_without_result': []}
+	assert [m['role'] for m in diag['messages']['list']] == ['system', 'user', 'assistant', 'tool']
+	sent = diag['sent']
+	assert sent['store'] is False and 'previous_response_id' not in sent
+	assert [(i['type'], i.get('call_id')) for i in sent['input']] == [
+		('message', None), ('message', None), ('function_call', 'call_a'), ('function_call_output', 'call_a')]
+	assert sent['unpaired'] == {'results_without_call': [], 'calls_without_result': []}
+	dumped = json.dumps(diag)
+	assert 'secret' not in dumped and 'Scanning' not in dumped and 'sk-test' not in dumped
+
+
+def test_other_errors_carry_no_diagnostics(fake):
+	fake.fail = (400, {'error': {'message': 'Invalid model name'}})
+	with pytest.raises(Exception) as exc:
+		_call(fake, PAIRED)
+	assert not hasattr(exc.value, 'pairing_diagnostics')
+
+
+def test_ai_run_reports_pairing_diagnostics_once(tmp_path):
+	from types import SimpleNamespace
+	from secator.tasks.ai import ai as AiTask
+	runner = SimpleNamespace(reports_folder=tmp_path)
+	error = RuntimeError('No tool call found for function call output with call_id call_a.')
+	error.pairing_diagnostics = {'messages': {'unpaired': {}}, 'sent': {'store': False, 'input': [{}]}}
+	first = list(AiTask._report_pairing_error(runner, error))
+	assert len(first) == 1 and 'ai_pairing_diagnostics.json' in first[0].message
+	assert json.loads((tmp_path / 'ai_pairing_diagnostics.json').read_text())['sent']['store'] is False
+	assert list(AiTask._report_pairing_error(runner, error)) == []

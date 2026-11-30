@@ -5,6 +5,7 @@ import logging
 import os
 import random
 import re
+import threading
 from dataclasses import fields
 from datetime import datetime
 from types import SimpleNamespace
@@ -21,6 +22,8 @@ from secator.utils import format_token_count, to_datetime
 
 # Module-level state for litellm initialization
 _llm_initialized = False
+# Pairing summary of the last request body LiteLLM built on this thread (see pairing_diagnostics).
+_sent_request = threading.local()
 
 
 SENSITIVE_ENV_PREFIXES = (
@@ -785,6 +788,11 @@ def init_llm(api_key: Optional[str] = None):
 		_last_message_count = 0
 
 		def log_pre_api_call(self, model, messages, kwargs):
+			try:  # what LiteLLM actually sends (after its own conversion), for pairing_diagnostics
+				body = ((kwargs or {}).get('additional_args') or {}).get('complete_input_dict')
+				_sent_request.summary = _summarize_request(body) if isinstance(body, dict) else None
+			except Exception:  # noqa: BLE001 - a diagnostic must never break a call
+				_sent_request.summary = None
 			if "litellm" not in CONFIG.debug:
 				return
 			from secator.rich import CustomMarkdown as Markdown
@@ -1036,6 +1044,78 @@ def _response_shape_hint(text):
 	return ''
 
 
+# A provider error about tool-call / tool-result pairing (e.g. "No tool call found for function call
+# output with call_id ...").
+_PAIRING_ERROR_RE = re.compile(r'call_id|tool[ _]call|function call|tool_use|tool_result', re.I)
+
+
+def _field(obj, key):
+	return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+
+
+def _summarize_messages(messages):
+	"""Index, role and tool-call ids of each chat message (never content or arguments)."""
+	out = []
+	for i, m in enumerate(messages or []):
+		entry = {'i': i, 'role': _field(m, 'role')}
+		if _field(m, 'tool_calls'):
+			entry['tool_calls'] = [_field(tc, 'id') for tc in _field(m, 'tool_calls')]
+		if _field(m, 'tool_call_id'):
+			entry['tool_call_id'] = _field(m, 'tool_call_id')
+		entry['has_content'] = bool(_field(m, 'content'))
+		out.append(entry)
+	return out
+
+
+def _summarize_request(body):
+	"""Top-level keys and per-item type / role / ids of a request body (never content or arguments)."""
+	summary = {'keys': sorted(body)}
+	for key in ('model', 'store', 'include', 'previous_response_id', 'truncation', 'conversation'):
+		if key in body:
+			summary[key] = body[key] if key != 'previous_response_id' else bool(body[key])
+	if 'input' in body:
+		items = body['input'] if isinstance(body['input'], list) else []
+		summary['input'] = [
+			{k: v for k, v in (('i', i), ('type', _field(it, 'type')), ('role', _field(it, 'role')),
+			 ('call_id', _field(it, 'call_id')), ('id', _field(it, 'id'))) if v is not None}
+			for i, it in enumerate(items)]
+	if 'messages' in body:
+		summary['messages'] = _summarize_messages(body['messages'])
+	return summary
+
+
+def _unpaired(entries):
+	"""Tool results with no earlier call, and calls with no result, in a summarized list."""
+	calls, results, orphans = [], set(), []
+	for e in entries:
+		call_ids = e.get('tool_calls') or ([e['call_id']] if e.get('type') == 'function_call' else [])
+		calls.extend(call_ids)
+		result_id = e.get('tool_call_id') or (e.get('call_id') if e.get('type') == 'function_call_output' else None)
+		if result_id:
+			(results.add if result_id in calls else orphans.append)(result_id)
+	return {'results_without_call': orphans, 'calls_without_result': [c for c in calls if c not in results]}
+
+
+def pairing_diagnostics(messages, error):
+	"""Redacted tool-call pairing summary of what we passed to LiteLLM and what it sent."""
+	sent = getattr(_sent_request, 'summary', None) or {}
+	items = sent.get('input') if 'input' in sent else sent.get('messages')
+	return {
+		'error': _scrub_secrets(str(error))[:1000],
+		'messages': {'unpaired': _unpaired(_summarize_messages(messages)), 'list': _summarize_messages(messages)},
+		'sent': {**sent, 'unpaired': _unpaired(items or [])} if sent else None,
+	}
+
+
+def _tag_pairing_error(error, messages):
+	"""Attach ``pairing_diagnostics`` to a provider error about tool-call pairing."""
+	if _PAIRING_ERROR_RE.search(str(error)):
+		try:
+			error.pairing_diagnostics = pairing_diagnostics(messages, error)
+		except Exception:  # noqa: BLE001 - a diagnostic must never mask the real error
+			pass
+
+
 def _is_context_overflow(error):
 	from litellm.litellm_core_utils.exception_mapping_utils import ExceptionCheckers
 	text = str(error)
@@ -1186,6 +1266,7 @@ def call_llm(
 						message=f"Repaired {repaired} orphan tool_use block(s); retrying LLM call."))
 					continue
 			console.print(Error(message=f"LLM call failed with non-retryable 400: {e}"))
+			_tag_pairing_error(e, kwargs["messages"])
 			if not isinstance(e, litellm.ContextWindowExceededError) and _is_context_overflow(e):
 				raise litellm.ContextWindowExceededError(
 					message=err_str, model=model, llm_provider=getattr(e, 'llm_provider', '')) from e
@@ -1204,6 +1285,7 @@ def call_llm(
 					message=f"LLM call failed (attempt {attempt}/{max_retries}): {e}. Retrying in {wait}s..."))
 				time.sleep(wait)
 			else:
+				_tag_pairing_error(e, kwargs["messages"])
 				raise
 		except litellm.AuthenticationError as e:
 			if use_oauth2 and not oauth2_retried and attempt < max_retries:
