@@ -35,7 +35,7 @@ from secator.ai.session import (
 	print_session_results)
 from secator.ai.utils import (
 	call_llm, init_llm, setup_ai, format_llm_status, parse_text_tool_calls,
-	_decrypt_dict, _build_action_display, TOOL_ACK_RESULT,
+	_decrypt_dict, _build_action_display, TOOL_ACK_RESULT, LLMRefusalError,
 )
 
 
@@ -1507,6 +1507,10 @@ class ai(PythonRunner):
 					# swallowing unrelated upstream 500s.
 					yield Error(message=f"Cannot connect to model '{self.model}': {e}")
 					yield Error(message='Check api_base and connectivity: `secator config set addons.ai.api_base <URL>`')
+					self._save_history()
+					return
+				elif isinstance(e, LLMRefusalError):  # a retry is declined the same way: say so once
+					yield Error(message=str(e))
 					self._save_history()
 					return
 				yield Error.from_exception(e)

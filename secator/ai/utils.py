@@ -995,6 +995,19 @@ def _uses_oauth2(api_base, api_key):
 _CONTEXT_OVERFLOW_RE = re.compile(r'max[_ ]?tokens must be (positive|at least 1)|prompt is too long', re.I)
 
 
+class LLMRefusalError(ValueError):
+	"""The model (or the endpoint's moderation) declined the request and generated nothing."""
+
+
+def _response_shape_hint(text):
+	"""Why a response (its raw keys or body, as text) is not an OpenAI chat completion, or ''."""
+	if "'stop_reason'" in text and "'content'" in text:
+		return 'it looks like the Anthropic Messages format: route the model as anthropic/<id> with the same api_base'
+	if 'data: {' in text:
+		return 'the endpoint answered this non-streaming request with a stream (SSE)'
+	return ''
+
+
 def _is_context_overflow(error):
 	from litellm.litellm_core_utils.exception_mapping_utils import ExceptionCheckers
 	text = str(error)
@@ -1119,6 +1132,9 @@ def call_llm(
 					message=err_str, model=model, llm_provider=getattr(e, 'llm_provider', '')) from e
 			raise
 		except retryable as e:
+			hint = _response_shape_hint(str(e))
+			if hint:  # retrying gets the same body
+				raise ValueError(f"LLM response for model {model} ({purpose} call) is not an OpenAI chat completion: {hint}") from e
 			# A prompt over the window fails the same way on every retry: let the caller trim it.
 			if _is_context_overflow(e):
 				raise litellm.ContextWindowExceededError(
@@ -1149,7 +1165,18 @@ def call_llm(
 		raw = response.model_dump()
 		raw['original_response'] = getattr(response, '_hidden_params', {}).get('original_response')
 		details = {k: v for k, v in raw.items() if v and k not in ('choices', 'created', 'object')}
-		raise ValueError(f"LLM returned no choices for model {model} ({purpose} call): {str(details)[:2000]}")
+		reason = raw.get('stop_reason') or raw.get('finish_reason')
+		if reason in ('refusal', 'content_filter') or raw.get('refusal'):
+			raise LLMRefusalError(
+				f"Model {model} declined the {purpose} call ({reason or 'refusal'}): nothing was generated. "
+				f"Rephrase the request, use another model, or check the endpoint's moderation. Fields: {str(details)[:1000]}")
+		hint = _response_shape_hint(str(sorted(raw)))
+		if not hint and (raw.get('usage') or {}).get('completion_tokens') == 0:
+			hint = ('the model generated nothing (completion_tokens=0): a refusal or an upstream error the endpoint '
+			        'did not pass on. Set LITELLM_LOG=DEBUG to see the raw response')
+		raise ValueError(
+			f"LLM returned no choices for model {model} ({purpose} call)" + (f": {hint}" if hint else '')
+			+ f". Response keys: {sorted(k for k in raw if k != 'original_response')}. Fields: {str(details)[:2000]}")
 	message = response.choices[0].message
 	content = message.content or ""
 	usage = None
