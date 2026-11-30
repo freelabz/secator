@@ -1214,7 +1214,7 @@ class ai(PythonRunner):
 				# Feed the TUI meta bar with this turn's guardrail/mode/context state.
 				self._report_tui_meta(token_count, ctx_window)
 
-				msg = format_llm_status(token_count, ctx_window, by_role)
+				msg = format_llm_status(token_count, ctx_window, by_role, model=self.model)
 				for overflow_retry in range(4):
 					try:
 						with maybe_status(msg, spinner="dots"):
@@ -1862,7 +1862,7 @@ class ai(PythonRunner):
 		return {"messages": msgs, "encrypted": self.encryptor is not None}
 
 	def _report_tui_meta(self, token_count=None, ctx_window=None):
-		"""Report the live guardrail/mode/context state to the TUI meta bar (local only).
+		"""Report the live guardrail/mode/context/model state to the TUI meta bar (local only).
 
 		Best-effort: a missing TUI, a worker run, or any error must never affect the run.
 		Subagents report via their own ``token_usage`` items (handled in the TUI), so this
@@ -1890,7 +1890,8 @@ class ai(PythonRunner):
 				dangerous=bool(self.dangerous),
 				mode=normalize_mode(self.mode) or "auto",
 				mode_is_auto=getattr(self, "mode_is_auto", True),
-				ctx_pct=pct)
+				ctx_pct=pct,
+				model=self.model)
 			# keep the top-delimiter conversation label in sync with the resolved/renamed name
 			name = getattr(self, "session_name", "") or ""
 			if name and hasattr(tui, "tui_set_session_name"):
