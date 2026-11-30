@@ -86,9 +86,6 @@ def get_context_window(model: str) -> int:
     """
     from secator.config import CONFIG
     import litellm
-    override = dict(CONFIG.addons.ai.context_windows).get(model)  # not Config.get: ids have dots
-    if override:
-        return override
     try:
         info = litellm.get_model_info(model)
         if not info:

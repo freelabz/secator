@@ -457,13 +457,28 @@ class TestConversationE2E(unittest.TestCase):
 		t.history.add_assistant("x " * 3000)
 		t.history.add_user("latest question")
 		_drive(t, "_run_loop")
-		self.assertGreaterEqual(len(calls), 2)
+		self.assertEqual(len(calls), 2)
 		self.assertLess(t.max_tokens_total, 100000)
 		size = lambda msgs: sum(len(m.get("content") or "") for m in msgs)  # noqa: E731
 		self.assertLess(size(calls[1]), size(calls[0]))  # history trimmed
 		self.assertIn("latest question", [m.get("content") for m in calls[1]])  # latest turn kept
 		warnings = [w.message for w in t.emitted if isinstance(w, WarningOut) and "context window" in w.message]
 		self.assertEqual(len(warnings), 1)
+
+	# Scenario 9b: an endpoint that keeps rejecting the prompt stops after 3 trimmed retries.
+	def test_context_overflow_gives_up_after_three_retries(self):
+		import litellm
+		calls = []
+
+		def always_overflow(messages, model, temp, api_base, api_key, tools=None):
+			calls.append(messages)
+			raise litellm.ContextWindowExceededError(message="prompt is too long", model=model, llm_provider="")
+		e = ChannelEngine(answers=[])
+		t = _make_task(e, always_overflow, seed_user="initial prompt")
+		_drive(t, "_run_loop")
+		self.assertEqual(len(calls), 4)
+		warnings = [w for w in t.emitted if isinstance(w, WarningOut) and "context window" in w.message]
+		self.assertEqual(len(warnings), 3)
 
 
 if __name__ == "__main__":

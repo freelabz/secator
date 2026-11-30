@@ -501,8 +501,6 @@ class AiAddon(StrictModel):
 	dispatch_profiles: List[str] = ['large', 'extra_large']
 	inline_max_targets: int = Field(default=10, ge=1)
 	context_window: int = Field(default=128_000, ge=1)
-	# Per-model context window, over LiteLLM's (e.g. a model a gateway serves with a smaller one).
-	context_windows: Dict[str, Annotated[int, Field(ge=1)]] = {}
 	user_response_timeout: int = 600
 	encrypt_pii: bool = True  # default of the ai task's --sensitive option
 	# Extra exec wrappers (e.g. `firejail`) whose wrapped command the AI shell guardrails

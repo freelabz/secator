@@ -194,6 +194,7 @@ class TestCallLLM(unittest.TestCase):
             temperature=0.7,
             drop_params=True,
             api_base="http://localhost:8000",
+            max_tokens=8192,
         )
 
     @patch('litellm.completion')
@@ -464,12 +465,41 @@ class TestCallLLM(unittest.TestCase):
         self.assertEqual(mock_completion.call_count, 1)
         mock_sleep.assert_not_called()
 
-    def test_context_window_per_model_override(self):
-        from secator.ai.history import get_context_window
-        from secator.config import CONFIG
-        with patch.dict(CONFIG.addons.ai.context_windows, {"openai/gemma": 65536}):
-            self.assertEqual(get_context_window("openai/gemma"), 65536)
-        self.assertEqual(get_context_window("openai/gemma"), CONFIG.addons.ai.context_window)
+    @patch('time.sleep')
+    @patch('litellm.completion')
+    def test_call_llm_context_overflow_400_is_converted(self, mock_completion, mock_sleep):
+        import litellm
+        from secator.ai.utils import call_llm
+        mock_completion.side_effect = litellm.BadRequestError(
+            message="prompt is too long: 300000 tokens > 200000 maximum", llm_provider="openai", model="m")
+        with self.assertRaises(litellm.ContextWindowExceededError):
+            call_llm([{"role": "user", "content": "hi"}], "openai/m", api_key="x")
+        self.assertEqual(mock_completion.call_count, 1)
+
+    @patch('time.sleep')
+    @patch('litellm.completion')
+    def test_call_llm_unrelated_5xx_mentioning_context_window_is_retried(self, mock_completion, mock_sleep):
+        """An error echoing prompt text (e.g. "fresh context window") is not an overflow."""
+        import litellm
+        from secator.ai.utils import call_llm
+        mock_completion.side_effect = litellm.InternalServerError(
+            message="upstream error on body.messages: 'runs in a fresh context window'",
+            llm_provider="openai", model="m")
+        with self.assertRaises(litellm.InternalServerError):
+            call_llm([{"role": "user", "content": "hi"}], "openai/m", api_key="x")
+        self.assertEqual(mock_completion.call_count, 3)
+
+    def test_call_llm_always_sends_max_tokens(self):
+        """max_tokens is set even for a model LiteLLM does not know, so an endpoint never
+        derives it from its own window."""
+        from secator.ai.history import OUTPUT_TOKEN_RESERVATION
+        from secator.ai.utils import call_llm
+        for model, expected in (("openai/my-local-model", OUTPUT_TOKEN_RESERVATION), ("gpt-4o", 16384)):
+            with self.subTest(model=model):
+                patcher, calls = self._real_litellm_completion()
+                with patcher:
+                    call_llm([{"role": "user", "content": "hi"}], model, api_base="https://gw.example.com/v1", api_key="x")
+                self.assertEqual(calls[0]["max_tokens"], expected)
 
     def _real_litellm_completion(self):
         """Patch litellm.completion with the real one (mock_response, no network), so

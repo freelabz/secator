@@ -1143,7 +1143,6 @@ class ai(PythonRunner):
 		query_extensions = 0
 		empty_streak = 0
 		rate_limit_streak = 0
-		overflow_retries = 0
 		self._context_warnings_shown = set()
 
 		# Normalize the "uncapped" sentinel at the one place every path converges. A
@@ -1212,8 +1211,23 @@ class ai(PythonRunner):
 				self._report_tui_meta(token_count, ctx_window)
 
 				msg = format_llm_status(token_count, ctx_window, by_role)
-				with maybe_status(msg, spinner="dots"):
-					result = call_llm(messages, self.model, self.temp, self.api_base, self.api_key, tools=self.tool_schemas)
+				for overflow_retry in range(4):
+					try:
+						with maybe_status(msg, spinner="dots"):
+							result = call_llm(
+								messages, self.model, self.temp, self.api_base, self.api_key, tools=self.tool_schemas)
+						break
+					except litellm.ContextWindowExceededError:
+						if overflow_retry == 3:
+							raise
+						# The endpoint serves a smaller window than the one the history is trimmed to
+						# (e.g. a model LiteLLM does not know): trim to 3/4 of what was sent and retry.
+						sent = min(self.history.count_tokens(self.model), self.history._trim_budget(self.max_tokens_total))
+						self.max_tokens_total = int(sent * 0.75)
+						yield Warning(message=(
+							f"Prompt over the context window of '{self.model}': retrying with history trimmed to "
+							f"{self.max_tokens_total} tokens."))
+						messages = self.history.to_messages(max_tokens_total=self.max_tokens_total)
 
 				# reset rate-limit guard on success
 				rate_limit_streak = 0
@@ -1470,16 +1484,6 @@ class ai(PythonRunner):
 				return
 
 			except Exception as e:
-				if isinstance(e, litellm.ContextWindowExceededError) and overflow_retries < 3:
-					# The served window is smaller than the one the history is trimmed to (a model
-					# LiteLLM does not know, or a gateway serving it with less): trim to 3/4 and retry.
-					overflow_retries += 1
-					sent = min(self.history.count_tokens(self.model), self.history._trim_budget(self.max_tokens_total))
-					self.max_tokens_total = int(sent * 0.75)
-					yield Warning(message=(
-						f"Prompt over the context window of '{self.model}': retrying with history trimmed to "
-						f"{self.max_tokens_total} tokens. Set addons.ai.context_windows to its real window."))
-					continue
 				if isinstance(e, litellm.RateLimitError):
 					# call_llm already backed off (~2/4/8s); don't re-sleep. Bound consecutive
 					# 429s so a persistent rate limit can't spin forever; let iteration advance.
