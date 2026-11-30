@@ -1034,12 +1034,15 @@ def call_llm(
 	info = _model_info(model.split('/', 1)[1]) if model.startswith('openai/') else {}
 	if info.get('litellm_provider') not in (None, 'openai'):
 		try:
-			litellm.utils.get_optional_params(
+			sent = litellm.utils.get_optional_params(
 				model=model.split('/')[-1], custom_llm_provider=info['litellm_provider'], temperature=temperature)
 		except litellm.UnsupportedParamsError:
-			kwargs.pop('temperature')
+			sent = {}
 		except Exception:  # noqa: BLE001 - unknown to LiteLLM: send the temperature as asked
-			pass
+			sent = {'temperature': temperature}
+		# Raised, or dropped quietly when LITELLM_DROP_PARAMS is set.
+		if 'temperature' not in sent:
+			kwargs.pop('temperature')
 	# OAuth2: (re)checked on every call so a long run never sends an expired token.
 	use_oauth2 = _uses_oauth2(api_base, api_key)
 	oauth2_retried = False
