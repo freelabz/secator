@@ -94,7 +94,7 @@ class TestQueryBackendErrors(unittest.TestCase):
 		from secator.ai.interactivity import RemoteBackend
 		engine = mock.Mock()
 		engine.search.side_effect = QueryBackendError('rejected key')
-		with mock.patch('secator.rich.console') as console:
+		with mock.patch("secator.ai.interactivity.console") as console:
 			self.assertEqual(RemoteBackend(timeout=1, query_engine=engine).poll_steers('s1'), [])
 		console.print.assert_called_once()
 
@@ -102,7 +102,7 @@ class TestQueryBackendErrors(unittest.TestCase):
 		from secator.ai.interactivity import RemoteBackend
 		engine = mock.Mock()
 		engine.search.return_value = []
-		with mock.patch('secator.rich.console') as console:
+		with mock.patch("secator.ai.interactivity.console") as console:
 			self.assertEqual(RemoteBackend(timeout=1, query_engine=engine).poll_steers('s1'), [])
 		console.print.assert_not_called()
 
