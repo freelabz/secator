@@ -446,6 +446,7 @@ class TestSubagentFailFast(unittest.TestCase):
 		self.assertEqual(len(calls), 6)  # ran to the final "done" reply
 		self.assertNotIn("Stopped early", responses[-1].content)
 
+	@patch.dict("secator.config.CONFIG.addons.ai", {"text_only_nudges": 0})  # main run: no extra call after "done"
 	def test_main_run_and_zero_limit_never_stop(self):
 		calls, _ = self._run(["python3 -c 1", "perl -e 1", "python3 -c 2"], subagent=False)
 		self.assertEqual(len(calls), 4)
