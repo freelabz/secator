@@ -373,6 +373,11 @@ class WorkspaceMigration:
 				raise RuntimeError(
 					f'This migration already ran, but the {self.dst} driver does not return the {" and ".join(lost)} '
 					'it wrote (context.migrated_from): re-running it would duplicate them, so it is refused.')
+		if self.dst_ws and self.notes and not self.notes_listed:
+			# also when only notes were migrated before: they cannot be matched to their copies
+			raise RuntimeError(
+				f'The {self.dst} driver cannot list the notes of workspace {self.new_name}: writing them could '
+				'duplicate the copies of an earlier run, so the migration is refused.')
 		if not self.dst_ws:
 			self.dst_ws = resolve_workspace_id(self.dst, self.new_name, create=True)
 			self.dst_engine = self._engine(self.dst, self.dst_ws, self.new_name)

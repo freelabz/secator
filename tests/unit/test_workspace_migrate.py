@@ -412,6 +412,15 @@ class MigrateToApi(MigrateToSqlite):
 		with self.assertRaisesRegex(RuntimeError, 'runners .* notes'):
 			self.migrate()
 
+	def test_unlistable_notes_of_existing_workspace_refused(self):
+		from secator.workspace_migrate import resolve_workspace_id
+		resolve_workspace_id('api', COPY, create=True)
+		with mock.patch('secator.query.api.ApiBackend.list_notes', return_value=None):
+			migration = WorkspaceMigration(WS, 'local', 'api', new_name=COPY)
+		with self.assertRaisesRegex(RuntimeError, 'cannot list the notes'):
+			migration.apply()
+		self.assertEqual(self.api.db.tasks.count_documents({}), 0)
+
 	def test_runners_stored_finished(self):
 		self.migrate()
 		for doc in self.runners().values():
