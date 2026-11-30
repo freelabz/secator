@@ -1,0 +1,472 @@
+{
+ "run": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:sensitive_placeholders] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:sensitive_placeholders] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "aws_access_key_id=AKIAIOSFODNN7EXAMPLE\naws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "ai",
+         "ai_type": "shell_output",
+         "content": "aws_access_key_id=[SECRET:6b2a0a0018a1]\naws_secret_access_key=[SECRET:720eecd5eec3]"
+        }
+       ],
+       "status": "success",
+       "task": "run_shell"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "leak"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "ai",
+         "ai_type": "shell_output",
+         "content": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        }
+       ],
+       "status": "success",
+       "task": "run_shell"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "reuse"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 3,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] unresolved placeholder(s): [HOST:0123456789ab]",
+    "context": "",
+    "extra_data": {
+     "blocked": false,
+     "error": true,
+     "reason": "unresolved placeholder(s): [HOST:0123456789ab]",
+     "tool_name": "run_shell"
+    },
+    "message": {
+     "content": "{\"error\": \"Tool call 'invented' rejected: unknown sensitive-data placeholder(s) [HOST:0123456789ab].\", \"hint\": \"Only use placeholders exactly as they appear in this conversation's data. Re-query the workspace to get a valid reference to the value, then retry.\"}",
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "invented"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "done",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 4,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "done",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   },
+   {
+    "_type": "ai",
+    "ai_type": "pii_map",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "hash_map": "<dict>",
+     "pii_map": "<dict>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "curl -s http://127.0.0.1:<PORT>/leak",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell leak",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "aws_access_key_id=AKIAIOSFODNN7EXAMPLE\naws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "echo wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell reuse",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   }
+  ],
+  "requests": {
+   "sensitive_placeholders": [
+    {
+     "new": [
+      {
+       "content": "[scenario:sensitive_placeholders] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "change_mode",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "leak"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "suatu"
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "reuse"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 2,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "suatuatu"
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "invented"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "Some actions were denied by guardrails. ",
+         "iteration": 3,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "done"
+     },
+     "roles": "suatuatuatu"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt",
+   "pii_map",
+   "response",
+   "shell",
+   "shell_output",
+   "tool_result",
+   "response",
+   "shell",
+   "shell_output",
+   "tool_result",
+   "response",
+   "tool_result",
+   "response"
+  ],
+  "usage": {
+   "ai_completion_tokens": 200,
+   "ai_cost": 0.004,
+   "ai_prompt_tokens": 4000,
+   "ai_tokens": 4200,
+   "model_calls": 4,
+   "other_billed_calls": 0,
+   "response_docs": 4,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ }
+}

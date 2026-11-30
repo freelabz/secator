@@ -1,0 +1,590 @@
+{
+ "run": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_subagent_count ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_subagent_count -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:subagent_blocked_on_approvals] run the scenario",
+    "context": "-ai_subagent_count",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:subagent_blocked_on_approvals] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "-ai_subagent_count",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "-ai_subagent_count",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_subagent"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "Stopped early: 3 actions in a row were denied because they need user approval, and this subagent runs non-interactively (nobody can approve them).\nBlocked, needs approval:\n- python3 -c \"print(0)\": Action denied: shell command not approved\n- python3 -c \"print(1)\": Action denied: shell command not approved\n- python3 -c \"print(2)\": Action denied: shell command not approved\nTo go on: get the user's approval for the blocked commands/targets/paths, then re-run the subagent declaring them (run_subagent `commands` / `targets`), or do that work yourself.\n[subagent handback] Persisted: NOTHING (subagent made no add_finding/mark_vuln_* call).",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "subagent_session_id": "<str>",
+     "usage": "<dict>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_subagent] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "ai",
+         "ai_type": "response",
+         "content": "Stopped early: 3 actions in a row were denied because they need user approval, and this subagent runs non-interactively (nobody can approve them).\nBlocked, needs approval:\n- python3 -c \"print(0)\": Action denied: shell command not approved\n- python3 -c \"print(1)\": Action denied: shell command not approved\n- python3 -c \"print(2)\": Action denied: shell command not approved\nTo go on: get the user's approval for the blocked commands/targets/paths, then re-run the subagent declaring them (run_subagent `commands` / `targets`), or do that work yourself.\n[subagent handback] Persisted: NOTHING (subagent made no add_finding/mark_vuln_* call)."
+        }
+       ],
+       "status": "success",
+       "task": "run_subagent"
+      },
+      "tail": "",
+      "wrapped": false
+     },
+     "name": "run_subagent",
+     "role": "tool",
+     "tool_call_id": "sub"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "done",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "done",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   },
+   {
+    "_type": "ai",
+    "ai_type": "task",
+    "content": "ai",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "description": "Subagent",
+     "opts": {
+      "dangerous": false,
+      "interactive": false,
+      "max_iterations": 20,
+      "mode": "scan",
+      "model": "gpt-4o-mini",
+      "prompt": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home page.\n\n## Scope\nWork ONLY within these target(s): 127.0.0.1\n\n## Already known (do not re-run tools that would re-discover these)\n(none — no prior findings for this scope)\n\n## Expected output\n1. Do the work needed to meet the objective, within scope.\n2. PERSIST your result — it's REQUIRED and is the ONLY output that survives (your prose is NOT saved and the parent CANNOT read your transcript). On an EXISTING vulnerability (`_uuid` from query_workspace), call `mark_vuln_exploited` with that `_uuid` (working PoC), `mark_vuln_false_positive` (disproved), or `mark_vuln_exploit_failed` (exploit attempt failed but the vuln may still be real). For a NEW finding, call `add_finding`. You MUST persist before finishing if you confirmed OR disproved anything.\n3. Finish with a 2-4 line HANDBACK: what you did, the verdict (confirmed / false-positive / inconclusive), and the `_uuid`(s) you persisted.",
+      "subagent": true
+     },
+     "runner_id": "<str>",
+     "runner_type": "task",
+     "subagent": "Subagent",
+     "subagent_session_id": "<str>",
+     "targets": [
+      "127.0.0.1"
+     ]
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "Stopped early: 3 actions in a row were denied because they need user approval, and this subagent runs non-interactively (nobody can approve them).\nBlocked, needs approval:\n- python3 -c \"print(0)\": Action denied: shell command not approved\n- python3 -c \"print(1)\": Action denied: shell command not approved\n- python3 -c \"print(2)\": Action denied: shell command not approved\nTo go on: get the user's approval for the blocked commands/targets/paths, then re-run the subagent declaring them (run_subagent `commands` / `targets`), or do that work yourself.\n[subagent handback] Persisted: NOTHING (subagent made no add_finding/mark_vuln_* call).",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "subagent_session_id": "<str>",
+     "usage": "<dict>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   }
+  ],
+  "requests": {
+   "subagent_blocked_on_approvals": [
+    {
+     "new": [
+      {
+       "content": "[scenario:subagent_blocked_on_approvals] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_subagent"
+      ],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "change_mode",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_subagent"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "sub"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "done"
+     },
+     "roles": "suatu"
+    }
+   ],
+   "subagent_blocked_on_approvals-child": [
+    {
+     "new": [
+      {
+       "content": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home page.\n\n## Scope\nWork ONLY within these target(s): [IPV4:a8d51ca9cce5]\n\n## Already known (do not re-run tools that would re-discover these)\n(none — no prior findings for this scope)\n\n## Expected output\n1. Do the work needed to meet the objective, within scope.\n2. PERSIST your result — it's REQUIRED and is the ONLY output that survives (your prose is NOT saved and the parent CANNOT read your transcript). On an EXISTING vulnerability (`_uuid` from query_workspace), call `mark_vuln_exploited` with that `_uuid` (working PoC), `mark_vuln_false_positive` (disproved), or `mark_vuln_exploit_failed` (exploit attempt failed but the vuln may still be real). For a NEW finding, call `add_finding`. You MUST persist before finishing if you confirmed OR disproved anything.\n3. Finish with a 2-4 line HANDBACK: what you did, the verdict (confirmed / false-positive / inconclusive), and the `_uuid`(s) you persisted.",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "{\"error\":\"Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)\"}",
+       "role": "tool",
+       "tool_call_id": "ask0"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "Some actions were denied by guardrails. ",
+         "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "suatu"
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "{\"error\":\"Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)\"}",
+       "role": "tool",
+       "tool_call_id": "ask1"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "Some actions were denied by guardrails. ",
+         "iteration": 2,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "suatuatu"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home page.\n\n## Scope\nWork ONLY within these target(s): 127.0.0.1\n\n## Already known (do not re-run tools that would re-discover these)\n(none — no prior findings for this scope)\n\n## Expected output\n1. Do the work needed to meet the objective, within scope.\n2. PERSIST your result — it's REQUIRED and is the ONLY output that survives (your prose is NOT saved and the parent CANNOT read your transcript). On an EXISTING vulnerability (`_uuid` from query_workspace), call `mark_vuln_exploited` with that `_uuid` (working PoC), `mark_vuln_false_positive` (disproved), or `mark_vuln_exploit_failed` (exploit attempt failed but the vuln may still be real). For a NEW finding, call `add_finding`. You MUST persist before finishing if you confirmed OR disproved anything.\n3. Finish with a 2-4 line HANDBACK: what you did, the verdict (confirmed / false-positive / inconclusive), and the `_uuid`(s) you persisted.",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count",
+    "context.subagent": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home p...",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {},
+    "message": {
+     "content": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home page.\n\n## Scope\nWork ONLY within these target(s): [IPV4:a8d51ca9cce5]\n\n## Already known (do not re-run tools that would re-discover these)\n(none — no prior findings for this scope)\n\n## Expected output\n1. Do the work needed to meet the objective, within scope.\n2. PERSIST your result — it's REQUIRED and is the ONLY output that survives (your prose is NOT saved and the parent CANNOT read your transcript). On an EXISTING vulnerability (`_uuid` from query_workspace), call `mark_vuln_exploited` with that `_uuid` (working PoC), `mark_vuln_false_positive` (disproved), or `mark_vuln_exploit_failed` (exploit attempt failed but the vuln may still be real). For a NEW finding, call `add_finding`. You MUST persist before finishing if you confirmed OR disproved anything.\n3. Finish with a 2-4 line HANDBACK: what you did, the verdict (confirmed / false-positive / inconclusive), and the `_uuid`(s) you persisted.",
+     "role": "user"
+    },
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "token_usage",
+    "content": "",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count",
+    "context.subagent": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home p...",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "context_window": "<int>",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count",
+    "context.subagent": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home p...",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count",
+    "context.subagent": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home p...",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "blocked": true,
+     "error": true,
+     "reason": "Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)",
+     "tool_name": "run_shell"
+    },
+    "message": {
+     "content": "{\"error\":\"Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)\"}",
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "ask0"
+    },
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "token_usage",
+    "content": "",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count",
+    "context.subagent": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home p...",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "context_window": "<int>",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count",
+    "context.subagent": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home p...",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count",
+    "context.subagent": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home p...",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "blocked": true,
+     "error": true,
+     "reason": "Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)",
+     "tool_name": "run_shell"
+    },
+    "message": {
+     "content": "{\"error\":\"Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)\"}",
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "ask1"
+    },
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "token_usage",
+    "content": "",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count",
+    "context.subagent": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home p...",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "context_window": "<int>",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count",
+    "context.subagent": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home p...",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 3,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count",
+    "context.subagent": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home p...",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "blocked": true,
+     "error": true,
+     "reason": "Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)",
+     "tool_name": "run_shell"
+    },
+    "message": {
+     "content": "{\"error\":\"Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)\"}",
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "ask2"
+    },
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "Stopped early: 3 actions in a row were denied because they need user approval, and this subagent runs non-interactively (nobody can approve them).\nBlocked, needs approval:\n- python3 -c \"print(0)\": Action denied: shell command not approved\n- python3 -c \"print(1)\": Action denied: shell command not approved\n- python3 -c \"print(2)\": Action denied: shell command not approved\nTo go on: get the user's approval for the blocked commands/targets/paths, then re-run the subagent declaring them (run_subagent `commands` / `targets`), or do that work yourself.",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_depth +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count",
+    "context.subagent": "## Objective\n[scenario:subagent_blocked_on_approvals-child] Check the lab home p...",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "blocked_denied": [],
+     "blocked_unapproved": [
+      "python3 -c \"print(0)\"",
+      "python3 -c \"print(1)\"",
+      "python3 -c \"print(2)\""
+     ]
+    },
+    "message": null,
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "summary": true
+   }
+  ],
+  "stored_order": [
+   "prompt",
+   "response",
+   "task",
+   "prompt",
+   "token_usage",
+   "response",
+   "tool_result",
+   "token_usage",
+   "response",
+   "tool_result",
+   "token_usage",
+   "response",
+   "tool_result",
+   "response",
+   "response",
+   "tool_result",
+   "response"
+  ],
+  "usage": {
+   "ai_completion_tokens": 100,
+   "ai_cost": 0.002,
+   "ai_prompt_tokens": 2000,
+   "ai_tokens": 2100,
+   "model_calls": 5,
+   "other_billed_calls": 0,
+   "response_docs": 2,
+   "subagent_calls": 3,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ }
+}

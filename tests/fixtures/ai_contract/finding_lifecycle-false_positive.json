@@ -1,0 +1,777 @@
+{
+ "run": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:finding_lifecycle-false_positive] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:finding_lifecycle-false_positive] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "add_finding"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "vulnerability",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "add_finding",
+    "is_false_positive": false,
+    "matched_at": "http://127.0.0.1:<PORT>/admin",
+    "name": "Golden vuln",
+    "severity": "medium",
+    "stored": {
+     "is_false_positive": true,
+     "severity": "high",
+     "status": "FALSE_POSITIVE"
+    }
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[add_finding] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "vulnerability",
+         "is_false_positive": false,
+         "matched_at": "http://127.0.0.1:<PORT>/admin",
+         "name": "Golden vuln",
+         "severity": "medium"
+        }
+       ],
+       "status": "success",
+       "task": "add_finding"
+      },
+      "tail": "",
+      "wrapped": false
+     },
+     "name": "add_finding",
+     "role": "tool",
+     "tool_call_id": "add"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "query_workspace"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[query_workspace] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "vulnerability",
+         "is_false_positive": false,
+         "matched_at": "http://127.0.0.1:<PORT>/admin",
+         "name": "Golden vuln",
+         "severity": "medium"
+        }
+       ],
+       "status": "success",
+       "task": "query_workspace"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "query_workspace",
+     "role": "tool",
+     "tool_call_id": "q"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 3,
+     "max_iterations": 21,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "update_finding"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[update_finding] done",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "{\"status\":\"acknowledged\"}",
+     "name": "update_finding",
+     "role": "tool",
+     "tool_call_id": "upd"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 4,
+     "max_iterations": 21,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "mark_vuln_false_positive"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "exploit_attempt",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "mark_vuln_false_positive",
+    "is_false_positive": false,
+    "matched_at": "http://127.0.0.1:<PORT>/admin",
+    "name": "Golden vuln",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[mark_vuln_false_positive] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "exploit_attempt",
+         "is_false_positive": false,
+         "matched_at": "http://127.0.0.1:<PORT>/admin",
+         "name": "Golden vuln"
+        }
+       ],
+       "status": "success",
+       "task": "mark_vuln_false_positive"
+      },
+      "tail": "",
+      "wrapped": false
+     },
+     "name": "mark_vuln_false_positive",
+     "role": "tool",
+     "tool_call_id": "mark"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "done",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 5,
+     "max_iterations": 21,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "done",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   },
+   {
+    "_type": "ai",
+    "ai_type": "add_finding",
+    "content": "http://127.0.0.1:<PORT>/admin -> Golden vuln",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "add_finding",
+    "extra_data": {
+     "finding": {
+      "_context": {
+       "ai_mode_is_auto": false,
+       "ai_model": "gpt-4o-mini",
+       "drivers": [
+        "json"
+       ],
+       "session_id": "sess-finding_lifecycle-false_positive",
+       "session_name": "[scenario:finding_lifecycle-false_positive] run the scenario",
+       "tool_call_id": "add",
+       "tool_call_name": "add_finding",
+       "workspace_id": "ws-finding_lifecycle-false_positive",
+       "workspace_name": "ws-finding_lifecycle-false_positive"
+      },
+      "_duplicate": false,
+      "_related": [],
+      "_source": "",
+      "_tagged": false,
+      "_timestamp": "<TS>",
+      "_type": "vulnerability",
+      "_uuid": "",
+      "confidence": "high",
+      "confidence_nb": 1,
+      "cvss_score": 0.0,
+      "cvss_vec": "",
+      "description": "unknown",
+      "epss_score": 0.0,
+      "extra_data": {},
+      "id": "",
+      "impact": "",
+      "ip": "",
+      "is_acknowledged": false,
+      "is_false_positive": false,
+      "matched_at": "http://127.0.0.1:<PORT>/admin",
+      "name": "Golden vuln",
+      "poc": "",
+      "provider": "",
+      "reference": "",
+      "references": [],
+      "remediation": "",
+      "severity": "medium",
+      "severity_nb": 2,
+      "status": "",
+      "tags": [],
+      "verified": false
+     }
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "vulnerability",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "add_finding",
+    "is_false_positive": false,
+    "matched_at": "http://127.0.0.1:<PORT>/admin",
+    "name": "Golden vuln",
+    "severity": "medium",
+    "stored": {
+     "is_false_positive": true,
+     "severity": "high",
+     "status": "FALSE_POSITIVE"
+    }
+   },
+   {
+    "_type": "ai",
+    "ai_type": "query",
+    "content": "{\"_type\":\"vulnerability\",\"name\":\"Golden vuln\"}",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "query_workspace",
+    "extra_data": {
+     "description": "Find it",
+     "limit": 100,
+     "offset": 0,
+     "results": 1
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "update_finding",
+    "content": "Updated finding <UUID> (extra_data.checked, severity).",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "update_finding",
+    "extra_data": {
+     "finding": {
+      "_context": {
+       "ai_completion_tokens": 50,
+       "ai_cost": 0.001,
+       "ai_mode_is_auto": false,
+       "ai_model": "gpt-4o-mini",
+       "ai_prompt_tokens": 1000,
+       "ai_tokens": 1050,
+       "ancestor_id": null,
+       "drivers": [
+        "json"
+       ],
+       "session_id": "sess-finding_lifecycle-false_positive",
+       "session_name": "[scenario:finding_lifecycle-false_positive] run the scenario",
+       "task_id": "<UUID>",
+       "tool_call_id": "add",
+       "tool_call_name": "add_finding",
+       "workspace_id": "ws-finding_lifecycle-false_positive",
+       "workspace_name": "ws-finding_lifecycle-false_positive"
+      },
+      "_duplicate": false,
+      "_related": [],
+      "_source": "ai",
+      "_tagged": false,
+      "_timestamp": "<TS>",
+      "_type": "vulnerability",
+      "_uuid": "<UUID>",
+      "confidence": "high",
+      "confidence_nb": 1,
+      "cvss_score": 0.0,
+      "cvss_vec": "",
+      "description": "unknown",
+      "epss_score": 0.0,
+      "extra_data": {
+       "checked": true
+      },
+      "id": "",
+      "impact": "",
+      "ip": "",
+      "is_acknowledged": false,
+      "is_false_positive": false,
+      "matched_at": "http://127.0.0.1:<PORT>/admin",
+      "name": "Golden vuln",
+      "poc": "",
+      "provider": "",
+      "reference": "",
+      "references": [],
+      "remediation": "",
+      "severity": "high",
+      "severity_nb": 1,
+      "status": "",
+      "tags": [],
+      "verified": false
+     }
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "exploit_attempt",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "mark_vuln_false_positive",
+    "is_false_positive": false,
+    "matched_at": "http://127.0.0.1:<PORT>/admin",
+    "name": "Golden vuln",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "mark_vuln_false_positive",
+    "content": "Marked Golden vuln as a false positive (Not reproducible).",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "mark_vuln_false_positive",
+    "extra_data": {
+     "attempt": {
+      "_context": {
+       "ai_completion_tokens": 200,
+       "ai_cost": 0.004,
+       "ai_mode_is_auto": false,
+       "ai_model": "gpt-4o-mini",
+       "ai_prompt_tokens": 4000,
+       "ai_tokens": 4200,
+       "ancestor_id": null,
+       "drivers": [
+        "json"
+       ],
+       "session_id": "sess-finding_lifecycle-false_positive",
+       "session_name": "[scenario:finding_lifecycle-false_positive] run the scenario",
+       "task_id": "<UUID>",
+       "tool_call_id": "mark",
+       "tool_call_name": "mark_vuln_false_positive",
+       "workspace_id": "ws-finding_lifecycle-false_positive",
+       "workspace_name": "ws-finding_lifecycle-false_positive"
+      },
+      "_duplicate": false,
+      "_related": [],
+      "_source": "ai",
+      "_tagged": false,
+      "_timestamp": "<TS>",
+      "_type": "exploit_attempt",
+      "_uuid": "<UUID>",
+      "agent": "gpt-4o-mini",
+      "command": "",
+      "confidence": "high",
+      "confidence_nb": 1,
+      "evidence": "",
+      "extra_data": {},
+      "is_acknowledged": false,
+      "is_false_positive": false,
+      "matched_at": "http://127.0.0.1:<PORT>/admin",
+      "name": "Golden vuln",
+      "payload": "",
+      "poc": "",
+      "reason": "Not reproducible",
+      "session_id": "sess-finding_lifecycle-false_positive",
+      "tags": [],
+      "technique": "",
+      "tool": "",
+      "verdict": "false_positive",
+      "vuln_id": "",
+      "vuln_name": "Golden vuln",
+      "vulnerability_uuid": "<UUID>"
+     },
+     "finding": {
+      "_context": {
+       "ai_completion_tokens": 50,
+       "ai_cost": 0.001,
+       "ai_mode_is_auto": false,
+       "ai_model": "gpt-4o-mini",
+       "ai_prompt_tokens": 1000,
+       "ai_tokens": 1050,
+       "ancestor_id": null,
+       "drivers": [
+        "json"
+       ],
+       "session_id": "sess-finding_lifecycle-false_positive",
+       "session_name": "[scenario:finding_lifecycle-false_positive] run the scenario",
+       "task_id": "<UUID>",
+       "tool_call_id": "add",
+       "tool_call_name": "add_finding",
+       "workspace_id": "ws-finding_lifecycle-false_positive",
+       "workspace_name": "ws-finding_lifecycle-false_positive"
+      },
+      "_duplicate": false,
+      "_related": [],
+      "_source": "ai",
+      "_tagged": false,
+      "_timestamp": "<TS>",
+      "_type": "vulnerability",
+      "_uuid": "<UUID>",
+      "confidence": "high",
+      "confidence_nb": 1,
+      "cvss_score": 0.0,
+      "cvss_vec": "",
+      "description": "unknown",
+      "epss_score": 0.0,
+      "extra_data": {
+       "checked": true,
+       "exploit_attempts": {
+        "failed": 0,
+        "false_positive": 1,
+        "partial": 0,
+        "success": 0
+       },
+       "false_positive_reason": "Not reproducible"
+      },
+      "id": "",
+      "impact": "",
+      "ip": "",
+      "is_acknowledged": false,
+      "is_false_positive": true,
+      "matched_at": "http://127.0.0.1:<PORT>/admin",
+      "name": "Golden vuln",
+      "poc": "",
+      "provider": "",
+      "reference": "",
+      "references": [],
+      "remediation": "",
+      "severity": "high",
+      "severity_nb": 1,
+      "status": "FALSE_POSITIVE",
+      "tags": [],
+      "verified": false
+     }
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   }
+  ],
+  "requests": {
+   "finding_lifecycle-false_positive": [
+    {
+     "new": [
+      {
+       "content": "[scenario:finding_lifecycle-false_positive] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "add_finding"
+      ],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "change_mode",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "add_finding"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "add"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "query_workspace"
+      ],
+      "content": ""
+     },
+     "roles": "suatu"
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "query_workspace"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "q"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 2,
+         "max": 21
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "update_finding"
+      ],
+      "content": ""
+     },
+     "roles": "suatuatu"
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "update_finding"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "upd"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 3,
+         "max": 21
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "mark_vuln_false_positive"
+      ],
+      "content": ""
+     },
+     "roles": "suatuatuatu"
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "mark_vuln_false_positive"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "mark"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 4,
+         "max": 21
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "done"
+     },
+     "roles": "suatuatuatuatu"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt",
+   "response",
+   "vulnerability",
+   "add_finding",
+   "tool_result",
+   "response",
+   "query",
+   "tool_result",
+   "response",
+   "update_finding",
+   "tool_result",
+   "response",
+   "exploit_attempt",
+   "mark_vuln_false_positive",
+   "tool_result",
+   "response"
+  ],
+  "usage": {
+   "ai_completion_tokens": 250,
+   "ai_cost": 0.005,
+   "ai_prompt_tokens": 5000,
+   "ai_tokens": 5250,
+   "model_calls": 5,
+   "other_billed_calls": 0,
+   "response_docs": 5,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ }
+}

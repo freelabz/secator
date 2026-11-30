@@ -1,0 +1,94 @@
+{
+ "run": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:content_filter_finish_reason] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:content_filter_finish_reason] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "warning",
+    "context": "",
+    "message": "The model provider's content filter blocked this response (finish_reason=content_filter) — intermittent, route-dependent moderation, not a secator or tool-calling issue. Refine your request (or switch model) and I'll continue.",
+    "stored": "no"
+   }
+  ],
+  "requests": {
+   "content_filter_finish_reason": [
+    {
+     "new": [
+      {
+       "content": "[scenario:content_filter_finish_reason] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "change_mode",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt"
+  ],
+  "usage": {
+   "ai_completion_tokens": 50,
+   "ai_cost": 0.001,
+   "ai_prompt_tokens": 1000,
+   "ai_tokens": 1050,
+   "model_calls": 1,
+   "other_billed_calls": 1,
+   "response_docs": 0,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ }
+}

@@ -1,0 +1,368 @@
+{
+ "run_1": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:remote_respawn_after_permission_answer] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:remote_respawn_after_permission_answer] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "permission",
+    "choices": [
+     "allow",
+     "allow_all",
+     "deny"
+    ],
+    "content": "Target http://localhost:<PORT>/ requires approval",
+    "context": "",
+    "extra_data": {
+     "choices": [
+      "allow",
+      "allow_all",
+      "deny"
+     ],
+     "multiple": false,
+     "permission_type": "target",
+     "prompt_uuid": "<str>",
+     "value": "http://localhost:<PORT>/"
+    },
+    "message": null,
+    "status": "pending",
+    "stored": {
+     "extra_data": {
+      "choices": [
+       "allow",
+       "allow_all",
+       "deny"
+      ],
+      "multiple": false,
+      "permission_type": "target",
+      "prompt_uuid": "<str>",
+      "run_ended": true,
+      "value": "http://localhost:<PORT>/"
+     }
+    }
+   }
+  ],
+  "requests": {
+   "remote_respawn_after_permission_answer": [
+    {
+     "new": [
+      {
+       "content": "[scenario:remote_respawn_after_permission_answer] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "change_mode",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt",
+   "response",
+   "permission"
+  ],
+  "usage": {
+   "ai_completion_tokens": 50,
+   "ai_cost": 0.001,
+   "ai_prompt_tokens": 1000,
+   "ai_tokens": 1050,
+   "model_calls": 1,
+   "other_billed_calls": 0,
+   "response_docs": 1,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ },
+ "run_2_empty_prompt": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Resumed session from DB (4 messages), model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "permission",
+    "choices": [
+     "allow",
+     "allow_all",
+     "deny"
+    ],
+    "content": "Target http://localhost:<PORT>/ requires approval",
+    "context": "",
+    "extra_data": {
+     "choices": [
+      "allow",
+      "allow_all",
+      "deny"
+     ],
+     "multiple": false,
+     "permission_type": "target",
+     "prompt_uuid": "<str>",
+     "value": "http://localhost:<PORT>/"
+    },
+    "message": null,
+    "status": "pending",
+    "stored": {
+     "extra_data": {
+      "choices": [
+       "allow",
+       "allow_all",
+       "deny"
+      ],
+      "multiple": false,
+      "permission_type": "target",
+      "prompt_uuid": "<str>",
+      "run_ended": true,
+      "value": "http://localhost:<PORT>/"
+     }
+    }
+   }
+  ],
+  "requests": {
+   "remote_respawn_after_permission_answer": [
+    {
+     "new": [
+      {
+       "content": "[scenario:remote_respawn_after_permission_answer] run the scenario",
+       "role": "user"
+      },
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "{\"status\":\"not_run\",\"error\":\"No result was recorded for this call: the run was interrupted before it returned (e.g. it ended while waiting for a permission answer, or stopped mid-turn). It may not have run, or may have run without its result reaching you. This is not an error from the command itself, nor from running calls in parallel. Check for its effects before re-issuing it (for a task, workflow or scan, query the workspace for its findings).\"}",
+       "role": "tool",
+       "tool_call_id": "ask"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "suat",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "change_mode",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:remote_respawn_after_permission_answer] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:remote_respawn_after_permission_answer] run the scenario",
+     "role": "user"
+    },
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "permission",
+    "answer": "allow",
+    "choices": [
+     "allow",
+     "allow_all",
+     "deny"
+    ],
+    "content": "Target http://localhost:<PORT>/ requires approval",
+    "context": "",
+    "extra_data": {
+     "choices": [
+      "allow",
+      "allow_all",
+      "deny"
+     ],
+     "multiple": false,
+     "permission_type": "target",
+     "prompt_uuid": "<str>",
+     "run_ended": true,
+     "value": "http://localhost:<PORT>/"
+    },
+    "message": null,
+    "status": "answered"
+   }
+  ],
+  "stored_order": [
+   "prompt",
+   "response",
+   "permission",
+   "response",
+   "permission"
+  ],
+  "usage": {
+   "ai_completion_tokens": 50,
+   "ai_cost": 0.001,
+   "ai_prompt_tokens": 1000,
+   "ai_tokens": 1050,
+   "model_calls": 1,
+   "other_billed_calls": 0,
+   "response_docs": 1,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ }
+}

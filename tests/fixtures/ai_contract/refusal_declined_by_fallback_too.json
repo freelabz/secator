@@ -1,0 +1,108 @@
+{
+ "run": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:refusal_declined_by_fallback_too] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:refusal_declined_by_fallback_too] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "warning",
+    "context": "",
+    "message": "'gpt-4o-mini' declined this turn (refusal); retrying it on 'gpt-4o'.",
+    "stored": "no"
+   },
+   {
+    "_type": "warning",
+    "context": "",
+    "message": "Model gpt-4o declined the main call (content_filter): no answer was generated. A router's content filter can be intermittent and route-dependent. Retrying sends the same request. Use another model, or set a fallback model (`--fallback-model` / addons.ai.fallback_model) to retry declined turns on it. Response: {'keys': ['choices', 'usage'], 'usage': {'total_tokens': 1050, 'prompt_tokens': 1000, 'completion_tokens': 50}, 'choice_keys': ['finish_reason'], 'message_keys': [], 'finish_reason': 'content_filter', 'provider_specific_field_keys': []}",
+    "stored": "no"
+   }
+  ],
+  "requests": {
+   "refusal_declined_by_fallback_too": [
+    {
+     "new": [
+      {
+       "content": "[scenario:refusal_declined_by_fallback_too] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "change_mode",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [],
+     "reply": {
+      "calls": [],
+      "content": ""
+     },
+     "roles": "su"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt"
+  ],
+  "usage": {
+   "ai_completion_tokens": 100,
+   "ai_cost": 0,
+   "ai_prompt_tokens": 2000,
+   "ai_tokens": 2100,
+   "model_calls": 2,
+   "other_billed_calls": 2,
+   "response_docs": 0,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 2
+  }
+ }
+}
