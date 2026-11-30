@@ -12,7 +12,7 @@ from secator.config import CONFIG
 from secator.scope import as_scope_list, host_in_scope
 
 # A fault in a check is a refusal: these are the errors a malformed input can raise in it.
-_CHECK_FAULTS = (ValueError, TypeError, AttributeError, LookupError, RecursionError, OSError, re.error)
+CHECK_FAULTS = (ValueError, TypeError, AttributeError, LookupError, RecursionError, OSError, re.error)
 # A `target` finding feeds the scope of later runs: the model may not create one.
 _SCOPE_FINDING_TYPES = frozenset({'target'})
 _RUNNER_ACTIONS = ('task', 'workflow')
@@ -216,7 +216,7 @@ class PermissionEngine:
 		"""The verdict for an action: every layer is evaluated, any deny wins, then the first layer to ask asks."""
 		try:
 			layers = self._layers(action)
-		except _CHECK_FAULTS as e:
+		except CHECK_FAULTS as e:
 			return Verdict('deny', 'checker_error', reason=f'guardrail check error (fail-closed): {type(e).__name__}')
 		denied = next((v for verdicts in layers for v in verdicts if v.decision == 'deny'), None)
 		if denied:

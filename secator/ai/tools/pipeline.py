@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 
 from secator.ai.encryption import _decrypt_dict, find_placeholders
+from secator.ai.guardrails.engine import CHECK_FAULTS
 from secator.ai.history import MAX_ACTION_TOKENS, cap_message, truncate_to_tokens
 from secator.ai.interactivity import RemoteBackend, UserInputTimeout
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
@@ -247,7 +248,7 @@ def url_denial(engine, url):
 	"""Why a tool may not fetch a URL, or None: deny rules and the scope apply, nothing is asked."""
 	try:
 		verdict = engine.check_value("target", url)
-	except (ValueError, TypeError) as e:
+	except CHECK_FAULTS as e:
 		return f"Action denied by guardrails: target check error (fail-closed): {type(e).__name__}"
 	return _denial_text(verdict) if verdict.decision == "deny" and verdict.kind != "no_rule" else None
 
