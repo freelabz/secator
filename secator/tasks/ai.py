@@ -25,7 +25,7 @@ from secator.ai.actions import (
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import create_backend, DISMISS_ANSWER, RemoteBackend, UserInputTimeout
 from secator.ai.encryption import SensitiveDataEncryptor, find_placeholders, maybe_encrypt
-from secator.ai.history import ChatHistory, truncate_to_tokens, get_context_window, cap_message
+from secator.ai.history import ChatHistory, truncate_to_tokens, get_context_window, cap_message, strip_responses_route
 from secator.ai.prompts import (
 	load_prompt, get_system_prompt, get_mode_config, format_tool_result, format_continue, MODES, MODE_ALIASES,
 	normalize_mode, AI_MAX_RESULTS, build_subagent_permissions,
@@ -1522,6 +1522,7 @@ class ai(PythonRunner):
 				return
 
 			except Exception as e:
+				yield from self._report_pairing_error(e)
 				if isinstance(e, litellm.RateLimitError):
 					# call_llm already backed off (~2/4/8s); don't re-sleep. Bound consecutive
 					# 429s so a persistent rate limit can't spin forever; let iteration advance.
@@ -1557,6 +1558,25 @@ class ai(PythonRunner):
 
 		self._save_history()
 		yield Info(message=f"Reached max iterations ({iteration}/{self.max_iterations})")
+
+	def _report_pairing_error(self, error):
+		"""Once per run: save and show the tool-call pairing summary attached by call_llm."""
+		diag = getattr(error, 'pairing_diagnostics', None)
+		if not diag or getattr(self, '_pairing_reported', False):
+			return
+		self._pairing_reported = True
+		path = Path(self.reports_folder or '.') / 'ai_pairing_diagnostics.json'
+		try:
+			path.write_text(json.dumps(diag, indent=2, default=str))
+		except OSError as e:
+			path = f'(not saved: {e})'
+		sent = diag.get('sent') or {}
+		yield Warning(message=(
+			f"Tool-call pairing error (addons.ai.openai_api={diag.get('openai_api')}, sent model={sent.get('model')}). "
+			f"Our messages: {diag['messages']['unpaired']}. "
+			f"Sent by LiteLLM ({len(sent.get('input') or sent.get('messages') or [])} items, "
+			f"store={sent.get('store')}, previous_response_id={sent.get('previous_response_id', False)}): "
+			f"{sent.get('unpaired')}. Full redacted summary: {path}"))
 
 	def _park_raised_prompts(self):
 		"""Park the prompts this run raised that are still unanswered (best-effort).
@@ -1778,7 +1798,7 @@ class ai(PythonRunner):
 			return
 		try:
 			import litellm
-			info = litellm.get_model_info(self.model)
+			info = litellm.get_model_info(strip_responses_route(self.model))
 			if not info:
 				debug(
 					f'no litellm model info for "{self.model}"; context window falls back to '

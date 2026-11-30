@@ -5,6 +5,7 @@ import logging
 import os
 import random
 import re
+import threading
 from dataclasses import fields
 from datetime import datetime
 from types import SimpleNamespace
@@ -17,10 +18,12 @@ from rich.markup import escape
 
 from secator.rich import console, maybe_status
 from secator.runners import Task
-from secator.utils import format_token_count, to_datetime
+from secator.utils import debug, format_token_count, to_datetime
 
 # Module-level state for litellm initialization
 _llm_initialized = False
+# Pairing summary of the last request body LiteLLM built on this thread (see pairing_diagnostics).
+_sent_request = threading.local()
 
 
 SENSITIVE_ENV_PREFIXES = (
@@ -789,6 +792,11 @@ def init_llm(api_key: Optional[str] = None):
 		_last_message_count = 0
 
 		def log_pre_api_call(self, model, messages, kwargs):
+			try:  # what LiteLLM actually sends (after its own conversion), for pairing_diagnostics
+				body = ((kwargs or {}).get('additional_args') or {}).get('complete_input_dict')
+				_sent_request.summary = _summarize_request(body) if isinstance(body, dict) else None
+			except Exception:  # noqa: BLE001 - a diagnostic must never break a call
+				_sent_request.summary = None
 			if "litellm" not in CONFIG.debug:
 				return
 			from secator.rich import CustomMarkdown as Markdown
@@ -856,9 +864,7 @@ def init_llm(api_key: Optional[str] = None):
 				return
 			from secator.rich import CustomMarkdown as Markdown
 			from rich.panel import Panel
-			message = response_obj.choices[0].message
-			content = message.content or ""
-			tool_calls = getattr(message, 'tool_calls', None) or []
+			content, tool_calls, _ = _merge_choices(response_obj.choices)
 			parts = []
 			if content:
 				parts.append(content)
@@ -1042,10 +1048,126 @@ def _response_shape_hint(text):
 	return ''
 
 
+# A provider error about tool-call / tool-result pairing (e.g. "No tool call found for function call
+# output with call_id ...").
+_PAIRING_ERROR_RE = re.compile(r'call_id|tool[ _]call|function call|tool_use|tool_result', re.I)
+
+
+def _field(obj, key):
+	return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+
+
+def _summarize_messages(messages):
+	"""Index, role and tool-call ids of each chat message (never content or arguments)."""
+	out = []
+	for i, m in enumerate(messages or []):
+		entry = {'i': i, 'role': _field(m, 'role')}
+		if _field(m, 'tool_calls'):
+			entry['tool_calls'] = [_field(tc, 'id') for tc in _field(m, 'tool_calls')]
+		if _field(m, 'tool_call_id'):
+			entry['tool_call_id'] = _field(m, 'tool_call_id')
+		entry['has_content'] = bool(_field(m, 'content'))
+		out.append(entry)
+	return out
+
+
+def _summarize_request(body):
+	"""Top-level keys and per-item type / role / ids of a request body (never content or arguments)."""
+	summary = {'keys': sorted(body)}
+	for key in ('model', 'store', 'include', 'previous_response_id', 'truncation', 'conversation'):
+		if key in body:
+			summary[key] = body[key] if key != 'previous_response_id' else bool(body[key])
+	if 'input' in body:
+		items = body['input'] if isinstance(body['input'], list) else []
+		summary['input'] = [
+			{k: v for k, v in (('i', i), ('type', _field(it, 'type')), ('role', _field(it, 'role')),
+			 ('call_id', _field(it, 'call_id')), ('id', _field(it, 'id'))) if v is not None}
+			for i, it in enumerate(items)]
+	if 'messages' in body:
+		summary['messages'] = _summarize_messages(body['messages'])
+	return summary
+
+
+def _unpaired(entries):
+	"""Tool results with no earlier call, and calls with no result, in a summarized list."""
+	calls, results, orphans = [], set(), []
+	for e in entries:
+		call_ids = e.get('tool_calls') or ([e['call_id']] if e.get('type') == 'function_call' else [])
+		calls.extend(call_ids)
+		result_id = e.get('tool_call_id') or (e.get('call_id') if e.get('type') == 'function_call_output' else None)
+		if result_id:
+			(results.add if result_id in calls else orphans.append)(result_id)
+	return {'results_without_call': orphans, 'calls_without_result': [c for c in calls if c not in results]}
+
+
+def pairing_diagnostics(messages, error):
+	"""Redacted tool-call pairing summary of what we passed to LiteLLM and what it sent."""
+	sent = getattr(_sent_request, 'summary', None) or {}
+	items = sent.get('input') if 'input' in sent else sent.get('messages')
+	return {
+		'error': _scrub_secrets(str(error))[:1000],
+		'openai_api': CONFIG.addons.ai.openai_api,
+		'messages': {'unpaired': _unpaired(_summarize_messages(messages)), 'list': _summarize_messages(messages)},
+		'sent': {**sent, 'unpaired': _unpaired(items or [])} if sent else None,
+	}
+
+
+def _tag_pairing_error(error, messages):
+	"""Attach ``pairing_diagnostics`` to a provider error about tool-call pairing."""
+	if _PAIRING_ERROR_RE.search(str(error)):
+		try:
+			error.pairing_diagnostics = pairing_diagnostics(messages, error)
+		except Exception:  # noqa: BLE001 - a diagnostic must never mask the real error
+			pass
+
+
 def _is_context_overflow(error):
 	from litellm.litellm_core_utils.exception_mapping_utils import ExceptionCheckers
 	text = str(error)
 	return bool(ExceptionCheckers.is_error_str_context_window_exceeded(text) or _CONTEXT_OVERFLOW_RE.search(text))
+
+
+def _openai_api_route(model):
+	"""``openai/<id>`` -> ``openai/responses/<id>`` when ``addons.ai.openai_api`` is ``responses``.
+
+	LiteLLM then bridges the Chat Completions call to the Responses API (``<api_base>/responses``):
+	messages, tools and tool results are converted both ways, so the loop is unchanged. call_llm also
+	sets litellm's ``route_all_chat_openai_to_responses`` from the setting, as the prefix alone does
+	not route an id LiteLLM knows as a chat model.
+	"""
+	responses = CONFIG.addons.ai.openai_api == 'responses'
+	if responses and model.startswith('openai/') and not model.startswith('openai/responses/'):
+		return f'openai/responses/{model[len("openai/"):]}'
+	return model
+
+
+def _merge_choices(choices):
+	"""(content, tool_calls, finish_reason) of all ``choices`` (we never ask for ``n`` > 1).
+
+	Some OpenAI-compatible endpoints (and LiteLLM's Responses bridge) return one choice per
+	output message, the tool calls on the last one: a short text then a tool call is two
+	choices, so reading ``choices[0]`` only would drop the tool call.
+	"""
+	content = '\n\n'.join(c.message.content for c in choices if c.message.content)
+	tool_calls = [tc for c in choices for tc in (getattr(c.message, 'tool_calls', None) or [])]
+	return content, tool_calls, getattr(choices[-1], 'finish_reason', None)
+
+
+def _split_text_and_tool_calls(messages):
+	"""Replay an assistant turn with both text and tool calls as two assistant messages.
+
+	Some OpenAI-compatible endpoints convert Chat Completions to the Responses API and drop
+	the tool calls of an assistant message that also has text, then reject the following
+	tool results ("No tool call found for function call output"). The text goes first, then
+	a tool-call-only message, so the tool results still follow their calls.
+	"""
+	out = []
+	for msg in messages:
+		if msg.get("role") == "assistant" and msg.get("tool_calls") and msg.get("content"):
+			out.append({"role": "assistant", "content": msg["content"]})
+			msg = {**msg, "content": None}
+		out.append(msg)
+	return out
 
 
 def call_llm(
@@ -1081,7 +1203,7 @@ def call_llm(
 	]
 
 	kwargs = dict(
-		model=model,
+		model=_openai_api_route(model),
 		messages=llm_messages,
 		temperature=temperature,
 		# Let litellm drop params the model rejects instead of raising, e.g. a
@@ -1106,6 +1228,10 @@ def call_llm(
 		# (reasoning models) accept only temperature=1.
 		if 'temperature' not in sent:
 			kwargs['temperature'] = 1
+	# The `responses/` prefix alone is ignored for an id LiteLLM knows as a chat model (e.g. a
+	# Claude id), which would then go to /chat/completions as `responses/<id>`: force the bridge.
+	litellm.route_all_chat_openai_to_responses = CONFIG.addons.ai.openai_api == 'responses'
+	debug(f'{purpose} call: model={kwargs["model"]} openai_api={CONFIG.addons.ai.openai_api}', sub='ai.llm')
 	# OAuth2: (re)checked on every call so a long run never sends an expired token.
 	use_oauth2 = _uses_oauth2(api_base, api_key)
 	oauth2_retried = False
@@ -1129,6 +1255,8 @@ def call_llm(
 	# Sanitize orphan tool_use blocks (Anthropic requires every tool_use to have
 	# a matching tool_result). Safety net in case the caller bypassed ChatHistory.
 	_repair_orphan_tool_uses(kwargs["messages"])
+	if model.startswith('openai/'):  # OpenAI-compatible endpoints only: others merge or reject it
+		kwargs["messages"] = _split_text_and_tool_calls(kwargs["messages"])
 
 	# 400s are non-transient (malformed request, context_length_exceeded, ...) —
 	# handled separately below and NOT in this transient-retry tuple.
@@ -1159,6 +1287,7 @@ def call_llm(
 						message=f"Repaired {repaired} orphan tool_use block(s); retrying LLM call."))
 					continue
 			console.print(Error(message=f"LLM call failed with non-retryable 400: {e}"))
+			_tag_pairing_error(e, kwargs["messages"])
 			if not isinstance(e, litellm.ContextWindowExceededError) and _is_context_overflow(e):
 				raise litellm.ContextWindowExceededError(
 					message=err_str, model=model, llm_provider=getattr(e, 'llm_provider', '')) from e
@@ -1177,6 +1306,7 @@ def call_llm(
 					message=f"LLM call failed (attempt {attempt}/{max_retries}): {e}. Retrying in {wait}s..."))
 				time.sleep(wait)
 			else:
+				_tag_pairing_error(e, kwargs["messages"])
 				raise
 		except litellm.AuthenticationError as e:
 			if use_oauth2 and not oauth2_retried and attempt < max_retries:
@@ -1192,15 +1322,15 @@ def call_llm(
 
 	# An empty `choices` list comes back without an exception: raise one that carries
 	# the response fields saying why (stop reason, provider error, usage).
-	first_message = getattr(response.choices[0], 'message', None) if response.choices else None
-	empty = not (getattr(first_message, 'content', None) or getattr(first_message, 'tool_calls', None))
+	content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
+	empty = not (content or tool_calls)
 	raw = response.model_dump() if empty and hasattr(response, 'model_dump') else {}
 	usage_raw = raw.get('usage') or {}
 	refusal_usage = {
 		'tokens': usage_raw.get('total_tokens') or 0, 'prompt_tokens': usage_raw.get('prompt_tokens'),
 		'completion_tokens': usage_raw.get('completion_tokens'), 'cost': None}
 	stop_details = raw.get('stop_details') if isinstance(raw.get('stop_details'), dict) else {}
-	reason = (raw.get('choices') or [{}])[0].get('finish_reason') or raw.get('stop_reason') or raw.get('finish_reason')
+	reason = (raw.get('choices') or [{}])[-1].get('finish_reason') or raw.get('stop_reason') or raw.get('finish_reason')
 	diag = str(_response_diagnostics(raw))[:1500]
 	# A declined request (Anthropic: HTTP 200, stop_reason=refusal, no answer; LiteLLM's anthropic
 	# route maps it to finish_reason=content_filter) is answered the same way on every retry.
@@ -1211,16 +1341,17 @@ def call_llm(
 		raise LLMRefusalError(
 			f"Model {model} declined the {purpose} call ({why}): no answer was generated.{note} {_REFUSAL_ADVICE} "
 			f"Response: {diag}", category=category, usage=refusal_usage)
+	# Claude models answer a safety refusal with no output; an OpenAI-compatible endpoint
+	# that drops the stop reason turns it into an empty `choices` list (or, through the
+	# Responses bridge, an empty message).
+	if empty and usage_raw.get('completion_tokens') == 0 and 'claude' in model:
+		raise LLMRefusalError(
+			f"Model {model} returned nothing for the {purpose} call (0 output tokens, "
+			f"{usage_raw.get('prompt_tokens')} prompt tokens): most likely a safety refusal (e.g. Anthropic's "
+			f"cyber classifier) whose stop reason the endpoint did not pass on. {_REFUSAL_ADVICE} If the endpoint "
+			"also serves the Anthropic Messages API, routing the model as anthropic/<id> with the same api_base "
+			f"keeps the refusal category. Response: {diag}", usage=refusal_usage)
 	if not response.choices:
-		# Claude models answer a safety refusal with no output; an OpenAI-compatible endpoint
-		# that drops the stop reason turns it into an empty `choices` list.
-		if usage_raw.get('completion_tokens') == 0 and 'claude' in model:
-			raise LLMRefusalError(
-				f"Model {model} returned nothing for the {purpose} call (0 output tokens, "
-				f"{usage_raw.get('prompt_tokens')} prompt tokens): most likely a safety refusal (e.g. Anthropic's "
-				f"cyber classifier) whose stop reason the endpoint did not pass on. {_REFUSAL_ADVICE} If the endpoint "
-				"also serves the Anthropic Messages API, routing the model as anthropic/<id> with the same api_base "
-				f"keeps the refusal category. Response: {diag}", usage=refusal_usage)
 		hint = _response_shape_hint(str(sorted(raw)))
 		if not hint and usage_raw.get('completion_tokens') == 0:
 			hint = ('the model generated nothing (0 output tokens): a refusal or an upstream error the endpoint '
@@ -1228,8 +1359,6 @@ def call_llm(
 		raise ValueError(
 			f"LLM returned no choices for model {model} ({purpose} call)" + (f": {hint}" if hint else '')
 			+ f". Response: {diag}")
-	message = response.choices[0].message
-	content = message.content or ""
 	usage = None
 
 	if hasattr(response, 'usage') and response.usage:
@@ -1247,17 +1376,13 @@ def call_llm(
 	else:
 		# usage missing/empty (streaming, some models) — estimate so the call
 		# is still metered instead of silently counting 0 tokens.
-		usage = _estimate_usage(model, kwargs["messages"], content, getattr(message, 'tool_calls', None))
+		usage = _estimate_usage(model, kwargs["messages"], content, tool_calls)
 		console.print(Warning(
 			message=f"LLM response missing usage; estimated ~{usage['tokens']} tokens for metering."))
 
-	# Get tool calls
-	tool_calls = getattr(message, 'tool_calls', None) or []
 	# finish_reason distinguishes a genuinely-empty turn from a truncated one
 	# (finish_reason == "length") — the caller uses it to report the real cause
 	# of an empty response instead of blaming tool-calling support.
-	finish_reason = getattr(response.choices[0], 'finish_reason', None)
-
 	return {"content": content, "usage": usage, "tool_calls": tool_calls, "finish_reason": finish_reason}
 
 
