@@ -1083,3 +1083,32 @@ async def _focus_restyle_body():
 
 def test_conversation_focus_restyles_container_only():
 	_run(_focus_restyle_body())
+
+
+async def _batch_last_task_done_body():
+	app = AITUI(None, session="ai", mode="scan")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		# a parallel batch: two task cards render; the second is the last of the batch
+		await app._render(_card("task", "httpx", "HTTP probe"))
+		await app._render(_card("task", "nmap", "Port scan"))
+		await pilot.pause(0.05)
+		httpx = _by_desc(app, "HTTP probe")
+		nmap = _by_desc(app, "Port scan")
+		assert httpx.done and not nmap.done
+		# a subagent's own tool result arrives while the batch still runs: no change
+		await app._render({"_type": "ai", "ai_type": "tool_result", "content": "[run_task] 0 result(s)",
+		                   "extra_data": {}, "_context": {"subagent": True, "session_id": "sub-1"}})
+		await pilot.pause(0.05)
+		assert not nmap.done
+		# the batch ended: its tool results stream in before the next model call
+		for _ in range(2):
+			await app._render({"_type": "ai", "ai_type": "tool_result", "content": "[run_task] 0 result(s)",
+			                   "extra_data": {"runner_id": "", "runner_type": "task"}, "_context": {}})
+		await pilot.pause(0.05)
+		# the last task is marked done now, not when the next model response arrives
+		assert nmap.done
+
+
+def test_batch_last_task_done_on_tool_results():
+	_run(_batch_last_task_done_body())
