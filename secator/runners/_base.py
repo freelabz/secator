@@ -573,7 +573,12 @@ class Runner:
 	@property
 	def reports_folder(self):
 		if self._reports_folder and Path(self._reports_folder).exists():
-			return self._reports_folder
+			if CONFIG.security.allow_local_file_access:
+				return self._reports_folder
+			reports_dir = Path(CONFIG.dirs.reports).resolve()
+			if Path(self._reports_folder).resolve().is_relative_to(reports_dir):
+				return self._reports_folder
+			self._print(Warning(message=f'Ignoring reports folder {self._reports_folder} (outside of {reports_dir} and security.allow_local_file_access is disabled)'), rich=True)  # noqa: E501
 		workspace_folder = get_workspace_folder_name(self.workspace_name)
 		_base = f'{CONFIG.dirs.reports}/{workspace_folder}/{self.config.type}s'
 		_id = get_task_folder_id(_base)

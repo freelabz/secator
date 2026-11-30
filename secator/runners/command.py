@@ -11,12 +11,13 @@ import subprocess
 import sys
 import threading
 
+from pathlib import Path
 from time import time
 
 import psutil
 from fp.fp import FreeProxy
 
-from secator.definitions import OPT_NOT_SUPPORTED, OPT_PIPE_INPUT, OPT_SPACE_SEPARATED
+from secator.definitions import OPT_NOT_SUPPORTED, OPT_PIPE_INPUT, OPT_SPACE_SEPARATED, OUTPUT_PATH
 from secator.config import CONFIG
 from secator.output_types import Info, Warning, Error, Stat
 from secator.runners import Runner
@@ -371,7 +372,7 @@ class Command(Runner):
 		Returns:
 			Any: Option value.
 		"""
-		return Command._get_opt_value(
+		value = Command._get_opt_value(
 			self.run_opts,
 			opt_name,
 			dict(self.opts, **self.meta_opts),
@@ -379,6 +380,13 @@ class Command(Runner):
 			preprocess=preprocess,
 			process=process,
 		)
+		if opt_name == OUTPUT_PATH and value and not CONFIG.security.allow_local_file_access:
+			reports_dir = Path(CONFIG.dirs.reports).resolve()
+			if not Path(value).resolve().is_relative_to(reports_dir):
+				message = f'Ignoring output path {value} (outside of {reports_dir} and security.allow_local_file_access is disabled)'  # noqa: E501
+				self.add_result(Warning(message=message))
+				return None
+		return value
 
 	@classmethod
 	def get_version_flag(cls):
