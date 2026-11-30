@@ -502,6 +502,10 @@ class AiAddon(StrictModel):
 	inline_max_targets: int = Field(default=10, ge=1)
 	context_window: int = Field(default=128_000, ge=1)
 	user_response_timeout: int = 600
+	# Times a reply with text but no tool call is sent back once to the model ("make the tool
+	# calls you announced, or call `stop`") before it ends the turn. Some models announce work
+	# in text and stop there. 0 disables. Env: SECATOR_ADDONS_AI_TEXT_ONLY_NUDGES.
+	text_only_nudges: int = Field(default=1, ge=0)
 	encrypt_pii: bool = True  # default of the ai task's --sensitive option
 	# Extra exec wrappers (e.g. `firejail`) whose wrapped command the AI shell guardrails
 	# unwrap and re-check, on top of the built-in ones (sudo, timeout, env, ...).

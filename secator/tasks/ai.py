@@ -1142,6 +1142,9 @@ class ai(PythonRunner):
 		iteration = 0
 		query_extensions = 0
 		empty_streak = 0
+		# Text-only replies nudged back to work this turn (reset when the model calls a tool).
+		announce_nudges = 0
+		max_announce_nudges = CONFIG.addons.ai.text_only_nudges
 		rate_limit_streak = 0
 		self._context_warnings_shown = set()
 
@@ -1340,6 +1343,7 @@ class ai(PythonRunner):
 				stop_prompt_uuid = None
 
 				if tool_calls:
+					announce_nudges = 0
 					actions = yield from self._process_tool_calls(tool_calls, ctx)
 
 					if not actions:
@@ -1399,6 +1403,17 @@ class ai(PythonRunner):
 				# next is decided entirely by the backend's ask_user: TUI blocks for the
 				# typed reply, remote persists the pending prompt + polls (then exits on
 				# timeout, resumed later), auto ends immediately.
+				# Some models announce work in text ("I'll now scan the ports") and end the
+				# turn without calling a tool. Nudge them once instead of ending the turn on
+				# that announcement (chat mode answers in text by design, so it is exempt).
+				if (stop_reason is None and not tool_calls and content and announce_nudges < max_announce_nudges
+						and iteration < self.max_iterations and self.mode != "chat"):
+					announce_nudges += 1
+					self.history.add_user(maybe_encrypt(
+						"Continue: make the tool calls you announced now, or call `stop` if you are done "
+						"or need the user's input.", self.encryptor))
+					continue
+
 				if stop_reason is not None or not tool_calls or iteration >= self.max_iterations:
 					# Steer-before-stop: a steer sent but not yet injected means the user
 					# already asked to go on, so drain it and RESUME the loop instead of

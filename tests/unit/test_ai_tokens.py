@@ -354,7 +354,7 @@ class TestAiTokenAccountingEndToEnd(unittest.TestCase):
 			task.history.add_user("continue")
 			return []
 
-		with _loop_patches(task, responses):
+		with _loop_patches(task, responses), patch('secator.config.CONFIG.addons.ai.text_only_nudges', 0):
 			with patch.object(ai, '_prompt_and_redetect', side_effect=fake_prompt):
 				list(task._run_loop())
 
