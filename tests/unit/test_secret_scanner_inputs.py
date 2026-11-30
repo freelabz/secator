@@ -99,6 +99,15 @@ class TestLocalPathInputs(unittest.TestCase):
 		task = gitleaks(str(sibling), reports_folder=str(self.reports))
 		self.assertEqual(task.inputs, [])
 
+	def test_long_path_outside_reports_folder_skipped_when_disabled(self):
+		long_dir = self.other
+		while len(str(long_dir)) < 260:
+			long_dir = long_dir / ('d' * 50)
+		long_dir.mkdir(parents=True)
+		_set_local_file_access(self, False)
+		task = trufflehog(str(long_dir), reports_folder=str(self.reports))
+		self.assertEqual(task.inputs, [])
+
 	def test_non_path_targets_unaffected_when_disabled(self):
 		_set_local_file_access(self, False)
 		task = trufflehog('https://example.com/repo', reports_folder=str(self.reports))
