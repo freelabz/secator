@@ -241,7 +241,7 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 			return {"content": "done", "tool_calls": [], "usage": {}}
 
 		with tempfile.TemporaryDirectory() as tmp, mock.patch.object(CONFIG.dirs, "reports", Path(tmp)):
-			with mock.patch.object(AiTask, "debug", lambda self, msg, *a, **k: logged.append(str(msg))):
+			with mock.patch("secator.ai.tools.pipeline.debug", lambda msg, *a, **k: logged.append(str(msg))):
 				items = self._run(_Backend(f"look at {HOST}"), llm)
 		# the call did run with the real value...
 		plans = [i for i in items if isinstance(i, dict) and i.get("ai_type") == "plan"]

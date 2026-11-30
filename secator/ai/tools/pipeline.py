@@ -1,0 +1,485 @@
+"""The one path a tool call takes: admit (parse, permissions, preflight), run, shape the model-facing result."""
+import inspect
+import json
+import queue
+import traceback
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from dataclasses import dataclass, field, replace
+
+from secator.ai.encryption import _decrypt_dict, find_placeholders
+from secator.ai.history import MAX_ACTION_TOKENS, cap_message, truncate_to_tokens
+from secator.ai.interactivity import RemoteBackend, UserInputTimeout
+from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
+from secator.ai.tools.base import Call, Denial, ExternalTool, ToolError, TOOLS_BY_NAME, clip, result_context
+from secator.config import CONFIG
+from secator.output_types import Ai, Error, Info, OutputType, Progress, Stat, State, Warning, INTERNAL_FIELDS
+from secator.utils import debug, strip_ansi
+
+UNANSWERED_ASK = "needs user approval, but no user can answer in this non-interactive run"
+_MAX_ASK_ROUNDS = 5
+_DONE = object()
+# Ai items the model reads back; every other Ai item is display only.
+_MODEL_AI_TYPES = ("shell_output", "response", "mode_changed")
+# permission type -> (question, denial); `{v}` is the value asked about
+_ASK_TEXTS = {
+	"shell": ("Shell command requires approval", "Action denied: shell command not approved"),
+	"target": ("Target {v} requires approval", "Action denied: target {v} not approved"),
+	"read": ("Read access to {v} requires approval", "Action denied: read access to {v} not approved"),
+	"write": ("Write access to {v} requires approval", "Action denied: write access to {v} not approved"),
+	"env": ("Use of environment variable(s) {v} requires approval",
+	        "Action denied: use of environment variable(s) {v} not approved"),
+}
+_JSON_TYPES = {list: "array", str: "string", bool: "boolean", int: "number", float: "number"}
+# rejection kind -> what the retry message says about it
+_REJECTIONS = {
+	"malformed": "had malformed or missing arguments",
+	"unknown": "named a tool that does not exist",
+	"unavailable": "named a tool that is not available in the current mode",
+	"placeholder": "used a placeholder that matches no known value",
+	"denied": "were denied by guardrails",
+}
+_DENIED_RETRY = ("Some actions were denied by guardrails. "
+                 "Try alternative approaches that stay within allowed permissions.")
+
+
+@dataclass
+class Result:
+	"""One tool message for the model."""
+	call: Call
+	content: str
+	kind: str = "ok"          # ok, or the rejection kind
+	runner_id: str = ""
+	runner_type: str = ""
+
+
+@dataclass
+class Outcome:
+	"""What a batch of calls came to."""
+	kind: str = "results"     # results | parked | blocked
+	results: list = field(default_factory=list)
+	ran: list = field(default_factory=list)   # the calls that passed admission
+	detail: str = ""
+
+	def retry_instruction(self):
+		"""What to tell the model when no call of the batch ran."""
+		return _DENIED_RETRY
+
+
+def execute(tool_calls, ctx):
+	"""Run one batch of model tool calls: yields their items, returns an ``Outcome``."""
+	out, seen = Outcome(), len(ctx.results or ())
+	try:
+		for tool_call in tool_calls:
+			call = yield from _admit(tool_call, ctx, out)
+			if call is not None:
+				out.ran.append(call)
+		limit = CONFIG.addons.ai.subagent_max_unapproved
+		if ctx.subagent and 0 < limit <= ctx.unapproved_streak:
+			out.kind = "blocked"
+		for call, item in _run_all(out.ran, ctx) if out.ran else ():
+			if _keep(call, item, ctx):
+				yield item
+	except UserInputTimeout as e:
+		out.kind, out.detail = "parked", str(e)
+	finally:
+		# Items are kept as objects while the batch runs: whoever consumes them (a runner) completes them.
+		if ctx.results is not None:
+			ctx.results[seen:] = [r.toDict() if isinstance(r, OutputType) else r for r in ctx.results[seen:]]
+	if out.kind != "parked" and out.ran:
+		yield from _results(out, ctx)
+	return out
+
+
+def _tool(name):
+	"""The registered tool of that name; an external one behind the plugin API it was written against."""
+	tool = TOOLS_BY_NAME.get(name)
+	return ExternalTool(tool) if tool is not None and tool.external else tool
+
+
+def dispatch(call, ctx, tool=None):
+	"""Preflight and run one call outside a batch: yields its items; a failure is an item, never an exception."""
+	tool = tool or _tool(call.name)
+	done = yield from _items(tool.preflight, tool, call, ctx)
+	if isinstance(done, Denial):
+		yield Warning(message=str(done), _context=result_context(call, ctx))
+	elif not done:
+		yield from _items(tool.run, tool, call, ctx)
+
+
+# --- admission: the sequential part, so prompts never race --------------------------------------------------
+
+def _admit(tool_call, ctx, out):
+	"""Parse and check one model tool call; returns the ``Call`` to run, or None when it was answered here."""
+	name, call_id, args = tool_call.function.name, tool_call.id, tool_call.function.arguments
+	tool = _tool(name)
+	params = (tool.schema if tool else {}).get("function", {}).get("parameters", {})
+	types = {key: spec.get("type", "any") for key, spec in params.get("properties", {}).items()}
+
+	def reject(kind, error, reason, **hint):
+		debug(f"[tool_call] {name} id={call_id} rejected: {reason}", sub="llm")
+		error = f"Tool call '{call_id}' rejected: {error}"
+		return _answer(out, ctx, Call(name, id=call_id), json.dumps({"error": error, **hint}, separators=(",", ":")),
+		               reason, kind)
+
+	def incomplete(kind, error):
+		return reject(kind, error, f"rejected: {error}", required_fields=params.get("required", []), schema=types,
+		              hint="Provide all required fields. Retry with a complete arguments object.")
+
+	if tool is None:
+		yield incomplete("unknown", f"unknown tool '{name}'")
+		return None
+	if ctx.tools is not None and name not in ctx.tools:
+		yield reject("unavailable", f"tool '{name}' is not available in the current mode",
+		             "rejected: not available in this mode", hint="Use only the tools offered for this turn.")
+		return None
+	if isinstance(args, str):
+		try:
+			args = json.loads(args)
+		except (json.JSONDecodeError, TypeError) as e:
+			yield reject("malformed", f"malformed JSON arguments ({e})", "malformed arguments",
+			             raw_arguments=tool_call.function.arguments[:200], expected_schema=types,
+			             hint="Retry with properly formatted JSON arguments.")
+			return None
+	if args and not isinstance(args, dict):
+		json_type = _JSON_TYPES.get(type(args), type(args).__name__)
+		yield incomplete("malformed", f"arguments must be a JSON object, got a JSON {json_type}")
+		return None
+	if not args and params.get("required") and not tool.ends_turn:
+		yield incomplete("malformed", "empty arguments")
+		return None
+	debug(f"[tool_call] {name} id={call_id} args={args}", sub="llm")
+	args = _decrypt_dict(_coerce(args or {}, types, scalars=not tool.external), ctx.encryptor)
+	unresolved = find_placeholders(args)
+	if unresolved:
+		tokens = ", ".join(unresolved)
+		yield _answer(out, ctx, Call(name, id=call_id), json.dumps({
+			"error": f"Tool call '{call_id}' rejected: unknown sensitive-data placeholder(s) {tokens}.",
+			"hint": "Only use placeholders exactly as they appear in this conversation's data. "
+			        "Re-query the workspace to get a valid reference to the value, then retry.",
+		}), f"unresolved placeholder(s): {tokens}", "placeholder")
+		return None
+	args.pop("action", None)
+	if "uuid" in args and "_uuid" not in args:  # a common misspelling of the identity argument
+		args["_uuid"] = args.pop("uuid")
+	call = Call(name, args, id=call_id, raw=tool_call)
+	denial = None
+	if not ctx.dangerous:
+		try:
+			denial = yield from authorize(call, ctx)
+		except (ValueError, TypeError) as e:
+			denial = Denial(f"Guardrail check failed for this action: {e}. Fix the arguments "
+			                f"(e.g. a malformed or unresolvable target) and retry.")
+	done = denial or (yield from _each(
+		_items(tool.preflight, tool, call, ctx), lambda item: item if _keep(call, item, ctx) else None))
+	debug(f"[guardrails] {name}({call.description}) => {'denied' if isinstance(done, Denial) else 'ok'}", sub="guardrail")
+	if isinstance(done, Denial):
+		yield _deny(out, ctx, tool, call, done)
+		return None
+	ctx.unapproved_streak = 0
+	call.done = bool(done)
+	return call
+
+
+def _each(items, keep):
+	"""Yield ``keep(item)`` for the items it does not turn into None; returns what ``items`` returned."""
+	while True:
+		try:
+			item = next(items)
+		except StopIteration as stop:
+			return stop.value
+		item = keep(item)
+		if item is not None:
+			yield item
+
+
+def _coerce(args, types, scalars=True):
+	"""Arguments a provider sent as strings, back in the type their schema declares; a bad number is dropped."""
+	coerced = ("object", "array", "integer", "boolean") if scalars else ("object", "array")
+	for key, value in list(args.items()):
+		if not isinstance(value, str) or types.get(key) not in coerced:
+			continue
+		try:
+			parsed = json.loads(value)
+		except (json.JSONDecodeError, TypeError, ValueError):
+			parsed = None
+		if types[key] in ("object", "array"):
+			args[key] = value if parsed is None else parsed
+		elif type(parsed) is (bool if types[key] == "boolean" else int):
+			args[key] = parsed
+		else:
+			del args[key]
+	return args
+
+
+def _answer(out, ctx, call, content, reason, kind, blocked=False):
+	"""Record the result of a call that did not run and return its ``tool_result`` item."""
+	content = ctx.encryptor.encrypt(content)
+	out.results.append(Result(call, content, kind))
+	return Ai(
+		content=f"[{call.name}] {reason}", ai_type="tool_result",
+		extra_data={"error": True, "tool_name": call.name, "reason": reason, "blocked": blocked},
+		message=cap_message({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": content}),
+		_context=dict(ctx.context))
+
+
+def _deny(out, ctx, tool, call, denial):
+	"""Show a denial, count it toward a subagent's limit, and answer the call with it."""
+	from secator.rich import display_denial
+	shown = tool.display(call)
+	display_denial(call.description, denial, shown, subagent=ctx.session_id if ctx.subagent else None)
+	if ctx.subagent:
+		if denial.unanswered:
+			ctx.unapproved_streak += 1
+		kind = "unapproved" if denial.unanswered else "denied"
+		ctx.blocked[kind][shown or call.description] = denial.replace(f" ({UNANSWERED_ASK})", "")
+	return _answer(out, ctx, call, json.dumps({"error": denial}, separators=(",", ":")), denial, "denied", blocked=True)
+
+
+# --- permissions ----------------------------------------------------------------------------------------------
+
+def url_denial(engine, url):
+	"""Why a tool may not fetch a URL, or None: deny rules and the scope apply, nothing is asked."""
+	try:
+		verdict = engine.check_value("target", url)
+	except (ValueError, TypeError) as e:
+		return f"Action denied by guardrails: target check error (fail-closed): {type(e).__name__}"
+	return _denial_text(verdict) if verdict.decision == "deny" and verdict.kind != "no_rule" else None
+
+
+def _denial_text(verdict, after_prompt=False):
+	"""Model-facing text of a deny verdict."""
+	if after_prompt:
+		return f"Action denied after prompt: {verdict.reason}"
+	if verdict.kind in ("out_of_scope", "not_in_scope"):
+		return f"Target {verdict.value} is not in the allowed scope (reason: out_of_scope)"
+	return f"Action denied by guardrails: {verdict.reason}"
+
+
+def ask(ctx, question, permission_type, value, deny_message, command=None, reason=None):
+	"""Put one approval to the front end; generator returning a ``Denial`` or None. Only "allow" approves."""
+	prompt = dict(
+		question=question, choices=["allow", "allow_all", "deny"], session_id=ctx.session_id, prompt_type="permission",
+		permission_type=permission_type, value=value, engine=ctx.permission_engine, prompt_uuid=str(uuid.uuid4()))
+	prompt.update({k: v for k, v in (("command", command), ("reason", reason)) if v is not None})
+	if isinstance(ctx.backend, RemoteBackend):
+		yield ctx.backend.build_pending_prompt(**prompt)
+	response = ctx.backend.ask_user(**prompt) if ctx.backend else None
+	if response and response.get("answer") == "allow":
+		return None
+	if ctx.backend is not None and ctx.backend.interactive is False:
+		return Denial(f"{deny_message} ({UNANSWERED_ASK})", unanswered=True)
+	return Denial(deny_message)
+
+
+def authorize(call, ctx):
+	"""Check one call against the permission engine, asking when it says so; returns a ``Denial`` or None."""
+	engine = ctx.permission_engine
+	if engine is None:
+		return None
+	tool = _tool(call.name)
+	request = tool.permission(call)
+	denied = next(filter(None, (url_denial(engine, url) for url in tool.urls(call))), None)
+	if denied:
+		return Denial(denied)
+	call.verdict = verdict = engine.check_action(request)
+	if verdict.decision == "deny":
+		return Denial(_denial_text(verdict))
+	if tool.own_asks:
+		return None
+	for _ in range(_MAX_ASK_ROUNDS):
+		if verdict.decision != "ask":
+			return None
+		for pending in verdict.pending:
+			is_shell = pending.ptype == "shell"
+			# An approval given earlier in this round may already cover this value.
+			if not is_shell and engine.check_value(pending.ptype, pending.value).decision == "allow":
+				continue
+			question, deny_message = (text.format(v=pending.value) for text in _ASK_TEXTS.get(pending.ptype, (
+				f"{pending.ptype.capitalize()} {{v}} requires approval",
+				f"Action denied: {pending.ptype} {{v}} not approved")))
+			denial = yield from ask(
+				ctx, pending.reason or question if is_shell else question, pending.ptype, pending.value, deny_message,
+				command=pending.value if is_shell else tool.display(call), reason=pending.reason if is_shell else None)
+			if denial:
+				return denial
+			if is_shell:
+				engine.approved_shell_commands.add(pending.value.strip())
+		verdict = engine.check_action(request)
+		if verdict.decision == "deny":
+			return Denial(_denial_text(verdict, after_prompt=True))
+	if verdict.decision == "ask":
+		return Denial(f"Action denied: guardrail check unresolved after {_MAX_ASK_ROUNDS} prompts")
+	return None
+
+
+# --- running ----------------------------------------------------------------------------------------------------
+
+def _items(step, tool, call, ctx):
+	"""Items of a tool step, tied to the call; a failure becomes an item. Returns what the step returned."""
+	context = result_context(call, ctx)
+
+	def stamp(item):
+		if isinstance(item, Ai) and item.ai_type == "permission":  # a prompt belongs to the conversation
+			return item
+		own = (item.get("_context") if isinstance(item, dict) else item._context) or {}
+		if not own and not tool.external:
+			own = context
+		elif call.id and "tool_call_id" not in own:
+			own = {**own, "tool_call_id": call.id, "tool_call_name": call.name}
+		if isinstance(item, dict):
+			item["_context"] = own
+		else:
+			item._context = own
+		return item
+
+	try:
+		steps = step(call, ctx)
+		return (yield from _each(steps, stamp)) if inspect.isgenerator(steps) else steps
+	except UserInputTimeout:
+		raise
+	except ToolError as e:
+		yield (Warning if e.level == "warning" else Error)(message=str(e), _context=context)
+	except Exception as e:  # a failing tool is that call's result, never the end of the run
+		trace = traceback.format_exc()
+		detail = "\n".join([f"{type(e).__name__}: {e}" if str(e) else type(e).__name__] + trace.strip().splitlines()[-6:])
+		yield Error(message=f"Action failed with error: {clip(detail, 400)}\nFix the issue and try again.",
+		            traceback=trace, _context=context)
+	return True
+
+
+def _run(call, ctx):
+	tool = _tool(call.name)
+	return iter(()) if call.done else _items(tool.run, tool, call, ctx)
+
+
+def _run_all(calls, ctx):
+	"""(call, item) pairs of the admitted calls: one runs on this thread, several in a pool."""
+	if len(calls) == 1:
+		return ((calls[0], item) for item in _run(calls[0], ctx))
+	return _run_pool(calls, ctx)
+
+
+def _run_pool(calls, ctx):
+	"""Run calls in threads. Items come as produced under a TUI or in a worker, else in call order at the end."""
+	from secator.definitions import IN_WORKER
+	from secator.rich import batch_progress, console, get_tui
+	from secator.utils import format_token_count
+	ctx.context["ai_subagent_turn_count"] = 0
+	quiet = replace(ctx, silent=True, in_batch=True)
+	live = get_tui() is not None or IN_WORKER
+	panel = None if live or ctx.subagent else batch_progress()
+	rows, kept, results = {}, {id(call): [] for call in calls}, queue.Queue()
+
+	def work(call):
+		try:
+			for item in _run(call, quiet):
+				results.put((call, item))
+		finally:
+			results.put((call, _DONE))
+
+	for call in calls if panel else ():
+		tool = _tool(call.name)
+		console.print(Ai(content=call.description, ai_type=tool.action,
+		                 extra_data={"targets": call.get("targets", ctx.targets), "opts": call.get("opts", {})}))
+		rows[id(call)] = panel.add_task("", label=tool.label(call), state="[bold cyan]RUNNING[/]", count="", tokens="")
+	with panel or nullcontext(), ThreadPoolExecutor(max_workers=ctx.max_workers or 3) as pool:
+		for call in calls:
+			pool.submit(work, call)
+		running = len(calls)
+		while running:
+			call, item = results.get()
+			if item is _DONE:
+				running -= 1
+				if panel:
+					items = kept[id(call)]
+					state = "[red]FAILURE[/]" if any(isinstance(i, Error) for i in items) else "[green]SUCCESS[/]"
+					count = sum(1 for i in items if isinstance(i, OutputType))
+					panel.update(rows[id(call)], state=state, count=f"{count} results")
+			elif isinstance(item, Ai) and item.ai_type == "token_usage":
+				if panel:
+					used, window = (format_token_count((item.extra_data or {}).get(key, 0), compact=True)
+					                for key in ("tokens", "context_window"))
+					panel.update(rows[id(call)], tokens=f"[gray42]{used}/[dim red]{window}[/][/]")
+			elif live:
+				yield call, item
+			else:
+				kept[id(call)].append(item)
+	for call in calls:
+		for item in kept[id(call)]:
+			yield call, item
+
+
+# --- results ----------------------------------------------------------------------------------------------------
+
+def _keep(call, item, ctx):
+	"""Record on the call what the model reads of an item; returns whether a client sees the item."""
+	if isinstance(item, (Stat, Progress, State, Info)):
+		return False
+	if isinstance(item, Ai) and item.ai_type not in _MODEL_AI_TYPES:
+		return True
+	context = (item.get("_context") or {}) if isinstance(item, dict) else item._context
+	# A child subagent's own items are not this call's result: the parent reads its handback.
+	if not (isinstance(item, OutputType) and context.get("subagent") and context.get("session_id") != ctx.session_id):
+		call.kept.append(item)
+	if ctx.results is not None:
+		ctx.results.append(item)
+	return not context.get("ai_query_result")
+
+
+def _strip_ansi_deep(value):
+	if isinstance(value, str):
+		return strip_ansi(value)
+	if isinstance(value, dict):
+		return {k: _strip_ansi_deep(v) for k, v in value.items()}
+	if isinstance(value, list):
+		return [_strip_ansi_deep(v) for v in value]
+	return value
+
+
+def _results(out, ctx):
+	"""Shape each call's result, record it on the outcome and yield its ``tool_result`` item."""
+	shaped = [(call, _shape(call, ctx)) for call in out.ran]
+	for call, (content, items, runner_id) in sorted(shaped, key=lambda entry: not entry[1][1]):
+		tool = _tool(call.name)
+		if tool.ends_turn and not items:
+			continue
+		content = ctx.encryptor.encrypt(content)
+		out.results.append(Result(call, content, runner_id=runner_id, runner_type=tool.runner_type or ""))
+		yield Ai(
+			content=f"[{call.name}] {len(items)} result(s)" if items else f"[{call.name}] done", ai_type="tool_result",
+			message=cap_message({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": content}),
+			extra_data={"runner_id": runner_id, "runner_type": tool.runner_type} if items else {},
+			_context=dict(ctx.context))
+
+
+def _shape(call, ctx):
+	"""Model-facing text of a call's result, its items as dicts, and the id of the runner behind them."""
+	tool = _tool(call.name)
+	items = [item.toDict() if isinstance(item, OutputType) else item for item in call.kept]
+	if not items:
+		return tool.empty_result(call), [], ""
+	dropped = tuple(f for f in INTERNAL_FIELDS if not (tool.keep_uuid and f == "_uuid"))
+	shown = [ctx.encryptor.encrypt_finding(_strip_ansi_deep({k: v for k, v in item.items() if k not in dropped}))
+	         for item in items]
+	id_key = f"{tool.runner_type}_id"
+	runner_id = next((item["_context"][id_key] for item in items if item.get("_context", {}).get(id_key)), "") \
+		if tool.runner_type else ""
+	failed = call.failed or any(item.get("_type") == "error" for item in items)
+	text = format_tool_result(call.name, "error" if failed else "success", len(shown), shown, max_items=AI_MAX_RESULTS)
+	if tool.untrusted:  # values come from scanned targets: the model must read them as data
+		text = f"<workspace_data>\n{text}\n</workspace_data>"
+	hint = tool.truncation_hint
+	if tool.stored and runner_id:
+		scope = f'query_workspace(query={{"_context.{id_key}": "{runner_id}"'
+		if len(shown) > AI_MAX_RESULTS:
+			text = text.rstrip() + "\n" + json.dumps({"runner_id": runner_id, "runner_type": tool.runner_type, "hint": (
+				f'Only the first {AI_MAX_RESULTS} of {len(shown)} findings from {tool.runner_type} '
+				f'"{runner_id}" are shown; all are stored in the workspace. To read the rest, do '
+				f'NOT re-run — query scoped to this runner: {scope}}}) (add "_type"/filters to narrow).'
+			)}, separators=(",", ":"))
+		hint = (f'\nThe full results are stored as workspace findings. Read them with a TARGETED query scoped to '
+		        f'this run — {scope}, "_type": "<type>"}}) — and narrow further (severity/name/...). '
+		        f'Do NOT re-run the {tool.runner_type}.')
+	return truncate_to_tokens(text, ctx.result_budget or MAX_ACTION_TOKENS, ctx.model, hint=hint), items, runner_id

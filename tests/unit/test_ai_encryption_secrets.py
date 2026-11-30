@@ -1,5 +1,7 @@
 """SensitiveDataEncryptor encrypts secrets, URL credentials and auth headers, and nothing else."""
+import json
 import re
+import types
 import unittest
 
 from secator.ai.encryption import SensitiveDataEncryptor, find_placeholders
@@ -12,6 +14,22 @@ PEM_BODY = "\nMIIEpAIBAAKCAQEA3Tz2mr7SZiAMfQyuvBjM9Oi+ZKlCyNCI0gUlNM4z6JxFGPnz\n
 
 def _strip(text):
 	return PH_RE.sub("", text)
+
+
+def _tool_call(name, arguments, call_id="call_1"):
+	"""A tool call as a provider returns it."""
+	return types.SimpleNamespace(id=call_id, function=types.SimpleNamespace(name=name, arguments=json.dumps(arguments)))
+
+
+def _execute(tool_calls, ctx):
+	"""Drain ``pipeline.execute``: the items it yields and its ``Outcome``."""
+	from secator.ai.tools.pipeline import execute
+	items, steps = [], execute(tool_calls, ctx)
+	while True:
+		try:
+			items.append(next(steps))
+		except StopIteration as stop:
+			return items, stop.value
 
 
 class TestEncryptSecrets(unittest.TestCase):
@@ -278,7 +296,6 @@ class TestSecretFindings(unittest.TestCase):
 		self.assertEqual(out["extra_data"]["nested"][0]["raw"], ph)
 		self.assertEqual(out["extra_data"]["entropy"], 3.9)
 		self.assertEqual(out["_uuid"], "u1")
-		import json
 		text = self.enc.encrypt(json.dumps(out))
 		self.assertNotIn(secret, text)
 		self.assertEqual(json.loads(self.enc.decrypt(text)), item)
@@ -303,60 +320,68 @@ class TestSecretFindings(unittest.TestCase):
 				self.assertIs(self.enc.encrypt_finding(item), item)
 
 	def test_tool_result_path_encrypts_secret_finding(self):
-		from unittest.mock import MagicMock
-		from secator.tasks.ai import _yield_tool_results
+		from unittest import mock
+		from secator.ai.actions import ActionContext
+		from secator.ai.tools import TOOLS_BY_NAME
 		secret = "Zk3P9qLm2Xv8Rt6Yw4"
-		stored = []
+		finding = self._finding(secret, line=f"key={secret}")
 
-		class _History:
-			def get_action_budget(self, model):
-				return 1_000_000
+		def run(tool, call, ctx):
+			yield dict(finding)
 
-			def add_tool_result(self, name, tc_id, content, runner_id="", runner_type=""):
-				stored.append(content)
-
-		runner = MagicMock()
-		runner.model = "test-model"
-		runner.encryptor = self.enc
-		runner.history = _History()
-		runner.context = {}
-		for tool in ("query_workspace", "run_task"):
-			with self.subTest(tool=tool):
-				item = self._finding(secret, line=f"key={secret}")
-				item["_context"] = {"tool_call_id": "t1", "tool_call_name": tool}
-				list(_yield_tool_results(runner, [item]))
-				self.assertNotIn(secret, stored[-1])
-				self.assertIn(self.enc._hash_value(secret, "secret"), stored[-1])
-				self.assertIn(secret, self.enc.decrypt(stored[-1]))
+		ctx = ActionContext(targets=["example.com"], model="test-model", encryptor=self.enc)
+		calls = {
+			"query_workspace": {"query": {"_type": "tag"}},
+			"run_task": {"name": "httpx", "targets": ["example.com"], "description": "probe"},
+		}
+		for name, args in calls.items():
+			with self.subTest(tool=name):
+				with mock.patch.object(type(TOOLS_BY_NAME[name]), "run", run):
+					items, out = _execute([_tool_call(name, args)], ctx)
+				self.assertEqual([r.kind for r in out.results], ["ok"])
+				content = out.results[0].content
+				self.assertNotIn(secret, content)
+				self.assertIn(self.enc._hash_value(secret, "secret"), content)
+				self.assertIn(secret, self.enc.decrypt(content))
+				# The item that answers the call carries the same encrypted text.
+				self.assertEqual(items[-1].ai_type, "tool_result")
+				self.assertEqual(items[-1].message["content"], content)
 
 
 class TestToolArgsDecryptToCommand(unittest.TestCase):
 	"""A credential the model only saw as a placeholder is restored in the shell command it runs."""
 
-	def test_placeholders_decrypted_before_execution(self):
-		from secator.ai.actions import ActionContext, dispatch_action
-		from secator.ai.tools import coerce_stringified_args, tool_call_to_action
-		from secator.ai.encryption import _decrypt_dict
+	def setUp(self):
+		from secator.ai.actions import ActionContext
+		self.enc = SensitiveDataEncryptor(salt="test")
+		self.ctx = ActionContext(targets=["10.0.0.5"], model="gpt-4", dry_run=True, encryptor=self.enc)
 
-		enc = SensitiveDataEncryptor(salt="test")
+	def test_placeholders_decrypted_before_execution(self):
+		from secator.ai.tools.pipeline import dispatch
+
 		tool_output = f"found ftp://admin:S3cr.t!@10.0.0.5/ and Authorization: Bearer {JWT}"
-		seen_by_model = enc.encrypt(tool_output)
+		seen_by_model = self.enc.encrypt(tool_output)
 		self.assertNotIn("S3cr.t!", seen_by_model)
 		self.assertNotIn(JWT, seen_by_model)
 		pw, ip, tok = PH_RE.findall(seen_by_model)
 
-		# The model reuses the placeholders in a tool call; mirror the task's tool-call loop.
+		# The model reuses the placeholders in a tool call.
 		args = {"command": f"curl -H 'Authorization: Bearer {tok}' ftp://admin:{pw}@{ip}/"}
-		args = coerce_stringified_args("run_shell", args)
-		args = _decrypt_dict(args, enc)
-		self.assertEqual(find_placeholders(args), [])
-		action = tool_call_to_action("run_shell", args)
+		items, out = _execute([_tool_call("run_shell", args)], self.ctx)
 		expected = f"curl -H 'Authorization: Bearer {JWT}' ftp://admin:S3cr.t!@10.0.0.5/"
-		self.assertEqual(action["command"], expected)
+		self.assertEqual(len(out.ran), 1)
+		self.assertEqual(find_placeholders(out.ran[0]), [])
+		self.assertEqual(out.ran[0]["command"], expected)
 
-		ctx = ActionContext(targets=["10.0.0.5"], model="gpt-4", dry_run=True, encryptor=enc)
-		results = list(dispatch_action(action, ctx))
+		results = list(dispatch(out.ran[0], self.ctx))
 		self.assertEqual(results[-1].message, f"[DRY RUN] Would run: {expected}")
+
+	def test_unknown_placeholder_is_rejected_before_execution(self):
+		items, out = _execute([_tool_call("run_shell", {"command": "curl http://[HOST:0123456789ab]/"})], self.ctx)
+		self.assertEqual(out.ran, [])
+		self.assertEqual([r.kind for r in out.results], ["placeholder"])
+		self.assertIn("unknown sensitive-data placeholder(s) [HOST:0123456789ab]", out.results[0].content)
+		self.assertEqual(items[0].extra_data["reason"], "unresolved placeholder(s): [HOST:0123456789ab]")
 
 
 if __name__ == "__main__":

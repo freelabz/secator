@@ -20,7 +20,6 @@ Scenario -> result matrix (asserted below):
 Scenarios 1/4/5/6 reproduced the repeat pre-fix; with the RC1 guard
 (`_prompt_already_tail`) + the RC2 extension ceiling applied, all pass.
 """
-from secator.ai.encryption import NullEncryptor
 import copy
 import json
 import unittest
@@ -35,7 +34,8 @@ if HAS_AI:
 	from secator.ai.interactivity import RemoteBackend
 	from secator.output_types import Ai as AiOut, Warning as WarningOut
 	from secator.ai.history import ChatHistory
-	from secator.tasks.ai import ai as AiTask
+	from secator.ai.tools.base import ActionContext
+	from tests.unit.test_ai_resilience import _make_loop_task
 
 SID = "sess-30c1e268"
 
@@ -89,20 +89,15 @@ class FakeQueryEngine:
 
 
 def _make_resume_task(engine, prompt, celery_id="celery-1"):
-	"""Minimal real `ai` task exposing exactly what `_maybe_resume_remote` reads.
+	"""A real `ai` runner on the remote channel, as `_maybe_resume_remote` finds it.
 
 	Only the LLM/mode/isolation collaborators are stubbed; the resume logic,
 	`_resolve_prompt`, `restore_history_from_db` and `_emit_user_prompt` are REAL."""
-	t = object.__new__(AiTask)
-	t.interactive = "remote"
-	t.session_id = SID
-	t.session_name = "sess"
-	t.model = "test-model"
-	t.encryptor = NullEncryptor()
+	t = _make_loop_task(
+		mode="auto", subagent=False, interactive="remote", prompt=prompt,
+		context={"session_id": SID, "celery_id": celery_id})
 	t.mode = "chat"
-	t.is_subagent = False
-	t.run_opts = {"prompt": prompt}
-	t.context = {"session_id": SID, "celery_id": celery_id}
+	t.session_name = "sess"
 	t.history = ChatHistory(model="test-model")
 	t.prompt = None
 	t.debug = lambda *a, **k: None
@@ -317,10 +312,6 @@ class TestAiResumeRepeat(unittest.TestCase):
 #    effective iteration cap / no same-answer loop-breaker). NOT the RC1 re-append.
 # =============================================================================
 
-if HAS_AI:
-	from secator.ai.history import ChatHistory
-	from secator.tasks.ai import ai as AiTask
-
 CSV = "identifier,asset_type,instruction,eligible_for_bounty"
 
 
@@ -355,33 +346,13 @@ def _drive_content_only_loop(engine, initial_cap=8, llm_fn=None):
 	"""Drive the REAL ai._run_loop with a content-only LLM (every turn triggers
 	`_prompt_and_redetect`). Returns (task, all_emitted_items). Pass ``llm_fn`` to
 	script a different LLM response sequence (e.g. a `stop` tool call)."""
-	t = object.__new__(AiTask)
-	t.inputs = []
-	t.model = "gpt-4o"
-	t.intent_model = "gpt-4o"
-	t.api_key = t.api_base = None
-	t.encryptor = NullEncryptor()
-	t.dry_run = t.verbose = False
-	t.temp = 0.0
-	t.context = {"session_id": SID, "celery_id": "27a13627"}
-	t.scope = None
-	t.max_workers = 1
-	t.is_subagent = False
-	t._sync = True
-	t.interactive = "remote"
-	t.session_id = SID
-	t.permission_engine = None
-	t.in_scope = t.out_of_scope = None
-	t.isolated = False
-	t.max_iterations = initial_cap
-	t.max_tokens_total = 100000
-	t.dangerous = False  # needed by the tool-call dispatch path (stop/shell/etc.)
-	t.mode = "chat"
+	t = _make_loop_task(
+		mode="chat", model="gpt-4o", subagent=False, interactive="remote", dangerous=False, dry_run=False,
+		max_iterations=initial_cap, context={"session_id": SID, "celery_id": "27a13627"})
 	t.history = ChatHistory(model="gpt-4o")
 	t.history.set_system("SYS")
 	t.history.add_user("initial prompt")
 	t.history.count_tokens_by_role = lambda model: {"total": 50, "system": 10, "user": 20, "assistant": 20, "tool": 0}
-	t.tool_schemas = []
 	t.debug = lambda *a, **k: None
 	t.backend = RemoteBackend(timeout=0.03, query_engine=engine, poll_interval=0.005)
 	emitted = []
@@ -416,10 +387,9 @@ def _drive_content_only_loop(engine, initial_cap=8, llm_fn=None):
 		return {"content": "Here is my analysis. What next?", "tool_calls": [],
 				"usage": {"tokens": 50, "cost": 0.0}, "finish_reason": "stop"}
 
-	import secator.ai.actions as _act
 	with patch("secator.tasks.ai.call_llm", llm_fn or fake_call_llm), \
 			patch("secator.tasks.ai.init_llm", lambda **k: None), \
-			patch.object(_act.ActionContext, "get_query_engine", lambda self: engine), \
+			patch.object(ActionContext, "get_query_engine", lambda self: engine), \
 			patch("secator.tasks.ai.get_context_window", lambda m: 128000), \
 			patch("secator.tasks.ai.format_llm_status", lambda *a, **k: ""):
 		emitted.extend(list(t._run_loop()))

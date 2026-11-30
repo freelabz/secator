@@ -19,7 +19,6 @@ Two layers:
   2. TestMalformedArgFuzzer — random malformed tool-call arguments across all
      tools; seeded so any failure reproduces.
 """
-from secator.ai.encryption import NullEncryptor
 import contextlib
 import json
 import random
@@ -33,8 +32,7 @@ HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
 	from secator.tasks.ai import ai
-	from secator.ai.history import ChatHistory
-	from secator.ai.interactivity import create_backend
+	from secator.ai.tools import TOOLS_BY_NAME, build_tool_schemas
 	from secator.output_types import Error
 
 
@@ -58,46 +56,22 @@ def _resp(content=None, tool_calls=None, usage="default", finish_reason=None):
 			"finish_reason": finish_reason}
 
 
-def _make_loop_task():
-	"""A bare `ai` task carrying exactly the state `_run_loop` reads, with
-	dry_run+dangerous so actions neither execute real tools nor need the guardrail
-	shell parser — this isolates arg-handling / dispatch resilience."""
-	task = ai.__new__(ai)
-	task.context = {"ai_tokens": 0, "ai_prompt_tokens": 0, "ai_completion_tokens": 0, "ai_cost": 0.0}
-	task.history = ChatHistory()
-	task.inputs = []
-	task.model = "test-model"
-	task.intent_model = "test-model"
-	task.temp = 0.7
-	task.api_base = None
-	task.api_key = "key"
-	task.max_iterations = 6
-	task.max_tokens_total = 100000
-	task.max_workers = 1
-	task.is_subagent = True
-	task.verbose = False
-	task.dry_run = True
-	task.mode = "chat"
-	task.scope = "workspace"   # + empty workspace_id -> query short-circuits, no real search
-	task._view = lambda *a, **kw: []  # results property reads _view()
-	task.in_scope = []
-	task.out_of_scope = []
-	task.encryptor = NullEncryptor()
-	task.tool_schemas = []
-	task.permission_engine = None
-	task.dangerous = True
-	task.interactive = "auto"
-	task._sync = True
-	task.session_id = "s"
-	task.async_tasks = False
-	task.context_warnings = False
-	task._reports_folder = None
+def _make_loop_task(mode="scan", **opts):
+	"""A real `ai` runner set up the way `yielder` does before the loop, never run through it:
+	dry_run + dangerous so calls neither execute real tools nor reach the permission engine,
+	which isolates arg-handling / dispatch resilience. `opts` override its run options."""
+	run_opts = {
+		"model": "test-model", "mode": mode, "subagent": True, "dangerous": True, "dry_run": True,
+		"interactive": "auto", "sync": True, "max_iterations": 6, "max_workers": 1, "api_key": "key", "sensitive": False,
+		"print_item": False, "print_line": False, "print_cmd": False, **opts}
+	with patch.object(ai, 'reports_folder', property(lambda self: None)):
+		task = ai([], **run_opts)
+		task._init_options()
+	# The mode's real tool surface, without the cost of rendering its system prompt.
 	task.system_prompt = "SYS"
-	task.debug = lambda *a, **k: None
-	task.add_result = lambda *a, **k: None
-	task.print_item = False
-	task.print_line = False
-	task.backend = create_backend("auto")
+	task.tool_schemas = build_tool_schemas(
+		task.mode, is_subagent=task.is_subagent, backend=task.backend, mode_is_auto=task.mode_is_auto)
+	task.revoked = False
 	return task
 
 
@@ -109,7 +83,7 @@ def _driven(task, weird_responses):
 
 	The abort signal is `Error.from_exception`, which `_run_loop` calls at exactly
 	one site (ai.py) — its `except Exception -> Error.from_exception(e); return`
-	catch-all. `safe_dispatch_action` (per-action resilience) uses plain `Error(...)`,
+	catch-all. The tool pipeline (per-call resilience) uses plain `Error(...)`,
 	not `from_exception`, and `stop` ends the loop without raising — so a
 	captured `from_exception` means an UNHANDLED exception aborted the session: a
 	resilience failure, distinct from a clean end."""
@@ -354,7 +328,7 @@ class TestMalformedArgFuzzer(unittest.TestCase):
 @unittest.skipUnless(HAS_AI, 'ai addon required')
 class TestUserInputTimeoutPropagates(unittest.TestCase):
 	"""A remote permission prompt that times out (UserInputTimeout raised inside
-	check_guardrails) must NOT be swallowed as a fed-back 'Guardrail check failed'
+	the permission check) must NOT be swallowed as a fed-back 'Guardrail check failed'
 	denial — that made the model retry into another prompt → another timeout, a loop
 	that left the runner stuck RUNNING. It must propagate to the loop's outer handler,
 	which exits the worker cleanly with the prompt left pending (one LLM call, no loop)."""
@@ -362,14 +336,13 @@ class TestUserInputTimeoutPropagates(unittest.TestCase):
 	def test_timeout_exits_clean_not_looped(self):
 		from secator.ai.interactivity import UserInputTimeout
 
-		def _timeout_guardrails(action, ctx):
-			if False:  # make this a generator (matches `yield from check_guardrails`)
+		def _timeout_guardrails(call, ctx):
+			if False:  # make this a generator (matches `yield from authorize`)
 				yield
 			raise UserInputTimeout("No answer for permission prompt after 600s")
 
-		task = _make_loop_task()
-		task.dangerous = False  # exercise the guardrail path
-		with patch('secator.tasks.ai.check_guardrails', _timeout_guardrails):
+		task = _make_loop_task(dangerous=False)  # exercise the guardrail path
+		with patch('secator.ai.tools.pipeline.authorize', _timeout_guardrails):
 			items, calls, aborted = _run(
 				task, [_resp(tool_calls=[_tc('run_shell', '{"command": "nmap -sV x"}')])])
 
@@ -383,20 +356,23 @@ class TestUserInputTimeoutPropagates(unittest.TestCase):
 	def test_arg_error_still_fed_back_as_denial(self):
 		"""Contrast: a ValueError (bad action args) is STILL turned into a denial and
 		fed back so the model can retry with a valid target (loop continues)."""
-		def _bad_args(action, ctx):
+		def _bad_args(call, ctx):
 			if False:
 				yield
 			raise ValueError("'HOST:xyz' does not appear to be an IPv4 or IPv6 address")
 
-		task = _make_loop_task()
-		task.dangerous = False  # exercise the guardrail path
-		with patch('secator.tasks.ai.check_guardrails', _bad_args):
+		task = _make_loop_task(dangerous=False)  # exercise the guardrail path
+		with patch('secator.ai.tools.pipeline.authorize', _bad_args):
 			items, calls, aborted = _run(
 				task, [_resp(tool_calls=[_tc('run_shell', '{"command": "nmap x"}')])])
 		texts = " ".join(
 			str(getattr(i, 'content', '') or getattr(i, 'message', '') or '') for i in items)
 		self.assertIn("Guardrail check failed", texts)
 		self.assertGreaterEqual(calls, 2)  # fed back -> model asked again
+		# nothing ran: the model is told so before its next turn
+		retries = [m["content"] for m in task.history.messages if m["role"] == "user"]
+		self.assertTrue(any("Some actions were denied by guardrails. Try alternative approaches "
+		                    "that stay within allowed permissions." in m for m in retries), retries)
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -407,9 +383,10 @@ class TestDetectModeEmptyPromptSetsTools(unittest.TestCase):
 	raised `AttributeError: 'ai' object has no attribute 'tool_schemas'`."""
 
 	def test_empty_prompt_builds_tools_and_defaults_chat(self):
-		task = ai.__new__(ai)
+		task = _make_loop_task(mode="auto")
 		task.prompt = ""      # empty (resume)
-		task.mode = None      # not yet set
+		self.assertEqual(task.mode, "")  # not yet set
+		del task.tool_schemas
 		built = []
 		task._rebuild_prompt_and_tools = lambda: (built.append(True), setattr(task, 'tool_schemas', []))
 
@@ -464,15 +441,13 @@ class TestRevokedDuringToolCall(unittest.TestCase):
 	def _run_failed_tool(self, celery_id=None, revoked_ids=()):
 		import celery.worker.state as state
 		task = _make_loop_task()
-		task.revoked = False
 		if celery_id:
 			task.context["celery_id"] = celery_id
-		tool_context = {"tool_call_id": self.TOOL_CALL.id, "tool_call_name": "run_task"}
 
-		def failed_tool(*a, **k):
-			yield Error(message="nmap GreenletExit", _context=dict(tool_context))
+		def failed_tool(call, ctx):
+			yield Error(message="nmap GreenletExit")
 
-		with patch("secator.tasks.ai.safe_dispatch_action", side_effect=failed_tool), \
+		with patch.object(TOOLS_BY_NAME["run_task"], "run", failed_tool), \
 				patch.object(state, "revoked", set(revoked_ids)):
 			_, calls, aborted = _run(task, [_resp(tool_calls=[self.TOOL_CALL])])
 		self.assertIsNone(aborted)

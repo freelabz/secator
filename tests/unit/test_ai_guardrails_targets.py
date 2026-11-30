@@ -8,13 +8,39 @@ from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
 	from secator.config import CONFIG
-	from secator.ai.actions import ActionContext, check_guardrails_sync
 	from secator.ai.guardrails import PermissionEngine, Rule, approvals, shell
 	from secator.ai.guardrails import targets as target_utils
 	from secator.ai.guardrails.targets import normalize_target
 	from secator.ai.interactivity import InteractivityBackend
+	from secator.ai.tools import TOOLS_BY_ACTION, TOOLS_BY_NAME
+	from secator.ai.tools.base import ActionContext, Call
+	from secator.ai.tools.pipeline import authorize
 
 RESOLVES = 'secator.ai.guardrails.targets.resolves'
+
+
+def as_call(action):
+	"""The tool call an action dict stands for."""
+	args = {k: v for k, v in action.items() if k not in ("action", "tool_call_id", "tool_call_name")}
+	return Call(TOOLS_BY_ACTION[action["action"]].name, args, id=action.get("tool_call_id") or "")
+
+
+def authorize_action(action, ctx):
+	"""The permission check the pipeline runs on a call; returns (denial, yielded items)."""
+	call, items = as_call(action), []
+	tool = TOOLS_BY_NAME[call.name]
+
+	def drain(steps):
+		try:
+			while True:
+				items.append(next(steps))
+		except StopIteration as stop:
+			return stop.value
+
+	denial = drain(authorize(call, ctx))
+	if denial is None and tool.own_asks:  # run_subagent puts its pending asks in one prompt of its own
+		denial = drain(tool.preflight(call, ctx))
+	return denial, items
 
 
 def command_targets(command):
@@ -212,7 +238,7 @@ class TestShellTargetDecisions(unittest.TestCase):
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestApproveThenRecheck(unittest.TestCase):
-	"""End to end through check_guardrails: approve every prompt, the command must run."""
+	"""End to end through the permission check of a call: approve every prompt, the command must run."""
 
 	def _run(self, command, answer='allow'):
 		prompts = []
@@ -228,7 +254,7 @@ class TestApproveThenRecheck(unittest.TestCase):
 
 		engine = PermissionEngine(dict(CONFIG.addons.ai.permissions), targets=['example.com'], workspace='/tmp/ws')
 		ctx = ActionContext(targets=['example.com'], model='x', permission_engine=engine, backend=Backend())
-		denial, _ = check_guardrails_sync({'action': 'shell', 'command': command}, ctx)
+		denial, _ = authorize_action({'action': 'shell', 'command': command}, ctx)
 		return denial, prompts, engine
 
 	def test_unc_target_prompted_as_host_and_approval_unblocks(self):

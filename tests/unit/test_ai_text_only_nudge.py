@@ -23,9 +23,7 @@ def _user_msgs(task):
 class TestTextOnlyNudge(unittest.TestCase):
 
 	def _run(self, responses, mode="scan", limit=1, subagent=False, replies=0):
-		task = _make_loop_task()
-		task.mode = mode
-		task.is_subagent = subagent
+		task = _make_loop_task(mode=mode, subagent=subagent)
 		user_replies = {"n": 0}
 
 		def _prompt(*a, **k):
@@ -35,35 +33,24 @@ class TestTextOnlyNudge(unittest.TestCase):
 			user_replies["n"] += 1
 			task.history.add_user("go on")
 			return []
-		dispatched = []
-
-		def _process(self, tool_calls, ctx):
-			return [{"action": "query"}]
-			yield  # generator
-
-		def _dispatch(self, actions, ctx):
-			dispatched.append(actions)
-			return {}
-			yield  # generator
 
 		with (
 			patch.dict(CONFIG.addons.ai, {"text_only_nudges": limit}),
-			patch.object(ai, "_process_tool_calls", _process),
-			patch.object(ai, "_dispatch_and_collect", _dispatch),
 			_driven(task, responses) as state,
 			patch.object(ai, "_prompt_and_redetect", side_effect=_prompt) as prompt,
 		):
 			list(task._run_loop())
-		return task, state["calls"], dispatched, prompt.call_count
+		ran = [m["tool_call_id"] for m in task.history.messages if m["role"] == "tool"]
+		return task, state["calls"], ran, prompt.call_count
 
 	def test_announce_then_tool_call_runs_without_user_input(self):
 		task, calls, dispatched, prompts = self._run([
 			_resp(content="I'll now scan the ports."),
-			_resp(tool_calls=[_tc("query", {"query": {}})]),
+			_resp(tool_calls=[_tc("update_plan", {"items": [{"text": "scan the ports"}]})]),
 			_resp(content="Done."),
 			_resp(content="Done, nothing else to do."),
 		])
-		self.assertEqual(len(dispatched), 1)
+		self.assertEqual(dispatched, ["tc1"])
 		# nudged after the announcement, and again after the tool (counter resets on a tool call)
 		self.assertEqual(sum(NUDGE in m for m in _user_msgs(task)), 2)
 		self.assertEqual(calls, 4)

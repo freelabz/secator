@@ -6,10 +6,12 @@ from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
 	from secator.config import CONFIG
-	from secator.ai.actions import check_guardrails_sync as check_guardrails, dispatch_action, ActionContext
 	from secator.ai.guardrails import PermissionEngine, Rule, approvals, parse_rule, shell
 	from secator.ai.guardrails import targets as target_utils
 	from secator.ai.guardrails.engine import match_pattern
+	from secator.ai.tools import TOOLS_BY_ACTION, TOOLS_BY_NAME
+	from secator.ai.tools.base import ActionContext, Call
+	from secator.ai.tools.pipeline import authorize, dispatch
 	from secator.output_types import Warning, Error
 
 RESOLVES = 'secator.ai.guardrails.targets.resolves'
@@ -26,6 +28,30 @@ def setUpModule():
 def tearDownModule():
 	if ADDONS_ENABLED['ai']:
 		_resolves_patch.stop()
+
+
+def as_call(action):
+	"""The tool call an action dict stands for."""
+	args = {k: v for k, v in action.items() if k not in ("action", "tool_call_id", "tool_call_name")}
+	return Call(TOOLS_BY_ACTION[action["action"]].name, args, id=action.get("tool_call_id") or "")
+
+
+def authorize_action(action, ctx):
+	"""The permission check the pipeline runs on a call; returns (denial, yielded items)."""
+	call, items = as_call(action), []
+	tool = TOOLS_BY_NAME[call.name]
+
+	def drain(steps):
+		try:
+			while True:
+				items.append(next(steps))
+		except StopIteration as stop:
+			return stop.value
+
+	denial = drain(authorize(call, ctx))
+	if denial is None and tool.own_asks:  # run_subagent puts its pending asks in one prompt of its own
+		denial = drain(tool.preflight(call, ctx))
+	return denial, items
 
 
 def command_targets(command):
@@ -797,8 +823,8 @@ class TestGuardrailsIntegration(unittest.TestCase):
 		}
 		return PermissionEngine(config, targets=targets or [], workspace=workspace)
 
-	def test_check_guardrails_denied_target(self):
-		"""check_guardrails should return denial reason for blocked targets."""
+	def test_authorize_denied_target(self):
+		"""authorize should return the denial reason for blocked targets."""
 		engine = self._make_engine(
 			allow=["shell(curl)"],
 			deny=["target(169.254.169.254)"]
@@ -807,12 +833,12 @@ class TestGuardrailsIntegration(unittest.TestCase):
 			targets=["example.com"], model="test", permission_engine=engine
 		)
 		action = {"action": "shell", "command": "curl http://169.254.169.254/latest/meta-data/"}
-		denial, warnings = check_guardrails(action, ctx)
+		denial, warnings = authorize_action(action, ctx)
 		self.assertIsNotNone(denial)
 		self.assertIn("denied", denial.lower())
 
-	def test_check_guardrails_allowed_action(self):
-		"""check_guardrails should return None for allowed actions."""
+	def test_authorize_allowed_action(self):
+		"""authorize should return None for allowed actions."""
 		engine = self._make_engine(
 			allow=["shell(curl)", "target(*)"]
 		)
@@ -820,22 +846,22 @@ class TestGuardrailsIntegration(unittest.TestCase):
 			targets=["example.com"], model="test", permission_engine=engine
 		)
 		action = {"action": "shell", "command": "curl https://example.com"}
-		denial, warnings = check_guardrails(action, ctx)
+		denial, warnings = authorize_action(action, ctx)
 		self.assertIsNone(denial)
 
-	def test_check_guardrails_without_engine(self):
-		"""When no permission_engine is set, check_guardrails returns (None, [])."""
+	def test_authorize_without_engine(self):
+		"""When no permission_engine is set, authorize returns None and yields nothing."""
 		ctx = ActionContext(targets=["example.com"], model="test")
 		action = {"action": "shell", "command": "curl http://169.254.169.254/"}
-		denial, items = check_guardrails(action, ctx)
+		denial, items = authorize_action(action, ctx)
 		self.assertIsNone(denial)
 		self.assertEqual(items, [])
 
-	def test_dispatch_action_without_engine(self):
+	def test_dispatch_without_engine(self):
 		"""When no permission_engine is set, actions should pass through."""
 		ctx = ActionContext(targets=["example.com"], model="test")
 		action = {"action": "stop", "reason": "test"}
-		results = list(dispatch_action(action, ctx))
+		results = list(dispatch(as_call(action), ctx))
 		has_denial = any(
 			isinstance(r, (Warning, Error)) and "denied" in getattr(r, 'message', '').lower()
 			for r in results
@@ -871,7 +897,7 @@ class TestGuardrailsIntegration(unittest.TestCase):
 
 		# Approve every prompt with its first choice
 		with patch(MENU, pick_menu(0)):
-			denial, warnings = check_guardrails(action, ctx)
+			denial, warnings = authorize_action(action, ctx)
 
 		self.assertIsNone(denial, f"Expected no denial but got: {denial}")
 
@@ -890,7 +916,7 @@ class TestGuardrailsIntegration(unittest.TestCase):
 		action = {"action": "shell", "command": "cd /tmp && git clone https://scanme.nmap.org/x/y.git 2>&1 | head -20"}
 
 		with patch(MENU, side_effect=pick_menu(-1)) as menu:  # Deny
-			denial, warnings = check_guardrails(action, ctx)
+			denial, warnings = authorize_action(action, ctx)
 		self.assertEqual(menu.call_count, 1)
 
 		self.assertIsNotNone(denial)

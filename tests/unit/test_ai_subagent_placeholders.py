@@ -77,7 +77,7 @@ class TestSubagentPlaceholders(unittest.TestCase):
 		with ExitStack() as stack:
 			stack.enter_context(patch("secator.tasks.ai.call_llm", model))
 			stack.enter_context(patch("secator.tasks.ai.init_llm", lambda **k: None))
-			stack.enter_context(patch("secator.ai.tools._runner._gather_subagent_evidence", return_value=""))
+			stack.enter_context(patch("secator.ai.tools.subagent._evidence", return_value=""))
 			stack.enter_context(patch.object(AiTask, "_verify_model", lambda self: iter(())))
 			task = AiTask(["app.example.com"],
 			              prompt=f"Test app.example.com, db at 203.0.113.7, password={_PASSWORD}",

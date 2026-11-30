@@ -1,8 +1,32 @@
 """Tests for secator.ai.tools module."""
+import json
+import types
 import unittest
 from unittest import mock
 
 from secator.definitions import ADDONS_ENABLED
+
+
+def _tool_call(name, arguments, call_id="call_1"):
+	"""A tool call as a provider returns it: the arguments are a JSON string (or None)."""
+	if arguments is not None and not isinstance(arguments, str):
+		arguments = json.dumps(arguments)
+	return types.SimpleNamespace(id=call_id, function=types.SimpleNamespace(name=name, arguments=arguments))
+
+
+def _execute(tool_calls, ctx):
+	"""Drain ``pipeline.execute``: the items it yields and its ``Outcome``."""
+	from secator.ai.tools.pipeline import execute
+	items, steps = [], execute(tool_calls, ctx)
+	while True:
+		try:
+			items.append(next(steps))
+		except StopIteration as stop:
+			return items, stop.value
+
+
+def _no_run(self, call, ctx):
+	yield from ()
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -248,149 +272,239 @@ class TestBuildToolSchemas(unittest.TestCase):
 		self.assertNotIn("choices", auto_stop["function"]["parameters"]["properties"])
 
 
+class _AdmissionCase(unittest.TestCase):
+	"""Sends provider tool calls through ``pipeline.execute`` with the tool's ``run`` replaced by a no-op."""
+
+	def _admit(self, name, arguments):
+		from secator.ai.actions import ActionContext
+		from secator.ai.tools import TOOLS_BY_NAME
+		ctx = ActionContext(targets=["127.0.0.1"], model="m", dry_run=True)
+		tool = TOOLS_BY_NAME.get(name)
+		if tool is None:
+			return _execute([_tool_call(name, arguments)], ctx)
+		with mock.patch.object(type(tool), "run", _no_run):
+			return _execute([_tool_call(name, arguments)], ctx)
+
+	def _call(self, name, arguments):
+		"""The ``Call`` a tool call is admitted as."""
+		items, out = self._admit(name, arguments)
+		self.assertEqual(len(out.ran), 1, [r.content for r in out.results])
+		self.assertEqual((out.ran[0].name, out.ran[0].id), (name, "call_1"))
+		return out.ran[0]
+
+	def _rejection(self, name, arguments):
+		"""The (kind, payload) of a tool call that is not admitted; its item answers the call."""
+		items, out = self._admit(name, arguments)
+		self.assertEqual(out.ran, [])
+		self.assertEqual(len(out.results), 1)
+		self.assertEqual([i.ai_type for i in items], ["tool_result"])
+		self.assertEqual(items[0].extra_data["error"], True)
+		self.assertEqual(items[0].extra_data["tool_name"], name)
+		self.assertEqual(items[0].extra_data["blocked"], False)
+		self.assertEqual(items[0].message, {
+			"role": "tool", "tool_call_id": "call_1", "name": name, "content": out.results[0].content})
+		return out.results[0].kind, json.loads(out.results[0].content)
+
+	def _action(self, call):
+		from secator.ai.tools import TOOLS_BY_NAME
+		return TOOLS_BY_NAME[call.name].action
+
+
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
-class TestToolCallToAction(unittest.TestCase):
-	"""Verify tool_call_to_action conversion."""
+class TestAdmission(_AdmissionCase):
+	"""A provider tool call becomes a ``Call`` (or a rejection the model reads) in ``pipeline.execute``."""
 
-	def test_run_task_conversion(self):
-		from secator.ai.tools import tool_call_to_action
-		result = tool_call_to_action("run_task", {"name": "nmap", "targets": ["127.0.0.1"]})
-		self.assertEqual(result["action"], "task")
-		self.assertEqual(result["name"], "nmap")
-		self.assertEqual(result["targets"], ["127.0.0.1"])
+	def test_run_task_call(self):
+		call = self._call("run_task", {"name": "nmap", "targets": ["127.0.0.1"]})
+		self.assertEqual(self._action(call), "task")
+		self.assertEqual(dict(call), {"name": "nmap", "targets": ["127.0.0.1"]})
 
-	def test_run_workflow_conversion(self):
-		from secator.ai.tools import tool_call_to_action
-		result = tool_call_to_action("run_workflow", {"name": "recon", "targets": ["example.com"]})
-		self.assertEqual(result["action"], "workflow")
-		self.assertEqual(result["name"], "recon")
+	def test_run_workflow_call(self):
+		call = self._call("run_workflow", {"name": "host_recon", "targets": ["example.com"]})
+		self.assertEqual(self._action(call), "workflow")
+		self.assertEqual(call["name"], "host_recon")
 
-	def test_run_shell_conversion(self):
-		from secator.ai.tools import tool_call_to_action
-		result = tool_call_to_action("run_shell", {"command": "whoami"})
-		self.assertEqual(result["action"], "shell")
-		self.assertEqual(result["command"], "whoami")
+	def test_run_shell_call(self):
+		call = self._call("run_shell", {"command": "whoami"})
+		self.assertEqual(self._action(call), "shell")
+		self.assertEqual(call["command"], "whoami")
 
-	def test_query_workspace_conversion(self):
-		from secator.ai.tools import tool_call_to_action
-		result = tool_call_to_action("query_workspace", {"query": {"_type": "vulnerability"}, "limit": 50})
-		self.assertEqual(result["action"], "query")
-		self.assertEqual(result["query"], {"_type": "vulnerability"})
-		self.assertEqual(result["limit"], 50)
+	def test_query_workspace_call(self):
+		call = self._call("query_workspace", {"query": {"_type": "vulnerability"}, "limit": 50})
+		self.assertEqual(self._action(call), "query")
+		self.assertEqual(call["query"], {"_type": "vulnerability"})
+		self.assertEqual(call["limit"], 50)
 
-	def test_stop_conversion(self):
-		from secator.ai.tools import tool_call_to_action
-		result = tool_call_to_action("stop", {"reason": "need guidance", "choices": ["a", "b"]})
-		self.assertEqual(result["action"], "stop")
-		self.assertEqual(result["reason"], "need guidance")
-		self.assertEqual(result["choices"], ["a", "b"])
+	def test_stop_call(self):
+		call = self._call("stop", {"reason": "need guidance", "choices": ["a", "b"]})
+		self.assertEqual(self._action(call), "stop")
+		self.assertEqual(call["reason"], "need guidance")
+		self.assertEqual(call["choices"], ["a", "b"])
 
 	def test_uuid_arg_is_normalized_to_underscore(self):
-		# Models often drop the leading underscore (`uuid` instead of `_uuid`); the
-		# converter normalizes it so finding tools don't error "requires `_uuid`".
-		from secator.ai.tools import tool_call_to_action
-		result = tool_call_to_action("mark_vuln_exploited", {"uuid": "u1", "poc": "# poc"})
-		self.assertEqual(result["_uuid"], "u1")
-		self.assertNotIn("uuid", result)
+		# Models often drop the leading underscore (`uuid` instead of `_uuid`): admission
+		# renames it so finding tools don't error "requires `_uuid`".
+		call = self._call("mark_vuln_exploited", {"uuid": "u1", "poc": "# poc"})
+		self.assertEqual(call["_uuid"], "u1")
+		self.assertNotIn("uuid", call)
 
 	def test_existing_underscore_uuid_wins_over_uuid(self):
 		# If the model already sent `_uuid`, don't clobber it with a stray `uuid`.
-		from secator.ai.tools import tool_call_to_action
-		result = tool_call_to_action("mark_vuln_exploited", {"_uuid": "right", "uuid": "wrong", "poc": "x"})
-		self.assertEqual(result["_uuid"], "right")
+		call = self._call("mark_vuln_exploited", {"_uuid": "right", "uuid": "wrong", "poc": "x"})
+		self.assertEqual(call["_uuid"], "right")
 
-	def test_add_finding_conversion(self):
-		from secator.ai.tools import tool_call_to_action
-		result = tool_call_to_action("add_finding", {"_type": "vulnerability", "name": "SQLi", "severity": "high"})
-		self.assertEqual(result["action"], "add_finding")
-		self.assertEqual(result["_type"], "vulnerability")
-		self.assertEqual(result["name"], "SQLi")
-		self.assertEqual(result["severity"], "high")
+	def test_add_finding_call(self):
+		call = self._call("add_finding", {"_type": "vulnerability", "name": "SQLi", "severity": "high"})
+		self.assertEqual(self._action(call), "add_finding")
+		self.assertEqual(dict(call), {"_type": "vulnerability", "name": "SQLi", "severity": "high"})
 
-	def test_unknown_tool_returns_none(self):
-		from secator.ai.tools import tool_call_to_action
-		result = tool_call_to_action("nonexistent_tool", {"foo": "bar"})
-		self.assertIsNone(result)
+	def test_change_mode_call(self):
+		call = self._call("change_mode", {"mode": "scan", "reason": "need to scan"})
+		self.assertEqual(self._action(call), "change_mode")
+		self.assertEqual(call["mode"], "scan")
+
+	def test_arguments_carry_only_what_the_model_sent(self):
+		"""An `action` argument is dropped and nothing is injected next to the model's arguments."""
+		call = self._call("run_shell", {"command": "id", "action": "task", "description": "Who am I"})
+		self.assertEqual(dict(call), {"command": "id", "description": "Who am I"})
+
+	def test_description_falls_back_to_the_argument_naming_the_call(self):
+		"""`Call.description`: the model's description, else name / query / command / mode, else "unknown"."""
+		self.assertEqual(self._call("run_shell", {"command": "id", "description": "Who am I"}).description, "Who am I")
+		self.assertEqual(self._call("run_task", {"name": "nmap", "targets": ["127.0.0.1"]}).description, "nmap")
+		self.assertEqual(self._call("run_shell", {"command": "whoami"}).description, "whoami")
+		self.assertEqual(self._call("change_mode", {"mode": "scan"}).description, "scan")
+		self.assertEqual(self._call("web_search", {"query": "cve poc"}).description, "cve poc")
+		self.assertEqual(self._call("update_plan", {"items": [{"text": "a"}]}).description, "unknown")
+
+	def test_unknown_tool_is_rejected(self):
+		for arguments in ({"foo": "bar"}, {}):
+			kind, payload = self._rejection("nonexistent_tool", arguments)
+			self.assertEqual(kind, "unknown")
+			self.assertEqual(payload["error"], "Tool call 'call_1' rejected: unknown tool 'nonexistent_tool'")
 
 	def test_non_dict_arguments_rejected(self):
-		"""Non-object arguments (a bare JSON int/array/string) reject cleanly to None
-		instead of raising AttributeError on .items() and aborting the loop."""
-		from secator.ai.tools import tool_call_to_action
-		for bad in (12345, ["nmap", "10.0.0.1"], "just a string"):
-			self.assertIsNone(tool_call_to_action("run_task", bad))
+		"""Non-object arguments (a bare JSON number / array / string) are rejected, naming the type sent."""
+		for bad, json_type in ((12345, "number"), (["nmap", "10.0.0.1"], "array"), ('"just a string"', "string")):
+			kind, payload = self._rejection("run_task", bad)
+			self.assertEqual(kind, "malformed")
+			self.assertEqual(
+				payload["error"], f"Tool call 'call_1' rejected: arguments must be a JSON object, got a JSON {json_type}")
+
+	def test_malformed_json_arguments_rejected(self):
+		kind, payload = self._rejection("run_task", '{"name": "nmap", "targets": [')
+		self.assertEqual(kind, "malformed")
+		self.assertIn("malformed JSON arguments", payload["error"])
+		self.assertEqual(payload["raw_arguments"], '{"name": "nmap", "targets": [')
+		self.assertEqual(payload["expected_schema"]["targets"], "array")
+
+	def test_empty_arguments_rejected_for_a_tool_with_required_parameters(self):
+		from secator.ai.tools import TOOL_SCHEMAS
+		for name, empty in (("run_task", {}), ("query_workspace", None), ("run_shell", "null")):
+			kind, payload = self._rejection(name, empty)
+			self.assertEqual(kind, "malformed", (name, empty))
+			self.assertEqual(payload["error"], "Tool call 'call_1' rejected: empty arguments")
+			params = TOOL_SCHEMAS[name]["function"]["parameters"]
+			self.assertEqual(payload["required_fields"], params["required"])
+			self.assertEqual(set(payload["schema"]), set(params["properties"]))
 
 	def test_stop_with_empty_args_is_valid(self):
 		"""`stop` ends a turn and its `reason` is optional, so a bare stop() with empty
-		or no args must produce a valid action — not get bounced as 'empty arguments'
-		(which left the model nagging instead of stopping)."""
-		from secator.ai.tools import tool_call_to_action
-		for empty in ({}, None):
-			action = tool_call_to_action("stop", empty)
-			self.assertIsNotNone(action, empty)
-			self.assertEqual(action["action"], "stop")
-		# the exemption is stop-only: other tools with empty args still reject
-		self.assertIsNone(tool_call_to_action("run_task", {}))
-		self.assertIsNone(tool_call_to_action("query_workspace", None))
+		or no args is admitted, not bounced as 'empty arguments' (which left the model
+		nagging instead of stopping)."""
+		for empty in ({}, None, "null"):
+			call = self._call("stop", empty)
+			self.assertEqual(self._action(call), "stop", empty)
+			self.assertEqual(dict(call), {})
+			self.assertEqual(call.description, "stopped")
+
+	def test_bare_stop_ends_the_turn(self):
+		from secator.ai.actions import ActionContext
+		items, out = _execute([_tool_call("stop", None)], ActionContext(targets=[], model="m"))
+		self.assertEqual([(i.ai_type, i.content) for i in items], [("stopped", "completed")])
+		self.assertEqual(out.results, [])  # the end of the turn gets no tool result
 
 	def test_tool_with_only_optional_args_accepts_empty_args(self):
 		"""A tool whose parameters are all optional (list_runners) is valid with no arguments."""
-		from secator.ai.tools import tool_call_to_action
 		for empty in ({}, None):
-			action = tool_call_to_action("list_runners", empty)
-			self.assertIsNotNone(action, empty)
-			self.assertEqual(action["action"], "list_runners")
+			call = self._call("list_runners", empty)
+			self.assertEqual(self._action(call), "list_runners", empty)
+			self.assertEqual(call.description, "list_runners")
 
-	def test_rejection_reason_names_the_real_problem(self):
-		from secator.ai.tools import tool_call_rejection_reason as reason
-		self.assertEqual(reason("frobnicate", {}), "unknown tool 'frobnicate'")
-		self.assertEqual(reason("frobnicate", {"x": 1}), "unknown tool 'frobnicate'")
-		self.assertEqual(reason("run_shell", ["echo", "hi"]), "arguments must be a JSON object, got a JSON array")
-		self.assertEqual(reason("run_task", 12), "arguments must be a JSON object, got a JSON number")
-		self.assertEqual(reason("run_task", {}), "empty arguments")
-		self.assertEqual(reason("run_task", None), "empty arguments")
+	def test_tool_outside_the_turn_offer_is_rejected(self):
+		"""A registered tool the turn does not offer (`ctx.tools`) is rejected as unavailable."""
+		from secator.ai.actions import ActionContext
+		ctx = ActionContext(targets=[], model="m", dry_run=True, tools={"query_workspace"})
+		items, out = _execute([_tool_call("run_shell", {"command": "id"})], ctx)
+		self.assertEqual((out.ran, out.results[0].kind), ([], "unavailable"))
+		self.assertEqual(json.loads(out.results[0].content)["error"],
+		                 "Tool call 'call_1' rejected: tool 'run_shell' is not available in the current mode")
+		ctx.tools = {"run_shell"}
+		items, out = _execute([_tool_call("run_shell", {"command": "id"})], ctx)
+		self.assertEqual([c.name for c in out.ran], ["run_shell"])
 
-	def test_change_mode_conversion(self):
-		from secator.ai.tools import tool_call_to_action
-		result = tool_call_to_action("change_mode", {"mode": "scan", "reason": "need to scan"})
-		self.assertEqual(result["action"], "change_mode")
-		self.assertEqual(result["mode"], "scan")
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
-class TestCoerceStringifiedArgs(unittest.TestCase):
-	"""Models sometimes serialize object/array params as JSON strings even though
-	the schema says object/array — coerce them back at the tool-call boundary."""
+class TestArgumentCoercion(_AdmissionCase):
+	"""Models sometimes serialize object / array / integer / boolean parameters as strings
+	even though the schema declares the type: admission puts them back in that type."""
 
 	def test_stringified_opts_and_targets_coerced(self):
-		from secator.ai.tools import coerce_stringified_args
-		args = coerce_stringified_args("run_task", {
+		call = self._call("run_task", {
 			"name": "nmap",
 			"targets": '["10.0.0.1", "10.0.0.2"]',       # array sent as string
 			"opts": '{"session_name": "scan-x", "top_ports": 100}',  # object sent as string
 		})
-		self.assertEqual(args["targets"], ["10.0.0.1", "10.0.0.2"])
-		self.assertEqual(args["opts"], {"session_name": "scan-x", "top_ports": 100})
+		self.assertEqual(call["targets"], ["10.0.0.1", "10.0.0.2"])
+		self.assertEqual(call["opts"], {"session_name": "scan-x", "top_ports": 100})
 
 	def test_stringified_query_coerced(self):
-		from secator.ai.tools import coerce_stringified_args
-		args = coerce_stringified_args("query_workspace", {"query": '{"_type": "url"}'})
-		self.assertEqual(args["query"], {"_type": "url"})
+		call = self._call("query_workspace", {"query": '{"_type": "url"}'})
+		self.assertEqual(call["query"], {"_type": "url"})
+
+	def test_stringified_stop_choices_coerced(self):
+		call = self._call("stop", {"reason": "pick", "choices": '["a", "b"]'})
+		self.assertEqual(call["choices"], ["a", "b"])
 
 	def test_already_typed_args_untouched(self):
-		from secator.ai.tools import coerce_stringified_args
-		args = coerce_stringified_args("run_task", {"name": "nmap", "targets": ["a"], "opts": {"x": 1}})
-		self.assertEqual(args["targets"], ["a"])
-		self.assertEqual(args["opts"], {"x": 1})
+		call = self._call("run_task", {"name": "nmap", "targets": ["a"], "opts": {"x": 1}})
+		self.assertEqual(call["targets"], ["a"])
+		self.assertEqual(call["opts"], {"x": 1})
 
 	def test_malformed_json_left_as_is(self):
-		from secator.ai.tools import coerce_stringified_args
-		args = coerce_stringified_args("run_task", {"name": "nmap", "opts": "not json"})
-		self.assertEqual(args["opts"], "not json")  # left for the handler to reject cleanly
+		call = self._call("run_task", {"name": "nmap", "targets": ["a"], "opts": "not json"})
+		self.assertEqual(call["opts"], "not json")  # left for the tool to reject cleanly
 
 	def test_scalar_string_params_not_coerced(self):
 		"""A string-typed param (e.g. run_shell.command) must stay a string."""
-		from secator.ai.tools import coerce_stringified_args
-		args = coerce_stringified_args("run_shell", {"command": '{"looks": "like json"}'})
-		self.assertEqual(args["command"], '{"looks": "like json"}')
+		call = self._call("run_shell", {"command": '{"looks": "like json"}'})
+		self.assertEqual(call["command"], '{"looks": "like json"}')
+		self.assertEqual(self._call("run_shell", {"command": "123"})["command"], "123")
+
+	def test_stringified_integer_coerced(self):
+		self.assertEqual(self._call("query_workspace", {"query": {}, "limit": "50"})["limit"], 50)
+		self.assertEqual(self._call("run_shell", {"command": "id", "timeout": " 120 "})["timeout"], 120)
+		self.assertEqual(self._call("query_workspace", {"query": {}, "limit": 7})["limit"], 7)
+
+	def test_string_that_is_not_an_integer_is_dropped(self):
+		"""The parameter is left out, so the tool's default applies."""
+		for bad in ("lots", "", "3.5", "[1]", "null"):
+			call = self._call("run_shell", {"command": "id", "timeout": bad})
+			self.assertEqual(dict(call), {"command": "id"}, bad)
+
+	def test_boolean_string_is_not_an_integer(self):
+		call = self._call("run_shell", {"command": "id", "timeout": "true"})
+		self.assertEqual(dict(call), {"command": "id"})
+
+	def test_stringified_boolean_coerced(self):
+		self.assertIs(self._call("stop", {"reason": "pick", "multiple": "true"})["multiple"], True)
+		self.assertIs(self._call("stop", {"reason": "pick", "multiple": "false"})["multiple"], False)
+		self.assertIs(self._call("stop", {"reason": "pick", "multiple": True})["multiple"], True)
+
+	def test_string_that_is_not_a_boolean_is_dropped(self):
+		for bad in ("yes", "1", "True", ""):
+			call = self._call("stop", {"reason": "pick", "multiple": bad})
+			self.assertEqual(dict(call), {"reason": "pick"}, bad)
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -409,34 +523,44 @@ class TestToolRegistry(unittest.TestCase):
 		self.assertEqual(len(actions), len(set(actions)), "duplicate tool action")
 
 	def test_derived_maps_match_registry(self):
-		from secator.ai.tools import TOOLS, TOOL_ACTION_MAP, TOOL_SCHEMAS, STOP_TOOL_SCHEMA
-		# TOOL_ACTION_MAP covers every tool (incl. injected stop).
-		self.assertEqual(TOOL_ACTION_MAP, {t.name: t.action for t in TOOLS})
+		from secator.ai.tools import TOOLS, TOOLS_BY_NAME, TOOLS_BY_ACTION, TOOL_SCHEMAS, STOP_TOOL_SCHEMA
+		# The name and action views cover every tool (incl. the injected stop).
+		self.assertEqual(TOOLS_BY_NAME, {t.name: t for t in TOOLS})
+		self.assertEqual(TOOLS_BY_ACTION, {t.action: t for t in TOOLS})
+		self.assertTrue(all(t.action for t in TOOLS))
 		# TOOL_SCHEMAS excludes injected tools (stop is injected via the backend).
-		self.assertEqual(set(TOOL_SCHEMAS), {t.name for t in TOOLS if not t.injected})
+		self.assertEqual(TOOL_SCHEMAS, {t.name: t.schema for t in TOOLS if not t.injected})
 		self.assertNotIn("stop", TOOL_SCHEMAS)
-		self.assertIn("stop", TOOL_ACTION_MAP)
+		self.assertIn("stop", TOOLS_BY_NAME)
 		self.assertEqual(STOP_TOOL_SCHEMA["function"]["name"], "stop")
+		self.assertTrue(all(t.schema["function"]["name"] == t.name for t in TOOLS))
 
 	def test_every_tool_dispatches_to_its_own_run(self):
 		"""Built-in and external tools share ONE contract: the handler is the tool's own
-		`run(action, ctx)` method, defined in its tool file — no `handler` name indirection."""
+		`run` method, defined in its tool file — no `handler` name indirection."""
 		import inspect
-		from unittest import mock
-		from secator.ai.actions import ActionContext, dispatch_action
+		from secator.ai.actions import ActionContext
 		from secator.ai.tools import TOOLS
-		from secator.ai.tools.base import BaseTool
+		from secator.ai.tools.base import BaseTool, Call
+		from secator.ai.tools.pipeline import dispatch
+		from secator.output_types import Info
 		for t in TOOLS:
 			self.assertFalse(hasattr(t, "handler"), f"{t.name}: stale `handler` attribute")
 			self.assertIsNot(type(t).run, BaseTool.run, f"{t.name}: does not override run()")
 			# run() is defined in the tool's own module (handlers live in the tool file).
 			self.assertEqual(inspect.getmodule(type(t).run), inspect.getmodule(type(t)), t.name)
-			sentinel = object()
-			with mock.patch.object(type(t), "run", autospec=True, return_value=iter([sentinel])) as run:
-				out = list(dispatch_action({"action": t.action}, ActionContext(targets=[], model="m")))
+			sentinel = Info(message=t.name)
+
+			def only_sentinel(tool, call, ctx):
+				yield sentinel
+
+			preflight = mock.patch.object(type(t), "preflight", autospec=True, return_value=None)
+			with preflight, mock.patch.object(type(t), "run", autospec=True, side_effect=only_sentinel) as run:
+				out = list(dispatch(Call(t.name), ActionContext(targets=[], model="m")))
 			run.assert_called_once()
 			self.assertIs(run.call_args.args[0], t, f"{t.name}: dispatched to a different instance")
-			self.assertEqual(out, [sentinel], t.name)
+			self.assertEqual(len(out), 1, t.name)
+			self.assertIs(out[0], sentinel, t.name)
 		self.assertFalse(hasattr(BaseTool, "handler"), "BaseTool still carries a `handler` attribute")
 
 	def test_auto_allow_only_control_and_finding_actions(self):
@@ -458,7 +582,7 @@ class TestWebSearch(unittest.TestCase):
 	def test_snippet_paired_with_own_link_when_first_has_none(self):
 		# First result has NO snippet; second has one. Index-based pairing would wrongly
 		# assign the second's snippet to the first URL — block-based pairing must not.
-		from secator.ai.tools.web import duckduckgo_search
+		from secator.ai.tools.search import duckduckgo_search
 		body = (
 			'<a class="result__a" href="https://a.example/">Title A</a>'
 			'<a class="result__a" href="https://b.example/">Title B</a>'
@@ -477,7 +601,7 @@ class TestWebSearch(unittest.TestCase):
 			def __exit__(self, *a):
 				return False
 
-		with mock.patch('secator.ai.tools.web.urllib.request.urlopen', return_value=_Resp()):
+		with mock.patch('secator.ai.tools.search.urllib.request.urlopen', return_value=_Resp()):
 			results = duckduckgo_search('q')
 		self.assertEqual(results[0]['url'], 'https://a.example/')
 		self.assertEqual(results[0]['snippet'], '')
@@ -486,7 +610,7 @@ class TestWebSearch(unittest.TestCase):
 
 	def test_unwrap_ddg_url_preserves_encoded_delimiter(self):
 		# parse_qs already decodes uddg; must not decode again (would corrupt %26 -> &).
-		from secator.ai.tools.web import _unwrap_ddg_url
+		from secator.ai.tools.search import _unwrap_ddg_url
 		wrapped = '//duckduckgo.com/l/?uddg=https%3A%2F%2Fx.example%2F%3Fa%3D1%2526b%3D2'
 		self.assertEqual(_unwrap_ddg_url(wrapped), 'https://x.example/?a=1%26b=2')
 

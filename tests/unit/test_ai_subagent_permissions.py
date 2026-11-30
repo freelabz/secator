@@ -11,6 +11,7 @@ D. its prompt says what it may do.
 No network: LLM calls, runners and backends are mocked.
 """
 import contextlib
+import inspect
 import json
 import shlex
 import sys
@@ -24,13 +25,14 @@ HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
 	from secator.config import CONFIG
-	from secator.ai.actions import (
-		ActionContext, UNANSWERED_ASK, UnansweredDenial, _ask_and_check, check_guardrails_sync as check_guardrails)
-	from secator.ai.guardrails import PermissionEngine, Rule, approvals
+	from secator.ai.guardrails import PermissionEngine, Rule, Verdict, approvals
 	from secator.ai.interactivity import AutoBackend, InteractivityBackend
 	from secator.ai.prompts import build_subagent_permissions
-	from secator.ai.tools._runner import _run_runner
+	from secator.ai.tools import TOOLS_BY_NAME, runners, subagent
+	from secator.ai.tools.base import ActionContext, Call
+	from secator.ai.tools.pipeline import UNANSWERED_ASK, ask, authorize, execute
 	from secator.output_types import Ai
+	from secator.runners import Task
 	from secator.tasks.ai import ai as AiTask
 
 
@@ -55,6 +57,22 @@ def _ai_config(**values):
 
 def _engine(targets=("10.0.0.5",), **kwargs):
 	return PermissionEngine(RULES, targets=list(targets), workspace="/ws", **kwargs)
+
+
+def _returned(step):
+	"""What a pipeline step returns, whether it is a generator (it may yield prompts) or a plain value."""
+	if not inspect.isgenerator(step):
+		return step
+	try:
+		while True:
+			next(step)
+	except StopIteration as stop:
+		return stop.value
+
+
+def _check(call, ctx):
+	"""What a batch decides on a call before it runs: the denial of its permission check or of its preflight."""
+	return _returned(authorize(call, ctx)) or _returned(TOOLS_BY_NAME[call.name].preflight(call, ctx))
 
 
 if HAS_AI:
@@ -115,55 +133,43 @@ class TestLiveInheritance(unittest.TestCase):
 
 @unittest.skipUnless(HAS_AI, 'ai addon not installed')
 class TestSpawnHandsDownPermissions(unittest.TestCase):
-	"""A + B. _run_runner hands the child the parent's LIVE list and only its own spawn grants."""
+	"""A + B. The spawn hands the child the parent's LIVE list and only its own spawn grants."""
 
-	def _spawn(self, ctx, action, granted=None):
-		with patch('secator.ai.tools._runner.TemplateLoader'), \
-				patch('secator.ai.tools._runner.Task') as task_cls, \
-				patch('secator.ai.tools._runner._build_hooks_from_context', return_value={}), \
-				patch('secator.ai.tools._runner._gather_subagent_evidence', return_value=""):
-			runner = MagicMock()
-			runner.id, runner.reports_folder = 'r1', None
-			runner.__iter__.return_value = iter([])
-			task_cls.return_value = runner
-			list(_run_runner(action, ctx, 'task', granted=granted))
+	def _spawn(self, ctx, id="call_1", **args):
+		"""Check then run one run_subagent call; returns the context its child was built with."""
+		call = Call("run_subagent", {'objective': 'x', 'targets': ['10.0.0.5'], 'description': 'd', **args}, id=id)
+		self.assertIsNone(_check(call, ctx))
+		child = MagicMock(reports_folder=None)
+		child.__iter__.return_value = iter([])
+		task_cls = MagicMock(return_value=child, **{"get_task_class.side_effect": Task.get_task_class})
+		with patch.object(runners, 'Task', task_cls), patch.object(subagent, '_evidence', return_value=""):
+			list(TOOLS_BY_NAME[call.name].run(call, ctx))
 		return task_cls.call_args[1]['context']
 
 	def test_child_context_carries_live_list_and_own_grants(self):
 		engine = _engine()
-		ctx = ActionContext(targets=['10.0.0.5'], model='m', permission_engine=engine, context={})
-		action = {'action': 'task', 'name': 'ai', 'targets': ['10.0.0.5'], 'opts': {'prompt': 'x'},
-		          'tool_call_id': 'call_1'}
-		context = self._spawn(ctx, action, granted=[Rule("shell", "python3")])
+		ctx = ActionContext(targets=['10.0.0.5'], model='m', permission_engine=engine, backend=_Backend(), context={})
+		context = self._spawn(ctx, commands=['python3'])
 		self.assertIs(context['ai_inherited_runtime_allow'], engine.live_runtime_allow())
 		self.assertEqual(context['ai_subagent_granted_allow'], [Rule("shell", "python3")])
 		self.assertEqual(engine.live_runtime_allow(), [])  # the spawn grant is not the parent's
 
-	def test_run_subagent_takes_its_own_grant_once(self):
-		from secator.ai.tools.runners import RunSubagent
-		ctx = ActionContext(targets=['t'], model='m', mode='scan', context={}, permission_engine=_engine())
-		ctx.subagent_grants.update({'call_1': [Rule("shell", "python3")], 'call_2': [Rule("shell", "perl")]})
-		action = {'action': 'subagent', 'objective': 'x', 'targets': ['t'], 'description': 'd', 'tool_call_id': 'call_1'}
-		with patch('secator.ai.tools.runners._run_runner', return_value=iter([])) as run:
-			list(RunSubagent().run(action, ctx))
-		self.assertEqual(run.call_args[1]['granted'], [Rule("shell", "python3")])
-		self.assertEqual(ctx.subagent_grants, {'call_2': [Rule("shell", "perl")]})  # used once, others untouched
+	def test_each_spawn_gets_only_its_own_grant(self):
+		backend = _Backend()
+		ctx = ActionContext(targets=['10.0.0.5'], model='m', mode='scan', context={}, permission_engine=_engine(),
+		                    backend=backend)
+		first = self._spawn(ctx, id='call_1', commands=['python3'])
+		second = self._spawn(ctx, id='call_2', commands=['perl'])
+		third = self._spawn(ctx, id='call_3')
+		self.assertEqual(first['ai_subagent_granted_allow'], [Rule("shell", "python3")])
+		self.assertEqual(second['ai_subagent_granted_allow'], [Rule("shell", "perl")])
+		self.assertEqual(third['ai_subagent_granted_allow'], [])
+		self.assertEqual(len(backend.asked), 2)
 
-	def test_refused_spawn_drops_its_grant(self):
-		from secator.ai.tools.runners import RunSubagent
-		ctx = ActionContext(targets=['t'], model='m', mode='chat', mode_is_auto=False, context={})
-		ctx.subagent_grants['call_1'] = [Rule("shell", "python3")]
-		action = {'action': 'subagent', 'objective': 'x', 'targets': ['t'], 'description': 'd',
-		          'tool_call_id': 'call_1', 'mode': 'exploit'}  # refused: pinned chat
-		list(RunSubagent().run(action, ctx))
-		self.assertEqual(ctx.subagent_grants, {})
-
-	def test_grants_never_come_from_the_action_or_parent_context(self):
-		ctx = ActionContext(targets=['t'], model='m', permission_engine=_engine(),
+	def test_grants_never_come_from_the_call_or_parent_context(self):
+		ctx = ActionContext(targets=['10.0.0.5'], model='m', permission_engine=_engine(), backend=_Backend(),
 		                    context={'ai_subagent_granted_allow': ['shell(*)'], 'ai_inherited_runtime_allow': ['shell(*)']})
-		action = {'action': 'task', 'name': 'ai', 'targets': ['t'], 'opts': {'prompt': 'x'},
-		          'tool_call_id': 'call_9', 'ai_subagent_granted_allow': ['shell(*)']}
-		context = self._spawn(ctx, action)
+		context = self._spawn(ctx, id='call_9', ai_subagent_granted_allow=['shell(*)'], granted=['shell(*)'])
 		self.assertEqual(context['ai_subagent_granted_allow'], [])
 		self.assertEqual(context['ai_inherited_runtime_allow'], [])
 
@@ -201,85 +207,78 @@ class TestChildAppliesPermissions(unittest.TestCase):
 class TestSpawnPreflight(unittest.TestCase):
 	"""B. One prompt before the spawn for what the subagent declared; grants scoped to that child."""
 
-	def _check(self, commands=None, targets=("10.0.0.5",), backend=None, engine=None, **action):
+	def _check(self, commands=None, targets=("10.0.0.5",), backend=None, engine=None, id='call_1'):
+		"""Check one run_subagent call; returns (denial, what the child was granted, backend, engine)."""
 		engine = engine or _engine()
 		backend = backend if backend is not None else _Backend()
 		ctx = ActionContext(targets=['10.0.0.5'], model='m', permission_engine=engine, backend=backend)
-		act = {'action': 'subagent', 'objective': 'obj', 'targets': list(targets), 'description': 'Probe',
-		       'tool_call_id': 'call_1', **action}
+		args = {'objective': 'obj', 'targets': list(targets), 'description': 'Probe'}
 		if commands is not None:
-			act['commands'] = commands
-		denial, _ = check_guardrails(act, ctx)
-		return denial, ctx, backend, engine
+			args['commands'] = commands
+		call = Call("run_subagent", args, id=id)
+		denial = _check(call, ctx)
+		return denial, (call.state or {}).get("granted", []), backend, engine
 
 	def test_one_prompt_then_child_scoped_grants(self):
-		denial, ctx, backend, engine = self._check(['curl', 'python3', 'perl'], targets=['10.0.0.5', '10.9.9.9'])
+		denial, granted, backend, engine = self._check(['curl', 'python3', 'perl'], targets=['10.0.0.5', '10.9.9.9'])
 		self.assertIsNone(denial)
 		self.assertEqual(len(backend.asked), 1)
 		asked = backend.asked[0]
 		self.assertEqual(asked['permission_type'], 'subagent')
 		self.assertEqual(asked['question'], "Subagent 'Probe' will run: python3, perl on 10.9.9.9. Allow?")
-		self.assertEqual(
-			ctx.subagent_grants['call_1'], [Rule("shell", "python3"), Rule("shell", "perl"), Rule("target", "10.9.9.9")])
+		self.assertEqual(granted, [Rule("shell", "python3"), Rule("shell", "perl"), Rule("target", "10.9.9.9")])
 		self.assertEqual(engine.runtime_allow, [])  # nothing added to the parent
 		self.assertEqual(engine.check_value("shell", "python3").decision, "ask")
 
 	def test_url_target_is_approved_as_its_exact_host(self):
-		denial, ctx, backend, _ = self._check(targets=['https://example.com'])
+		denial, granted, backend, _ = self._check(targets=['https://example.com'])
 		self.assertIsNone(denial)
 		self.assertEqual(backend.asked[0]['question'], "Subagent 'Probe' will target: example.com. Allow?")
 		child = _engine()
-		child.add_runtime_allow(ctx.subagent_grants['call_1'])
+		child.add_runtime_allow(granted)
 		self.assertEqual(child.check_value("target", "https://example.com/login").decision, "allow")
 		for other in ("https://example.com.attacker.net/x", "https://example.comevil.org/"):
 			self.assertNotEqual(child.check_value("target", other).decision, "allow")
 
 	def test_ipv6_target_can_be_approved(self):
-		denial, ctx, _, _ = self._check(targets=['[fe80::1]:445'])
+		denial, granted, _, _ = self._check(targets=['[fe80::1]:445'])
 		self.assertIsNone(denial)
-		self.assertEqual(ctx.subagent_grants['call_1'], [Rule("target", "[fe80::1]:445")])
+		self.assertEqual(granted, [Rule("target", "[fe80::1]:445")])
 
-	def test_stale_grant_never_reaches_another_spawn(self):
-		engine = _engine()
-		ctx = ActionContext(targets=['10.0.0.5'], model='m', permission_engine=engine, backend=_Backend())
-		ctx.subagent_grants['call_1'] = [Rule("shell", "python3")]  # left by an earlier, refused spawn
-		denial, _ = check_guardrails({'action': 'subagent', 'objective': 'o', 'targets': ['10.0.0.5'],
-		                              'description': 'd', 'tool_call_id': 'call_1'}, ctx)
+	def test_approval_is_kept_on_the_call_whatever_its_id(self):
+		denial, granted, backend, _ = self._check(['python3'], id="")
 		self.assertIsNone(denial)
-		self.assertEqual(ctx.subagent_grants, {})
-
-	def test_no_call_id_refuses_instead_of_dropping_the_approval(self):
-		denial, ctx, backend, _ = self._check(['python3'], tool_call_id=None)
-		self.assertIn("no id", denial)
-		self.assertEqual(backend.asked, [])
+		self.assertEqual(len(backend.asked), 1)
+		self.assertEqual(granted, [Rule("shell", "python3")])
 
 	def test_deny_refuses_spawn(self):
-		denial, ctx, backend, _ = self._check(['python3'], backend=_Backend("deny"))
+		denial, granted, backend, _ = self._check(['python3'], backend=_Backend("deny"))
 		self.assertIn("Subagent not spawned", denial)
 		self.assertIn("python3", denial)
-		self.assertEqual(ctx.subagent_grants, {})
+		self.assertFalse(denial.unanswered)
+		self.assertEqual(granted, [])
 
 	def test_nothing_to_ask(self):
-		denial, ctx, backend, _ = self._check(['curl'])
+		denial, granted, backend, _ = self._check(['curl'])
 		self.assertIsNone(denial)
 		self.assertEqual(backend.asked, [])
-		self.assertEqual(ctx.subagent_grants, {})
+		self.assertEqual(granted, [])
 
 	def test_targets_only(self):
-		denial, ctx, backend, _ = self._check(targets=['10.9.9.9'])
+		denial, granted, backend, _ = self._check(targets=['10.9.9.9'])
 		self.assertIsNone(denial)
 		self.assertEqual(backend.asked[0]['question'], "Subagent 'Probe' will target: 10.9.9.9. Allow?")
-		self.assertEqual(ctx.subagent_grants['call_1'], [Rule("target", "10.9.9.9")])
+		self.assertEqual(granted, [Rule("target", "10.9.9.9")])
 
 	def test_hard_denied_command_refuses_spawn_without_asking(self):
-		denial, ctx, backend, _ = self._check(['python3', 'dd'])
+		denial, granted, backend, _ = self._check(['python3', 'dd'])
 		self.assertIn("always denied", denial)
 		self.assertIn("dd", denial)
 		self.assertEqual(backend.asked, [])
-		self.assertEqual(ctx.subagent_grants, {})
+		self.assertEqual(granted, [])
 
 	def test_hard_denied_target_refuses_spawn_without_asking(self):
-		denial, ctx, backend, _ = self._check(['python3'], targets=['169.254.169.254'])
+		denial, _, backend, _ = self._check(['python3'], targets=['169.254.169.254'])
 		self.assertIn("denied", denial)
 		self.assertEqual(backend.asked, [])
 		denial, _, backend, _ = self._check(['python3'], targets=['10.6.6.6'], engine=_engine(out_of_scope=['10.6.6.6']))
@@ -289,29 +288,30 @@ class TestSpawnPreflight(unittest.TestCase):
 	def test_declared_names_cannot_widen(self):
 		for bad in (['*'], ['nmap,*'], ['python3 -c x'], ['/usr/bin/python3'], ['shell(*)'], 'not-a-list-*'):
 			with self.subTest(commands=bad):
-				denial, ctx, backend, _ = self._check(bad)
+				denial, granted, backend, _ = self._check(bad)
 				self.assertIn("Subagent spawn denied", denial)
 				self.assertEqual(backend.asked, [])
-				self.assertEqual(ctx.subagent_grants, {})
+				self.assertEqual(granted, [])
 		denial, _, backend, _ = self._check({'a': 1})
 		self.assertIn("must be a list", denial)
 
 	def test_isolated_skips_commands(self):
-		denial, ctx, backend, _ = self._check(['python3'], engine=_engine(isolated=True))
+		denial, _, backend, _ = self._check(['python3'], engine=_engine(isolated=True))
 		self.assertIsNone(denial)
 		self.assertEqual(backend.asked, [])
-		denial, ctx, backend, _ = self._check(['python3'], targets=['10.9.9.9'], engine=_engine(isolated=True))
+		denial, granted, backend, _ = self._check(['python3'], targets=['10.9.9.9'], engine=_engine(isolated=True))
 		self.assertEqual(backend.asked[0]['question'], "Subagent 'Probe' will target: 10.9.9.9. Allow?")
-		self.assertEqual(ctx.subagent_grants['call_1'], [Rule("target", "10.9.9.9")])
+		self.assertEqual(granted, [Rule("target", "10.9.9.9")])
 
 	def test_non_interactive_parent(self):
 		auto = AutoBackend()
-		denial, ctx, _, _ = self._check(['python3'], backend=auto)
+		denial, granted, _, _ = self._check(['python3'], backend=auto)
 		self.assertIsNone(denial)  # spawned; the child is told python3 is not allowed
-		self.assertEqual(ctx.subagent_grants, {})
-		denial, ctx, _, _ = self._check(['python3'], targets=['10.9.9.9'], backend=auto)
+		self.assertEqual(granted, [])
+		denial, granted, _, _ = self._check(['python3'], targets=['10.9.9.9'], backend=auto)
 		self.assertIn(UNANSWERED_ASK, denial)
-		self.assertEqual(ctx.subagent_grants, {})
+		self.assertTrue(denial.unanswered)
+		self.assertEqual(granted, [])
 
 	def test_cli_prompt_is_a_yes_no_that_adds_no_rule(self):
 		from secator.ai.interactivity import CLIBackend
@@ -329,8 +329,7 @@ class TestSpawnPreflight(unittest.TestCase):
 		self.assertEqual(engine.runtime_allow, [])
 
 	def test_schema_declares_commands(self):
-		from secator.ai.tools.runners import RunSubagent
-		props = RunSubagent.schema['function']['parameters']['properties']
+		props = subagent.RunSubagent.schema['function']['parameters']['properties']
 		self.assertEqual(props['commands']['type'], 'array')
 
 
@@ -340,36 +339,33 @@ class TestUnansweredAsk(unittest.TestCase):
 
 	def _ask(self, backend):
 		ctx = ActionContext(targets=['t'], model='m', permission_engine=_engine(), backend=backend)
-		gen = _ask_and_check(ctx, False, question="q", permission_type="shell", value="python3 x",
-		                     deny_message="Action denied: shell command not approved")
-		try:
-			while True:
-				next(gen)
-		except StopIteration as e:
-			return e.value
+		return _returned(ask(ctx, "q", "shell", "python3 x", "Action denied: shell command not approved"))
 
 	def test_marker_only_when_nobody_can_answer(self):
-		self.assertIsInstance(self._ask(AutoBackend()), UnansweredDenial)
+		self.assertTrue(self._ask(AutoBackend()).unanswered)
 		self.assertIn(UNANSWERED_ASK, self._ask(AutoBackend()))
-		self.assertNotIsInstance(self._ask(_Backend("deny")), UnansweredDenial)
+		self.assertFalse(self._ask(_Backend("deny")).unanswered)
 		self.assertEqual(self._ask(_Backend("deny")), "Action denied: shell command not approved")
 		self.assertIsNone(self._ask(_Backend("allow")))
 
 	@_SPLIT
 	def test_hard_deny_has_no_marker(self):
 		ctx = ActionContext(targets=['t'], model='m', permission_engine=_engine(), backend=AutoBackend())
-		denial, _ = check_guardrails({'action': 'shell', 'command': 'dd if=/dev/zero'}, ctx)
-		self.assertNotIsInstance(denial, UnansweredDenial)
-		denial, _ = check_guardrails({'action': 'task', 'name': 'httpx', 'targets': ['10.9.9.9']}, ctx)
-		self.assertIsInstance(denial, UnansweredDenial)
+		denial = _check(Call("run_shell", {'command': 'dd if=/dev/zero'}), ctx)
+		self.assertFalse(denial.unanswered)
+		denial = _check(Call("run_task", {'name': 'httpx', 'targets': ['10.9.9.9']}), ctx)
+		self.assertTrue(denial.unanswered)
 
 	def test_marker_text_in_a_hard_deny_does_not_count(self):
 		"""The model can put the marker text into a denial (e.g. in a target name): only the type counts."""
-		runner = AiTask.__new__(AiTask)
-		runner.is_subagent = True
-		runner._track_denial("x", f"Action denied by guardrails: No rule for x ({UNANSWERED_ASK})")
-		self.assertEqual(runner._unapproved_streak, 0)
-		self.assertEqual(list(runner._blocked["denied"]), ["x"])
+		engine = MagicMock()
+		engine.check_action.return_value = Verdict("deny", "rule_deny", reason=f"No rule for x ({UNANSWERED_ASK})")
+		ctx = ActionContext(targets=['t'], model='m', permission_engine=engine, subagent=True)
+		outcome = _returned(execute(_shell_call(1, "x")["tool_calls"], ctx))
+		self.assertEqual([result.kind for result in outcome.results], ["denied"])
+		self.assertEqual(ctx.unapproved_streak, 0)
+		self.assertEqual(list(ctx.blocked["denied"]), ["x"])
+		self.assertEqual(ctx.blocked["unapproved"], {})
 
 
 def _shell_call(n, command):
@@ -400,7 +396,7 @@ class TestSubagentFailFast(unittest.TestCase):
 			stack.enter_context(patch.object(aimod.time, "sleep", lambda *a: None))
 			stack.enter_context(_ai_config(permissions=RULES, subagent_max_unapproved=limit))
 			# run_shell itself never runs: only denied commands reach it here, plus `curl`
-			stack.enter_context(patch('secator.ai.tools.runners.RunShell.run', lambda self, action, ctx: iter([])))
+			stack.enter_context(patch('secator.ai.tools.shell.RunShell.run', lambda self, call, ctx: iter([])))
 			task = AiTask(['10.0.0.5'], subagent=subagent, interactive=False, prompt='go', mode='scan',
 			              model='gpt-4o', sync=True, print_item=False, print_line=False, print_cmd=False,
 			              sensitive=False, isolated=False, max_iterations=20)

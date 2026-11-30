@@ -13,26 +13,22 @@ from secator.config import CONFIG
 from secator.decorators import task
 from secator.definitions import ADDONS_ENABLED
 from secator.output_types import (
-	Ai, Stat, Progress, Error, Info, Warning, State, Target, FINDING_TYPES, OutputType, INTERNAL_FIELDS
+	Ai, Error, Info, Warning, Target, FINDING_TYPES, OutputType
 )
 from secator.runners import PythonRunner
 from secator.rich import console, maybe_status
-from secator.utils import debug, strip_ansi
-from secator.ai.actions import (
-	ActionContext, check_guardrails, safe_dispatch_action, _run_batch, USAGE_COUNTERS, UNANSWERED_ASK,
-	UnansweredDenial, _build_action_display,
-)
+from secator.utils import debug
+from secator.ai.tools.base import ActionContext, USAGE_COUNTERS
+from secator.ai.tools.pipeline import execute
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import create_backend, DISMISS_ANSWER, RemoteBackend, UserInputTimeout
-from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor, _decrypt_dict, find_placeholders
-from secator.ai.history import ChatHistory, TOOL_ACK_RESULT, truncate_to_tokens, get_context_window, cap_message
+from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor
+from secator.ai.history import ChatHistory, get_context_window, cap_message
 from secator.ai.prompts import (
-	load_prompt, get_system_prompt, get_mode_config, format_tool_result, format_continue, MODES, MODE_ALIASES,
-	normalize_mode, AI_MAX_RESULTS, build_subagent_permissions,
+	load_prompt, get_system_prompt, get_mode_config, format_continue, MODES, MODE_ALIASES,
+	normalize_mode, build_subagent_permissions,
 )
-from secator.ai.tools import (
-	build_tool_schemas, tool_call_to_action, tool_call_rejection_reason, coerce_stringified_args, TOOL_SCHEMAS
-)
+from secator.ai.tools import build_tool_schemas
 from secator.ai.setup import setup_ai
 from secator.ai.session import (
 	save_history, show_session_picker, pick_session_via_backend, replay_session, restore_history_from_db,
@@ -115,217 +111,15 @@ def _is_revoked(task_id):
 	return bool(task_id and state) and task_id in state.revoked
 
 
+# Ai items of a tool that are yielded as they come; its other items are yielded with the run's results.
+_LIVE_AI_TYPES = ("shell_output", "response", "mode_changed")
+# Ai items the tool pipeline makes itself: yielded as they come, and only then added to the results.
+_PIPELINE_AI_TYPES = ("tool_result", "permission")
+
+
 def _truncate_label(text, fallback):
 	"""Truncate ``text`` to 80 chars with an ellipsis; empty text falls back to ``fallback``."""
 	return (text[:80] + '...') if text and len(text) > 80 else (text or fallback)
-
-
-def _strip_ansi_deep(value):
-	"""Strip ANSI escape sequences from every string in ``value`` (nested dicts/lists).
-
-	Tool results go to the model as plain text. Some items carry terminal colour codes, e.g. a
-	failed command's output ends with its console error line (``Error`` repr)."""
-	if isinstance(value, str):
-		return strip_ansi(value)
-	if isinstance(value, dict):
-		return {k: _strip_ansi_deep(v) for k, v in value.items()}
-	if isinstance(value, list):
-		return [_strip_ansi_deep(v) for v in value]
-	return value
-
-
-def _reject_tool_call(runner, tool_name, tool_call_id, error_msg, reason, blocked=False):
-	"""Shared body for rejecting a tool call: encrypt the error, record it as the
-	tool result in history, and return the ``tool_result`` Ai event to yield.
-
-	``blocked=True`` marks a guardrail denial, which is ALSO surfaced as a "Blocked <desc>"
-	panel via ``display_denial`` — the flag lets the display skip the redundant
-	"tool call failed" line so a block isn't shown twice.
-	"""
-	_error_content = runner.encryptor.encrypt(error_msg)
-	runner.history.add_tool_result(tool_name, tool_call_id, _error_content)
-	return Ai(content=f"[{tool_name}] {reason}",
-	          ai_type="tool_result",
-	          # Mark the rejection so a display (TUI) can surface the failed tool call —
-	          # a plain tool_result is model-facing only and rendered as nothing. `blocked`
-	          # denials already render a "Blocked" panel, so the TUI suppresses the extra line.
-	          extra_data={"error": True, "tool_name": tool_name, "reason": reason, "blocked": blocked},
-	          message=cap_message(
-	              {"role": "tool", "tool_call_id": tool_call_id, "name": tool_name, "content": _error_content}),
-	          _context=dict(runner.context))
-
-
-def _subagent_blocked_out(runner):
-	"""Whether a subagent hit ``addons.ai.subagent_max_unapproved`` denials in a row that nobody
-	could approve (see ``ai._track_denial``)."""
-	if getattr(runner, "is_subagent", False) is not True:
-		return False
-	limit = CONFIG.addons.ai.subagent_max_unapproved
-	streak = getattr(runner, "_unapproved_streak", 0)
-	return limit > 0 and isinstance(streak, int) and streak >= limit
-
-
-def _reject_malformed_tool_call(runner, name, tc_id, error, extra_fields, reason):
-	"""Build the rejected-tool-call error JSON (schema-derived hint fields) and
-	reject it via ``_reject_tool_call``. Shared by the two ``_process_tool_calls``
-	rejection paths (malformed JSON args, unknown tool/missing args), which only
-	differ in the extra schema-derived fields included in the error payload."""
-	error_msg = json.dumps({"error": error, **extra_fields}, separators=(',', ':'))
-	return _reject_tool_call(runner, name, tc_id, error_msg, reason)
-
-
-def _yield_tool_results(runner, collected):
-	"""Group ``collected`` results by tool_call_id, add each group's tool result to
-	history, and yield a summary ``Ai(ai_type="tool_result")`` per group. Split out
-	of ``_dispatch_and_collect``; kept a plain function (not a method, like
-	``_reject_tool_call`` above) so mocked-``self`` unit tests for that method still
-	hit this real code instead of an auto-mocked attribute. Order-preserving dict,
-	NOT itertools.groupby: batch results interleave by id and groupby only groups
-	consecutive keys, which would emit multiple tool_result messages per tool_use
-	(rejected by providers).
-	"""
-	budget = runner.history.get_action_budget(runner.model)
-	grouped = {}
-	for r in collected:
-		grouped.setdefault(r["_context"]['tool_call_id'], []).append(r)
-	for tc_id, group_results in grouped.items():
-		tc_name = group_results[0]["_context"]['tool_call_name']
-		has_errors = any(r["_type"] == "error" for r in group_results)
-		# `_uuid` is normally internal, but for query_workspace results it is the
-		# stable, cross-backend handle the model must reference later — notably
-		# mark_vuln_exploited requires the `_uuid` "seen in query_workspace results". Keep
-		# it for queries; strip the rest of INTERNAL_FIELDS as usual.
-		strip_fields = tuple(f for f in INTERNAL_FIELDS if f != "_uuid") \
-			if tc_name == "query_workspace" else INTERNAL_FIELDS
-		serialized = [
-			_strip_ansi_deep({k: v for k, v in r.items() if k not in strip_fields})
-			for r in group_results
-		]
-		# Secret findings (secret scanners) often hold secrets with no recognizable format the
-		# text patterns would catch; encrypt their value structurally, before serialization.
-		serialized = [runner.encryptor.encrypt_finding(r) for r in serialized]
-		# Uniform runner-scope contract: a runner's findings are ALWAYS scoped by
-		# `_context.<type>_id` == runner.id (the minted {type}_id) — for task/workflow/scan
-		# alike. That single handle is what the model re-reads by (and what every store keys
-		# a spawned runner's run on).
-		runner_type = {"run_task": "task", "run_workflow": "workflow",
-		               "run_scan": "scan"}.get(tc_name)
-		runner_id = ""
-		if runner_type:
-			_id_field = f"{runner_type}_id"
-			runner_id = next(
-				(r.get("_context", {}).get(_id_field)
-				 for r in group_results
-				 if isinstance(r, dict) and r.get("_context", {}).get(_id_field)),
-				"")
-		# Cap the displayed items; if the runner produced MORE than fits, the tool result
-		# holds only a sample and the model needs the runner id to fetch the rest.
-		max_items = AI_MAX_RESULTS
-		tool_result_str = format_tool_result(
-			tc_name, "error" if has_errors else "success",
-			len(serialized), serialized, max_items=max_items)
-		# Fence target-derived content as UNTRUSTED (#1513): field values in scan output /
-		# findings (page titles, banners, cert subjects, matched content, ...) are controlled
-		# by the scanned target, so an instruction-shaped string planted there must be read as
-		# DATA, not obeyed. The <untrusted_data> constraint tells the model what the envelope
-		# means. Only data-returning tools are wrapped; our own guidance (scope_note/trunc_hint)
-		# is appended OUTSIDE the envelope below.
-		if tc_name in ("query_workspace", "run_task", "run_workflow", "run_scan", "run_shell", "get_runner"):
-			tool_result_str = f"<workspace_data>\n{tool_result_str}\n</workspace_data>"
-		result_incomplete = len(serialized) > max_items
-		# Only nudge a scoped re-query when it ADDS something: the result is item-capped,
-		# so the full set is NOT in context. For a complete result the model already has
-		# everything — re-querying would just waste a turn. (The general "runner findings
-		# persist; re-read by _context.<type>_id, never re-run" rule lives in queries.txt,
-		# which survives in the system prompt for the aged-out case.)
-		if runner_type and runner_id and result_incomplete:
-			scope_note = json.dumps({
-				"runner_id": runner_id,
-				"runner_type": runner_type,
-				"hint": (
-					f'Only the first {max_items} of {len(serialized)} findings from {runner_type} '
-					f'"{runner_id}" are shown; all are stored in the workspace. To read the rest, do '
-					f'NOT re-run — query scoped to this runner: '
-					f'query_workspace(query={{"_context.{runner_type}_id": "{runner_id}"}}) '
-					f'(add "_type"/filters to narrow).'),
-			}, separators=(',', ':'))
-			tool_result_str = tool_result_str.rstrip() + "\n" + scope_note
-		# On truncation, tell the model how to get the rest. A task/workflow's results
-		# are persisted as workspace findings keyed by `_context.<type>_id` (the
-		# runner's own id), so point it at a TARGETED query_workspace on that id
-		# — works in every mode incl. read-only chat (no shell needed). For any other
-		# tool (query, shell) give a brief narrowing hint: re-run with a narrower
-		# query/command.
-		trunc_hint = ""
-		if runner_type and runner_id:
-			trunc_hint = (
-				f'\nThe full results are stored as workspace findings. Read them with a '
-				f'TARGETED query scoped to this run — query_workspace(query={{"_context.{runner_type}_id": '
-				f'"{runner_id}", "_type": "<type>"}}) — and narrow further (severity/name/...). '
-				f'Do NOT re-run the {runner_type}.')
-		elif tc_name == "query_workspace":
-			trunc_hint = (
-				'\nToo many results — re-run query_workspace with a NARROWER query '
-				'(add/tighten a field filter or scope to a single runner via '
-				'`_context.<type>_id`).')
-		elif tc_name == "run_shell":
-			trunc_hint = (
-				'\nToo much output — re-run with a narrower command (filter/grep, '
-				'limit the range, or target a single item).')
-		tool_result_str = truncate_to_tokens(
-			tool_result_str, budget, runner.model, hint=trunc_hint)
-		tool_result_str = runner.encryptor.encrypt(tool_result_str)
-		# Tag store-backed runner results with their runner id/type so compaction can STUB
-		# them to a recoverable workspace pointer instead of LLM-summarizing them.
-		runner.history.add_tool_result(
-			tc_name, tc_id, tool_result_str, runner_id=runner_id or "", runner_type=runner_type or "")
-		_tool_msg = {"role": "tool", "tool_call_id": tc_id, "name": tc_name, "content": tool_result_str}
-		yield Ai(content=f"[{tc_name}] {len(serialized)} result(s)",
-		         ai_type="tool_result",
-		         message=cap_message(_tool_msg),
-		         extra_data={"runner_id": runner_id, "runner_type": runner_type},
-		         _context=dict(runner.context))
-
-
-def _empty_tool_result(tc_name, action):
-	"""Tool result for a dispatched call that produced no result item.
-
-	A query that matched nothing yields no finding, but it did run: answer with an explicit
-	empty result (count 0) so the model can tell "no match" apart from a bare acknowledgement.
-	Any other result-less tool gets the generic acknowledgement."""
-	if tc_name == "query_workspace":
-		message = "No findings match this query."
-		if action.get("offset"):
-			message = f"No findings match this query at offset {action['offset']}."
-		return json.dumps({"task": tc_name, "status": "success", "count": 0, "results": [],
-		                   "message": message}, separators=(',', ':'))
-	return TOOL_ACK_RESULT
-
-
-def _ack_resultless_calls(runner, actions, collected):
-	"""Record an acknowledged tool result for each dispatched call that produced none.
-
-	Some tools finish without an item the agent loop turns into a tool result (their only
-	output is a display item, e.g. ``update_plan``). Give each such call an explicit
-	acknowledged result in history, and yield it so the driver persists it too. Every
-	dispatched call then has a recorded result, so a restored transcript tells a call that
-	ran apart from one that was interrupted before it returned (which the history repair
-	answers with a "not run" result instead). ``stop`` is skipped: it ends the turn and the
-	user's answer follows it directly.
-	"""
-	answered = {(r.get("_context") or {}).get("tool_call_id") for r in collected if isinstance(r, dict)}
-	for action in actions:
-		tc_id = action.get("tool_call_id")
-		tc_name = action.get("tool_call_name") or ""
-		if not tc_id or tc_id in answered or tc_name == "stop":
-			continue
-		answered.add(tc_id)
-		content = runner.encryptor.encrypt(_empty_tool_result(tc_name, action))
-		runner.history.add_tool_result(tc_name, tc_id, content)
-		yield Ai(content=f"[{tc_name}] done",
-		         ai_type="tool_result",
-		         message=cap_message({"role": "tool", "tool_call_id": tc_id, "name": tc_name, "content": content}),
-		         _context=dict(runner.context))
 
 
 def write_system_prompt(prompt, mode):
@@ -1399,38 +1193,31 @@ class ai(PythonRunner):
 
 				if tool_calls:
 					announce_nudges = 0
-					actions = yield from self._process_tool_calls(tool_calls, ctx)
-
-					# A subagent whose actions keep needing an approval nobody can give stops
-					# here and hands back what was blocked (after running what did pass).
-					if _subagent_blocked_out(self):
-						if actions:
-							yield from self._dispatch_and_collect(actions, ctx)
-							if _is_revoked(self._turn_uuid()):
-								self.revoked = True
-								self._save_history()
-								return
-							self._persist_pii_map()
-						yield self._blocked_handback()
-						self._save_history()
+					outcome, dispatch_result = yield from self._run_tools(tool_calls, ctx)
+					if outcome.kind == "parked":
+						# A prompt went unanswered: it stays pending and the run ends without a word
+						# in the chat. Answering it later starts the task again.
+						console.print(Warning(message=outcome.detail))
 						return
-
-					if not actions:
-						# All denied or failed → retry
-						retry_msg = format_continue(iteration, self.max_iterations,
-							"Some actions were denied by guardrails. Try alternative approaches that stay within allowed permissions.")
-						self.history.add_user(self.encryptor.encrypt(retry_msg))
-						continue
-
-					# Dispatch actions, collect results, add to history
-					dispatch_result = yield from self._dispatch_and_collect(actions, ctx)
 					# Revoked while a child runner ran in-process: the runner absorbed the
 					# termination and reported a failed tool. End now (REVOKED): no further LLM
 					# call, no reply wait. A tool that failed for any other reason carries on.
-					if _is_revoked(self._turn_uuid()):
+					if outcome.ran and _is_revoked(self._turn_uuid()):
 						self.revoked = True
 						self._save_history()
 						return
+					# A subagent whose calls keep needing an approval nobody can give stops here
+					# and hands back what was blocked (what did pass has run).
+					if outcome.kind == "blocked":
+						if outcome.ran:
+							self._persist_pii_map()
+						yield self._blocked_handback(ctx)
+						self._save_history()
+						return
+					if not outcome.ran:
+						retry_msg = format_continue(iteration, self.max_iterations, outcome.retry_instruction())
+						self.history.add_user(self.encryptor.encrypt(retry_msg))
+						continue
 					stop_reason = dispatch_result.get("stop_reason")
 					stop_choices = dispatch_result.get("stop_choices")
 					stop_multiple = dispatch_result.get("stop_multiple", False)
@@ -1462,7 +1249,7 @@ class ai(PythonRunner):
 					self._persist_pii_map()
 
 				# Query extension (allow extra iterations for data exploration)
-				if tool_calls and actions and actions[-1].get("action") == "query" and query_extensions < 3:
+				if tool_calls and outcome.ran[-1].name == "query_workspace" and query_extensions < 3:
 					self.max_iterations += 1
 					query_extensions += 1
 
@@ -1651,8 +1438,8 @@ class ai(PythonRunner):
 		ctx = getattr(self, "_isolation_ctx", None)
 		if ctx is None:
 			return
-		from secator.ai.tools._sandbox import _teardown_sandbox_container
-		_teardown_sandbox_container(ctx, self.context or {})
+		from secator.ai.tools.shell import _teardown_sandbox_container
+		_teardown_sandbox_container(ctx)
 
 	# -------------------------------------------------------------------------
 	# Init
@@ -1753,10 +1540,6 @@ class ai(PythonRunner):
 			out_of_scope=self.out_of_scope,
 			isolated=self.isolated,
 		)
-		# Fail-fast bookkeeping for a subagent (see _track_denial): denials in a row that no
-		# one could approve, and what was blocked (action display -> reason), by kind.
-		self._unapproved_streak = 0
-		self._blocked = {"unapproved": {}, "denied": {}}
 		# A subagent inherits the human-approved runtime allow-list from its parent: the
 		# parent engine's live list (read by reference, so later parent grants apply too),
 		# plus what the user approved for this subagent at spawn (its own rules). It runs
@@ -2183,164 +1966,59 @@ class ai(PythonRunner):
 				break
 
 	# -------------------------------------------------------------------------
-	# Tool call processing
+	# Tool calls
 	# -------------------------------------------------------------------------
 
-	def _process_tool_calls(self, tool_calls, ctx):
-		"""Parse, validate, and guardrails-check tool calls from LLM response.
+	def _run_tools(self, tool_calls, ctx):
+		"""Run one batch of tool calls and record their results in the history.
 
-		Generator: yields Warning items and pending Ai prompts (for remote).
-		Returns list of validated action dicts via generator return.
-		Use: actions = yield from self._process_tool_calls(tool_calls, ctx)
+		Yields the batch's items. Returns the pipeline outcome and the end-of-turn signal: the
+		``stop`` doc's reason, choices and prompt id, and the mode a ``change_mode`` call asked for.
 		"""
-		actions = []
-
-		for tc in tool_calls:
-			name = tc.function.name
-			tc_id = tc.id
-			args = tc.function.arguments
-
-			# Parse JSON arguments
-			if isinstance(args, str):
-				try:
-					args = json.loads(tc.function.arguments)
-				except (json.JSONDecodeError, TypeError) as e:
-					self.debug(f'[tool_call] {name}: failed to parse: {tc.function.arguments[:200]}', sub='llm')
-					schema = TOOL_SCHEMAS.get(name, {}).get("function", {})
-					properties = schema.get("parameters", {}).get("properties", {})
-					yield _reject_malformed_tool_call(
-						self, name, tc_id, f"Tool call '{tc_id}' rejected: malformed JSON arguments ({e})",
-						{
-							"raw_arguments": tc.function.arguments[:200],
-							"expected_schema": {k: v.get("type", "any") for k, v in properties.items()},
-							"hint": "Retry with properly formatted JSON arguments.",
-						}, "malformed arguments")
+		ctx.tools = {schema["function"]["name"] for schema in self.tool_schemas}
+		ctx.result_budget = self.history.get_action_budget(self.model)
+		signal = {"stop_reason": None, "stop_choices": None, "stop_multiple": False, "stop_prompt_uuid": None,
+		          "new_mode": None}
+		batch = execute(tool_calls, ctx)
+		while True:
+			try:
+				item = next(batch)
+			except StopIteration as done:
+				outcome = done.value
+				break
+			if isinstance(item, OutputType) and not (isinstance(item, Ai) and item.ai_type in _PIPELINE_AI_TYPES):
+				if isinstance(item, Ai) and item.ai_type == "stopped":
+					self._raise_stop(item, signal)
+				self.add_result(item, print=not item._context.get('subagent'))
+				if isinstance(item, Ai) and item.ai_type == "mode_changed":
+					signal["new_mode"] = item.content
+				if isinstance(item, Ai) and item.ai_type not in _LIVE_AI_TYPES:
 					continue
+			yield item
+		for result in outcome.results:
+			self.history.add_tool_result(
+				result.call.name, result.call.id, result.content,
+				runner_id=result.runner_id, runner_type=result.runner_type)
+		# Work done since the last answer: the same-answer breaker only trips without any.
+		self._progress_actions = getattr(self, "_progress_actions", 0) + sum(
+			1 for call in outcome.ran if call.name != "stop")
+		return outcome, signal
 
-			# Coerce object/array args the model stringified (provider quirk) BEFORE
-			# decrypt/convert, so handlers get the declared type not a JSON string.
-			args = coerce_stringified_args(name, args)
-
-			# A bare stop() can arrive with no/None args; tool_call_to_action accepts
-			# that for stop, but the rest of this loop (incl. args.get below) needs a
-			# dict. Normalize so a no-arg stop ends the turn cleanly instead of raising
-			# AttributeError (which would defeat the stop).
-			args = args or {}
-
-			# Log the args as the model sent them (placeholders), never their decrypted values.
-			self.debug(f'[tool_call] {name} id={tc_id} args={args}', sub='llm')
-
-			# Decrypt args
-			args = _decrypt_dict(args, self.encryptor)
-
-			# A placeholder that survived decryption can't be resolved (unknown / garbled
-			# token, or minted under a map this run doesn't have). Never run it as-is: the
-			# literal token would reach a shell / HTTP client / scope check.
-			unresolved = find_placeholders(args)
-			if unresolved:
-				self.debug(f'[tool_call] {name}: unresolved placeholders {unresolved}', sub='llm')
-				yield _reject_tool_call(
-					self, name, tc_id,
-					json.dumps({
-						"error": f"Tool call '{tc_id}' rejected: unknown sensitive-data placeholder(s) "
-						         f"{', '.join(unresolved)}.",
-						"hint": "Only use placeholders exactly as they appear in this conversation's data. "
-						        "Re-query the workspace to get a valid reference to the value, then retry.",
-					}),
-					f"unresolved placeholder(s): {', '.join(unresolved)}")
-				continue
-
-			# Convert to action
-			action = tool_call_to_action(name, args)
-			if not action:
-				reason = tool_call_rejection_reason(name, args)
-				self.debug(f'[tool_call] skipping {name}: {reason}', sub='llm')
-				schema = TOOL_SCHEMAS.get(name, {}).get("function", {})
-				params = schema.get("parameters", {})
-				yield _reject_malformed_tool_call(
-					self, name, tc_id, f"Tool call '{tc_id}' rejected: {reason}",
-					{
-						"required_fields": params.get("required", []),
-						"schema": {k: v.get("type", "any") for k, v in params.get("properties", {}).items()},
-						"hint": "Provide all required fields. Retry with a complete arguments object.",
-					}, f"rejected: {reason}")
-				continue
-
-			action["tool_call_id"] = tc_id
-			action["tool_call_name"] = name
-
-			# Guardrails check (generator: yields warnings + pending Ai prompts)
-			if self.dangerous:
-				denial = None
-			else:
-				try:
-					denial = yield from check_guardrails(action, ctx)
-				except UserInputTimeout:
-					# NOT an error: a remote permission prompt went unanswered past the
-					# timeout. It MUST propagate to the loop's outer handler, which exits
-					# the worker cleanly and LEAVES THE PROMPT PENDING for the user to
-					# answer later (a respawn then continues). Swallowing it here (as a
-					# denial fed back to the LLM) makes the model retry into another
-					# prompt → another timeout, looping and leaving the runner stuck.
-					raise
-				except (ValueError, TypeError) as e:
-					# A guardrail check must never abort the whole chat over bad ACTION
-					# ARGUMENTS — e.g. a malformed/unresolved target crashing the scope
-					# parser (ipaddress ValueError). Turn only these into a denial so
-					# they're fed back to the LLM as a tool error (retry with a valid
-					# target), instead of terminating the run via the loop's outer
-					# handler. Any other exception propagates (genuine failure).
-					denial = f"Guardrail check failed for this action: {e}. Fix the arguments (e.g. a malformed or unresolvable target) and retry."  # noqa: E501
-
-			act_desc = args.get("command") or args.get("name") or args.get("query")
-			self.debug(f'[guardrails] {name}({act_desc}) => {"denied" if denial else "ok"}', sub='guardrail')
-
-			if denial:
-				cmd_display = _build_action_display(action)
-				# Surface the block on the display ONLY — the _reject_tool_call tool_result
-				# below already carries the SAME reason to the model (and the web client's
-				# tool_result bubble). Under a TUI this shows a collapsible "Blocked <desc>"
-				# (expand -> command + reason); otherwise it prints a Warning to the console.
-				# Not yielded, so there's no double-render in the web client.
-				from secator.rich import display_denial
-				block_desc = action.get("description") or action.get("name") \
-					or action.get("command") or cmd_display or name
-				display_denial(
-					block_desc, denial, cmd_display,
-					subagent=self.session_id if self.is_subagent else None)
-				error_msg = json.dumps({"error": denial}, separators=(',', ':'))
-				# Surface the actual reason in the chat (not a bare "denied"): this
-				# tool_result bubble is the only place the user sees WHY
-				# (e.g. "Action denied: shell command not approved"). blocked=True so the TUI
-				# skips the "tool call failed" line (the "Blocked" panel above already covers it).
-				yield _reject_tool_call(self, name, tc_id, error_msg, denial, blocked=True)
-				self._track_denial(cmd_display or block_desc, denial)
-				continue
-
-			self._unapproved_streak = 0
-			actions.append(action)
-
-		self.debug(f'actions (parsed): {json.dumps(actions, indent=2)}', sub='llm')
-		return actions
-
-	def _track_denial(self, action_display, denial):
-		"""Record a guardrail denial for a subagent's fail-fast (no-op in a main run).
-
-		A denial that only lacked an approval nobody could give (``UnansweredDenial``) counts
-		toward ``addons.ai.subagent_max_unapproved`` in a row; a hard deny (deny rule, scope)
-		is recorded apart and doesn't count, and an action that passes resets the count.
-		"""
-		if self.is_subagent is not True:
+	def _raise_stop(self, item, signal):
+		"""Record a ``stop`` call as the end of the turn; with choices on a remote run its doc is the prompt."""
+		choices = item.choices or (item.extra_data or {}).get("choices", [])
+		signal.update(stop_reason=item.content, stop_choices=choices, stop_multiple=bool(item.multiple))
+		if not (isinstance(self.backend, RemoteBackend) and choices):
 			return
-		if not hasattr(self, "_blocked"):  # a runner built without _init_options (library use)
-			self._unapproved_streak, self._blocked = 0, {"unapproved": {}, "denied": {}}
-		if isinstance(denial, UnansweredDenial):
-			self._unapproved_streak += 1
-			self._blocked["unapproved"][action_display] = denial.replace(f" ({UNANSWERED_ASK})", "")
-		else:
-			self._blocked["denied"][action_display] = denial
+		item.status = "pending"
+		item._context = {**(item._context or {}), "session_id": self.session_id}
+		item.choices = item.choices or list(choices)
+		signal["stop_prompt_uuid"] = str(uuid.uuid4())
+		item.extra_data = {**(item.extra_data or {}), "prompt_uuid": signal["stop_prompt_uuid"]}
+		# Tracked as soon as it is persisted: a revoke before the wait must still park it.
+		self.backend.track_prompt(signal["stop_prompt_uuid"])
 
-	def _blocked_handback(self):
+	def _blocked_handback(self, ctx):
 		"""The subagent's final response when it stops on unapprovable actions: exactly what
 		was blocked and why, for the parent to get approved (or do itself)."""
 		def _lines(blocked):
@@ -2350,139 +2028,20 @@ class ai(PythonRunner):
 				lines.append(f"- ... and {len(items) - 20} more")
 			return lines
 		parts = [
-			f"Stopped early: {self._unapproved_streak} actions in a row were denied because they need user "
+			f"Stopped early: {ctx.unapproved_streak} actions in a row were denied because they need user "
 			"approval, and this subagent runs non-interactively (nobody can approve them).",
-			"Blocked, needs approval:", *_lines(self._blocked["unapproved"]),
+			"Blocked, needs approval:", *_lines(ctx.blocked["unapproved"]),
 		]
-		if self._blocked["denied"]:
-			parts += ["Denied by guardrail rules or scope (approval won't change these):", *_lines(self._blocked["denied"])]
+		if ctx.blocked["denied"]:
+			parts += ["Denied by guardrail rules or scope (approval won't change these):", *_lines(ctx.blocked["denied"])]
 		parts.append(
 			"To go on: get the user's approval for the blocked commands/targets/paths, then re-run the subagent "
 			"declaring them (run_subagent `commands` / `targets`), or do that work yourself.")
 		content = "\n".join(parts)
 		self.history.add_assistant(self.encryptor.encrypt(content))
 		return Ai(content=content, ai_type="response", mode=self.mode, model=self.model, summary=True,
-		          extra_data={"blocked_unapproved": list(self._blocked["unapproved"]),
-		                      "blocked_denied": list(self._blocked["denied"])})
-
-	# -------------------------------------------------------------------------
-	# Dispatch and collect results
-	# -------------------------------------------------------------------------
-
-	def _dispatch_and_collect(self, actions, ctx):
-		"""Dispatch actions, yield results, add to history.
-
-		Yields OutputType items. Returns a dict describing the end-of-turn signal:
-		``stop_reason`` (set when the model called `stop`), the `stop` doc's
-		``stop_choices``/``stop_multiple``/``stop_prompt_uuid`` (for the interactive
-		pause), and ``new_mode``.
-		Use: result = yield from self._dispatch_and_collect(actions, ctx)
-		"""
-		stop_reason = None
-		stop_choices = None
-		stop_multiple = False
-		stop_prompt_uuid = None
-		new_mode = None
-
-		# Progress signal for the same-answer loop-breaker (see _prompt_and_redetect):
-		# count substantive actions actually dispatched this turn (a stop/steer is not
-		# work). A stop answered the same way but with real work in between is PROGRESS
-		# and must NOT trip the breaker; only same-answer-with-no-new-action means the
-		# run is stuck.
-		self._progress_actions = getattr(self, "_progress_actions", 0) + sum(
-			1 for a in actions if a.get("action") not in ("stop", "steer"))
-
-		is_batch = len(actions) > 1
-		# safe_dispatch_action wraps dispatch so a handler error becomes an Error item
-		# fed back to the LLM, instead of killing the main loop (_run_batch does the
-		# same internally for each of its actions).
-		action_iter = _run_batch(actions, ctx) if is_batch else safe_dispatch_action(actions[0], ctx)
-
-		collected = []
-		for result in action_iter:
-			# Skip execution-only types
-			if isinstance(result, (Stat, Progress, State, Info)):
-				continue
-
-			is_from_subagent = isinstance(result, OutputType) and bool(result._context.get('subagent'))
-
-			if isinstance(result, Ai):
-				if result.ai_type == "stopped":
-					# `stop` is the single end-of-turn signal. Persist the stopped doc in its
-					# FINAL renderable state (add_result dedupes by _uuid, so re-yielding it
-					# would be dropped). For a remote run it doubles as the answerable pending
-					# prompt: stamp status="pending" + choices + session_id + a correlation id
-					# so the poll resolves only THIS stop's answer (not a stale one), exactly
-					# as the follow_up pause did before.
-					stop_reason = result.content
-					stop_choices = result.choices or (result.extra_data or {}).get("choices", [])
-					stop_multiple = bool(result.multiple)
-					# A stop WITH choices becomes the answerable pending prompt (the user picks
-					# a next step). A stop with NO choices is a definitive end — nothing to pick
-					# — so it stays a terminal (non-pending) `stopped` summary; the loop ends the
-					# turn immediately below instead of raising a prompt + polling.
-					if isinstance(self.backend, RemoteBackend) and stop_choices:
-						result.status = "pending"
-						# Correlate on the PERSISTED _context.session_id (a top-level session_id
-						# attr wouldn't serialize) — the same field poll_steers and clients use.
-						result._context = {**(result._context or {}), "session_id": self.session_id}
-						if not result.choices and stop_choices:
-							result.choices = list(stop_choices)
-						# Stamp a unique correlation id (not reusing _uuid, which mongo may
-						# reassign on insert) so the poll matches this exact prompt.
-						stop_prompt_uuid = str(uuid.uuid4())
-						result.extra_data = {
-							**(result.extra_data or {}), "prompt_uuid": stop_prompt_uuid}
-						# Register it as this run's prompt as soon as it is persisted: a
-						# revoke after this batch returns before ask_user, and run end
-						# must still park it.
-						self.backend.track_prompt(stop_prompt_uuid)
-					self.add_result(result, print=not is_from_subagent)
-					continue
-				self.add_result(result, print=not is_from_subagent)
-				if result.ai_type == "mode_changed":
-					# The runner applies the switch after this batch (rebuilds tools +
-					# persona). Fall through so the change_mode call still produces a
-					# tool_result — the turn continues and the provider needs a response.
-					new_mode = result.content
-				elif result.ai_type not in ("shell_output", "response"):
-					continue
-			elif isinstance(result, OutputType):
-				self.add_result(result, print=not is_from_subagent)
-
-			# Query results are existing workspace findings surfaced only for the AI's
-			# observation; collect them for the tool result but don't yield them (which
-			# would re-report/duplicate them into the workspace via the runner hooks).
-			result_context = result._context if isinstance(result, OutputType) else (
-				result.get("_context", {}) if isinstance(result, dict) else {})
-			is_query_result = bool(result_context.get("ai_query_result"))
-			if not is_query_result:
-				# Yield live to caller
-				yield result
-
-			result = result.toDict() if isinstance(result, OutputType) else result
-			# A dispatched CHILD subagent's fragmented output stays OUT of the parent's
-			# tool_result (the parent reads its clean handback instead). But a subagent
-			# ALSO stamps the `subagent` marker on its OWN tool outputs, and those MUST
-			# stay in `collected` — else the subagent never feeds its own tool results
-			# back to its LLM (tool calls acknowledged but empty). Distinguish the two by
-			# session_id: a child has its own (distinct) session_id; my own outputs share
-			# mine. Only a DIFFERENT session_id is a child.
-			is_from_child_subagent = is_from_subagent and result_context.get("session_id") != self.session_id
-			if not is_from_child_subagent:
-				collected.append(result)
-			ctx.results.append(result)
-
-		yield from _yield_tool_results(self, collected)
-		yield from _ack_resultless_calls(self, actions, collected)
-
-		return {
-			"stop_reason": stop_reason,
-			"stop_choices": stop_choices,
-			"stop_multiple": stop_multiple,
-			"stop_prompt_uuid": stop_prompt_uuid,
-			"new_mode": new_mode,
-		}
+		          extra_data={"blocked_unapproved": list(ctx.blocked["unapproved"]),
+		                      "blocked_denied": list(ctx.blocked["denied"])})
 
 	# -------------------------------------------------------------------------
 	# History helpers

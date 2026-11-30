@@ -1,0 +1,249 @@
+"""run_shell: one command as a child `command` task, on the host or in the run's sandbox container."""
+import base64
+import os
+import re
+import subprocess
+import threading
+
+from secator.ai.guardrails.shell import secret_read
+from secator.ai.tools.base import BaseTool, ToolError, _DESCRIPTION_SCHEMA, clip
+from secator.ai.tools.runners import Task, child_context, child_run_opts
+from secator.config import CONFIG
+from secator.definitions import VERSION
+from secator.output_types import Ai, Info, Warning
+from secator.rich import console, maybe_status
+
+_MAX_OUTPUT_CHARS = 4000
+_SHELL_TIMEOUT = 30
+SENSITIVE_ENV_PREFIXES = (
+	"SECATOR_", "ANTHROPIC_", "OPENAI_", "GOOGLE_", "AZURE_", "AWS_", "GCP_", "GITHUB_TOKEN", "GITLAB_TOKEN",
+	"SLACK_TOKEN", "DISCORD_TOKEN", "SECRET_", "TOKEN_", "API_KEY", "PRIVATE_KEY",
+)
+_CREDS_URL_RE = re.compile(r"[a-zA-Z][\w+.\-]*://[^\s:/@]+:[^\s@/]+@[^\s'\"]*")
+
+# Sandbox: one container per run. Shells of a run share it, so its creation is serialized.
+_SANDBOX_CREATE_LOCK = threading.Lock()
+_SANDBOX_MEMORY = os.environ.get("SECATOR_AI_SANDBOX_MEMORY", "1g")
+_SANDBOX_PIDS = os.environ.get("SECATOR_AI_SANDBOX_PIDS", "256")
+# Empty: the container runtime's default bridge. `host` trades isolation for network throughput.
+_SANDBOX_NETWORK = os.environ.get("SECATOR_AI_SANDBOX_NETWORK", "")
+# Installed when the container is created, in case the image is bare; empty disables it.
+_SANDBOX_PACKAGES = os.environ.get("SECATOR_AI_SANDBOX_PACKAGES", "git curl wget python3 python3-pip ca-certificates")
+_SANDBOX_DEFAULT_IMAGE = "freelabz/secator:{version}-lite"
+# Probed in this order. apt ignores gai.conf, so it is told to use IPv4 itself (see the bootstrap).
+_PKG_INSTALL_CMDS = {
+	"apk": "apk add --no-cache -q {pkgs}",
+	"apt-get": ("export DEBIAN_FRONTEND=noninteractive && apt-get -o Acquire::ForceIPv4=true update -qq && "
+	            "apt-get -o Acquire::ForceIPv4=true install -y -qq --no-install-recommends {pkgs}"),
+	"dnf": "dnf install -y -q {pkgs}",
+	"yum": "yum install -y -q {pkgs}",
+}
+_PKG_NAME_MAP = {"apk": {"python3-pip": "py3-pip"}}
+
+
+def _sanitized_env():
+	"""The process environment without the variables that look like credentials."""
+	def sensitive(name):
+		return name.startswith(SENSITIVE_ENV_PREFIXES) or any(s in name for s in ("KEY", "SECRET", "TOKEN", "PASSWORD"))
+	return {k: v for k, v in os.environ.items() if not sensitive(k.upper())}
+
+
+def _scrub_secrets(text):
+	"""``text`` without the secret values of the environment and without credentials in URLs."""
+	for name, value in os.environ.items():
+		named = any(s in name.upper() for s in ("KEY", "SECRET", "TOKEN", "PASSWORD", "PRIVATE"))
+		if len(value) >= 8 and (named or re.search(r"://[^\s:/@]+:[^\s@/]+@", value)):
+			text = text.replace(value, "[REDACTED]")
+	return _CREDS_URL_RE.sub("[REDACTED]", text)
+
+
+def _docker(*args, timeout=None):
+	return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+
+
+def _sandbox_image():
+	"""The sandbox image: config, else the environment override, else the release image."""
+	image = CONFIG.addons.ai.isolated_container_image or _SANDBOX_DEFAULT_IMAGE
+	if image == _SANDBOX_DEFAULT_IMAGE:
+		image = os.environ.get("SECATOR_AI_SANDBOX_IMAGE", image)
+	return image.replace("{version}", VERSION)
+
+
+def _sandbox_container_name(ctx):
+	key = str(ctx.context.get("run_id") or ctx.session_id or "adhoc")
+	return "sbx-" + re.sub(r"[^A-Za-z0-9_.-]", "-", key)[:48]
+
+
+def _sandbox_is_running(name):
+	state = _docker("inspect", "-f", "{{.State.Running}}", name)
+	return state.returncode == 0 and state.stdout.strip() == "true"
+
+
+def _install_base_packages(name):
+	"""Install the base packages in a new sandbox; a failure is a warning, the model can install on demand."""
+	try:
+		probe = "for pm in " + " ".join(_PKG_INSTALL_CMDS) + "; do command -v $pm >/dev/null 2>&1 && echo $pm && exit 0; done"
+		found = _docker("exec", "-u", "0", name, "sh", "-c", probe, timeout=30)
+		manager = found.stdout.strip()
+		if manager not in _PKG_INSTALL_CMDS:
+			raise RuntimeError((found.stderr.strip().splitlines() or [
+				"no supported package manager (apk/apt-get/dnf/yum) in the image"])[-1])
+		packages = " ".join(_PKG_NAME_MAP.get(manager, {}).get(pkg, pkg) for pkg in _SANDBOX_PACKAGES.split())
+		done = _docker("exec", "-u", "0", name, "sh", "-c", _PKG_INSTALL_CMDS[manager].format(pkgs=packages), timeout=300)
+		if done.returncode != 0:
+			error = (done.stderr or done.stdout or "").strip().splitlines()
+			raise RuntimeError(f"{manager} exited {done.returncode}" + (f": {error[-1]}" if error else ""))
+	except Exception as e:
+		console.print(Warning(message=f"Sandbox {name}: could not install base packages ({_SANDBOX_PACKAGES}): {e}"))
+
+
+def _ensure_sandbox_container(ctx):
+	"""Name of the run's sandbox container, created on first use."""
+	name = _sandbox_container_name(ctx)
+	if _sandbox_is_running(name):
+		return name
+	reports, image = str(CONFIG.dirs.reports), _sandbox_image()
+	with _SANDBOX_CREATE_LOCK:  # covers the creation only: the slow package install runs outside it
+		if _sandbox_is_running(name):
+			return name
+		_docker("rm", "-f", name)
+		pulling = _docker("image", "inspect", image).returncode != 0
+		status = "Starting the isolated container…"
+		if pulling:
+			status = f"Pulling image {image} (first run, this can take a minute)…"
+		with maybe_status(f"[bold orange3]{status}[/]", spinner="dots"):
+			# The reports folder is mounted at its own path, so the paths the model knows exist in the
+			# container. The image's entrypoint is replaced: it would not keep the container alive.
+			run = _docker(
+				"run", "-d", "--name", name, "--memory", _SANDBOX_MEMORY, "--pids-limit", _SANDBOX_PIDS,
+				*(["--network", _SANDBOX_NETWORK] if _SANDBOX_NETWORK else []),
+				"-v", f"{name}:/work", "-v", f"{reports}:{reports}", "-w", "/work",
+				"--entrypoint", "sleep", image, "infinity")
+		if run.returncode != 0:
+			if _sandbox_is_running(name):  # another process created it meanwhile
+				return name
+			raise RuntimeError((run.stderr or run.stdout or "").strip() or f"docker run exited {run.returncode}")
+		if not _sandbox_is_running(name):
+			logs = _docker("logs", "--tail", "5", name, timeout=30)
+			out = (logs.stderr or logs.stdout or "").strip()
+			raise RuntimeError(f"sandbox container exited right after start{': ' + out if out else ''}")
+	try:
+		# /work is a fresh volume owned by root and the image's user must write to it. Name resolution
+		# prefers IPv4: on an IPv4-only sandbox network every lookup would first hang on IPv6.
+		_docker("exec", "-u", "0", name, "sh", "-c",
+		        'chmod 1777 /work; printf "precedence ::ffff:0:0/96 100\\n" > /etc/gai.conf', timeout=30)
+	except Exception:  # the bootstrap is a convenience: the shell must still run
+		pass
+	if _SANDBOX_PACKAGES.strip():
+		with maybe_status("[bold orange3]Setting up the isolated container…[/]", spinner="dots"):
+			_install_base_packages(name)
+	console.print(Info(message=f"Isolated container {name} ready ({image})"))
+	return name
+
+
+def _teardown_sandbox_container(ctx):
+	"""Remove the run's sandbox container and its volume."""
+	_docker("rm", "-f", "-v", _sandbox_container_name(ctx))
+
+
+def _wrap_docker_exec(name, command):
+	"""The command to run on the host so that ``command`` runs in the sandbox, whatever its quoting."""
+	encoded = base64.b64encode(command.encode()).decode()
+	return f"docker exec {name} sh -lc 'echo {encoded} | base64 -d | sh'"
+
+
+def _timeout(requested):
+	"""Seconds a command may run: the model's value, at least the default, at most the task ceiling."""
+	default = CONFIG.security.shell_default_timeout or _SHELL_TIMEOUT
+	try:
+		wanted = max(int(requested), default)
+	except (TypeError, ValueError):
+		wanted = default
+	ceiling = CONFIG.celery.task_max_timeout
+	return min(wanted, ceiling) if ceiling is not None and ceiling > 0 else wanted
+
+
+class RunShell(BaseTool):
+	name = "run_shell"
+	action = "shell"
+	untrusted = True
+	truncation_hint = ('\nToo much output — re-run with a narrower command (filter/grep, '
+	                   'limit the range, or target a single item).')
+	schema = {"type": "function", "function": {
+		"name": "run_shell",
+		"description": "Run an arbitrary shell command for exploration, exploitation, or data analysis. "
+		               "Commands default to a 30s timeout; if one times out and just needs longer (a slow "
+		               "install, a long scan), re-run it with a higher `timeout`. "
+		               "Example (good): run_shell(command='curl -sk https://10.0.0.1/ | head -50', description='Grab the HTTP banner'). "  # noqa: E501
+		               "Bad: run_shell() — no command.",
+		"parameters": {
+			"type": "object",
+			"properties": {
+				"command": {"type": "string", "description": "The shell command to execute."},
+				"timeout": {
+					"type": "integer",
+					"description": "Optional max run time in seconds for THIS command (default 30). Raise it for a "
+					               "slow command (install, long scan) and re-run after a timeout. Capped at the "
+					               "server's configured maximum task timeout; values below the default are floored."
+				},
+				"description": _DESCRIPTION_SCHEMA
+			},
+			"required": ["command", "description"]
+		}
+	}}
+
+	def display(self, call):
+		return call.get("command", "")
+
+	def label(self, call):
+		return f"shell: {call.get('command', '')[:40]}"
+
+	def preflight(self, call, ctx):
+		"""Refuse to read the installation's secrets: no rule, approval or bypass lifts this on the host."""
+		command = call.get("command", "")
+		denial = None if ctx.isolated else secret_read(command)
+		if not denial:
+			return None
+		yield Ai(content=command, ai_type="shell")
+		yield Ai(content=f"[denied] {denial}", ai_type="shell_output")
+		return True
+
+	def run(self, call, ctx):
+		from secator.tasks.command import command as CommandTask
+		command = exec_command = call.get("command", "")
+		if ctx.dry_run:
+			where = f" (in sandbox {_sandbox_container_name(ctx)})" if ctx.isolated else ""
+			yield Info(message=f"[DRY RUN]{where} Would run: {command}")
+			return
+		if ctx.isolated:
+			try:
+				exec_command = _wrap_docker_exec(_ensure_sandbox_container(ctx), command)
+			except Exception as e:
+				yield Ai(content=command, ai_type="shell")
+				yield Ai(content=f"[sandbox error] could not start isolation container: {e}", ai_type="shell_output")
+				return
+		context, hooks = child_context(call, ctx)
+		timeout = _timeout(call.get("timeout"))
+		try:
+			# The command task is built directly, so its output is kept: its hooks are the ones of a
+			# task. No tty: a command that prompts (sudo) fails at once instead of hanging the run.
+			runner = CommandTask(
+				[exec_command], hooks=hooks.get(Task, {}), context=context,
+				**{**child_run_opts(ctx), "print_cmd": False, "dangerous": False, "env": _sanitized_env(),
+				   "tty": False, "description": call.description})
+			ctx.record_runner(runner, context["task_id"])
+			runner.max_timeout = timeout
+			runner.monitor_poll_interval = min(1.0, timeout)  # the default cadence would miss a short timeout
+			yield Ai(content=command, ai_type="shell", _context=context, extra_data={
+				"runner_id": context["task_id"], "runner_type": "task", "description": call.description})
+			runner.run()
+		except Exception as e:
+			raise ToolError(f"Shell command failed: {e}")
+		# Secrets are removed before the cut: one in the dropped middle would otherwise survive.
+		output = clip(_scrub_secrets(runner.output or "(no output)"), _MAX_OUTPUT_CHARS)
+		if runner.timed_out:
+			ceiling = CONFIG.celery.task_max_timeout
+			cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""
+			output += (f"\n\n[timed out after {timeout}s] If this command just needs longer, "
+			           f"re-run it with a higher `timeout`{cap}; otherwise change the approach.")
+		yield Ai(content=output, ai_type="shell_output", extra_data={"runner_id": context["task_id"]}, _context=context)

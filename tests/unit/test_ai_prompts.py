@@ -502,9 +502,9 @@ class TestPrompts(unittest.TestCase):
 
 	def test_rendered_prompts_have_no_phantom_run_query_tool(self):
 		"""Examples must call the real query_workspace tool, never a phantom run_query (D1)."""
-		from secator.ai.tools import TOOL_ACTION_MAP
-		self.assertEqual(TOOL_ACTION_MAP["query_workspace"], "query")
-		self.assertNotIn("run_query", TOOL_ACTION_MAP)
+		from secator.ai.tools import TOOLS_BY_NAME
+		self.assertEqual(TOOLS_BY_NAME["query_workspace"].action, "query")
+		self.assertNotIn("run_query", TOOLS_BY_NAME)
 		for mode in ("scan", "chat", "exploit", "monitor"):
 			prompt = get_system_prompt(mode)
 			self.assertNotIn("run_query", prompt, f"phantom run_query in {mode!r} prompt")
@@ -514,7 +514,7 @@ class TestPrompts(unittest.TestCase):
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestIsolationPrompts(unittest.TestCase):
 	"""Isolation is a run setting: with --isolated, run_shell already runs in the per-run
-	sandbox container (secator.ai.tools.runners). The <shell_environment> block is picked
+	sandbox container (secator.ai.tools.shell). The <shell_environment> block is picked
 	from that runtime state (sandbox vs host), with the sandbox image from config and its
 	package manager derived from the image name."""
 
@@ -524,12 +524,13 @@ class TestIsolationPrompts(unittest.TestCase):
 		with patch("secator.ai.context.load_context_blocks", return_value=[]):
 			if image is None:
 				return get_system_prompt(mode, workspace_path="/tmp/ws", isolated=isolated)
-			with patch("secator.ai.tools._sandbox._sandbox_image", return_value=image):
+			with patch("secator.ai.tools.shell._sandbox_image", return_value=image):
 				return get_system_prompt(mode, workspace_path="/tmp/ws", isolated=isolated)
 
 	@staticmethod
 	def _block(prompt):
-		return "Shell isolation" + prompt.split("<shell_environment>\nShell isolation", 1)[1].split("\n</shell_environment>", 1)[0]
+		block = prompt.split("<shell_environment>\nShell isolation", 1)[1].split("\n</shell_environment>", 1)[0]
+		return "Shell isolation" + block
 
 	def test_guardrails_has_no_container_retry_hint(self):
 		from secator.ai.prompts import load_prompt
@@ -576,8 +577,8 @@ class TestIsolationPrompts(unittest.TestCase):
 
 	def test_sandbox_error_string_matches_run_shell(self):
 		import inspect
-		from secator.ai.tools import runners
-		self.assertIn("could not start isolation container", inspect.getsource(runners))
+		from secator.ai.tools import shell
+		self.assertIn("[sandbox error] could not start isolation container", inspect.getsource(shell))
 
 	def test_package_manager_variants(self):
 		"""The default image (Alpine, unprivileged `secator` user with sudo for `apk add`) gets
@@ -674,7 +675,6 @@ class TestScopeInPrompt(unittest.TestCase):
 		self.assertIn("hostname", section)
 		self.assertIn("not its resolved IP", section)
 
-
 	def test_current_mode_banner_is_programmatic(self):
 		"""Every mode's rendered prompt starts with a registry-derived current-mode
 		statement, so the model always knows its mode. Adding a mode to MODES gets this
@@ -686,7 +686,7 @@ class TestScopeInPrompt(unittest.TestCase):
 			self.assertIn(f"operating in {m.upper()} mode", prompt)
 		# programmatic: a mode name not in MODES still yields a correct banner.
 		banner = build_mode_banner("monitor", {"description": "re-verify the attack surface",
-		                                        "tools": ["query_workspace", "stop"]})
+		                                       "tools": ["query_workspace", "stop"]})
 		self.assertIn("operating in MONITOR mode", banner)
 		self.assertIn("re-verify the attack surface", banner)
 		# no change_mode in that mode -> no change_mode hint

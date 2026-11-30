@@ -7,6 +7,14 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
+from secator.definitions import ADDONS_ENABLED
+
+# Imported with the test module, never from inside a test: these helpers hold the runner class, which
+# must be the one every other module of the session uses.
+if ADDONS_ENABLED.get('ai', False):
+	from tests.unit.test_ai_loop import _drain, _runner_ctx, _tool_run
+	from tests.unit.test_ai_resilience import _make_loop_task, _tc
+
 
 class TestRestoreHistoryFromDB(unittest.TestCase):
 	"""Verify restore_history_from_db rebuilds an equivalent ChatHistory from Mongo docs."""
@@ -501,10 +509,8 @@ class TestRemoteResumeBranch(unittest.TestCase):
 	"""Verify the yielder remote-resume branch picks Mongo restore vs fresh start."""
 
 	def _make_task(self, prior_docs, backend_name="mongodb"):
-		from secator.tasks.ai import ai
-
-		task = ai.__new__(ai)
-		# Minimal attributes the branch touches
+		task = _make_loop_task(mode="auto", subagent=False)
+		# What the branch reads
 		task.interactive = "remote"
 		task.session_id = "sess-123"
 		task.session_name = ""
@@ -668,9 +674,7 @@ class TestTurnIdempotency(unittest.TestCase):
 	incomplete turn must still resume and run."""
 
 	def _make_task(self, marker_docs, prior_docs, celery_id="turn-abc"):
-		from secator.tasks.ai import ai
-
-		task = ai.__new__(ai)
+		task = _make_loop_task(mode="auto", subagent=False)
 		task.interactive = "remote"
 		task.session_id = "sess-123"
 		task.session_name = ""
@@ -806,8 +810,7 @@ class TestFastDetectMode(unittest.TestCase):
 		self.assertTrue(tool_matches_mode("stop", get_mode_config("exploit")["tools"]))
 
 	def _make_task(self, prompt, mode=""):
-		from secator.tasks.ai import ai
-		task = ai.__new__(ai)
+		task = _make_loop_task(mode="auto", subagent=False)
 		task.mode = mode
 		# Mirror _resolve_opts: empty/"auto" opt -> auto-detect; a concrete mode -> hard-set.
 		task.mode_is_auto = mode in ("", "auto")
@@ -888,37 +891,15 @@ class TestSessionIdStampedOnContext(unittest.TestCase):
 	unqueryable and a remote resume restores an empty history.
 	"""
 
-	def _drive_init(self, context, run_opts=None):
-		from secator.tasks.ai import ai
-		task = ai.__new__(ai)
-		task.context = context
-		task.run_opts = run_opts or {}
-		task._view = lambda *a, **kw: []  # results property reads _view()
-		task.inputs = []
-		task._reports_folder = None
-		task.sync = True
-		opt_values = {
-			"resume": False, "subagent": False, "model": "m", "intent_model": "im",
-			"api_base": None, "api_key": "k", "sensitive": False, "mode": "chat",
-			"max_tokens_total": 100000, "max_workers": 1, "max_iterations": 10,
-			"temperature": 0.7, "context_warnings": True, "async_tasks": False,
-			"dangerous": False, "interactive": "remote",
-		}
-		task.get_opt_value = lambda key: opt_values.get(key)
-		with contextlib.ExitStack() as stack:
-			stack.enter_context(patch('secator.tasks.ai.PermissionEngine'))
-			stack.enter_context(patch('secator.tasks.ai.create_backend'))
-			stack.enter_context(patch('secator.tasks.ai.SensitiveDataEncryptor'))
-			stack.enter_context(patch.object(type(task), 'reports_folder', property(lambda self: None)))
-			stack.enter_context(patch.object(type(task), 'id', 'runner-id-42', create=True))
-			task._init_options()
-		return task
+	def _drive_init(self, context):
+		"""A real runner on the remote channel whose options were resolved from `context`."""
+		return _make_loop_task(mode="chat", subagent=False, interactive="remote", context=context)
 
 	def test_stamped_when_locally_derived(self):
 		"""No session_id anywhere -> falls back to str(self.id) AND is written to context."""
 		task = self._drive_init(context={"workspace_id": "ws1"})
-		self.assertEqual(task.session_id, "runner-id-42")
-		self.assertEqual(task.context["session_id"], "runner-id-42")
+		self.assertEqual(task.session_id, str(task.id))
+		self.assertEqual(task.context["session_id"], str(task.id))
 
 	def test_platform_supplied_session_id_preserved(self):
 		"""A dispatcher-supplied context session_id is kept and remains the stamped value."""
@@ -944,8 +925,7 @@ class TestLocalResumeAdoptsSessionId(unittest.TestCase):
 	def _make_task(self, model="gpt-4o"):
 		from secator.tasks.ai import ai
 
-		task = ai.__new__(ai)
-		task.inputs = []
+		task = ai([], print_item=False, print_line=False, print_cmd=False)
 		task._view = lambda *a, **kw: []  # results property reads _view()
 		task.run_opts = {"resume": True}
 		task.sync = True
@@ -1304,12 +1284,8 @@ class TestAddAssistantToHistory(unittest.TestCase):
 	"""
 
 	def _make_task(self, encryptor=NullEncryptor()):
-		from secator.tasks.ai import ai
-		from secator.ai.history import ChatHistory
-
-		task = ai.__new__(ai)
+		task = _make_loop_task(mode="auto", subagent=False)
 		task.encryptor = encryptor
-		task.history = ChatHistory()
 		return task
 
 	def test_add_assistant_returns_message_with_tool_calls(self):
@@ -1346,204 +1322,109 @@ class TestAddAssistantToHistory(unittest.TestCase):
 		self.assertTrue(capped["content"].endswith('…[capped]'))
 
 
-class TestDispatchAndCollectPersistsToolResult(unittest.TestCase):
-	"""Task 3: _dispatch_and_collect must emit a tool_result Ai (in addition to
-	appending to self.history) at every add_tool_result site, so the tool turn
-	round-trips through session restore. Drives the real _dispatch_and_collect
-	with a minimal fake self, patching the shell handler to control the single
-	collected result (mirrors the existing _dispatch_and_collect harness in
-	test_ai_loop.py's TestLoopResilientToActionErrors)."""
+class TestRunToolsPersistsToolResult(unittest.TestCase):
+	"""_run_tools must emit a tool_result Ai (in addition to appending to
+	self.history) for every tool message, so the tool turn round-trips through
+	session restore. Drives the real _run_tools of a real runner; the tool's `run`
+	is replaced to control the single collected result."""
 
-	def _make_fake_self(self, context=None):
-		from secator.ai.interactivity import CLIBackend
+	def _drive(self, tool_call, run=None, add_result=None, **opts):
+		"""Run one tool call: (the runner, the items it yielded)."""
+		task = _make_loop_task(context={"session_id": "sess-tool-result"}, **opts)
+		if add_result:
+			task.add_result = add_result
+		with _tool_run(tool_call.function.name, run) if run else contextlib.nullcontext():
+			yielded, _ = _drain(task._run_tools([tool_call], _runner_ctx(task)))
+		return task, yielded
 
-		class _FakeHistory:
-			def __init__(self):
-				self.tool_results = []
-
-			def get_action_budget(self, model):
-				return 10000
-
-			def add_tool_result(self, name, tc_id, content, runner_id="", runner_type=""):
-				self.tool_results.append((name, tc_id, content))
-
-		fake_self = MagicMock()
-		fake_self.backend = CLIBackend()
-		fake_self.session_id = "sess-tool-result"
-		fake_self.model = "test-model"
-		fake_self.reports_folder = None
-		fake_self.encryptor = NullEncryptor()
-		fake_self.context = context if context is not None else {}
-		fake_self.history = _FakeHistory()
-		persisted = []
-		fake_self.add_result = lambda item, **kw: persisted.append(item)
-		return fake_self, persisted
-
-	def _drive(self, fake_self, ctx, action):
-		from secator.tasks.ai import ai as AiTask
-		from secator.output_types import Ai as _Ai
-
-		def _shell_ok(*a, **k):
-			# ai_type="shell_output" is required for the result to reach `collected`
-			# (see _dispatch_and_collect: Info/Stat/Progress/State are skipped
-			# entirely, and Ai results only collect for ai_type in
-			# ("shell_output", "response")).
-			yield _Ai(content="ok", ai_type="shell_output", _context={
-				"tool_call_id": action["tool_call_id"],
-				"tool_call_name": action["tool_call_name"],
-			})
-
-		with patch("secator.ai.tools.runners.RunShell.run", staticmethod(_shell_ok)):
-			gen = AiTask._dispatch_and_collect(fake_self, [action], ctx)
-			yielded = list(gen)
-		return yielded
+	def _tool_results(self, task, yielded):
+		"""The tool messages of the history, and the tool_result docs that persist them."""
+		from secator.output_types import Ai
+		messages = [m for m in task.history.messages if m["role"] == "tool"]
+		return messages, [r for r in yielded if isinstance(r, Ai) and r.ai_type == "tool_result"]
 
 	def test_tool_result_ai_emitted_matching_tool_call_id_and_content(self):
 		from secator.output_types import Ai
 
-		ctx = MagicMock()
-		ctx.results = []
-		action = {
-			"action": "shell",
-			"command": "echo hi",
-			"tool_call_id": "tc_ok",
-			"tool_call_name": "run_shell",
-		}
-		fake_self, _persisted = self._make_fake_self()
-		yielded = self._drive(fake_self, ctx, action)
+		def _shell_ok(call, ctx):
+			# a `shell_output` is what the model reads back of a shell call
+			yield Ai(content="ok", ai_type="shell_output")
+
+		task, yielded = self._drive(_tc("run_shell", {"command": "echo hi"}, "tc_ok"), _shell_ok)
+		messages, tool_result_ais = self._tool_results(task, yielded)
 
 		# The tool result was appended to LLM-visible history exactly once.
-		self.assertEqual(len(fake_self.history.tool_results), 1)
-		name, tc_id, tool_result_str = fake_self.history.tool_results[0]
-		self.assertEqual(tc_id, "tc_ok")
+		self.assertEqual([m["tool_call_id"] for m in messages], ["tc_ok"])
 
 		# A matching tool_result Ai was yielded alongside the history append.
-		tool_result_ais = [r for r in yielded if isinstance(r, Ai) and r.ai_type == "tool_result"]
 		self.assertEqual(len(tool_result_ais), 1)
 		doc = tool_result_ais[0]
 		self.assertEqual(doc.message["role"], "tool")
-		self.assertEqual(doc.message["tool_call_id"], tc_id)
-		self.assertEqual(doc.message["name"], name)
+		self.assertEqual(doc.message["tool_call_id"], "tc_ok")
+		self.assertEqual(doc.message["name"], messages[0]["name"])
 		# Byte-exact: same (truncated+encrypted) string that went to history, no re-processing.
-		self.assertEqual(doc.message["content"], tool_result_str)
+		self.assertEqual(doc.message["content"], messages[0]["content"])
 
 	def test_tool_result_runner_id_from_group_result_context(self):
-		"""For a runner tool (run_task/run_workflow/run_scan) runner_id is pulled from the
+		"""For a runner tool (run_task/run_workflow) runner_id is pulled from the
 		collected finding's own _context.<type>_id (stamped by the persistence hooks),
 		NOT from self.context. Non-runner tools (e.g. run_shell) get no runner_id."""
-		from secator.output_types import Ai, Tag
+		from secator.output_types import Tag
 
-		ctx = MagicMock()
-		ctx.results = []
-		action = {
-			"action": "task",
-			"name": "testtask",
-			"targets": [],
-			"tool_call_id": "tc_runner",
-			"tool_call_name": "run_task",
-		}
-		fake_self, _persisted = self._make_fake_self()
+		def _task_with_id(call, ctx):
+			yield Tag(name="t", match="m", value="v", _context={"task_id": "task-xyz"})
 
-		def _task_with_id(*a, **k):
-			yield Tag(name="t", match="m", value="v", _context={
-				"tool_call_id": action["tool_call_id"],
-				"tool_call_name": action["tool_call_name"],
-				"task_id": "task-xyz",
-			})
+		# The runner's own add_result re-stamps what it adds with its own task id: kept out of this test.
+		task, yielded = self._drive(
+			_tc("run_task", {"name": "nmap", "targets": ["10.0.0.1"]}, "tc_runner"), _task_with_id,
+			add_result=lambda item, **kw: None)
+		messages, tool_result_ais = self._tool_results(task, yielded)
 
-		with patch("secator.ai.tools.runners.RunTask.run", staticmethod(_task_with_id)):
-			from secator.tasks.ai import ai as AiTask
-			yielded = list(AiTask._dispatch_and_collect(fake_self, [action], ctx))
-
-		tool_result_ais = [r for r in yielded if isinstance(r, Ai) and r.ai_type == "tool_result"]
 		self.assertEqual(len(tool_result_ais), 1)
 		self.assertEqual(tool_result_ais[0].extra_data.get("runner_id"), "task-xyz")
 		self.assertEqual(tool_result_ais[0].extra_data.get("runner_type"), "task")
+		self.assertNotEqual(task.context.get("task_id"), "task-xyz")
+		self.assertEqual((messages[0].get("_runner_id"), messages[0].get("_runner_type")), ("task-xyz", "task"))
 
 	def test_tool_result_ai_emitted_on_error_paths(self):
-		"""Malformed-JSON / unknown-tool / guardrail-denial error paths (in
-		_process_tool_calls) also emit a tool_result Ai, not just the success
-		path in _dispatch_and_collect."""
-		from secator.tasks.ai import ai as AiTask
-		from secator.output_types import Ai
+		"""Malformed-JSON / unknown-tool / guardrail-denial error paths also emit a
+		tool_result Ai, not just the success path."""
+		task, yielded = self._drive(_tc("run_shell", "{not json", "tc_bad_json"))
+		messages, tool_result_ais = self._tool_results(task, yielded)
 
-		class _FakeHistory:
-			def __init__(self):
-				self.tool_results = []
-
-			def add_tool_result(self, name, tc_id, content, runner_id="", runner_type=""):
-				self.tool_results.append((name, tc_id, content))
-
-		fake_self = MagicMock()
-		fake_self.encryptor = NullEncryptor()
-		fake_self.context = {}
-		fake_self.history = _FakeHistory()
-		fake_self.debug = MagicMock()
-		fake_self.dangerous = True  # skip guardrails entirely; force the malformed-JSON path
-
-		tc = MagicMock()
-		tc.id = "tc_bad_json"
-		tc.function.name = "run_shell"
-		tc.function.arguments = "{not json"
-
-		ctx = MagicMock()
-		items = list(AiTask._process_tool_calls(fake_self, [tc], ctx))
-
-		self.assertEqual(len(fake_self.history.tool_results), 1)
-		_, tc_id, error_content = fake_self.history.tool_results[0]
-
-		tool_result_ais = [i for i in items if isinstance(i, Ai) and i.ai_type == "tool_result"]
+		self.assertEqual([m["tool_call_id"] for m in messages], ["tc_bad_json"])
 		self.assertEqual(len(tool_result_ais), 1)
 		doc = tool_result_ais[0]
 		self.assertEqual(doc.message["role"], "tool")
-		self.assertEqual(doc.message["tool_call_id"], tc_id)
-		self.assertEqual(doc.message["content"], error_content)
+		self.assertEqual(doc.message["tool_call_id"], "tc_bad_json")
+		self.assertEqual(doc.message["content"], messages[0]["content"])
+		self.assertIn("malformed JSON arguments", messages[0]["content"])
 
 	def test_guardrail_denial_emits_tool_result_not_warning(self):
 		"""A guardrail denial (e.g. out-of-scope target) must surface the reason ONCE —
 		the tool_result bubble the model reads — and NOT also yield a redundant Warning
-		into the stream (which rendered the denial twice in the live UI). Regression from
-		two AI runs where every out-of-scope run_task showed the reason twice."""
-		import json
-		from secator.tasks.ai import ai as AiTask
-		from secator.output_types import Ai, Warning as WarningItem
-
-		class _FakeHistory:
-			def __init__(self):
-				self.tool_results = []
-
-			def add_tool_result(self, name, tc_id, content, runner_id="", runner_type=""):
-				self.tool_results.append((name, tc_id, content))
-
-		fake_self = MagicMock()
-		fake_self.encryptor = NullEncryptor()
-		fake_self.context = {}
-		fake_self.history = _FakeHistory()
-		fake_self.debug = MagicMock()
-		fake_self.dangerous = False  # run the guardrail path
-
-		tc = MagicMock()
-		tc.id = "tc_scope"
-		tc.function.name = "run_task"
-		tc.function.arguments = json.dumps({"name": "httpx", "targets": ["64.130.50.49:22"]})
-
+		into the stream (which rendered the denial twice in a live front end)."""
+		from secator.ai.tools.base import Denial
+		from secator.output_types import Warning as WarningItem
 		denial = "Target 64.130.50.49:22 is not in the allowed scope (reason: out_of_scope)"
 
-		def _fake_check_guardrails(action, ctx_):
+		def _fake_authorize(call, ctx):
 			if False:
 				yield  # make it a generator
-			return denial
+			return Denial(denial)
 
-		ctx = MagicMock()
-		with patch("secator.tasks.ai.check_guardrails", _fake_check_guardrails):
-			items = list(AiTask._process_tool_calls(fake_self, [tc], ctx))
+		with patch("secator.ai.tools.pipeline.authorize", _fake_authorize):
+			task, yielded = self._drive(
+				_tc("run_task", {"name": "httpx", "targets": ["64.130.50.49:22"]}, "tc_scope"), dangerous=False)
+		messages, tool_results = self._tool_results(task, yielded)
 
 		# Exactly one denial surfaced to the model, via the tool_result — no Warning.
-		tool_results = [i for i in items if isinstance(i, Ai) and i.ai_type == "tool_result"]
-		warnings = [i for i in items if isinstance(i, WarningItem)]
+		warnings = [i for i in yielded if isinstance(i, WarningItem)]
 		self.assertEqual(len(tool_results), 1)
 		self.assertIn("out_of_scope", tool_results[0].message["content"])
+		self.assertEqual(tool_results[0].extra_data["blocked"], True)
 		self.assertEqual(warnings, [])
+		self.assertEqual([m["tool_call_id"] for m in messages], ["tc_scope"])
 
 
 class TestPickSessionViaBackend(unittest.TestCase):

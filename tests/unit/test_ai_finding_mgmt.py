@@ -7,8 +7,10 @@ from unittest.mock import MagicMock
 from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
-	from secator.ai.actions import ActionContext, dispatch_action
-	from secator.ai.tools import build_tool_schemas, tool_call_to_action
+	from secator.ai.actions import ActionContext
+	from secator.ai.tools import TOOLS_BY_NAME, build_tool_schemas
+	from secator.ai.tools.base import Call
+	from secator.ai.tools.pipeline import dispatch
 	from secator.ai.guardrails import PermissionEngine
 	from secator.output_types import Ai, Error, ExploitAttempt
 
@@ -88,18 +90,11 @@ class TestFindingMgmtTools(unittest.TestCase):
 		for t in write_tools:
 			self.assertNotIn(t, chat_names, f'{t} must not be exposed in read-only chat')
 
-	def test_tool_call_maps_to_action(self):
-		a = tool_call_to_action('mark_vuln_exploited', {'_uuid': 'u1', 'poc': 'x'})
-		self.assertEqual(a['action'], 'mark_vuln_exploited')
-		b = tool_call_to_action('mark_vuln_false_positive', {'_uuid': 'u1', 'reason': 'nope'})
-		self.assertEqual(b['action'], 'mark_vuln_false_positive')
-		c = tool_call_to_action('update_finding', {'_uuid': 'u1', 'fields': {'severity': 'high'}})
-		self.assertEqual(c['action'], 'update_finding')
-
 	def test_guardrails_auto_allow(self):
 		engine = PermissionEngine(config={'allow': [], 'deny': [], 'ask': []}, in_scope=['only.example.com'])
-		for act in ('mark_vuln_exploited', 'mark_vuln_false_positive', 'mark_vuln_exploit_failed', 'update_finding'):
-			self.assertEqual(engine.check_action({'action': act, '_uuid': 'u1'}).decision, 'allow', act)
+		for name in ('mark_vuln_exploited', 'mark_vuln_false_positive', 'mark_vuln_exploit_failed', 'update_finding'):
+			request = TOOLS_BY_NAME[name].permission(Call(name, {'_uuid': 'u1'}))
+			self.assertEqual(engine.check_action(request).decision, 'allow', name)
 
 	def test_console_rendering_is_friendly(self):
 		"""The action line uses a friendly label and shows the finding NAME, not the
@@ -107,19 +102,19 @@ class TestFindingMgmtTools(unittest.TestCase):
 		import re
 		strip = lambda s: re.sub(r'\x1b\[[0-9;]*m', '', s)  # noqa: E731
 		cases = [
-			({'action': 'mark_vuln_exploited', '_uuid': 'u1', 'poc': '# poc'}, 'Marked exploited'),
-			({'action': 'mark_vuln_false_positive', '_uuid': 'u1', 'reason': 'dup'}, 'Marked false positive'),
-			({'action': 'mark_vuln_exploit_failed', '_uuid': 'u1', 'reason': 'waf'}, 'Marked exploit-failed'),
-			({'action': 'update_finding', '_uuid': 'u1', 'fields': {'severity': 'high'}}, 'Updated finding'),
+			(Call('mark_vuln_exploited', {'_uuid': 'u1', 'poc': '# poc'}), 'Marked exploited'),
+			(Call('mark_vuln_false_positive', {'_uuid': 'u1', 'reason': 'dup'}), 'Marked false positive'),
+			(Call('mark_vuln_exploit_failed', {'_uuid': 'u1', 'reason': 'waf'}), 'Marked exploit-failed'),
+			(Call('update_finding', {'_uuid': 'u1', 'fields': {'severity': 'high'}}), 'Updated finding'),
 		]
-		for action, label in cases:
+		for call, label in cases:
 			e = self._engine({'_uuid': 'u1', '_type': 'vulnerability', 'name': 'CVE-2016-20012'})
-			out = list(dispatch_action(action, self._ctx(e)))
-			ai = [o for o in out if isinstance(o, Ai) and o.ai_type == action['action']][0]
+			out = list(dispatch(call, self._ctx(e)))
+			ai = [o for o in out if isinstance(o, Ai) and o.ai_type == call.name][0]
 			plain = strip(repr(ai))
-			self.assertIn(label, plain, action['action'])
-			self.assertIn('CVE-2016-20012', plain, action['action'])  # names the finding
-			self.assertNotIn('u1', plain, action['action'])  # not the raw uuid / sentence
+			self.assertIn(label, plain, call.name)
+			self.assertIn('CVE-2016-20012', plain, call.name)  # names the finding
+			self.assertNotIn('u1', plain, call.name)  # not the raw uuid / sentence
 
 	def test_false_positive_refetch_bypasses_display_filter(self):
 		"""A just-marked false positive is HIDDEN by the `is_false_positive:{$ne:True}`
@@ -142,8 +137,8 @@ class TestFindingMgmtTools(unittest.TestCase):
 			return []
 		e.search.side_effect = _search
 		e.update.return_value = 1
-		out = list(dispatch_action(
-			{'action': 'mark_vuln_false_positive', '_uuid': 'u1', 'reason': 'dup'}, self._ctx(e)))
+		out = list(dispatch(
+			Call('mark_vuln_false_positive', {'_uuid': 'u1', 'reason': 'dup'}), self._ctx(e)))
 		ai = [o for o in out if isinstance(o, Ai) and o.ai_type == 'mark_vuln_false_positive'][0]
 		self.assertIn('CVE-2016-20012', ai.content)   # names the finding, not the bare uuid
 		self.assertNotIn('u1', ai.content)
@@ -155,8 +150,8 @@ class TestFindingMgmtTools(unittest.TestCase):
 	def test_exploited_sets_status_and_attaches_finding(self):
 		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi', 'id': 'CVE-1', 'matched_at': 'http://x'}
 		e = FakeEngine([vuln])
-		out = list(dispatch_action(
-			{'action': 'mark_vuln_exploited', '_uuid': 'u1', 'poc': '### Description\nx', 'confidence': 'high'},
+		out = list(dispatch(
+			Call('mark_vuln_exploited', {'_uuid': 'u1', 'poc': '### Description\nx', 'confidence': 'high'}),
 			self._ctx(e)))
 		# an append-only SUCCESS attempt is recorded, carrying the vuln identity + a date-stamped poc
 		att = [o for o in out if isinstance(o, ExploitAttempt)]
@@ -178,9 +173,9 @@ class TestFindingMgmtTools(unittest.TestCase):
 	def test_exploited_fills_remediation_and_impact(self):
 		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi', 'id': '', 'matched_at': ''}
 		e = FakeEngine([vuln])
-		list(dispatch_action(
-			{'action': 'mark_vuln_exploited', '_uuid': 'u1', 'poc': '### Description\nx',
-			 'remediation': 'use parameterized queries', 'impact': 'full DB read'},
+		list(dispatch(
+			Call('mark_vuln_exploited', {'_uuid': 'u1', 'poc': '### Description\nx',
+			 'remediation': 'use parameterized queries', 'impact': 'full DB read'}),
 			self._ctx(e)))
 		# remediation/impact stay VULN-owned (not in the poc, not on the attempt)
 		v = e.search({'_uuid': 'u1'})[0]
@@ -190,9 +185,9 @@ class TestFindingMgmtTools(unittest.TestCase):
 
 	def test_exploited_omits_blank_remediation_impact(self):
 		e = self._engine({'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi'})
-		list(dispatch_action(
-			{'action': 'mark_vuln_exploited', '_uuid': 'u1', 'poc': '### Description\nx',
-			 'remediation': '   ', 'impact': ''},
+		list(dispatch(
+			Call('mark_vuln_exploited', {'_uuid': 'u1', 'poc': '### Description\nx',
+			 'remediation': '   ', 'impact': ''}),
 			self._ctx(e)))
 		set_arg = e.update.call_args[0][1]['$set']
 		self.assertNotIn('remediation', set_arg)
@@ -200,26 +195,26 @@ class TestFindingMgmtTools(unittest.TestCase):
 
 	def test_exploited_requires_poc(self):
 		e = self._engine({'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi'})
-		out = list(dispatch_action({'action': 'mark_vuln_exploited', '_uuid': 'u1', 'poc': '  '}, self._ctx(e)))
+		out = list(dispatch(Call('mark_vuln_exploited', {'_uuid': 'u1', 'poc': '  '}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.update.assert_not_called()
 
 	def test_exploited_missing_uuid_errors(self):
 		e = self._engine(None)
-		out = list(dispatch_action({'action': 'mark_vuln_exploited', 'poc': 'x'}, self._ctx(e)))
+		out = list(dispatch(Call('mark_vuln_exploited', {'poc': 'x'}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.update.assert_not_called()
 
 	def test_exploited_unknown_uuid_errors(self):
 		e = FakeEngine([{'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi'}])
-		out = list(dispatch_action({'action': 'mark_vuln_exploited', '_uuid': 'nope', 'poc': 'x'}, self._ctx(e)))
+		out = list(dispatch(Call('mark_vuln_exploited', {'_uuid': 'nope', 'poc': 'x'}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 
 	# --- mark_vuln_false_positive ---
 	def test_false_positive_sets_flag_and_attaches_finding(self):
 		e = self._engine({'_uuid': 'u2', '_type': 'vulnerability', 'name': 'XSS'})
-		out = list(dispatch_action(
-			{'action': 'mark_vuln_false_positive', '_uuid': 'u2', 'reason': 'not reachable'}, self._ctx(e)))
+		out = list(dispatch(
+			Call('mark_vuln_false_positive', {'_uuid': 'u2', 'reason': 'not reachable'}), self._ctx(e)))
 		set_arg = e.update.call_args[0][1]['$set']
 		self.assertTrue(set_arg['is_false_positive'])
 		self.assertEqual(set_arg['status'], 'FALSE_POSITIVE')
@@ -231,20 +226,20 @@ class TestFindingMgmtTools(unittest.TestCase):
 
 	def test_false_positive_missing_uuid_errors(self):
 		e = self._engine(None)
-		out = list(dispatch_action({'action': 'mark_vuln_false_positive'}, self._ctx(e)))
+		out = list(dispatch(Call('mark_vuln_false_positive'), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.update.assert_not_called()
 
 	def test_false_positive_unknown_uuid_errors(self):
 		e = self._engine({'_uuid': 'u1', '_type': 'vulnerability'}, modified=0)
-		out = list(dispatch_action({'action': 'mark_vuln_false_positive', '_uuid': 'nope'}, self._ctx(e)))
+		out = list(dispatch(Call('mark_vuln_false_positive', {'_uuid': 'nope'}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 
 	# --- mark_vuln_fixed ---
 	def test_fixed_sets_status_visible_and_attaches_finding(self):
 		e = self._engine({'_uuid': 'u5', '_type': 'vulnerability', 'name': 'RCE'})
-		out = list(dispatch_action(
-			{'action': 'mark_vuln_fixed', '_uuid': 'u5', 'reason': 'patched to 1.2.4'}, self._ctx(e)))
+		out = list(dispatch(
+			Call('mark_vuln_fixed', {'_uuid': 'u5', 'reason': 'patched to 1.2.4'}), self._ctx(e)))
 		set_arg = e.update.call_args[0][1]['$set']
 		self.assertEqual(set_arg['status'], 'FIXED')
 		self.assertFalse(set_arg['verified'])
@@ -258,24 +253,25 @@ class TestFindingMgmtTools(unittest.TestCase):
 	def test_fixed_records_no_exploit_attempt(self):
 		# FIXED is a remediation status, not an exploitation verdict — no ExploitAttempt is yielded.
 		e = self._engine({'_uuid': 'u5', '_type': 'vulnerability', 'name': 'RCE'})
-		out = list(dispatch_action({'action': 'mark_vuln_fixed', '_uuid': 'u5'}, self._ctx(e)))
+		out = list(dispatch(Call('mark_vuln_fixed', {'_uuid': 'u5'}), self._ctx(e)))
 		self.assertFalse([o for o in out if isinstance(o, ExploitAttempt)])
 
 	def test_fixed_missing_uuid_errors(self):
 		e = self._engine(None)
-		out = list(dispatch_action({'action': 'mark_vuln_fixed'}, self._ctx(e)))
+		out = list(dispatch(Call('mark_vuln_fixed'), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.update.assert_not_called()
 
 	def test_fixed_non_vuln_errors(self):
 		e = self._engine({'_uuid': 'u5', '_type': 'url', 'url': 'http://h'})
-		out = list(dispatch_action({'action': 'mark_vuln_fixed', '_uuid': 'u5'}, self._ctx(e)))
+		out = list(dispatch(Call('mark_vuln_fixed', {'_uuid': 'u5'}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.update.assert_not_called()
 
 	def test_fixed_guardrails_auto_allow_and_modes(self):
 		engine = PermissionEngine(config={'allow': [], 'deny': [], 'ask': []}, in_scope=['only.example.com'])
-		self.assertEqual(engine.check_action({'action': 'mark_vuln_fixed', '_uuid': 'u1'}).decision, 'allow')
+		request = TOOLS_BY_NAME['mark_vuln_fixed'].permission(Call('mark_vuln_fixed', {'_uuid': 'u1'}))
+		self.assertEqual(engine.check_action(request).decision, 'allow')
 		for mode in ('scan', 'exploit', 'research', 'monitor'):
 			names = [s['function']['name'] for s in build_tool_schemas(mode)]
 			self.assertIn('mark_vuln_fixed', names, mode)
@@ -285,9 +281,9 @@ class TestFindingMgmtTools(unittest.TestCase):
 	def test_exploit_failed_sets_status_without_hiding(self):
 		vuln = {'_uuid': 'u3', '_type': 'vulnerability', 'name': 'RCE', 'id': '', 'matched_at': ''}
 		e = FakeEngine([vuln])
-		out = list(dispatch_action(
-			{'action': 'mark_vuln_exploit_failed', '_uuid': 'u3', 'reason': 'WAF blocked',
-			 'remediation': 'patch to 1.2.3', 'impact': 'RCE'}, self._ctx(e)))
+		out = list(dispatch(
+			Call('mark_vuln_exploit_failed', {'_uuid': 'u3', 'reason': 'WAF blocked',
+			 'remediation': 'patch to 1.2.3', 'impact': 'RCE'}), self._ctx(e)))
 		# a FAILED attempt is recorded (append-only history)
 		att = [o for o in out if isinstance(o, ExploitAttempt)]
 		self.assertEqual(len(att), 1)
@@ -309,8 +305,8 @@ class TestFindingMgmtTools(unittest.TestCase):
 	def test_exploit_failed_verdict_partial(self):
 		vuln = {'_uuid': 'u3', '_type': 'vulnerability', 'name': 'RCE', 'id': '', 'matched_at': ''}
 		e = FakeEngine([vuln])
-		out = list(dispatch_action(
-			{'action': 'mark_vuln_exploit_failed', '_uuid': 'u3', 'verdict': 'partial'}, self._ctx(e)))
+		out = list(dispatch(
+			Call('mark_vuln_exploit_failed', {'_uuid': 'u3', 'verdict': 'partial'}), self._ctx(e)))
 		att = [o for o in out if isinstance(o, ExploitAttempt)]
 		self.assertEqual(att[0].verdict, 'partial')
 		self.assertEqual(e.search({'_uuid': 'u3'})[0]['status'], 'EXPLOIT FAILED')
@@ -318,24 +314,24 @@ class TestFindingMgmtTools(unittest.TestCase):
 	def test_exploit_failed_omits_blank_optionals(self):
 		vuln = {'_uuid': 'u3', '_type': 'vulnerability', 'name': 'RCE', 'id': '', 'matched_at': ''}
 		e = FakeEngine([vuln])
-		list(dispatch_action({'action': 'mark_vuln_exploit_failed', '_uuid': 'u3'}, self._ctx(e)))
+		list(dispatch(Call('mark_vuln_exploit_failed', {'_uuid': 'u3'}), self._ctx(e)))
 		v = e.search({'_uuid': 'u3'})[0]
 		self.assertEqual(v['status'], 'EXPLOIT FAILED')
 		self.assertNotIn('remediation', v)  # no blank enrichment written
 
 	def test_exploit_failed_missing_uuid_errors(self):
 		e = self._engine(None)
-		out = list(dispatch_action({'action': 'mark_vuln_exploit_failed'}, self._ctx(e)))
+		out = list(dispatch(Call('mark_vuln_exploit_failed'), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.update.assert_not_called()
 
 	# --- update_finding (unchanged) ---
 	def test_update_sets_fields_and_merges_extra_data(self):
 		e = self._engine({'_uuid': 'u1', '_type': 'vulnerability', 'severity': 'low'})
-		out = list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'u1',
+		out = list(dispatch(
+			Call('update_finding', {'_uuid': 'u1',
 			 'fields': {'severity': 'high', '_type': 'evil', 'tags': ['xss']},
-			 'extra_data': {'note': 'merged'}}, self._ctx(e)))
+			 'extra_data': {'note': 'merged'}}), self._ctx(e)))
 		set_arg = e.update.call_args[0][1]['$set']
 		self.assertEqual(set_arg['severity'], 'high')
 		self.assertEqual(set_arg['tags'], ['xss'])
@@ -348,13 +344,13 @@ class TestFindingMgmtTools(unittest.TestCase):
 		# (forging verified/status/is_false_positive bypasses the dedicated tools' gates), derived,
 		# framework/dedup `_`-fields, and a bare workspace_id are all dropped.
 		e = self._engine({'_uuid': 'u1', '_type': 'vulnerability', 'severity': 'low'})
-		list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'u1', 'fields': {
+		list(dispatch(
+			Call('update_finding', {'_uuid': 'u1', 'fields': {
 				'severity': 'high', 'tags': ['xss'],
 				'screenshot_path': '/proc/self/environ',
 				'verified': True, 'status': 'EXPLOITED', 'is_false_positive': True, 'confidence_nb': 1,
 				'_source': 'evil', '_timestamp': 1, '_tagged': True, '_related': ['x'],
-				'workspace_id': 'other-ws'}}, self._ctx(e)))
+				'workspace_id': 'other-ws'}}), self._ctx(e)))
 		set_arg = e.update.call_args[0][1]['$set']
 		self.assertEqual(set_arg['severity'], 'high')
 		self.assertEqual(set_arg['tags'], ['xss'])
@@ -377,9 +373,9 @@ class TestFindingMgmtTools(unittest.TestCase):
 		# entry — with NO verdict mutation and no new finding.
 		e = self._engine({'_uuid': 's1', '_type': 'subdomain', 'host': 'a.example.com',
 		                  'extra_data': {'notes': 'prior note'}})
-		out = list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 's1',
-			 'extra_data': {'notes': 'prior note\nRe-validated by AI on 2026-10-05'}}, self._ctx(e)))
+		out = list(dispatch(
+			Call('update_finding', {'_uuid': 's1',
+			 'extra_data': {'notes': 'prior note\nRe-validated by AI on 2026-10-05'}}), self._ctx(e)))
 		set_arg = e.update.call_args[0][1]['$set']
 		self.assertEqual(set_arg['extra_data.notes'], 'prior note\nRe-validated by AI on 2026-10-05')
 		self.assertNotIn('is_false_positive', set_arg)   # verdict untouched
@@ -390,11 +386,11 @@ class TestFindingMgmtTools(unittest.TestCase):
 		# GONE outcome: a subdomain that no longer resolves is retired via the generic hide-flag
 		# and the rationale is recorded in the cumulative notes audit trail (reason kept too).
 		e = self._engine({'_uuid': 's1', '_type': 'subdomain', 'host': 'gone.example.com'})
-		out = list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 's1',
+		out = list(dispatch(
+			Call('update_finding', {'_uuid': 's1',
 			 'fields': {'is_false_positive': True},
 			 'extra_data': {'notes': 'Marked FP by AI on 2026-10-05: subdomain no longer resolves',
-			                'false_positive_reason': 'attack-surface-monitor: not reproduced 2026-10-05'}},
+			                'false_positive_reason': 'attack-surface-monitor: not reproduced 2026-10-05'}}),
 			self._ctx(e)))
 		set_arg = e.update.call_args[0][1]['$set']
 		self.assertTrue(set_arg['is_false_positive'])
@@ -408,16 +404,16 @@ class TestFindingMgmtTools(unittest.TestCase):
 		# `bool("false")` is True — the handler must PARSE the string, so is_false_positive:"false"
 		# does NOT hide a real finding (it sets the flag to False).
 		e = self._engine({'_uuid': 's1', '_type': 'subdomain', 'host': 'a.example.com'})
-		list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 's1', 'fields': {'is_false_positive': 'false'}},
+		list(dispatch(
+			Call('update_finding', {'_uuid': 's1', 'fields': {'is_false_positive': 'false'}}),
 			self._ctx(e)))
 		set_arg = e.update.call_args[0][1]['$set']
 		self.assertEqual(set_arg.get('is_false_positive'), False)
 
 	def test_update_finding_rejects_non_boolean_is_false_positive(self):
 		e = self._engine({'_uuid': 's1', '_type': 'subdomain', 'host': 'a.example.com'})
-		out = list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 's1', 'fields': {'is_false_positive': 'maybe'}},
+		out = list(dispatch(
+			Call('update_finding', {'_uuid': 's1', 'fields': {'is_false_positive': 'maybe'}}),
 			self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.update.assert_not_called()
@@ -427,8 +423,8 @@ class TestFindingMgmtTools(unittest.TestCase):
 		# must set only is_false_positive, never write status="FALSE_POSITIVE" over the data.
 		e = self._engine({'_uuid': 'd1', '_type': 'domain', 'domain': 'x.example.com',
 		                  'status': ['registered', 'clientTransferProhibited']})
-		list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'd1', 'fields': {'is_false_positive': True}},
+		list(dispatch(
+			Call('update_finding', {'_uuid': 'd1', 'fields': {'is_false_positive': True}}),
 			self._ctx(e)))
 		set_arg = e.update.call_args[0][1]['$set']
 		self.assertTrue(set_arg.get('is_false_positive'))
@@ -440,8 +436,8 @@ class TestFindingMgmtTools(unittest.TestCase):
 		# filter). Assert update_finding looks the finding up with scope_only=True.
 		e = self._engine({'_uuid': 's1', '_type': 'subdomain', 'host': 'a.example.com',
 		                  'is_false_positive': True})
-		list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 's1', 'fields': {'is_false_positive': False}},
+		list(dispatch(
+			Call('update_finding', {'_uuid': 's1', 'fields': {'is_false_positive': False}}),
 			self._ctx(e)))
 		self.assertTrue(any(c.kwargs.get('scope_only') for c in e.search.call_args_list),
 		                "update_finding lookup must use scope_only to locate hidden records")
@@ -450,9 +446,9 @@ class TestFindingMgmtTools(unittest.TestCase):
 		# A vulnerability keeps using the dedicated mark_vuln_false_positive tool, so the generic
 		# path must still strip is_false_positive for vulns (policy unchanged).
 		e = self._engine({'_uuid': 'u1', '_type': 'vulnerability', 'severity': 'low'})
-		list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'u1',
-			 'fields': {'severity': 'high', 'is_false_positive': True}}, self._ctx(e)))
+		list(dispatch(
+			Call('update_finding', {'_uuid': 'u1',
+			 'fields': {'severity': 'high', 'is_false_positive': True}}), self._ctx(e)))
 		set_arg = e.update.call_args[0][1]['$set']
 		self.assertEqual(set_arg['severity'], 'high')
 		self.assertNotIn('is_false_positive', set_arg)
@@ -469,8 +465,8 @@ class TestFindingMgmtTools(unittest.TestCase):
 		if fieldless is None:
 			self.skipTest('every finding type now carries is_false_positive')
 		e = self._engine({'_uuid': 'c1', '_type': fieldless.get_name(), 'name': 'x', 'host': 'x'})
-		out = list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'c1', 'fields': {'is_false_positive': True}}, self._ctx(e)))
+		out = list(dispatch(
+			Call('update_finding', {'_uuid': 'c1', 'fields': {'is_false_positive': True}}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.update.assert_not_called()
 
@@ -478,52 +474,52 @@ class TestFindingMgmtTools(unittest.TestCase):
 		# DEGRADED outcome: downgrade confidence IN PLACE + record a note. Where the type carries
 		# confidence_nb the derived sort key is recomputed so the downgrade actually re-prioritizes.
 		e = self._engine({'_uuid': 'u1', '_type': 'vulnerability', 'confidence': 'high'})
-		list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'u1', 'fields': {'confidence': 'low'},
-			 'extra_data': {'notes': 'Downgraded by AI on 2026-10-05: port now closed'}}, self._ctx(e)))
+		list(dispatch(
+			Call('update_finding', {'_uuid': 'u1', 'fields': {'confidence': 'low'},
+			 'extra_data': {'notes': 'Downgraded by AI on 2026-10-05: port now closed'}}), self._ctx(e)))
 		set_arg = e.update.call_args[0][1]['$set']
 		self.assertEqual(set_arg['confidence'], 'low')
 		self.assertEqual(set_arg['confidence_nb'], 3)
 		self.assertEqual(set_arg['extra_data.notes'], 'Downgraded by AI on 2026-10-05: port now closed')
 
 	def test_update_missing_uuid_errors(self):
-		out = list(dispatch_action({'action': 'update_finding', 'fields': {'x': 1}}, self._ctx(self._engine(None))))
+		out = list(dispatch(Call('update_finding', {'fields': {'x': 1}}), self._ctx(self._engine(None))))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 
 	def test_update_unknown_finding_errors(self):
 		e = self._engine(None)  # lookup returns nothing
-		out = list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'nope', 'fields': {'severity': 'high'}}, self._ctx(e)))
+		out = list(dispatch(
+			Call('update_finding', {'_uuid': 'nope', 'fields': {'severity': 'high'}}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.update.assert_not_called()
 
 	def test_update_refuses_target_finding(self):
 		e = self._engine({'_uuid': 'u1', '_type': 'target', 'name': 'x.com'})
-		out = list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'u1', 'fields': {'name': 'evil.com'}}, self._ctx(e)))
+		out = list(dispatch(
+			Call('update_finding', {'_uuid': 'u1', 'fields': {'name': 'evil.com'}}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.update.assert_not_called()
 
 	def test_update_nothing_to_set_errors(self):
 		e = self._engine({'_uuid': 'u1', '_type': 'vulnerability'})
-		out = list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'u1', 'fields': {'_type': 'x'}}, self._ctx(e)))
+		out = list(dispatch(
+			Call('update_finding', {'_uuid': 'u1', 'fields': {'_type': 'x'}}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.update.assert_not_called()
 
 	def test_update_refuses_non_finding_record(self):
 		# CWE-862: a known _uuid must not let the agent edit an internal record (ai/error/…).
 		e = self._engine({'_uuid': 'u1', '_type': 'ai', 'content': 'x'})
-		out = list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'u1', 'fields': {'content': 'evil'}}, self._ctx(e)))
+		out = list(dispatch(
+			Call('update_finding', {'_uuid': 'u1', 'fields': {'content': 'evil'}}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.update.assert_not_called()
 
 	def test_update_validates_field_shapes(self):
 		# A wrong-shaped value (tags as a string where a list is required) is rejected, not $set raw.
 		e = self._engine({'_uuid': 'u1', '_type': 'vulnerability', 'severity': 'low'})
-		out = list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'u1', 'fields': {'tags': 'xss'}}, self._ctx(e)))
+		out = list(dispatch(
+			Call('update_finding', {'_uuid': 'u1', 'fields': {'tags': 'xss'}}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) and 'tags' in o.message for o in out))
 		e.update.assert_not_called()
 
@@ -531,9 +527,9 @@ class TestFindingMgmtTools(unittest.TestCase):
 		# extra_data passed inside `fields` must merge via dotted keys (not a whole-object $set
 		# that clobbers existing keys / conflicts with extra_data.* on Mongo).
 		e = self._engine({'_uuid': 'u1', '_type': 'vulnerability', 'severity': 'low'})
-		list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'u1',
-			 'fields': {'severity': 'high', 'extra_data': {'note': 'x'}}}, self._ctx(e)))
+		list(dispatch(
+			Call('update_finding', {'_uuid': 'u1',
+			 'fields': {'severity': 'high', 'extra_data': {'note': 'x'}}}), self._ctx(e)))
 		set_arg = e.update.call_args[0][1]['$set']
 		self.assertEqual(set_arg['severity'], 'high')
 		self.assertEqual(set_arg['extra_data.note'], 'x')  # dotted
@@ -552,9 +548,9 @@ class TestExploitAttempt(unittest.TestCase):
 		ctx._query_engine = engine
 		return ctx
 
-	def _dispatch(self, e, action):
+	def _dispatch(self, e, call):
 		"""Dispatch + simulate the pipeline persisting the yielded attempt (so the NEXT rollup sees it)."""
-		out = list(dispatch_action(action, self._ctx(e)))
+		out = list(dispatch(call, self._ctx(e)))
 		e.persist([o for o in out if isinstance(o, ExploitAttempt)])
 		return out
 
@@ -566,12 +562,12 @@ class TestExploitAttempt(unittest.TestCase):
 
 	def test_success_is_sticky_over_later_failures(self):
 		e = FakeEngine([dict(self.VULN)])
-		self._dispatch(e, {'action': 'mark_vuln_exploit_failed', '_uuid': 'v1', 'reason': 'waf'})
+		self._dispatch(e, Call('mark_vuln_exploit_failed', {'_uuid': 'v1', 'reason': 'waf'}))
 		self.assertEqual(e.search({'_uuid': 'v1'})[0]['status'], 'EXPLOIT FAILED')
-		self._dispatch(e, {'action': 'mark_vuln_exploited', '_uuid': 'v1', 'poc': '### Description\nwin'})
+		self._dispatch(e, Call('mark_vuln_exploited', {'_uuid': 'v1', 'poc': '### Description\nwin'}))
 		self.assertEqual(e.search({'_uuid': 'v1'})[0]['status'], 'EXPLOITED')
 		# a later failure must NOT downgrade an already-EXPLOITED vuln
-		self._dispatch(e, {'action': 'mark_vuln_exploit_failed', '_uuid': 'v1', 'reason': 'flaky'})
+		self._dispatch(e, Call('mark_vuln_exploit_failed', {'_uuid': 'v1', 'reason': 'flaky'}))
 		v = e.search({'_uuid': 'v1'})[0]
 		self.assertEqual(v['status'], 'EXPLOITED')
 		self.assertTrue(v['verified'])
@@ -581,22 +577,22 @@ class TestExploitAttempt(unittest.TestCase):
 
 	def test_success_then_failed_order_independent(self):
 		e = FakeEngine([dict(self.VULN)])
-		self._dispatch(e, {'action': 'mark_vuln_exploited', '_uuid': 'v1', 'poc': 'win'})
-		self._dispatch(e, {'action': 'mark_vuln_exploit_failed', '_uuid': 'v1'})
+		self._dispatch(e, Call('mark_vuln_exploited', {'_uuid': 'v1', 'poc': 'win'}))
+		self._dispatch(e, Call('mark_vuln_exploit_failed', {'_uuid': 'v1'}))
 		self.assertEqual(e.search({'_uuid': 'v1'})[0]['status'], 'EXPLOITED')
 
 	def test_rollup_updates_all_occurrences(self):
 		ident = {'_type': 'vulnerability', 'name': 'SQLi', 'id': 'CVE-1', 'matched_at': 'http://x'}
 		e = FakeEngine([{'_uuid': 'v1', **ident}, {'_uuid': 'v2', '_duplicate': True, **ident}])
-		self._dispatch(e, {'action': 'mark_vuln_exploited', '_uuid': 'v1', 'poc': 'win'})
+		self._dispatch(e, Call('mark_vuln_exploited', {'_uuid': 'v1', 'poc': 'win'}))
 		self.assertEqual(e.search({'_uuid': 'v1'})[0]['status'], 'EXPLOITED')
 		self.assertEqual(e.search({'_uuid': 'v2'})[0]['status'], 'EXPLOITED')  # the duplicate stays consistent
 
 	def test_add_finding_exploit_attempt_rejected(self):
 		e = FakeEngine([])
-		out = list(dispatch_action(
-			{'action': 'add_finding', '_type': 'exploit_attempt',
-			 'fields': {'name': 'forged', 'verdict': 'success'}}, self._ctx(e)))
+		out = list(dispatch(
+			Call('add_finding', {'_type': 'exploit_attempt',
+			 'fields': {'name': 'forged', 'verdict': 'success'}}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		self.assertFalse([o for o in out if isinstance(o, ExploitAttempt)])
 
@@ -604,7 +600,7 @@ class TestExploitAttempt(unittest.TestCase):
 		# mark_vuln_false_positive records a 'false_positive' attempt + the recap, and keeps
 		# the vuln hidden (is_false_positive) — NOT re-derived as EXPLOITED/EXPLOIT FAILED.
 		e = FakeEngine([dict(self.VULN)])
-		self._dispatch(e, {'action': 'mark_vuln_false_positive', '_uuid': 'v1', 'reason': 'not reachable'})
+		self._dispatch(e, Call('mark_vuln_false_positive', {'_uuid': 'v1', 'reason': 'not reachable'}))
 		att = [d for d in e.docs if d.get('_type') == 'exploit_attempt']
 		self.assertEqual(len(att), 1)
 		self.assertEqual(att[0]['verdict'], 'false_positive')
@@ -617,8 +613,8 @@ class TestExploitAttempt(unittest.TestCase):
 		# append-only: update_finding must refuse to edit an attempt's evidence
 		att = {'_uuid': 'a1', '_type': 'exploit_attempt', 'name': 'x', 'verdict': 'failed'}
 		e = FakeEngine([att])
-		out = list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'a1', 'fields': {'verdict': 'success', 'poc': 'forged'}},
+		out = list(dispatch(
+			Call('update_finding', {'_uuid': 'a1', 'fields': {'verdict': 'success', 'poc': 'forged'}}),
 			self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		self.assertEqual(e.search({'_uuid': 'a1'})[0]['verdict'], 'failed')  # unchanged
@@ -629,15 +625,43 @@ class TestExploitAttempt(unittest.TestCase):
 		vuln = {'_uuid': 'v1', '_type': 'vulnerability', 'name': 'SQLi', 'id': 'CVE-1', 'matched_at': 'http://x',
 		        'status': 'EXPLOITED', 'verified': True, 'poc': 'legacy win'}
 		e = FakeEngine([vuln])
-		self._dispatch(e, {'action': 'mark_vuln_exploit_failed', '_uuid': 'v1', 'reason': 'flaky'})
+		self._dispatch(e, Call('mark_vuln_exploit_failed', {'_uuid': 'v1', 'reason': 'flaky'}))
 		v = e.search({'_uuid': 'v1'})[0]
 		self.assertEqual(v['status'], 'EXPLOITED')
 		self.assertTrue(v['verified'])
 		self.assertEqual(v['poc'], 'legacy win')
 		self.assertEqual(v['extra_data']['exploit_attempts']['failed'], 1)
 
+	def test_failed_enrichment_is_reported_and_the_status_still_derived(self):
+		from secator.ai.tools import verdicts
+		e = FakeEngine([dict(self.VULN)])
+		real, updates = verdicts._scoped_vuln_update, []
+
+		def first_write_fails(ctx, uuid, update, doc=None):
+			updates.append(update)
+			if len(updates) == 1:
+				raise RuntimeError('store down')
+			return real(ctx, uuid, update, doc=doc)
+		with unittest.mock.patch.object(verdicts, '_scoped_vuln_update', side_effect=first_write_fails):
+			out = self._dispatch(e, Call('mark_vuln_exploited', {'_uuid': 'v1', 'poc': 'win', 'remediation': 'patch it'}))
+		self.assertEqual([o.message for o in out if isinstance(o, Error)], ['Failed to enrich vulnerability: store down'])
+		self.assertEqual(updates[0], {'remediation': 'patch it'})
+		self.assertEqual(e.search({'_uuid': 'v1'})[0]['status'], 'EXPLOITED')
+		self.assertTrue([o for o in out if isinstance(o, Ai) and o.ai_type == 'mark_vuln_exploited'])
+
+	def test_items_carry_the_context_of_the_call(self):
+		e = FakeEngine([dict(self.VULN)])
+		call = Call('mark_vuln_exploit_failed', {'_uuid': 'v1', 'reason': 'waf'}, id='call_7')
+		attempt, card = self._dispatch(e, call)
+		expected = {'workspace_id': 'ws', 'session_id': 's1', 'tool_call_id': 'call_7',
+		            'tool_call_name': 'mark_vuln_exploit_failed'}
+		self.assertEqual(attempt._context, expected)
+		self.assertEqual(card._context, expected)
+		self.assertEqual(attempt.session_id, 's1')
+		self.assertEqual(card.extra_data['attempt']['_context'], expected)
+
 	def test_rollup_lock_is_per_identity(self):
-		from secator.ai.tools.findings import _rollup_lock
+		from secator.ai.tools.verdicts import _rollup_lock
 		self.assertIs(_rollup_lock(('n', 'i', 'm')), _rollup_lock(('n', 'i', 'm')))
 		self.assertIsNot(_rollup_lock(('n', 'i', 'm')), _rollup_lock(('n', 'i', 'OTHER')))
 
@@ -694,8 +718,8 @@ class TestItemUpdateHooks(unittest.TestCase):
 
 	def test_update_finding_runs_hooks_around_single_write(self):
 		self._add_external_driver()
-		out = list(dispatch_action(
-			{'action': 'update_finding', '_uuid': 'u1', 'fields': {'severity': 'high'}}, self.ctx))
+		out = list(dispatch(
+			Call('update_finding', {'_uuid': 'u1', 'fields': {'severity': 'high'}}), self.ctx))
 		self.assertFalse([o for o in out if isinstance(o, Error)])
 		# the external driver sees the updated finding with severity_nb re-derived, once
 		self.assertEqual(self.calls, [('pre', 'high', 1), ('post', 'ext-1')])
@@ -714,8 +738,8 @@ class TestItemUpdateHooks(unittest.TestCase):
 	def test_failing_hook_does_not_fail_update_finding(self):
 		self._add_external_driver(fail=True)
 		with unittest.mock.patch.object(self.task, 'add_result'):
-			out = list(dispatch_action(
-				{'action': 'update_finding', '_uuid': 'u1', 'fields': {'severity': 'high'}}, self.ctx))
+			out = list(dispatch(
+				Call('update_finding', {'_uuid': 'u1', 'fields': {'severity': 'high'}}), self.ctx))
 		self.assertFalse([o for o in out if isinstance(o, Error)])
 		self.assertTrue([o for o in out if isinstance(o, Ai) and o.ai_type == 'update_finding'])
 		self.assertEqual(self.engine.docs[0]['severity'], 'high')
@@ -723,24 +747,23 @@ class TestItemUpdateHooks(unittest.TestCase):
 	def test_failing_hook_does_not_fail_mark_vuln(self):
 		self._add_external_driver(fail=True)
 		with unittest.mock.patch.object(self.task, 'add_result'):
-			out = list(dispatch_action(
-				{'action': 'mark_vuln_false_positive', '_uuid': 'u1', 'reason': 'dup'}, self.ctx))
+			out = list(dispatch(
+				Call('mark_vuln_false_positive', {'_uuid': 'u1', 'reason': 'dup'}), self.ctx))
 		self.assertFalse([o for o in out if isinstance(o, Error)])
 		self.assertTrue(self.engine.docs[0]['is_false_positive'])
 		self.assertIn(('post', 'ext-1'), self.calls)
 
 	def test_mark_vuln_exploited_runs_hooks(self):
 		self._add_external_driver()
-		list(dispatch_action({'action': 'mark_vuln_exploited', '_uuid': 'u1', 'poc': '# poc'}, self.ctx))
+		list(dispatch(Call('mark_vuln_exploited', {'_uuid': 'u1', 'poc': '# poc'}), self.ctx))
 		self.assertEqual(self.engine.docs[0]['status'], 'EXPLOITED')
 		self.assertIn(('post', 'ext-1'), self.calls)
 		self.assertNotIn(('persist_on_item',), self.calls)
 
 	def test_finding_update_tools_run_methods_fire_item_update_hooks(self):
-		"""Each finding-update tool's OWN run() (its handler, in its tool file) still routes the
-		store write through _apply_finding_update, so pre + post on_item_update hooks fire."""
+		"""Every finding-update tool routes its store write through _apply_finding_update, so the
+		pre and post on_item_update hooks fire."""
 		import copy
-		from secator.ai.tools import TOOLS_BY_NAME
 		cases = [
 			('update_finding', {'_uuid': 'u1', 'fields': {'severity': 'high'}}),
 			('mark_vuln_exploited', {'_uuid': 'u1', 'poc': '# poc'}),
@@ -754,8 +777,7 @@ class TestItemUpdateHooks(unittest.TestCase):
 				self.calls.clear()
 				self.task.resolved_hooks['on_item_update'] = []
 				self._add_external_driver()
-				tool = TOOLS_BY_NAME[name]
-				out = list(tool.run({'action': tool.action, **args}, self.ctx))
+				out = list(dispatch(Call(name, args), self.ctx))
 				self.assertFalse([o for o in out if isinstance(o, Error)], f"{name}: {out}")
 				self.assertTrue(any(c[0] == 'pre' for c in self.calls), f"{name}: pre hook not fired")
 				self.assertIn(('post', 'ext-1'), self.calls, f"{name}: post hook not fired")
@@ -763,7 +785,7 @@ class TestItemUpdateHooks(unittest.TestCase):
 	def test_no_hooks_without_runner(self):
 		self.ctx.run_item_update_hooks = None
 		self._add_external_driver()
-		list(dispatch_action({'action': 'update_finding', '_uuid': 'u1', 'fields': {'severity': 'high'}}, self.ctx))
+		list(dispatch(Call('update_finding', {'_uuid': 'u1', 'fields': {'severity': 'high'}}), self.ctx))
 		self.assertEqual(self.calls, [])
 		self.assertEqual(self.engine.update.call_args[0][1]['$set']['severity_nb'], 1)
 

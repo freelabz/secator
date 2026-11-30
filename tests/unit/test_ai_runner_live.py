@@ -12,9 +12,9 @@ from unittest.mock import MagicMock, patch
 from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
-	from secator.ai.actions import ActionContext
 	from secator.ai.interactivity import AutoBackend
-	from secator.ai.tools.runners import GetRunner, StopRunner
+	from secator.ai.tools.base import ActionContext, Call
+	from secator.ai.tools.pipeline import dispatch
 	from secator.output_types import Error, Warning
 	from secator.query import QueryEngine
 
@@ -27,15 +27,14 @@ def _runner(rtype="task", name="httpx", sync=True, celery_ids=None, **ctx):
 
 
 def _engine(backend):
-	engine = QueryEngine.__new__(QueryEngine)
+	engine = QueryEngine("ws")
 	engine.backend = backend
-	engine.workspace_id = "ws"
-	engine.context = {}
 	return engine
 
 
-def _results(gen):
-	out = list(gen)
+def _results(tool, ctx, **args):
+	"""Run one call; returns (the rows the model reads, the errors and warnings)."""
+	out = list(dispatch(Call(tool, args, id="t"), ctx))
 	return [o for o in out if isinstance(o, dict)], [o for o in out if isinstance(o, (Error, Warning))]
 
 
@@ -62,7 +61,7 @@ class TestGetRunnerPerBackend(unittest.TestCase):
 		for rid in ids:
 			ctx = ActionContext(targets=[], model="m", context={"workspace_id": "ws"})
 			ctx._query_engine = engine
-			dicts, errors = _results(GetRunner().run({"runner_id": rid, "tool_call_id": "t"}, ctx))
+			dicts, errors = _results("get_runner", ctx, runner_id=rid)
 			self.assertEqual(errors, [], rid)
 			view = dicts[0]
 			self.assertEqual(view["_type"], "runner_status")
@@ -74,6 +73,7 @@ class TestGetRunnerPerBackend(unittest.TestCase):
 			self.assertTrue(view["errors"][0].endswith("...") and len(view["errors"][0]) < 250)
 			self.assertEqual(view["query"], {"_context.task_id": "tid-1"})
 			self.assertTrue(view["_context"]["ai_query_result"])
+			self.assertEqual(view["_context"]["tool_call_id"], "t")
 
 	def test_json(self):
 		from secator.query.json import JsonBackend
@@ -112,8 +112,7 @@ class TestGetRunnerPerBackend(unittest.TestCase):
 		ctx = ActionContext(targets=[], model="m", context={"workspace_id": "ws"})
 		ctx._query_engine = engine
 		with patch("secator.celery.revoke_task") as revoke:
-			dicts, errors = _results(StopRunner().run(
-				{"runner_id": "tasks/chunk-1", "reason": "r", "tool_call_id": "t"}, ctx))
+			dicts, errors = _results("stop_runner", ctx, runner_id="tasks/chunk-1", reason="r")
 		# Found: it reaches the ownership gate (not started by this run, so a non-interactive
 		# run denies it) instead of "not found".
 		self.assertEqual(dicts, [])
@@ -124,7 +123,7 @@ class TestGetRunnerPerBackend(unittest.TestCase):
 	def _mocked(self, cls):
 		"""mongodb/api: get_runner keys on the doc id only; the context id resolves via list_runners."""
 		doc = {**_doc(task_chunk_id="chunk-1", task_id="tid-1"), "_id": "chunk-1"}
-		backend = cls.__new__(cls)
+		backend = cls("ws")
 
 		def search(q, *a, **k):
 			return [f for f in self.FINDINGS if f["_context"]["task_id"] == q.get("_context.task_id")]
@@ -154,11 +153,11 @@ class TestGetRunnerPerBackend(unittest.TestCase):
 		engine.search.return_value = []
 		ctx = ActionContext(targets=[], model="m", context={"workspace_id": "ws"})
 		ctx._query_engine = engine
-		dicts, _ = _results(GetRunner().run({"runner_id": "wf-1"}, ctx))
+		dicts, _ = _results("get_runner", ctx, runner_id="wf-1")
 		self.assertEqual(dicts[0]["children_done"], "1/2")
 		self.assertEqual([c["name"] for c in dicts[0]["children"]], ["httpx", "nuclei"])
 		self.assertEqual(dicts[0]["query"], {"_context.workflow_id": "wf-1"})
-		_, errors = _results(GetRunner().run({"runner_id": "nope"}, ctx))
+		_, errors = _results("get_runner", ctx, runner_id="nope")
 		self.assertIn("not found", errors[0].message)
 
 
@@ -176,7 +175,7 @@ class TestStopRunner(unittest.TestCase):
 
 	def _stop(self, rid, backend=None):
 		self.ctx.backend = backend
-		return _results(StopRunner().run({"runner_id": rid, "reason": "useless", "tool_call_id": "t"}, self.ctx))
+		return _results("stop_runner", self.ctx, runner_id=rid, reason="useless")
 
 	def _doc(self, rid, rtype="task", status="RUNNING", **ctx):
 		doc = {"_id": rid, "name": "httpx", "status": status, "context": {f"{rtype}_id": rid, "workspace_id": "ws", **ctx}}

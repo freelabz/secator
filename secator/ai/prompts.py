@@ -345,7 +345,7 @@ def build_shell_environment(isolated: bool) -> str:
 	"""The ``<shell_environment>`` block for where run_shell runs: the sandbox container or the host."""
 	if not isolated:
 		return load_prompt("constraints/shell_host.md")
-	from secator.ai.tools._sandbox import _sandbox_image
+	from secator.ai.tools.shell import _sandbox_image
 	image = _sandbox_image()
 	return Template(load_prompt("constraints/shell_sandbox.md")).safe_substitute(
 		sandbox_image=image, sandbox_packages=build_sandbox_packages(image),

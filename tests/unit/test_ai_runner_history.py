@@ -8,8 +8,9 @@ from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
 	from secator.ai import runner_history as rh
-	from secator.ai.actions import ActionContext, dispatch_action
-	from secator.ai.tools import build_tool_schemas, tool_call_to_action
+	from secator.ai.tools import build_tool_schemas
+	from secator.ai.tools.base import ActionContext, Call
+	from secator.ai.tools.pipeline import dispatch
 	from secator.ai.guardrails import PermissionEngine
 	from secator.output_types import Ai, Info
 
@@ -84,15 +85,13 @@ class TestListRunnersTool(unittest.TestCase):
 		ctx._query_engine = engine
 		return ctx
 
+	def _list(self, engine, **args):
+		return list(dispatch(Call('list_runners', args), self._ctx(engine)))
+
 	def test_tool_exposed_in_modes(self):
 		for mode in ('attack', 'chat', 'exploit'):
 			names = [s['function']['name'] for s in build_tool_schemas(mode)]
 			self.assertIn('list_runners', names, mode)
-
-	def test_tool_call_maps_to_action(self):
-		a = tool_call_to_action('list_runners', {'runner_type': 'scan', 'since': '24h'})
-		self.assertEqual(a['action'], 'list_runners')
-		self.assertEqual(a['runner_type'], 'scan')
 
 	def test_guardrails_auto_allow(self):
 		engine = PermissionEngine(config={'allow': [], 'deny': [], 'ask': []}, in_scope=['only.example.com'])
@@ -104,7 +103,7 @@ class TestListRunnersTool(unittest.TestCase):
 		e.list_runners.return_value = [
 			{'name': 's1', 'status': 'SUCCESS', '_type': 'scans', 'start_time': datetime.now(timezone.utc).timestamp()},
 		]
-		out = list(dispatch_action({'action': 'list_runners', 'runner_type': 'scan', 'since': '24h'}, self._ctx(e)))
+		out = self._list(e, runner_type='scan', since='24h')
 		# top-level runs only by default
 		self.assertEqual(e.list_runners.call_args.kwargs['has_parent'], False)
 		self.assertEqual(e.list_runners.call_args.kwargs['runner_type'], 'scan')
@@ -127,7 +126,7 @@ class TestListRunnersTool(unittest.TestCase):
 		# Emulate a backend honouring the requested order.
 		e.list_runners.side_effect = lambda **kw: sort_runners_chronologically(
 			list(reversed(runners)), fallback=lambda r: r['_m'], order=kw['order'])
-		out = list(dispatch_action({'action': 'list_runners', 'limit': 2}, self._ctx(e)))
+		out = self._list(e, limit=2)
 		ai = [o for o in out if isinstance(o, Ai)][0]
 		self.assertEqual([r['name'] for r in ai.extra_data['runners']], ['r0', 'r1'])
 		self.assertTrue(ai.extra_data['has_more'])
@@ -136,14 +135,14 @@ class TestListRunnersTool(unittest.TestCase):
 		e = MagicMock()
 		e.backend.name = 'mongodb'
 		e.list_runners.return_value = []
-		list(dispatch_action({'action': 'list_runners', 'include_children': True}, self._ctx(e)))
+		self._list(e, include_children=True)
 		self.assertIsNone(e.list_runners.call_args.kwargs['has_parent'])
 
 	def test_handler_empty_yields_info(self):
 		e = MagicMock()
 		e.backend.name = 'mongodb'
 		e.list_runners.return_value = []
-		out = list(dispatch_action({'action': 'list_runners', 'runner_type': 'scan'}, self._ctx(e)))
+		out = self._list(e, runner_type='scan')
 		self.assertTrue(any(isinstance(o, Info) for o in out))
 
 

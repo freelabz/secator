@@ -6,6 +6,9 @@ from unittest.mock import MagicMock, patch
 from secator.definitions import ADDONS_ENABLED
 HAS_AI = ADDONS_ENABLED.get('ai', False)
 
+if HAS_AI:
+	from tests.unit.test_ai_resilience import _driven, _make_loop_task, _resp, _tc
+
 
 class TestInteractivityBackendBase(unittest.TestCase):
 	"""Verify base class interface."""
@@ -774,187 +777,81 @@ class TestRemoteTurnPendingDocCoverage(unittest.TestCase):
 		self.assertEqual(pend[0].content, "Here is my summary.")
 
 	@patch.dict("secator.config.CONFIG.addons.ai", {"text_only_nudges": 0})  # turn 2 is a plain content-only end
-	@patch("secator.tasks.ai.init_llm")
-	@patch("secator.tasks.ai.call_llm")
-	def test_steer_before_stop_resumes_instead_of_pausing(self, mock_call_llm, mock_init):
+	def test_steer_before_stop_resumes_instead_of_pausing(self):
 		"""A pending steer drained at end-of-turn means the user already asked to go on:
 		the loop RESUMES (continues) instead of pausing/ending on the stop."""
 		from secator.tasks.ai import ai as AiTask
-		from secator.ai.interactivity import AutoBackend
 
 		# The model calls stop on turn 1; a steer is pending, so instead of ending the
 		# loop continues to turn 2 (which this time has no steer -> ends via ask_user None).
-		mock_call_llm.side_effect = [
-			{"content": "", "tool_calls": [object()], "usage": {}},
-			{"content": "done for real", "tool_calls": [], "usage": {}},
+		task = _make_loop_task(subagent=False)
+		responses = [
+			_resp(tool_calls=[_tc("stop", {"reason": "stopping"})]),
+			_resp(content="done for real"),
 		]
-
 		prompt_calls = []
 		# _drain_steers is called at the TOP of each iteration (return ignored) AND at
 		# end-of-turn. Only the end-of-turn call on turn 1 should report a steer: the
 		# call sequence is [t1-top, t1-end, t2-top, t2-end], so True on index 1 only.
 		drain_calls = {"n": 0}
 
-		fake_self = MagicMock()
-		fake_self.backend = AutoBackend()
-		fake_self.session_id = "sess-steer"
-		fake_self.model = "gpt-4o"
-		fake_self.mode = "scan"
-		fake_self.max_iterations = 10
-		fake_self.is_subagent = False
-		fake_self.inputs = []
-		fake_self.context = {}
-		fake_self.scope = "workspace"
-		fake_self.results = []
-		fake_self.max_workers = 3
-		fake_self.encryptor = NullEncryptor()
-		fake_self.dry_run = False
-		fake_self.verbose = False
-		fake_self._sync = False
-		fake_self.temp = 0.7
-		fake_self.api_base = ""
-		fake_self.api_key = ""
-		fake_self.tool_schemas = []
-		fake_self.max_tokens_total = 100000
-		fake_self.permission_engine = MagicMock()
-		fake_self.history = self._FakeHistory()
-		fake_self.add_result = lambda item, **kw: None
-
-		def _empty_gen(*a, **k):
-			return
-			yield  # pragma: no cover
-
-		fake_self._summarize_auto = _empty_gen
-		fake_self._summarize_user = _empty_gen
-		fake_self._drain_history_usage = lambda: None
-		fake_self._account_usage = lambda u: None
-		fake_self._add_assistant_to_history = lambda c, t: {"role": "assistant", "content": c}
-		fake_self._save_history = lambda: None
-		fake_self._persist_pii_map = lambda: None
-
-		def _drain(*a, **k):
+		def _drain(self):
 			i = drain_calls["n"]
 			drain_calls["n"] += 1
 			return i == 1
 			yield  # pragma: no cover
 
-		fake_self._drain_steers = _drain
-
-		def _fake_process(tool_calls, ctx):
-			return [{"action": "stop", "tool_call_id": "t", "tool_call_name": "stop"}]
-			yield  # pragma: no cover
-
-		fake_self._process_tool_calls = _fake_process
-
-		def _fake_dispatch(actions, ctx):
-			# turn 1: the model called stop
-			return {"stop_reason": "stopping", "stop_choices": None, "stop_multiple": False,
-			        "stop_prompt_uuid": None, "new_mode": None}
-			yield  # pragma: no cover
-
-		fake_self._dispatch_and_collect = _fake_dispatch
-
-		def _track_prompt(choices, prompt_uuid=None, multiple=False, reason=None):
+		def _track_prompt(self, choices, prompt_uuid=None, multiple=False, reason=None):
 			prompt_calls.append(reason)
 			return None
 
-		fake_self._prompt_and_redetect = _track_prompt
+		with (
+			_driven(task, responses) as state,
+			patch.object(AiTask, "_drain_steers", _drain),
+			patch.object(AiTask, "_prompt_and_redetect", _track_prompt),
+		):
+			list(task._run_loop())
 
-		list(AiTask._run_loop(fake_self))
-
+		self.assertIsNone(state["aborted_with"])
+		self.assertEqual(state["calls"], 2)
+		self.assertEqual(drain_calls["n"], 4)
 		# Turn 1's stop was superseded by the pending steer (RESUME, no pause). Turn 2 is
 		# content-only with no steer -> the single pause, which (AutoBackend) ends the run.
 		self.assertEqual(len(prompt_calls), 1)
 		self.assertEqual(prompt_calls[0], "done for real")
 
 	@patch("secator.query.QueryEngine")
-	@patch("secator.tasks.ai.init_llm")
-	@patch("secator.tasks.ai.call_llm")
-	def test_remote_max_iter_pauses_via_prompt(self, mock_call_llm, mock_init, mock_qe_cls):
+	def test_remote_max_iter_pauses_via_prompt(self, mock_qe_cls):
 		"""At remote max-iter after tool work, the cap is a backstop that falls into the
 		SAME end-of-turn pause path: the loop routes through _prompt_and_redetect (so the
 		user can resume), it does not abruptly cut off."""
 		from secator.tasks.ai import ai as AiTask
 		from secator.ai.interactivity import RemoteBackend
-		from secator.output_types import Ai  # noqa: F401
 
-		mock_call_llm.return_value = {
-			"content": "working", "tool_calls": [object()], "usage": {"tokens": 100, "cost": 0.001},
-		}
-
-		persisted = []
+		task = _make_loop_task(mode="chat", subagent=False, interactive="remote", max_iterations=1)
+		task.backend = RemoteBackend(timeout=60, query_engine=MagicMock(), poll_interval=0.01)
+		responses = [_resp(content="working", tool_calls=[_tc("update_plan", {"items": [{"text": "step"}]})])]
 		prompt_calls = []
-		backend = RemoteBackend(timeout=60, query_engine=MagicMock(), poll_interval=0.01)
 
-		fake_self = MagicMock()
-		fake_self.backend = backend
-		fake_self.session_id = "sess-max"
-		fake_self.model = "gpt-4o"
-		fake_self.mode = "chat"
-		fake_self.max_iterations = 1
-		fake_self.interactive = "remote"
-		fake_self.is_subagent = False
-		fake_self.inputs = []
-		fake_self.context = {}
-		fake_self.scope = "workspace"
-		fake_self.results = []
-		fake_self.max_workers = 3
-		fake_self.encryptor = NullEncryptor()
-		fake_self.dry_run = False
-		fake_self.verbose = False
-		fake_self._sync = False
-		fake_self.temp = 0.7
-		fake_self.api_base = ""
-		fake_self.api_key = ""
-		fake_self.tool_schemas = []
-		fake_self.max_tokens_total = 100000
-		fake_self.permission_engine = MagicMock()
-		fake_self.history = self._FakeHistory()
-		fake_self.add_result = lambda item, **kw: persisted.append(item)
-
-		def _empty_gen(*a, **k):
-			return
-			yield  # pragma: no cover - make it a generator
-
-		fake_self._summarize_auto = _empty_gen
-		fake_self._summarize_user = _empty_gen
-		fake_self._drain_history_usage = lambda: None
-		fake_self._account_usage = lambda u: None
-		# _add_assistant_to_history now returns the litellm message dict (the
-		# caller feeds it to cap_message(...) for persistence); the stub must
-		# match that contract instead of returning None -- a bare None broke
-		# cap_message's dict(msg) call and masked this test's real assertions
-		# behind a swallowed exception.
-		fake_self._add_assistant_to_history = lambda c, t: {"role": "assistant", "content": c}
-		fake_self._save_history = lambda: None
-
-		def _fake_process(tool_calls, ctx):
-			return [{"action": "shell", "tool_call_id": "t", "tool_call_name": "run_shell"}]
-			yield  # pragma: no cover
-
-		fake_self._process_tool_calls = _fake_process
-
-		def _fake_dispatch(actions, ctx):
-			return {"stop_reason": None, "stop_choices": None, "stop_multiple": False,
-			        "stop_prompt_uuid": None, "new_mode": None}
-			yield  # pragma: no cover
-
-		fake_self._dispatch_and_collect = _fake_dispatch
-
-		def _empty_drain(*a, **k):
+		def _empty_drain(self):
 			return False
 			yield  # pragma: no cover
 
-		fake_self._drain_steers = _empty_drain
-
-		def _track_prompt(choices, prompt_uuid=None, multiple=False, reason=None):
+		def _track_prompt(self, choices, prompt_uuid=None, multiple=False, reason=None):
 			prompt_calls.append((choices, prompt_uuid))
 			return None   # end the loop after the pause for this test
 
-		fake_self._prompt_and_redetect = _track_prompt
+		with (
+			_driven(task, responses) as state,
+			patch.object(AiTask, "_drain_steers", _empty_drain),
+			patch.object(AiTask, "_prompt_and_redetect", _track_prompt),
+		):
+			list(task._run_loop())
 
-		list(AiTask._run_loop(fake_self))
-
+		self.assertIsNone(state["aborted_with"])
+		self.assertEqual(state["calls"], 1)
+		# the tool call ran before the cap was hit
+		self.assertEqual([m["name"] for m in task.history.messages if m["role"] == "tool"], ["update_plan"])
 		# The cap falls into the SAME pause path — _prompt_and_redetect IS called.
 		self.assertEqual(len(prompt_calls), 1, "remote max-iter must route through the end-of-turn pause")
 

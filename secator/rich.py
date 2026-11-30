@@ -96,6 +96,24 @@ def display_denial(description, reason, command="", subagent=None):
 	console.print(Warning(message=msg))
 
 
+def batch_progress():
+	"""A transient panel with one row per call of a parallel batch (fields: label, state, count, tokens)."""
+	from rich.padding import Padding
+	from rich.panel import Panel
+	from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
+
+	class BatchProgress(Progress):
+		def get_renderables(self):
+			yield Padding(Panel(
+				self.make_tasks_table(self.tasks), title='[bold]Batch execution[/]', title_align='left',
+				border_style='bold gold3', expand=True, highlight=True), pad=(1, 0, 0, 0))
+
+	return BatchProgress(
+		SpinnerColumn('dots'), TextColumn('[bold cyan]{task.fields[label]}[/]'), TextColumn('{task.fields[state]:<12}'),
+		TimeElapsedColumn(), TextColumn('{task.fields[count]}'), TextColumn('{task.fields[tokens]}'),
+		auto_refresh=True, transient=True, console=console)
+
+
 def attach_display_hooks(hooks, runner_cls):
 	"""Append the display hooks (on_line for command output, on_item for findings) so a
 	child runner's command/output AND findings stream into the display when one is

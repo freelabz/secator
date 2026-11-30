@@ -152,7 +152,8 @@ class TestModelFacingPaths(unittest.TestCase):
 
 	def test_query_workspace_tool_never_yields_the_map(self):
 		from secator.ai.actions import ActionContext
-		from secator.ai.tools.findings import QueryWorkspace
+		from secator.ai.tools import Call
+		from secator.ai.tools.pipeline import dispatch
 		from secator.query.json import JsonBackend
 		tmp = tempfile.mkdtemp()
 		try:
@@ -166,7 +167,7 @@ class TestModelFacingPaths(unittest.TestCase):
 			engine.backend.reports_dir = Path(tmp)
 			for q in PROBES:
 				with self.subTest(query=q):
-					out = list(QueryWorkspace().run({"query": q, "limit": 50}, ctx))
+					out = list(dispatch(Call("query_workspace", {"query": q, "limit": 50}), ctx))
 					dicts = [o for o in out if isinstance(o, dict)]
 					self.assertFalse(any(is_internal_doc(o) for o in dicts))
 					self.assertNotIn(SECRET, json.dumps(dicts, default=str))

@@ -18,10 +18,12 @@ from secator.definitions import ADDONS_ENABLED
 HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
-	from secator.ai.actions import ActionContext, check_guardrails_sync, check_guardrails
 	from secator.ai.guardrails import PermissionEngine
 	from secator.ai.interactivity import CLIBackend, AutoBackend, RemoteBackend, UserInputTimeout
 	from secator.output_types import Ai
+	from secator.ai.tools import TOOLS_BY_ACTION, TOOLS_BY_NAME
+	from secator.ai.tools.base import ActionContext, Call
+	from secator.ai.tools.pipeline import authorize
 	from secator.scope import resolve_scope_hostnames
 else:  # placeholders so class defs below still import when the ai addon is absent (tests skip)
 	CLIBackend = AutoBackend = RemoteBackend = object
@@ -59,6 +61,30 @@ class _FakeQE:
 		return None
 
 
+def as_call(action):
+	"""The tool call an action dict stands for."""
+	args = {k: v for k, v in action.items() if k not in ("action", "tool_call_id", "tool_call_name")}
+	return Call(TOOLS_BY_ACTION[action["action"]].name, args, id=action.get("tool_call_id") or "")
+
+
+def authorize_action(action, ctx):
+	"""The permission check the pipeline runs on a call; returns (denial, yielded items)."""
+	call, items = as_call(action), []
+	tool = TOOLS_BY_NAME[call.name]
+
+	def drain(steps):
+		try:
+			while True:
+				items.append(next(steps))
+		except StopIteration as stop:
+			return stop.value
+
+	denial = drain(authorize(call, ctx))
+	if denial is None and tool.own_asks:  # run_subagent puts its pending asks in one prompt of its own
+		denial = drain(tool.preflight(call, ctx))
+	return denial, items
+
+
 ACTIONS = {
 	"shell-simple": {"action": "shell", "command": "whoami"},
 	# Genuinely unparseable compound command (unbalanced quote) -> the parser cannot read
@@ -79,7 +105,7 @@ def _engine(in_scope=None, out_of_scope=None):
 
 def _ctx(engine, backend, isolated):
 	# The engine owns the isolation verdict now, so thread it into the engine (the caller
-	# no longer post-processes). ctx.isolated is still used downstream by _handle_shell.
+	# no longer post-processes). ctx.isolated is still read by the run_shell tool.
 	engine.isolated = isolated
 	return ActionContext(
 		targets=[], model="m", permission_engine=engine, backend=backend,
@@ -92,7 +118,7 @@ def _guard(action, *, isolated, backend, engine=None, in_scope=None, out_of_scop
 	engine = engine or _engine(in_scope, out_of_scope)
 	ctx = _ctx(engine, backend, isolated)
 	with patch.dict(CONFIG.security, {"scope_hard_deny": hard_deny}):
-		denial, items = check_guardrails_sync(action, ctx)
+		denial, items = authorize_action(action, ctx)
 	pending = [i for i in items if isinstance(i, Ai) and getattr(i, "status", "") == "pending"]
 	return denial, len(pending)
 
@@ -213,7 +239,7 @@ class TestNonIsolatedModes(unittest.TestCase):
 		rb = RemoteBackend(timeout=0, poll_interval=0, query_engine=_FakeQE())
 		engine = _engine()
 		ctx = _ctx(engine, rb, isolated=False)
-		gen = check_guardrails(ACTIONS["shell-simple"], ctx)
+		gen = authorize(as_call(ACTIONS["shell-simple"]), ctx)
 		first = next(gen)
 		self.assertIsInstance(first, Ai)
 		self.assertEqual(first.status, "pending")
@@ -234,7 +260,7 @@ class TestCheckerExceptionIsDeterministic(unittest.TestCase):
 		backend = SpyCLI()
 		ctx = _ctx(engine, backend, isolated=True)
 		with patch.object(engine, "_command_layer", side_effect=ValueError("boom")):
-			denial, _ = check_guardrails_sync(ACTIONS["shell-simple"], ctx)
+			denial, _ = authorize_action(ACTIONS["shell-simple"], ctx)
 		self.assertIsNone(denial)             # sandbox is the boundary
 		self.assertEqual(backend.ask_calls, 0)
 
@@ -243,7 +269,7 @@ class TestCheckerExceptionIsDeterministic(unittest.TestCase):
 		backend = SpyAuto()
 		ctx = _ctx(engine, backend, isolated=False)
 		with patch.object(engine, "_command_layer", side_effect=ValueError("boom")):
-			denial, _ = check_guardrails_sync(ACTIONS["shell-simple"], ctx)
+			denial, _ = authorize_action(ACTIONS["shell-simple"], ctx)
 		self.assertIsNotNone(denial)
 		self.assertNotIn("unresolved after", denial)
 		self.assertEqual(backend.ask_calls, 0)

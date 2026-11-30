@@ -1,42 +1,69 @@
 """Integration tests for tool calling flow."""
 import json
+import types
+from unittest.mock import patch
+
 import pytest
+
+from secator.definitions import ADDONS_ENABLED
+
+pytestmark = pytest.mark.skipif(not ADDONS_ENABLED.get('ai', False), reason='ai addon not installed')
+
+
+def _tool_call(call_id, name, args):
+	return types.SimpleNamespace(id=call_id, function=types.SimpleNamespace(name=name, arguments=json.dumps(args)))
+
+
+def _execute(tool_calls):
+	"""Run a batch as a dry run, permission checks off: (the items it yielded, its outcome)."""
+	from secator.ai.tools.base import ActionContext
+	from secator.ai.tools.pipeline import execute
+	ctx = ActionContext(targets=[], model="test-model", dry_run=True, dangerous=True, subagent=True)
+	batch, items = execute(tool_calls, ctx), []
+	while True:
+		try:
+			items.append(next(batch))
+		except StopIteration as done:
+			return items, done.value
 
 
 class TestToolCallFlow:
-	"""Test tool_calls are converted to actions and dispatched."""
+	"""Test tool_calls are admitted as calls and dispatched."""
 
 	def test_single_tool_call_dispatched(self):
-		from secator.ai.tools import tool_call_to_action
-		action = tool_call_to_action("run_shell", {"command": "curl http://example.com"})
-		assert action["action"] == "shell"
-		assert action["command"] == "curl http://example.com"
+		_, outcome = _execute([_tool_call("c1", "run_shell", {"command": "curl http://example.com"})])
+		call, = outcome.ran
+		assert (call.name, call.id) == ("run_shell", "c1")
+		assert dict(call) == {"command": "curl http://example.com"}
+		assert [(r.call.id, r.kind) for r in outcome.results] == [("c1", "ok")]
 
 	def test_multiple_tool_calls_create_batch(self):
-		from secator.ai.tools import tool_call_to_action
-		tool_calls = [
-			{"id": "c1", "name": "run_task", "arguments": {"name": "nmap", "targets": ["10.0.0.1"]}},
-			{"id": "c2", "name": "run_task", "arguments": {"name": "nmap", "targets": ["10.0.0.2"]}},
-		]
-		actions = [tool_call_to_action(tc["name"], tc["arguments"]) for tc in tool_calls]
-		assert len(actions) == 2
-		assert all(a["action"] == "task" for a in actions)
+		_, outcome = _execute([
+			_tool_call("c1", "run_task", {"name": "nmap", "targets": ["10.0.0.1"]}),
+			_tool_call("c2", "run_task", {"name": "nmap", "targets": ["10.0.0.2"]}),
+		])
+		assert [call.name for call in outcome.ran] == ["run_task", "run_task"]
+		assert sorted(r.call.id for r in outcome.results) == ["c1", "c2"]
 
 	def test_unknown_tool_call_skipped(self):
-		from secator.ai.tools import tool_call_to_action
-		result = tool_call_to_action("nonexistent_tool", {"arg": "val"})
-		assert result is None
+		items, outcome = _execute([_tool_call("c1", "nonexistent_tool", {"arg": "val"})])
+		assert outcome.ran == []
+		assert [(r.call.id, r.kind) for r in outcome.results] == [("c1", "unknown")]
+		assert "unknown tool 'nonexistent_tool'" in outcome.results[0].content
+		assert [i.extra_data["error"] for i in items] == [True]
 
-	def test_tool_call_to_action_preserves_all_fields(self):
-		from secator.ai.tools import tool_call_to_action
-		action = tool_call_to_action("add_finding", {
-			"_type": "vulnerability", "name": "SQLi",
-			"severity": "critical", "matched_at": "http://example.com/login"
-		})
-		assert action["action"] == "add_finding"
-		assert action["_type"] == "vulnerability"
-		assert action["name"] == "SQLi"
-		assert action["severity"] == "critical"
+	def test_tool_call_preserves_all_fields(self):
+		from secator.ai.tools import TOOLS_BY_NAME
+		args = {"_type": "vulnerability", "name": "SQLi", "severity": "critical", "matched_at": "http://example.com/login"}
+		seen = []
+
+		def run(call, ctx):
+			seen.append(dict(call))
+			yield from ()
+
+		with patch.object(TOOLS_BY_NAME["add_finding"], "run", run):
+			_execute([_tool_call("c1", "add_finding", args)])
+		assert seen == [args]
 
 
 class TestToolCallHistoryFormat:

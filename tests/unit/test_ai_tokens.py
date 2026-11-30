@@ -9,8 +9,8 @@ These tests verify:
 - Missing/None usage counts as 0 and never crashes the run.
 - History summarization usage is rolled in exactly once.
 """
-from secator.ai.encryption import NullEncryptor
 import contextlib
+import json
 import types
 import unittest
 from unittest.mock import patch
@@ -22,41 +22,29 @@ HAS_AI = ADDONS_ENABLED.get('ai', False)
 if HAS_AI:
 	from secator.tasks.ai import ai
 	from secator.ai.history import ChatHistory
+	from secator.ai.tools.base import ActionContext, Call, result_context
+	from tests.unit.test_ai_resilience import _make_loop_task
 
 
-def _fake_tool_call(name="noop", call_id="t1"):
-	"""A minimal litellm-shaped tool_call object (has .id and .function.*)."""
+def _fake_tool_call(call_id="t1"):
+	"""A litellm-shaped call of a tool every mode offers."""
 	return types.SimpleNamespace(
 		id=call_id,
-		function=types.SimpleNamespace(name=name, arguments="{}"),
+		function=types.SimpleNamespace(name="update_plan", arguments=json.dumps({"items": [{"text": "step"}]})),
 	)
 
 
-def _make_task():
-	"""Construct a bare `ai` task instance with a context dict, bypassing __init__.
-
-	We avoid the full runner construction (which needs a workspace, backend, etc.)
-	since the accounting helpers only touch `self.context` and `self.history`.
-	"""
-	task = ai.__new__(ai)
-	task.context = {}
-	task.history = ChatHistory()
-	task.is_subagent = False
-	task._init_usage_counters()
-	return task
+def _make_task(**opts):
+	"""A real `ai` runner with its options resolved, as `yielder` leaves it before the loop."""
+	return _make_loop_task(mode="chat", subagent=False, **opts)
 
 
 def _make_subagent(parent, leaked_context=None):
 	"""Build a subagent `ai` task whose context derives from `parent`'s, the way a spawn
 	does. `leaked_context` simulates a context that still carries inherited counters."""
-	from secator.ai.actions import ActionContext, _get_result_context
 	ctx = ActionContext(targets=["t"], model="m", context=parent.context)
-	sub = ai.__new__(ai)
-	sub.context = dict(leaked_context) if leaked_context is not None else _get_result_context({"name": "ai"}, ctx)
-	sub.history = ChatHistory()
-	sub.is_subagent = True
-	sub._init_usage_counters()
-	return sub
+	context = dict(leaked_context) if leaked_context is not None else result_context(Call("run_subagent"), ctx)
+	return _make_loop_task(mode="chat", context=context)
 
 
 @unittest.skipUnless(HAS_AI, 'ai addon required')
@@ -102,10 +90,7 @@ class TestSubagentUsageIsolation(unittest.TestCase):
 
 	def test_root_run_keeps_counters_already_on_its_context(self):
 		"""A non-subagent run keeps counters already on its context (seed, not reset)."""
-		task = ai.__new__(ai)
-		task.context = {"ai_tokens": 120}
-		task.is_subagent = False
-		task._init_usage_counters()
+		task = _make_task(context={"ai_tokens": 120})
 		self.assertEqual(task.context["ai_tokens"], 120)
 		self.assertEqual(task.context["ai_cost"], 0.0)
 
@@ -223,49 +208,8 @@ class TestAiModelRecording(unittest.TestCase):
 	"""The resolved run model is recorded on context.ai_model for the metering chore."""
 
 	def _run_init_options(self, model):
-		"""Drive _init_options with the heavy collaborators stubbed out.
-
-		Only the bits _init_options touches are stubbed; we assert the
-		context.ai_model recording, which sits next to the ai_tokens seeding.
-		"""
-		task = ai.__new__(ai)
-		task.context = {}
-		task.run_opts = {}
-		task._view = lambda *a, **kw: []  # results property reads _view()
-		task.inputs = []
-		task.in_scope = []
-		task.out_of_scope = []
-		task._reports_folder = None
-		task.sync = True
-
-		opt_values = {
-			"resume": False,
-			"subagent": False,
-			"model": model,
-			"intent_model": "intent-model",
-			"api_base": None,
-			"api_key": "key",
-			"sensitive": False,
-			"mode": "chat",
-			"max_tokens_total": 100000,
-			"max_workers": 1,
-			"max_iterations": 10,
-			"temperature": 0.7,
-			"context_warnings": True,
-			"async_tasks": False,
-			"dangerous": False,
-			"interactive": "auto",
-		}
-		task.get_opt_value = lambda key: opt_values.get(key)
-
-		with contextlib.ExitStack() as stack:
-			stack.enter_context(patch('secator.tasks.ai.PermissionEngine'))
-			stack.enter_context(patch('secator.tasks.ai.create_backend'))
-			stack.enter_context(patch('secator.tasks.ai.SensitiveDataEncryptor'))
-			stack.enter_context(patch.object(type(task), 'reports_folder', property(lambda self: None)))
-			stack.enter_context(patch.object(type(task), 'id', 'task-id', create=True))
-			task._init_options()
-		return task
+		"""A real runner whose options were resolved with `model`."""
+		return _make_task(model=model)
 
 	def test_ai_model_recorded_on_context(self):
 		"""context.ai_model == the resolved run model (the chore prices against it)."""
@@ -302,38 +246,7 @@ class TestAiTokenAccountingEndToEnd(unittest.TestCase):
 	"""Drive the real _run_loop with mocked call_llm and assert the sum lands."""
 
 	def _make_loop_task(self):
-		task = _make_task()
-		# Minimal state _run_loop reads.
-		task.inputs = []
-		task.in_scope = []
-		task.out_of_scope = []
-		task.model = "test-model"
-		task.intent_model = "test-model"
-		task.temp = 0.7
-		task.api_base = None
-		task.api_key = "key"
-		task.max_iterations = 3
-		task.max_tokens_total = 100000
-		task.max_workers = 1
-		task.is_subagent = True
-		task.verbose = False
-		task.dry_run = False
-		task.mode = "chat"
-		task.scope = "workspace"
-		task._view = lambda *a, **kw: []  # results property reads _view()
-		task.encryptor = NullEncryptor()
-		task.tool_schemas = []
-		task.permission_engine = None
-		task.dangerous = True
-		task.interactive = "auto"
-		task._sync = True
-		task.session_id = "s"
-		task._reports_folder = None
-		task.debug = lambda *a, **k: None
-		task.add_result = lambda *a, **k: None
-		from secator.ai.interactivity import create_backend
-		task.backend = create_backend("auto")
-		return task
+		return _make_loop_task(mode="chat", max_iterations=3)
 
 	def test_loop_sums_token_usage(self):
 		"""Three content responses with known tokens sum onto context.ai_tokens."""
@@ -388,10 +301,9 @@ class TestAiTokenAccountingEndToEnd(unittest.TestCase):
 			{"content": "done", "tool_calls": [], "usage": {"tokens": 50, "cost": 0.0005}},
 		]
 		with _loop_patches(task, responses):
-			# Tool call is consumed, returns no follow-up actions -> loop continues.
-			with patch.object(ai, '_process_tool_calls', return_value=iter(())):
-				with patch.object(ai, '_prompt_and_redetect', return_value=None):
-					list(task._run_loop())
+			# The tool call runs and the loop asks the model again.
+			with patch.object(ai, '_prompt_and_redetect', return_value=None):
+				list(task._run_loop())
 
 		# Both turns counted, including the content-less tool-only turn.
 		self.assertEqual(task.context["ai_tokens"], 150)
@@ -417,9 +329,8 @@ class TestAiTokenAccountingEndToEnd(unittest.TestCase):
 			{"content": "done", "tool_calls": [], "usage": {"tokens": 50, "cost": 0.0005}},
 		]
 		with _loop_patches(task, responses):
-			with patch.object(ai, '_process_tool_calls', return_value=iter(())):
-				with patch.object(ai, '_prompt_and_redetect', return_value=None):
-					list(task._run_loop())
+			with patch.object(ai, '_prompt_and_redetect', return_value=None):
+				list(task._run_loop())
 
 		# 30 (intent) + 70 (compaction) + 100 (tool-only) + 50 (content) = 250
 		self.assertEqual(task.context["ai_tokens"], 250)
@@ -431,37 +342,7 @@ class TestAiRateLimitTermination(unittest.TestCase):
 	"""A persistent 429 must terminate the loop after a bounded number of failures (H1)."""
 
 	def _make_loop_task(self, max_iterations):
-		task = _make_task()
-		task.inputs = []
-		task.in_scope = []
-		task.out_of_scope = []
-		task.model = "test-model"
-		task.intent_model = "test-model"
-		task.temp = 0.7
-		task.api_base = None
-		task.api_key = "key"
-		task.max_iterations = max_iterations
-		task.max_tokens_total = 100000
-		task.max_workers = 1
-		task.is_subagent = True
-		task.verbose = False
-		task.dry_run = False
-		task.mode = "chat"
-		task.scope = "workspace"
-		task._view = lambda *a, **kw: []  # results property reads _view()
-		task.encryptor = NullEncryptor()
-		task.tool_schemas = []
-		task.permission_engine = None
-		task.dangerous = True
-		task.interactive = "auto"
-		task._sync = True
-		task.session_id = "s"
-		task._reports_folder = None
-		task.debug = lambda *a, **k: None
-		task.add_result = lambda *a, **k: None
-		from secator.ai.interactivity import create_backend
-		task.backend = create_backend("auto")
-		return task
+		return _make_loop_task(mode="chat", max_iterations=max_iterations)
 
 	def test_persistent_rate_limit_aborts_bounded(self):
 		"""A 429 on every call_llm aborts after 4 attempts, regardless of max_iterations."""

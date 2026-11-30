@@ -1065,7 +1065,7 @@ class TestSanitizedEnv(unittest.TestCase):
     names (openai_api_key, database_password) can't leak to AI-run shell commands."""
 
     def test_strips_secrets_regardless_of_case(self):
-        from secator.ai.tools.runners import _sanitized_env
+        from secator.ai.tools.shell import _sanitized_env
         env = {
             "PATH": "/usr/bin",
             "openai_api_key": "sk-leak",
@@ -1128,7 +1128,7 @@ class TestSecretGuards(unittest.TestCase):
             self.assertIsNone(secret_read(cmd), cmd)
 
     def test_scrubs_connection_string_and_key_values(self):
-        from secator.ai.tools.runners import _scrub_secrets
+        from secator.ai.tools.shell import _scrub_secrets
         env = {"SECATOR_ADDONS_MONGODB_URL": "mongodb://secator:s3cr3tpw@mongo-svc:27017?authSource=admin",
                "OPENAI_API_KEY": "sk-abcdef123456"}
         with patch("os.environ", env):
@@ -1147,7 +1147,7 @@ class TestParseTextToolCalls(unittest.TestCase):
 
     def test_parses_xml_style_block_and_dispatches(self):
         from secator.ai.llm import parse_text_tool_calls
-        from secator.ai.tools import tool_call_to_action
+        from secator.ai.tools import TOOLS_BY_NAME
         import json
 
         content = (
@@ -1171,10 +1171,8 @@ class TestParseTextToolCalls(unittest.TestCase):
         # The raw XML must be stripped from the displayed content.
         self.assertNotIn("<tool_call>", cleaned)
         self.assertIn("I'll scan the host now.", cleaned)
-        # And the recovered call dispatches through the normal action path.
-        action = tool_call_to_action(tc.function.name, args)
-        self.assertIsNotNone(action)
-        self.assertEqual(action["action"], "task")
+        # And the recovered call names a registered tool, like a native tool call.
+        self.assertEqual(TOOLS_BY_NAME[tc.function.name].action, "task")
 
     def test_parses_multiple_blocks(self):
         from secator.ai.llm import parse_text_tool_calls
