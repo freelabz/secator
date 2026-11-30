@@ -438,7 +438,7 @@ class TestCallLLM(unittest.TestCase):
         from secator.ai.utils import call_llm
         mock_completion.return_value = litellm.ModelResponse(
             id="resp-1", choices=[], stop_reason="refusal",
-            error={"message": "upstream rejected the request"},
+            error={"message": "upstream rejected the request"}, detail="gateway note",
             usage={"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5})
 
         with self.assertRaises(ValueError) as ctx:
@@ -446,7 +446,7 @@ class TestCallLLM(unittest.TestCase):
 
         self.assertIn("no choices", str(ctx.exception))
         self.assertIn("test-model", str(ctx.exception))
-        for expected in ("resp-1", "refusal", "upstream rejected the request", "'prompt_tokens': 5"):
+        for expected in ("resp-1", "refusal", "upstream rejected the request", "gateway note", "'prompt_tokens': 5"):
             self.assertIn(expected, str(ctx.exception))
 
     def _real_litellm_completion(self):
@@ -472,6 +472,19 @@ class TestCallLLM(unittest.TestCase):
                 self.assertEqual(result["content"], "ok")
                 self.assertEqual(len(calls), 1)
                 self.assertTrue(calls[0]["drop_params"])
+
+    def test_call_llm_drops_temperature_for_known_model_behind_openai_base(self):
+        """`openai/<id>` through a custom base: litellm has no entry for it on the openai
+        route, so the temperature is checked against the id's own provider entry."""
+        from secator.ai.utils import call_llm
+        for model, sent in (("openai/claude-opus-5-5", False), ("openai/anthropic/claude-opus-5-5", False),
+                            ("openai/my-local-model", True)):
+            with self.subTest(model=model):
+                patcher, calls = self._real_litellm_completion()
+                with patcher:
+                    call_llm([{"role": "user", "content": "hi"}], model, 0.7,
+                             api_base="https://gw.example.com/v1", api_key="x")
+                self.assertEqual("temperature" in calls[0], sent)
 
     def test_call_llm_with_tools_on_unknown_reasoning_model(self):
         """A model litellm only knows by family under the `openai/` prefix: litellm

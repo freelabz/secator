@@ -1029,6 +1029,17 @@ def call_llm(
 		drop_params=True,
 		api_base=api_base,
 	)
+	# drop_params knows only the route's own models: through an OpenAI-compatible base
+	# (`openai/<id>`), ask LiteLLM about the id under its own provider instead.
+	info = _model_info(model.split('/', 1)[1]) if model.startswith('openai/') else {}
+	if info.get('litellm_provider') not in (None, 'openai'):
+		try:
+			litellm.utils.get_optional_params(
+				model=model.split('/')[-1], custom_llm_provider=info['litellm_provider'], temperature=temperature)
+		except litellm.UnsupportedParamsError:
+			kwargs.pop('temperature')
+		except Exception:  # noqa: BLE001 - unknown to LiteLLM: send the temperature as asked
+			pass
 	# OAuth2: (re)checked on every call so a long run never sends an expired token.
 	use_oauth2 = _uses_oauth2(api_base, api_key)
 	oauth2_retried = False
@@ -1106,10 +1117,10 @@ def call_llm(
 	# An empty `choices` list comes back without an exception: raise one that carries
 	# the response fields saying why (stop reason, provider error, usage).
 	if not response.choices:
+		# Every field the provider sent, including non-standard ones (e.g. a gateway's `detail`).
 		raw = response.model_dump()
 		raw['original_response'] = getattr(response, '_hidden_params', {}).get('original_response')
-		keys = ('id', 'model', 'finish_reason', 'stop_reason', 'error', 'usage', 'original_response')
-		details = {k: raw[k] for k in keys if raw.get(k)}
+		details = {k: v for k, v in raw.items() if v and k not in ('choices', 'created', 'object')}
 		raise ValueError(f"LLM returned no choices for model {model}: {str(details)[:2000]}")
 	message = response.choices[0].message
 	content = message.content or ""
