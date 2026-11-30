@@ -15,6 +15,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import HorizontalGroup, Vertical, VerticalScroll
 from textual.message import Message
+from textual.widget import Widget
 from textual.widgets import OptionList, SelectionList, Static, TextArea
 from textual.widgets._toggle_button import ToggleButton
 
@@ -550,11 +551,14 @@ class RunnerPanel(Vertical):
 		self.count += 1
 		self._refresh_head()
 
-	def add_note(self, renderable) -> None:
-		# a workflow/scan-level line (e.g. "Skipped task …") — keeps the box non-empty
+	def add_note(self, note) -> None:
+		# a workflow/scan-level line (e.g. "Skipped task …") — keeps the box non-empty.
+		# ``note`` is a ready widget (e.g. a LevelLine) or a renderable.
 		self._clear_empty_note()
 		self.lines += 1
-		self.query_one(".runner-out", Vertical).mount(Static(renderable, classes="out-line"))
+		if not isinstance(note, Widget):
+			note = Static(note, classes="out-line")
+		self.query_one(".runner-out", Vertical).mount(note)
 
 	def add_output(self, text: str) -> None:
 		# VISIBLE output (e.g. a shell command's stdout — it IS the result, not hidden
@@ -819,6 +823,45 @@ class ActionPanel(Vertical):
 		self._collapsed = not self._collapsed
 		self.query_one(".runner-box", Vertical).display = not self._collapsed
 		self.query_one(".runner-head", _ActionHead).update(self._header())
+
+
+class LevelLine(Static):
+	"""An info / warning / error line. An error's traceback stays folded under a dim
+	'show traceback' toggle (click, or Enter when focused)."""
+
+	BINDINGS = [("enter", "toggle", "Toggle traceback")]
+
+	def __init__(self, line: Text, traceback: str = "", title: str = "", classes: str = "out-line"):
+		self._line = line
+		self.traceback = traceback or ""
+		self.tb_title = title or ""
+		self._collapsed = True
+		super().__init__(self._content(), classes=f"{classes} level-line")
+		self.can_focus = bool(self.traceback)
+
+	def _content(self) -> Text:
+		t = self._line.copy()
+		if not self.traceback:
+			return t
+		label = "show traceback" if self._collapsed else "hide traceback"
+		t.append(f"  {'▶' if self._collapsed else '▼'} {label}", style="#6b7187")
+		if not self._collapsed:
+			tb = f"{self.tb_title}:\n{self.traceback}" if self.tb_title else self.traceback
+			t.append("\n" + "\n".join(f"   {ln}" for ln in tb.rstrip("\n").split("\n")), style="#7b8296")
+		return t
+
+	def toggle(self) -> None:
+		if not self.traceback:
+			return
+		_hold_scroll(self)
+		self._collapsed = not self._collapsed
+		self.update(self._content())
+
+	def action_toggle(self) -> None:
+		self.toggle()
+
+	def on_click(self) -> None:
+		self.toggle()
 
 
 class _FocusFirstClick:
