@@ -1002,16 +1002,16 @@ class TestDedupeToolResults(unittest.TestCase):
     out of order or history trim/compaction; drop the extras, keep the first."""
 
     def test_drops_consecutive_duplicate_same_id(self):
-        from secator.ai.history import _dedupe_tool_results
+        from secator.ai.history import _repair_orphan_tool_uses
+        call = lambda i: {"id": i, "type": "function", "function": {"name": "f", "arguments": "{}"}}  # noqa: E731
         messages = [
-            {"role": "assistant", "content": None,
-             "tool_calls": [{"id": "x", "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
+            {"role": "assistant", "content": None, "tool_calls": [call("x"), call("y")]},
             {"role": "tool", "tool_call_id": "x", "name": "f", "content": "first"},
             {"role": "tool", "tool_call_id": "y", "name": "f", "content": "other"},
             {"role": "tool", "tool_call_id": "x", "name": "f", "content": "DUP"},
             {"role": "user", "content": "next"},
         ]
-        removed = _dedupe_tool_results(messages)
+        removed = _repair_orphan_tool_uses(messages)
         self.assertEqual(removed, 1)
         tool_ids = [m["tool_call_id"] for m in messages if m.get("role") == "tool"]
         self.assertEqual(tool_ids, ["x", "y"])  # first x kept, dup dropped, y intact
@@ -1019,24 +1019,29 @@ class TestDedupeToolResults(unittest.TestCase):
         self.assertEqual(next(m for m in messages if m.get("tool_call_id") == "x")["content"], "first")
 
     def test_no_op_when_unique(self):
-        from secator.ai.history import _dedupe_tool_results
+        from secator.ai.history import _repair_orphan_tool_uses
+        call = lambda i: {"id": i, "type": "function", "function": {"name": "f", "arguments": "{}"}}  # noqa: E731
         messages = [
+            {"role": "assistant", "content": None, "tool_calls": [call("a"), call("b")]},
             {"role": "tool", "tool_call_id": "a", "content": "1"},
             {"role": "tool", "tool_call_id": "b", "content": "2"},
         ]
         before = [dict(m) for m in messages]
-        self.assertEqual(_dedupe_tool_results(messages), 0)
+        self.assertEqual(_repair_orphan_tool_uses(messages), 0)
         self.assertEqual(messages, before)
 
     def test_dedupe_scoped_per_consecutive_run(self):
         """The same id in two SEPARATE tool runs (own assistant each) is not a dup."""
-        from secator.ai.history import _dedupe_tool_results
+        from secator.ai.history import _repair_orphan_tool_uses
+        turn = {"role": "assistant", "content": None,
+                "tool_calls": [{"id": "x", "type": "function", "function": {"name": "f", "arguments": "{}"}}]}
         messages = [
+            dict(turn),
             {"role": "tool", "tool_call_id": "x", "content": "r1"},
-            {"role": "assistant", "content": "thinking"},
+            dict(turn),
             {"role": "tool", "tool_call_id": "x", "content": "r2"},
         ]
-        self.assertEqual(_dedupe_tool_results(messages), 0)  # separated by a non-tool msg
+        self.assertEqual(_repair_orphan_tool_uses(messages), 0)  # separated by a non-tool msg
 
     def test_repair_dedupes_duplicate_tool_results(self):
         """_repair_orphan_tool_uses now removes duplicates as part of its pass."""
