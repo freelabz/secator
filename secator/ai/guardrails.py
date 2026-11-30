@@ -1410,6 +1410,13 @@ class PermissionEngine:
 		self.out_of_scope = as_scope_list(out_of_scope)
 		self.rules = {"allow": [], "deny": [], "ask": []}
 		self.runtime_allow: List[Tuple[str, List[str]]] = []
+		# The rule strings granted to this engine (add_runtime_allow), kept as the live list a
+		# subagent engine reads through `inherit_runtime_allow`. Grants added here later reach
+		# children already running in this process.
+		self._granted_rules: List[str] = []
+		# The parent engine's live granted-rule list (strings), read on every check and never
+		# written: a parent's grants reach the child, nothing the child grants reaches the parent.
+		self.inherited_allow: List[str] = []
 		# Exact shell command strings the user approved this run (allow / allow_all).
 		# The re-check after an approval consults this so a compound command isn't
 		# re-parsed and re-prompted per round (it prompts once, then resolves).
@@ -1561,7 +1568,11 @@ class PermissionEngine:
 			for rt, _ in self.rules[category]:
 				if rt == rule_type:
 					return True
-		return any(rt == rule_type for rt, _ in self.runtime_allow)
+		return any(rt == rule_type for rt, _ in self._runtime_rules())
+
+	def _runtime_rules(self) -> List[Tuple[str, List[str]]]:
+		"""This engine's runtime allow rules followed by the ones inherited from its parent."""
+		return self.runtime_allow + [parse_rule(r) for r in list(self.inherited_allow)]
 
 	def _check_action_type(self, action_type: str, action: Dict) -> PermissionResult:
 		"""Check if the action type is allowed/denied/ask.
@@ -1787,7 +1798,7 @@ class PermissionEngine:
 				for v in values_to_check:
 					if match_rule(v, patterns):
 						return PermissionResult(decision="allow", reason=f"Allowed by rule: {rule_type}({v})")
-		for rt, patterns in self.runtime_allow:
+		for rt, patterns in self._runtime_rules():
 			if rt == rule_type:
 				for v in values_to_check:
 					if match_rule(v, patterns):
@@ -1845,6 +1856,37 @@ class PermissionEngine:
 		for rule_str in rules:
 			rule_type, patterns = parse_rule(rule_str)
 			self.runtime_allow.append((rule_type, patterns))
+			self._granted_rules.append(rule_str)
+
+	def live_runtime_allow(self) -> List[str]:
+		"""The live list of rule strings granted to this engine, for a subagent to inherit.
+
+		Handed to an in-process child by reference, so a grant the user makes here after the
+		spawn applies to the child too. A child dispatched to a worker gets a copy (snapshot).
+		"""
+		return self._granted_rules
+
+	def inherit_runtime_allow(self, rules) -> None:
+		"""Read the parent's granted rules (``live_runtime_allow``) on every check, by reference.
+
+		The list is only read, never written: a child can't grant its parent anything.
+		"""
+		if isinstance(rules, list):
+			self.inherited_allow = rules
+
+	def envelope(self) -> Dict[str, Dict[str, List[str]]]:
+		"""What this engine allows and denies without asking, by rule type.
+
+		``{"allow": {type: [patterns]}, "deny": {type: [patterns]}}`` over the config rules,
+		this engine's runtime grants and the ones inherited from its parent (deduped, in order).
+		Used to tell a subagent what it can do before it tries.
+		"""
+		out = {"allow": {}, "deny": {}}
+		for category, rules in (("allow", self.rules["allow"] + self._runtime_rules()), ("deny", self.rules["deny"])):
+			for rt, patterns in rules:
+				values = out[category].setdefault(rt, [])
+				values.extend(p for p in patterns if p and p not in values)
+		return out
 
 	def export_runtime_allow(self) -> List[str]:
 		"""Serialize the runtime allow-list back to `type(p1,p2)` rule strings.
