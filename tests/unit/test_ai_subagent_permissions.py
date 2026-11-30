@@ -26,6 +26,7 @@ HAS_AI = ADDONS_ENABLED.get('ai', False)
 if HAS_AI:
 	from secator.config import CONFIG
 	from secator.ai.guardrails import PermissionEngine, Rule, Verdict, approvals
+	from secator.ai.guardrails.shell import Parsed
 	from secator.ai.interactivity import AutoBackend, InteractivityBackend
 	from secator.ai.prompts import build_subagent_permissions
 	from secator.ai.tools import TOOLS_BY_NAME, runners, subagent
@@ -45,7 +46,7 @@ RULES = {
 
 # The real shell parser needs the shfmt binary: split simple commands instead, so the
 # per-command rules are what decides (not the whole-command fallback).
-_SPLIT = patch('safecmd.bashxtract.extract_commands', lambda command: ([shlex.split(command)], [], []))
+_SPLIT = patch('secator.ai.guardrails.shell.parse', lambda command: Parsed(command, commands=[shlex.split(command)]))
 
 
 @contextlib.contextmanager
