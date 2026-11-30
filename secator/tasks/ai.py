@@ -1113,6 +1113,7 @@ class ai(PythonRunner):
 			model=self.model,
 			api_key=self.api_key,
 			api_base=self.api_base,
+			fallback_model=self.fallback_model,
 			encryptor=self.encryptor,
 			dry_run=self.dry_run,
 			verbose=self.verbose,
@@ -1273,20 +1274,13 @@ class ai(PythonRunner):
 				# giving up with an accurate, actionable message.
 				MAX_EMPTY_RETRIES = 5  # a bit generous so OpenRouter route-roulette can recover
 				if not content and not tool_calls:
-					# A provider CONTENT FILTER block is different from a transient empty
-					# body: retrying rarely helps (the same content re-triggers moderation)
-					# and killing the task forces the user to re-send, which reboots a new
-					# worker. Instead warn ONCE and WAIT for the user to steer (refine the
-					# request / switch model) in THIS worker — no retry spam, no kill+reboot.
-					# (If the user takes too long the wait exits cleanly via UserInputTimeout
-					# and their next message respawns and continues — same graceful path.)
-					if finish_reason in ("content_filter", "refusal"):
-						if finish_reason == "content_filter":
-							yield Warning(message=(
-								"The model provider's content filter blocked this response "
-								"(finish_reason=content_filter) — intermittent, route-dependent moderation, "
-								"not a secator or tool-calling issue. Refine your request (or switch model) "
-								"and I'll continue."))
+					# A declined turn (safety refusal / content filter, already shown once by
+					# _after_refusal) is different from a transient empty body: retrying gets the
+					# same answer, and killing the task forces the user to re-send, which reboots
+					# a new worker. Instead WAIT for the user to steer (refine the request / switch
+					# model) in THIS worker. (If the user takes too long the wait exits cleanly via
+					# UserInputTimeout and their next message respawns and continues.)
+					if finish_reason == "refusal":
 						self._save_history()   # end of turn: persist before waiting on the user
 						result = self._prompt_and_redetect([])
 						if result is None:
@@ -2025,10 +2019,6 @@ class ai(PythonRunner):
 			elapsed += poll_interval
 		return False
 
-	# -------------------------------------------------------------------------
-	# Summarization / compaction
-	# -------------------------------------------------------------------------
-
 	def _after_refusal(self, refusal, messages, status_msg):
 		"""A turn the model declined: retry it once on the fallback model, else say why once.
 
@@ -2048,6 +2038,10 @@ class ai(PythonRunner):
 				refusal = e
 		yield Warning(message=str(refusal))
 		return {"content": "", "tool_calls": [], "usage": refusal.usage, "finish_reason": "refusal"}
+
+	# -------------------------------------------------------------------------
+	# Summarization / compaction
+	# -------------------------------------------------------------------------
 
 	def _summarize_auto(self):
 		"""Auto-compact history when context exceeds 85% threshold."""

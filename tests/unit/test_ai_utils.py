@@ -596,6 +596,21 @@ class TestCallLLM(unittest.TestCase):
         self.assertNotIsInstance(ctx.exception, LLMRefusalError)
         self.assertIn("no choices", str(ctx.exception))
 
+    def test_refusal_diagnostics_never_carry_model_output(self):
+        from secator.ai.utils import LLMRefusalError, call_llm
+        body = {"id": "x", "object": "chat.completion", "created": 1, "model": "m",
+                "output_text": "SECRET MODEL TEXT", "note": "y" * 300,
+                "choices": [{"index": 0, "finish_reason": "content_filter", "message": {
+                    "role": "assistant", "content": None, "refusal": "SECRET REFUSAL",
+                    "provider_specific_fields": {"thinking_blocks": [{"thinking": "SECRET THINKING"}]}}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5}}
+        with self._completion_from_body(body), self.assertRaises(LLMRefusalError) as ctx:
+            call_llm([{"role": "user", "content": "hi"}], "openai/m", api_base="https://gw8.example.com/v1", api_key="x")
+        msg = str(ctx.exception)
+        for secret in ("SECRET MODEL TEXT", "SECRET REFUSAL", "SECRET THINKING", "y" * 300):
+            self.assertNotIn(secret, msg)
+        self.assertIn("output_text", msg)  # key names are kept
+
     def test_call_llm_content_filter_choice_is_a_refusal(self):
         """The anthropic route maps stop_reason=refusal to an empty choice with
         finish_reason=content_filter."""

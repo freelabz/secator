@@ -28,6 +28,7 @@ class ActionContext:
 	model: str
 	api_key: str = ""
 	api_base: str = ""
+	fallback_model: str = ""
 	encryptor: Any = None
 	dry_run: bool = False
 	verbose: bool = False

@@ -1008,23 +1008,24 @@ _REFUSAL_ADVICE = ('Retrying sends the same request. Use another model, or set a
                    '(`--fallback-model` / addons.ai.fallback_model) to retry declined turns on it.')
 
 
+# Response fields that can carry model output: only their key names are ever reported.
+_OUTPUT_KEY_RE = re.compile(r'content|text|message|refusal|thinking|reasoning|output|choices', re.I)
+
+
 def _response_diagnostics(raw):
-	"""A response's non-content fields: key names, stop reasons, usage, ids and scalar extras."""
-	skip = ('choices', 'content', 'original_response', 'created', 'object')
-	kept = ('usage', 'stop_details', 'error', 'provider_specific_fields')
+	"""A response's non-content fields: key names, stop reasons, usage, ids and short scalar extras."""
+	kept = ('usage', 'stop_details', 'error')
 	diag = {'keys': sorted(k for k in raw if k != 'original_response')}
 	diag.update({
 		k: v for k, v in raw.items()
-		if k not in skip and v not in (None, '', [], {}) and (k in kept or isinstance(v, (str, int, float, bool)))})
+		if v not in (None, '', [], {}) and not _OUTPUT_KEY_RE.search(k) and (
+			k in kept or isinstance(v, (int, float, bool)) or (isinstance(v, str) and len(v) <= 100))})
 	for choice in raw.get('choices') or []:
 		message = choice.get('message') or {}
-		diag['choice_keys'] = sorted(choice)
-		diag['message_keys'] = sorted(message)
-		diag.update({k: v for k, v in {
+		diag.update({
+			'choice_keys': sorted(choice), 'message_keys': sorted(message),
 			'finish_reason': choice.get('finish_reason'),
-			'refusal': message.get('refusal'),
-			'message_provider_fields': message.get('provider_specific_fields'),
-		}.items() if v})
+			'provider_specific_field_keys': sorted(message.get('provider_specific_fields') or {})})
 	return diag
 
 
@@ -1187,23 +1188,24 @@ def call_llm(
 
 	# An empty `choices` list comes back without an exception: raise one that carries
 	# the response fields saying why (stop reason, provider error, usage).
-	raw = response.model_dump() if hasattr(response, 'model_dump') else {}
+	first_message = getattr(response.choices[0], 'message', None) if response.choices else None
+	empty = not (getattr(first_message, 'content', None) or getattr(first_message, 'tool_calls', None))
+	raw = response.model_dump() if empty and hasattr(response, 'model_dump') else {}
 	usage_raw = raw.get('usage') or {}
 	refusal_usage = {
 		'tokens': usage_raw.get('total_tokens') or 0, 'prompt_tokens': usage_raw.get('prompt_tokens'),
 		'completion_tokens': usage_raw.get('completion_tokens'), 'cost': None}
-	first = (raw.get('choices') or [{}])[0]
 	stop_details = raw.get('stop_details') if isinstance(raw.get('stop_details'), dict) else {}
-	reason = raw.get('stop_reason') or raw.get('finish_reason') or first.get('finish_reason')
-	empty = not ((first.get('message') or {}).get('content') or (first.get('message') or {}).get('tool_calls'))
+	reason = (raw.get('choices') or [{}])[0].get('finish_reason') or raw.get('stop_reason') or raw.get('finish_reason')
 	diag = str(_response_diagnostics(raw))[:1500]
-	# A declined request (Anthropic: HTTP 200, stop_reason=refusal, no output; LiteLLM's anthropic
+	# A declined request (Anthropic: HTTP 200, stop_reason=refusal, no answer; LiteLLM's anthropic
 	# route maps it to finish_reason=content_filter) is answered the same way on every retry.
-	if empty and (reason in ('refusal', 'content_filter') or stop_details):
+	if empty and (reason in ('refusal', 'content_filter') or stop_details.get('type') == 'refusal'):
 		category = stop_details.get('category')
 		why = ', '.join(str(x) for x in (category or reason, stop_details.get('explanation')) if x)
+		note = ' A router\'s content filter can be intermittent and route-dependent.' if reason == 'content_filter' else ''
 		raise LLMRefusalError(
-			f"Model {model} declined the {purpose} call ({why}): nothing was generated. {_REFUSAL_ADVICE} "
+			f"Model {model} declined the {purpose} call ({why}): no answer was generated.{note} {_REFUSAL_ADVICE} "
 			f"Response: {diag}", category=category, usage=refusal_usage)
 	if not response.choices:
 		# Claude models answer a safety refusal with no output; an OpenAI-compatible endpoint
