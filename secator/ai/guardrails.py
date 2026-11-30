@@ -346,6 +346,10 @@ _CIDR_RE = re.compile(r'^\d{1,3}(?:\.\d{1,3}){3}/\d{1,2}$')
 # nmap/masscan-style target-list file flags: the real targets live in a file we
 # can't read at guardrail time, so scope can't be confirmed → fail closed (ask).
 _TARGET_FILE_RE = re.compile(r'(?:^|\s)(?:-iL|--target-file)(?:=|\s)')
+# A host given as a shell expansion (`$u`, `${u}`, `$(cmd)`, backticks) is only known at
+# run time → fail closed. Positional params (`sh -c 'curl "$0"' host`) are scanned already.
+_SHELL_EXPANSION_RE = re.compile(r'`|\$[^0-9@*#]')
+_EXPANSION_MARKER = '<unverified target '
 
 
 def _is_network_target(value: str) -> bool:
@@ -775,7 +779,11 @@ def extract_command_targets(command: str) -> List[str]:
 	paths = detect_paths(command)
 	cmd_names = set(_extract_cmd_names(command))
 
+	found = 0  # targets added, repeats included
+
 	def _add_target(value: str):
+		nonlocal found
+		found += 1
 		if value not in seen:
 			seen.add(value)
 			targets.append(value)
@@ -872,8 +880,21 @@ def extract_command_targets(command: str) -> List[str]:
 				continue
 			cmd_base = _cmd_basename(args[0])
 			is_network_cmd = cmd_base in _NETWORK_CMDS
+			before = found
 			for arg in args[1:]:
 				_check_arg(arg, is_network_cmd, cmd_base)
+			if is_network_cmd:
+				literal = found > before
+				for prev, arg in zip(args, args[1:]):
+					# Best effort: next to a literal host, an arg after a flag is taken as its value
+					# (`curl -o $OUT http://h/`), even after a boolean flag (`curl -s $u http://h/`).
+					if literal and (prev.startswith('-') or arg.startswith('-')):
+						continue
+					host = re.sub(r'^\w+://', '', arg).split('/')[0].rsplit('@', 1)[-1]
+					if _SHELL_EXPANSION_RE.search(host):
+						_add_target(f'{_EXPANSION_MARKER}{arg}>')
+					elif _IP_INT_RE.fullmatch(arg) and 1 << 24 <= int(_normalize_ip(arg) or 0) < 1 << 32:
+						_add_target(arg)  # IPv4 written as one integer (`curl 3325256705`)
 	except Exception:
 		# Parse failed: the per-arg walk ran nothing, so fall back to the raw-string
 		# host sweep too (the IP/URL sweep below runs unconditionally).
@@ -1749,7 +1770,7 @@ class PermissionEngine:
 		# (CLI default) skips this entirely.
 		if rule_type == "target" and self.in_scope:
 			for v in values_to_check:
-				if host_in_scope(v, self.in_scope, self.out_of_scope):
+				if not v.startswith(_EXPANSION_MARKER) and host_in_scope(v, self.in_scope, self.out_of_scope):
 					return PermissionResult(decision="allow", reason=f"In scope: target({v})")
 			# Out of a defined in_scope. With scope_hard_deny (cloud), deny outright
 			# — structured: machine-readable reason + the offending target — BEFORE the

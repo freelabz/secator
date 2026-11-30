@@ -441,6 +441,45 @@ class TestConversationE2E(unittest.TestCase):
 		_drive(t, "_maybe_resume_remote")
 		self.assertEqual(e.docs[1]["status"], "pending")
 
+	# Scenario 9: a prompt over the served context window (the window LiteLLM reports is
+	# wrong or unknown) is retried with a smaller history instead of failing the run.
+	def test_context_overflow_retries_with_trimmed_history(self):
+		import litellm
+		calls = []
+
+		def overflow_once(messages, model, temp, api_base, api_key, tools=None):
+			calls.append(messages)
+			if len(calls) == 1:
+				raise litellm.ContextWindowExceededError(message="max tokens must be positive", model=model, llm_provider="")
+			return content_only_llm()(messages, model, temp, api_base, api_key, tools)
+		e = ChannelEngine(answers=[])
+		t = _make_task(e, overflow_once, seed_user="initial prompt")
+		t.history.add_assistant("x " * 3000)
+		t.history.add_user("latest question")
+		_drive(t, "_run_loop")
+		self.assertEqual(len(calls), 2)
+		self.assertLess(t.max_tokens_total, 100000)
+		size = lambda msgs: sum(len(m.get("content") or "") for m in msgs)  # noqa: E731
+		self.assertLess(size(calls[1]), size(calls[0]))  # history trimmed
+		self.assertIn("latest question", [m.get("content") for m in calls[1]])  # latest turn kept
+		warnings = [w.message for w in t.emitted if isinstance(w, WarningOut) and "context window" in w.message]
+		self.assertEqual(len(warnings), 1)
+
+	# Scenario 9b: an endpoint that keeps rejecting the prompt stops after 3 trimmed retries.
+	def test_context_overflow_gives_up_after_three_retries(self):
+		import litellm
+		calls = []
+
+		def always_overflow(messages, model, temp, api_base, api_key, tools=None):
+			calls.append(messages)
+			raise litellm.ContextWindowExceededError(message="prompt is too long", model=model, llm_provider="")
+		e = ChannelEngine(answers=[])
+		t = _make_task(e, always_overflow, seed_user="initial prompt")
+		_drive(t, "_run_loop")
+		self.assertEqual(len(calls), 4)
+		warnings = [w for w in t.emitted if isinstance(w, WarningOut) and "context window" in w.message]
+		self.assertEqual(len(warnings), 3)
+
 
 if __name__ == "__main__":
 	unittest.main()
