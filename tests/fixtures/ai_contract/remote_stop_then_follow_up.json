@@ -164,7 +164,7 @@
       {
        "content": "{\"status\":\"acknowledged\"}",
        "role": "tool",
-       "tool_call_id": "call_149"
+       "tool_call_id": "stop"
       },
       {
        "content": "One more thing",

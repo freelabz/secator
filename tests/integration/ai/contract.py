@@ -444,6 +444,6 @@ def steer(text, after, switch_mode=None):
 	return step
 
 
-def stored(**match):
-	"""Predicate for :func:`steer`: a doc matching ``match`` is in the store."""
-	return lambda actor: bool(actor.docs(**match))
+def stored(settle=0.0, **match):
+	"""Predicate for :func:`steer`: a doc matching ``match`` has been in the store for ``settle`` seconds."""
+	return lambda actor: any(time.time() - (d.get('_timestamp') or 0) >= settle for d in actor.docs(**match))

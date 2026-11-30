@@ -16,7 +16,7 @@ from tests.integration.ai.conftest import install_workflow
 from tests.integration.ai.contract import (
 	COMPLETION_TOKENS, PROMPT_TOKENS, TOKENS, Golden, RemoteActor, answer, snapshot, steer, stored)
 from tests.integration.ai import scripted
-from tests.integration.ai.scripted import Turn, call, raw_call, say, stop, tools
+from tests.integration.ai.scripted import Turn, call, raw_call, say, tools
 
 
 class Scenario:
@@ -86,6 +86,11 @@ def test_task_without_findings(scenario):
 
 
 DENIED = '10.255.0.1'
+
+
+def _stop(reason):
+	"""A stop call with a fixed id (the harness numbers unnamed calls across the session)."""
+	return tools(call('stop', id='stop', reason=reason))
 
 
 def _shell(call_id, command):
@@ -200,7 +205,7 @@ def test_change_mode(scenario):
 
 
 def test_stop_without_choices(scenario):
-	scenario.run([stop('All done here.')])
+	scenario.run([_stop('All done here.')])
 	scenario.check()
 
 
@@ -323,7 +328,7 @@ def test_text_only_reply_is_nudged(scenario, nudge):
 
 
 def test_text_only_reply_then_stop(scenario, nudge):
-	scenario.run([say('I will now probe the lab.'), stop('Nothing to probe.')])
+	scenario.run([say('I will now probe the lab.'), _stop('Nothing to probe.')])
 	scenario.check()
 
 
@@ -513,12 +518,13 @@ def test_remote_multi_pick_answer(remote_run):
 
 def test_remote_stop_without_choices(remote_run):
 	"""A choiceless stop waits a while for a follow-up message, then the run ends."""
-	remote_run([stop('All done here.')])
+	remote_run([_stop('All done here.')])
 
 
 def test_remote_stop_then_follow_up(remote_run):
-	remote_run([stop('All done here.'), say('Here is more.')],
-	           [steer('One more thing', after=stored(ai_type='stopped'))])
+	# half a second after the stop: the run is then waiting for a follow-up, past its steer check
+	remote_run([_stop('All done here.'), say('Here is more.')],
+	           [steer('One more thing', after=stored(ai_type='stopped', settle=0.5))])
 
 
 @pytest.mark.parametrize('reply', ['allow', 'allow_all', 'deny'])
