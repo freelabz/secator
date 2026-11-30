@@ -856,9 +856,7 @@ def init_llm(api_key: Optional[str] = None):
 				return
 			from secator.rich import CustomMarkdown as Markdown
 			from rich.panel import Panel
-			message = response_obj.choices[0].message
-			content = message.content or ""
-			tool_calls = getattr(message, 'tool_calls', None) or []
+			content, tool_calls, _ = _merge_choices(response_obj.choices)
 			parts = []
 			if content:
 				parts.append(content)
@@ -1048,6 +1046,35 @@ def _is_context_overflow(error):
 	return bool(ExceptionCheckers.is_error_str_context_window_exceeded(text) or _CONTEXT_OVERFLOW_RE.search(text))
 
 
+def _merge_choices(choices):
+	"""(content, tool_calls, finish_reason) of all ``choices`` (we never ask for ``n`` > 1).
+
+	Some OpenAI-compatible endpoints (and LiteLLM's Responses bridge) return one choice per
+	output message, the tool calls on the last one: a short text then a tool call is two
+	choices, so reading ``choices[0]`` only would drop the tool call.
+	"""
+	content = '\n\n'.join(c.message.content for c in choices if c.message.content)
+	tool_calls = [tc for c in choices for tc in (getattr(c.message, 'tool_calls', None) or [])]
+	return content, tool_calls, getattr(choices[-1], 'finish_reason', None)
+
+
+def _split_text_and_tool_calls(messages):
+	"""Replay an assistant turn with both text and tool calls as two assistant messages.
+
+	Some OpenAI-compatible endpoints convert Chat Completions to the Responses API and drop
+	the tool calls of an assistant message that also has text, then reject the following
+	tool results ("No tool call found for function call output"). The text goes first, then
+	a tool-call-only message, so the tool results still follow their calls.
+	"""
+	out = []
+	for msg in messages:
+		if msg.get("role") == "assistant" and msg.get("tool_calls") and msg.get("content"):
+			out.append({"role": "assistant", "content": msg["content"]})
+			msg = {**msg, "content": None}
+		out.append(msg)
+	return out
+
+
 def call_llm(
 	messages: List[Dict],
 	model: str,
@@ -1129,6 +1156,8 @@ def call_llm(
 	# Sanitize orphan tool_use blocks (Anthropic requires every tool_use to have
 	# a matching tool_result). Safety net in case the caller bypassed ChatHistory.
 	_repair_orphan_tool_uses(kwargs["messages"])
+	if model.startswith('openai/'):  # OpenAI-compatible endpoints only: others merge or reject it
+		kwargs["messages"] = _split_text_and_tool_calls(kwargs["messages"])
 
 	# 400s are non-transient (malformed request, context_length_exceeded, ...) —
 	# handled separately below and NOT in this transient-retry tuple.
@@ -1192,15 +1221,15 @@ def call_llm(
 
 	# An empty `choices` list comes back without an exception: raise one that carries
 	# the response fields saying why (stop reason, provider error, usage).
-	first_message = getattr(response.choices[0], 'message', None) if response.choices else None
-	empty = not (getattr(first_message, 'content', None) or getattr(first_message, 'tool_calls', None))
+	content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
+	empty = not (content or tool_calls)
 	raw = response.model_dump() if empty and hasattr(response, 'model_dump') else {}
 	usage_raw = raw.get('usage') or {}
 	refusal_usage = {
 		'tokens': usage_raw.get('total_tokens') or 0, 'prompt_tokens': usage_raw.get('prompt_tokens'),
 		'completion_tokens': usage_raw.get('completion_tokens'), 'cost': None}
 	stop_details = raw.get('stop_details') if isinstance(raw.get('stop_details'), dict) else {}
-	reason = (raw.get('choices') or [{}])[0].get('finish_reason') or raw.get('stop_reason') or raw.get('finish_reason')
+	reason = (raw.get('choices') or [{}])[-1].get('finish_reason') or raw.get('stop_reason') or raw.get('finish_reason')
 	diag = str(_response_diagnostics(raw))[:1500]
 	# A declined request (Anthropic: HTTP 200, stop_reason=refusal, no answer; LiteLLM's anthropic
 	# route maps it to finish_reason=content_filter) is answered the same way on every retry.
@@ -1228,8 +1257,6 @@ def call_llm(
 		raise ValueError(
 			f"LLM returned no choices for model {model} ({purpose} call)" + (f": {hint}" if hint else '')
 			+ f". Response: {diag}")
-	message = response.choices[0].message
-	content = message.content or ""
 	usage = None
 
 	if hasattr(response, 'usage') and response.usage:
@@ -1247,17 +1274,13 @@ def call_llm(
 	else:
 		# usage missing/empty (streaming, some models) — estimate so the call
 		# is still metered instead of silently counting 0 tokens.
-		usage = _estimate_usage(model, kwargs["messages"], content, getattr(message, 'tool_calls', None))
+		usage = _estimate_usage(model, kwargs["messages"], content, tool_calls)
 		console.print(Warning(
 			message=f"LLM response missing usage; estimated ~{usage['tokens']} tokens for metering."))
 
-	# Get tool calls
-	tool_calls = getattr(message, 'tool_calls', None) or []
 	# finish_reason distinguishes a genuinely-empty turn from a truncated one
 	# (finish_reason == "length") — the caller uses it to report the real cause
 	# of an empty response instead of blaming tool-calling support.
-	finish_reason = getattr(response.choices[0], 'finish_reason', None)
-
 	return {"content": content, "usage": usage, "tool_calls": tool_calls, "finish_reason": finish_reason}
 
 
