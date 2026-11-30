@@ -15,6 +15,7 @@ import pytest
 from tests.integration.ai.conftest import install_workflow
 from tests.integration.ai.contract import (
 	COMPLETION_TOKENS, PROMPT_TOKENS, TOKENS, Golden, RemoteActor, answer, snapshot, steer, stored)
+from tests.integration.ai.contract_tools import FakeWeb, LabProbe, stored_ai, tool_rows, unregister_ai_tool
 from tests.integration.ai import scripted
 from tests.integration.ai.scripted import Turn, call, raw_call, say, tools
 
@@ -657,4 +658,115 @@ def test_local_resume(scenario, local_frontend, source):
 	with picker, menu:
 		scenario.run([_shell('second', 'echo second-run-output'), say('Second run finished.')], label='run_2_resume',
 		             resume=True, interactive='local', prompt='ignored on resume')
+	scenario.check()
+
+
+# ---------------------------------------------------------------------------
+# Web pages, runner history and plugin tools
+# ---------------------------------------------------------------------------
+
+WEB = 'http://docs.lab.example'
+GUIDE = (b'<html><head><title>Lab  guide</title><script>var hidden = 1;</script></head>'
+         b'<body><h1>Guide</h1><p>Step one.</p><p>Step two.</p></body></html>')
+
+
+@pytest.fixture
+def web(monkeypatch):
+	"""The pages fetch_url can reach: a redirect to an HTML page, and an image."""
+	from secator.config import CONFIG
+	monkeypatch.setattr(CONFIG.addons.ai, 'fetch_url_ssrf_protection', False)
+	monkeypatch.setattr(CONFIG.addons.ai, 'web_proxy_url', '')
+	fake = FakeWeb({
+		f'{WEB}/start': (302, {'Location': '/guide'}, b''),
+		f'{WEB}/guide': (200, {'Content-Type': 'text/html; charset=utf-8'}, GUIDE),
+		f'{WEB}/logo.png': (200, {'Content-Type': 'image/png'}, b'\x89PNG'),
+	})
+	with fake.installed():
+		yield fake
+
+
+def test_fetch_url(scenario, lab, web):
+	"""fetch_url: a page behind one redirect, a body that is not text, a scheme that is not http(s)."""
+	run = scenario.run([
+		tools(call('fetch_url', id='page', url=f'{WEB}/start')),
+		tools(call('fetch_url', id='image', url=f'{WEB}/logo.png')),
+		tools(call('fetch_url', id='file', url='file:///etc/hostname')),
+		say('done'),
+	])
+	scenario.golden.add('tool_results', tool_rows(run, lab, 'page', 'image', 'file'))
+	scenario.golden.add('web_requests', web.requested)
+	scenario.check()
+
+
+def _probe(lab):
+	return tools(call('run_task', id='t1', name='httpx', targets=[lab.url], description='Probe the lab'))
+
+
+def _task_runner_id(scenario):
+	"""The runner id on the card of the task the run started."""
+	[card] = stored_ai(scenario.context(), 'task')
+	return card['extra_data']['runner_id']
+
+
+def test_list_runners(scenario, lab):
+	"""list_runners after one task: every type, tasks only, tasks with children, an unparseable window."""
+	run = scenario.run([
+		_probe(lab),
+		tools(call('list_runners', id='all')),
+		tools(call('list_runners', id='tasks', runner_type='task')),
+		tools(call('list_runners', id='children', runner_type='task', include_children=True)),
+		tools(call('list_runners', id='bad_since', since='a while ago')),
+		say('done'),
+	])
+	scenario.golden.add('tool_results', tool_rows(run, lab, 'all', 'tasks', 'children', 'bad_since'))
+	scenario.check()
+
+
+def test_get_runner(scenario, lab):
+	"""get_runner on the task the run started (by id, then with its type), and on an unknown id."""
+	run = scenario.run([
+		_probe(lab),
+		lambda req: tools(call('get_runner', id='get', runner_id=_task_runner_id(scenario))),
+		lambda req: tools(call('get_runner', id='get_typed', runner_id=_task_runner_id(scenario), runner_type='task')),
+		tools(call('get_runner', id='unknown', runner_id='no-such-runner')),
+		say('done'),
+	])
+	scenario.golden.add('tool_results', tool_rows(run, lab, 'get', 'get_typed', 'unknown'))
+	scenario.check()
+
+
+def test_stop_runner(scenario, lab):
+	"""stop_runner in a run nobody can answer: an unknown id, the ai run itself, a finished task."""
+	def own_id(req):
+		[prompt] = stored_ai(scenario.context(), 'prompt')
+		return tools(call('stop_runner', id='own', runner_id=prompt['_context']['task_id'], reason='Stop everything'))
+
+	run = scenario.run([
+		_probe(lab),
+		tools(call('stop_runner', id='unknown', runner_id='no-such-runner', reason='Not needed')),
+		own_id,
+		lambda req: tools(call('stop_runner', id='finished', runner_id=_task_runner_id(scenario), reason='Too slow')),
+		say('done'),
+	])
+	scenario.golden.add('tool_results', tool_rows(run, lab, 'unknown', 'own', 'finished'))
+	scenario.check()
+
+
+@pytest.fixture
+def plugin_tool():
+	"""A tool registered the way a plugin does it, taken out of the registry afterwards."""
+	from secator.ai.tools import register_ai_tool
+	tool = register_ai_tool(LabProbe)
+	assert tool is not None
+	yield tool
+	unregister_ai_tool(tool)
+
+
+def test_plugin_tool(scenario, lab, plugin_tool):
+	"""A plugin tool enabled with extra_tools: its own items, and a task it runs through run_task_from_tool."""
+	run = scenario.run([
+		tools(call('lab_probe', id='probe', target=lab.url, note='first look')),
+		say('done'),
+	], extra_tools=[plugin_tool.name])
+	scenario.golden.add('tool_results', tool_rows(run, lab, 'probe'))
 	scenario.check()

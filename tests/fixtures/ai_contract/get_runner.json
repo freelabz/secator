@@ -1,0 +1,672 @@
+{
+ "run": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:get_runner] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:get_runner] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_task"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "target",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_task",
+    "name": "http://127.0.0.1:<PORT>",
+    "stored": "no"
+   },
+   {
+    "_type": "url",
+    "context": "+celery_id +tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_task",
+    "host": "127.0.0.1",
+    "is_false_positive": false,
+    "status_code": 200,
+    "stored": {
+     "context": "+celery_id +tool_call_id +tool_call_name -ai_completion_tokens -ai_cost -ai_prompt_tokens -ai_tokens"
+    },
+    "title": "Lab home",
+    "url": "http://127.0.0.1:<PORT>"
+   },
+   {
+    "_type": "technology",
+    "context": "+celery_id +tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_task",
+    "is_false_positive": false,
+    "match": "http://127.0.0.1:<PORT>",
+    "product": "Python",
+    "stored": {
+     "context": "+celery_id +tool_call_id +tool_call_name -ai_completion_tokens -ai_cost -ai_prompt_tokens -ai_tokens"
+    },
+    "version": "3.14.9"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_task] 3 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 3,
+       "results": [
+        {
+         "_type": "target",
+         "name": "http://127.0.0.1:<PORT>"
+        },
+        {
+         "_type": "url",
+         "host": "127.0.0.1",
+         "is_false_positive": false,
+         "status_code": 200,
+         "title": "Lab home",
+         "url": "http://127.0.0.1:<PORT>"
+        },
+        {
+         "_type": "technology",
+         "is_false_positive": false,
+         "match": "http://127.0.0.1:<PORT>",
+         "product": "Python",
+         "version": "3.14.9"
+        }
+       ],
+       "status": "success",
+       "task": "run_task"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "run_task",
+     "role": "tool",
+     "tool_call_id": "t1"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "get_runner"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[get_runner] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "runner_status",
+         "name": "httpx",
+         "status": "SUCCESS"
+        }
+       ],
+       "status": "success",
+       "task": "get_runner"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "get_runner",
+     "role": "tool",
+     "tool_call_id": "get"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 3,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "get_runner"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[get_runner] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "runner_status",
+         "name": "httpx",
+         "status": "SUCCESS"
+        }
+       ],
+       "status": "success",
+       "task": "get_runner"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "get_runner",
+     "role": "tool",
+     "tool_call_id": "get_typed"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 4,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "get_runner"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "error",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "get_runner",
+    "message": "Runner 'no-such-runner' not found in this workspace. Use a runner_id from a run result or list_runners (`run_id`).",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[get_runner] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "error",
+         "message": "Runner 'no-such-runner' not found in this workspace. Use a runner_id from a run result or list_runners (`run_id`)."
+        }
+       ],
+       "status": "error",
+       "task": "get_runner"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "get_runner",
+     "role": "tool",
+     "tool_call_id": "unknown"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "done",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 5,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "done",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   },
+   {
+    "_type": "ai",
+    "ai_type": "task",
+    "content": "httpx",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_task",
+    "extra_data": {
+     "description": "Probe the lab",
+     "opts": {
+      "dangerous": false
+     },
+     "runner_id": "<str>",
+     "runner_type": "task",
+     "targets": [
+      "http://127.0.0.1:<PORT>"
+     ]
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "target",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_task",
+    "name": "http://127.0.0.1:<PORT>",
+    "stored": "no"
+   },
+   {
+    "_type": "url",
+    "context": "+celery_id +tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_task",
+    "host": "127.0.0.1",
+    "is_false_positive": false,
+    "status_code": 200,
+    "stored": {
+     "context": "+celery_id +tool_call_id +tool_call_name -ai_completion_tokens -ai_cost -ai_prompt_tokens -ai_tokens"
+    },
+    "title": "Lab home",
+    "url": "http://127.0.0.1:<PORT>"
+   },
+   {
+    "_type": "technology",
+    "context": "+celery_id +tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_task",
+    "is_false_positive": false,
+    "match": "http://127.0.0.1:<PORT>",
+    "product": "Python",
+    "stored": {
+     "context": "+celery_id +tool_call_id +tool_call_name -ai_completion_tokens -ai_cost -ai_prompt_tokens -ai_tokens"
+    },
+    "version": "3.14.9"
+   },
+   {
+    "_type": "error",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "get_runner",
+    "message": "Runner 'no-such-runner' not found in this workspace. Use a runner_id from a run result or list_runners (`run_id`).",
+    "stored": "no"
+   }
+  ],
+  "requests": {
+   "get_runner": [
+    {
+     "new": [
+      {
+       "content": "[scenario:get_runner] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_task"
+      ],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "change_mode",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_task"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "t1"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "get_runner"
+      ],
+      "content": ""
+     },
+     "roles": "suatu"
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "get_runner"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "get"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 2,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "get_runner"
+      ],
+      "content": ""
+     },
+     "roles": "suatuatu"
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "get_runner"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "get_typed"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 3,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "get_runner"
+      ],
+      "content": ""
+     },
+     "roles": "suatuatuatu"
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "get_runner"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "unknown"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 4,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "done"
+     },
+     "roles": "suatuatuatuatu"
+    }
+   ]
+  },
+  "status": "FAILURE",
+  "stored_only": [],
+  "stored_order": [
+   "prompt",
+   "response",
+   "task",
+   "url",
+   "technology",
+   "tool_result",
+   "response",
+   "tool_result",
+   "response",
+   "tool_result",
+   "response",
+   "tool_result",
+   "response"
+  ],
+  "usage": {
+   "ai_completion_tokens": 250,
+   "ai_cost": 0.005,
+   "ai_prompt_tokens": 5000,
+   "ai_tokens": 5250,
+   "model_calls": 5,
+   "other_billed_calls": 0,
+   "response_docs": 5,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ },
+ "tool_results": {
+  "get": {
+   "count": 1,
+   "results": [
+    {
+     "_type": "runner_status",
+     "description": "Probe the lab",
+     "done": true,
+     "elapsed": "<float>",
+     "end_time": "<DATE>",
+     "findings": {
+      "target": 1,
+      "technology": 1,
+      "url": 1
+     },
+     "findings_total": "<int>",
+     "last_updated": "<DATE>",
+     "name": "httpx",
+     "progress": 100,
+     "query": {
+      "_context.task_id": "<UUID>"
+     },
+     "runner_id": "<UUID>",
+     "runner_type": "task",
+     "start_time": "<DATE>",
+     "status": "SUCCESS",
+     "targets": [
+      "http://127.0.0.1:<PORT>"
+     ],
+     "targets_count": 1
+    }
+   ],
+   "status": "success",
+   "task": "get_runner"
+  },
+  "get_typed": {
+   "count": 1,
+   "results": [
+    {
+     "_type": "runner_status",
+     "description": "Probe the lab",
+     "done": true,
+     "elapsed": "<float>",
+     "end_time": "<DATE>",
+     "findings": {
+      "target": 1,
+      "technology": 1,
+      "url": 1
+     },
+     "findings_total": "<int>",
+     "last_updated": "<DATE>",
+     "name": "httpx",
+     "progress": 100,
+     "query": {
+      "_context.task_id": "<UUID>"
+     },
+     "runner_id": "<UUID>",
+     "runner_type": "task",
+     "start_time": "<DATE>",
+     "status": "SUCCESS",
+     "targets": [
+      "http://127.0.0.1:<PORT>"
+     ],
+     "targets_count": 1
+    }
+   ],
+   "status": "success",
+   "task": "get_runner"
+  },
+  "unknown": {
+   "count": 1,
+   "results": [
+    {
+     "_type": "error",
+     "message": "Runner 'no-such-runner' not found in this workspace. Use a runner_id from a run result or list_runners (`run_id`)."
+    }
+   ],
+   "status": "error",
+   "task": "get_runner"
+  }
+ }
+}
