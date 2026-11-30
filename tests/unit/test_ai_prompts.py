@@ -245,8 +245,8 @@ class TestPrompts(unittest.TestCase):
 	# === Reference builders ===
 
 	def test_build_tasks_reference_format(self):
-		from secator.ai.prompts import build_tasks_reference
-		result = build_tasks_reference()
+		from secator.ai.prompts import build_runner_reference
+		result = build_runner_reference('task')
 		lines = result.strip().split('\n')
 		self.assertTrue(len(lines) > 0)
 		first_line = lines[0]
@@ -254,13 +254,13 @@ class TestPrompts(unittest.TestCase):
 		self.assertGreaterEqual(len(parts), 4, f"Expected 4+ parts (name|desc|tags|opts[|meta:...]), got: {first_line}")
 
 	def test_build_tasks_reference_includes_ai(self):
-		from secator.ai.prompts import build_tasks_reference
-		result = build_tasks_reference()
+		from secator.ai.prompts import build_runner_reference
+		result = build_runner_reference('task')
 		self.assertIn('ai|', result)
 
 	def test_build_workflows_reference_format(self):
-		from secator.ai.prompts import build_workflows_reference
-		result = build_workflows_reference()
+		from secator.ai.prompts import build_runner_reference
+		result = build_runner_reference('workflow')
 		if result:
 			lines = result.strip().split('\n')
 			first_line = lines[0]
@@ -908,23 +908,22 @@ class TestSessionContext(unittest.TestCase):
 	def test_package_manager_override(self):
 		# SECATOR_PACKAGE_MANAGER forces the package manager shown to the model.
 		from secator.ai import prompts
-		prompts._SHELL_ENV_CACHE.clear()
+		prompts._host_shell_env.cache_clear()
 		with patch.dict("os.environ", {"SECATOR_PACKAGE_MANAGER": "apk"}):
 			blk = prompts.build_session_context(isolated=False)
-		prompts._SHELL_ENV_CACHE.clear()
+		prompts._host_shell_env.cache_clear()
 		self.assertIn("Package manager: apk — install packages with `apk add --no-cache <pkg>`.", blk)
 
 	# --- sudo status branches (no real sudo call) ---
 
 	def _sudo_lines(self, *, euid=1000, which="/usr/bin/sudo", rc=1, configured=""):
 		from secator.ai import prompts
-		import types
-		fake_cfg = types.SimpleNamespace(security=types.SimpleNamespace(sudo_password=configured))
+		from secator.config import CONFIG
 		with patch("os.geteuid", return_value=euid, create=True), \
 		     patch("shutil.which", return_value=which), \
-		     patch("secator.config.CONFIG", fake_cfg), \
+		     patch.dict(CONFIG.security, {"sudo_password": configured}), \
 		     patch("subprocess.run", return_value=type("R", (), {"returncode": rc})()):
-			return "\n".join(prompts._sudo_status_lines())
+			return prompts._sudo_status()
 
 	def test_sudo_root(self):
 		self.assertIn("running as root", self._sudo_lines(euid=0))
