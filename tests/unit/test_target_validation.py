@@ -56,6 +56,10 @@ class TestInternalHostNames(unittest.TestCase):
         packed += ['a.test,evil.test/x', 'a.test 10.0.0.1/admin', 'a.test,[::1]', 'a.test,10.0.0.1~Apache 2.4.50']
         with mock.patch('secator.runners._base.resolve_host', return_value=False):
             self.assertEqual(nmap(['dc01', '10.0.0.1-20'] + packed).inputs, [])
+        # Not a host name: skipped without a DNS lookup.
+        with mock.patch('secator.runners._base.resolve_host', side_effect=AssertionError('DNS called')):
+            self.assertEqual(nmap(packed).inputs, [])
+            self.assertEqual(nxc_smb(['dc01:', 'a.test 10.0.0.1:445']).inputs, [])
 
     def test_dispatch_side_keeps_name_without_resolving(self):
         with mock.patch('secator.runners._base.resolve_host', side_effect=AssertionError('DNS called')):
