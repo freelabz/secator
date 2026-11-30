@@ -333,3 +333,14 @@ class TestShellResult:
 	def test_refused_secret_read_is_a_failure(self):
 		_, outcome = run([tool_call('c1', 'run_shell', {'command': 'cat ~/.secator/config.yml'})], context(dangerous=True))
 		assert json.loads(outcome.results[0].content.split('\n')[1])['status'] == 'error'
+
+
+def test_retry_instruction_says_what_happened_to_each_call(register):
+	register(Echo)
+	calls = [tool_call('c1', 'no_such_tool', {}), tool_call('c2', 'echo_test', '{"text": '),
+	         tool_call('c3', 'echo_test', '{}'), tool_call('c4', 'run_shell', {'command': 'printenv'})]
+	with mock.patch('secator.rich.display_denial'):
+		_, outcome = run(calls, context(permission_engine=engine(), backend=AutoBackend()))
+	assert outcome.retry_instruction() == (
+		'No tool call ran: 2 had malformed or missing arguments; 1 named a tool that does not exist; '
+		'1 were denied by guardrails. Read each tool result, fix the call and retry.')

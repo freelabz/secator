@@ -150,7 +150,7 @@
       {
        "content": {
         "continue": {
-         "instruction": "Some actions were denied by guardrails. ",
+         "instruction": "No tool call ran: 1 named a tool that do",
          "iteration": 1,
          "max": 20
         }

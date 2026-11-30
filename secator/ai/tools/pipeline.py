@@ -64,7 +64,11 @@ class Outcome:
 
 	def retry_instruction(self):
 		"""What to tell the model when no call of the batch ran."""
-		return _DENIED_RETRY
+		kinds = [r.kind for r in self.results]
+		if set(kinds) <= {"denied"}:
+			return _DENIED_RETRY
+		counts = "; ".join(f"{kinds.count(kind)} {text}" for kind, text in _REJECTIONS.items() if kind in kinds)
+		return f"No tool call ran: {counts}. Read each tool result, fix the call and retry."
 
 
 def execute(tool_calls, ctx):

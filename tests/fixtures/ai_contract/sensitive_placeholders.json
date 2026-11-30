@@ -423,7 +423,7 @@
       {
        "content": {
         "continue": {
-         "instruction": "Some actions were denied by guardrails. ",
+         "instruction": "No tool call ran: 1 used a placeholder t",
          "iteration": 3,
          "max": 20
         }
