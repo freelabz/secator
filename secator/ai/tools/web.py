@@ -29,8 +29,9 @@ With strict mode off, fetch_url is open: no host/address filtering at all.
 Proxy: ``addons.ai.web_proxy_url`` (http/https/socks) is the ONLY proxy ever used — ambient
 ``HTTP(S)_PROXY`` env vars are ignored (``trust_env=False``) so the proxy that secator tasks
 see never changes how the AI reaches the web, and vice-versa. With a proxy, the connected peer
-is the proxy itself, so peer validation does not apply; in strict mode the host must still
-resolve locally (see :func:`is_safe_public_url`).
+is the proxy itself, so peer validation does not apply. A proxy that resolves hostnames (http,
+https, socks5h, socks4a) is responsible for blocking private destinations: strict mode only
+checks IP literals locally (socks4/socks5 resolve locally, so the host is still checked).
 
 Redirects are followed manually so each hop is re-validated; cookies/auth are never sent;
 the response is size-capped and only text-like content types are read. All failures are
@@ -139,13 +140,10 @@ def _check_host(host, strict, proxied=False):
 		if not _ip_is_public(ip):
 			return f'host {host} is a private/non-public address (blocked to prevent SSRF)'
 		return None
+	if proxied:  # the proxy resolves the hostname
+		return None
 	addrs = _resolve(host)
 	if addrs is None:
-		if proxied:
-			return (
-				f'could not resolve host {host} locally: addons.ai.fetch_url_ssrf_protection requires '
-				'local DNS to verify the target, even with addons.ai.web_proxy_url set '
-				'(disable strict mode or provide a local resolver)')
 		return f'could not resolve host {host} ({_NO_DNS_HINT})'
 	for a in addrs:
 		try:
@@ -180,8 +178,8 @@ def is_safe_public_url(url, strict=True, proxied=False):
 	"""Return (ok, reason). reason explains a rejection (for the model).
 
 	Always: http(s) only. strict=True additionally: an IP-literal host must be public, and a
-	hostname must resolve locally, entirely to public addresses (when ``proxied``, an
-	unresolvable host gets a strict-mode-specific error)."""
+	hostname must resolve locally, entirely to public addresses (not checked when ``proxied``:
+	the proxy resolves it)."""
 	try:
 		p = urlparse(url)
 		hostname = p.hostname
@@ -389,8 +387,10 @@ def fetch_url(url, max_chars=_MAX_CHARS_DEFAULT, timeout=_TIMEOUT, strict=None, 
 			return None, err
 
 	session = _build_session(strict=strict, proxy_url=proxy_url)
+	# socks4:// and socks5:// resolve hostnames locally, so the host is still checked locally
+	proxied = bool(proxy_url) and not proxy_url.lower().startswith(('socks4://', 'socks5://'))
 	for _hop in range(_MAX_REDIRECTS + 1):
-		ok, reason = is_safe_public_url(current, strict=strict, proxied=bool(proxy_url))
+		ok, reason = is_safe_public_url(current, strict=strict, proxied=proxied)
 		if not ok:
 			return None, f'refused to fetch {current!r}: {reason}'
 		try:

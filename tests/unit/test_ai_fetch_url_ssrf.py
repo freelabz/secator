@@ -133,11 +133,26 @@ class TestStrictOn(unittest.TestCase):
 		self.assertIn('could not resolve host github.com', reason)
 		self.assertIn('addons.ai.web_proxy_url', reason)
 
-	def test_unresolvable_host_with_proxy_message(self):
-		with mock.patch('socket.getaddrinfo', side_effect=socket.gaierror(-2, 'nope')):
-			ok, reason = is_safe_public_url('https://github.com/', strict=True, proxied=True)
-		self.assertFalse(ok)
-		self.assertIn('requires local DNS', reason)
+	def test_proxied_hostname_not_resolved_locally(self):
+		with mock.patch('socket.getaddrinfo', side_effect=AssertionError('no DNS expected')), \
+			mock.patch('requests.Session.get', autospec=True, return_value=_Resp()) as get:
+			result, err = fetch_url('https://github.com/', strict=True, proxy_url='http://10.0.0.1:3128')
+		self.assertIsNone(err)
+		self.assertEqual(get.call_args.args[0].proxies['https'], 'http://10.0.0.1:3128')
+
+	def test_proxied_private_literal_blocked(self):
+		with mock.patch('requests.Session.get') as get:
+			for url in ('http://169.254.169.254/', 'http://127.0.0.1/'):
+				result, err = fetch_url(url, strict=True, proxy_url='http://10.0.0.1:3128')
+				self.assertIn('blocked to prevent SSRF', err)
+		get.assert_not_called()
+
+	def test_local_resolving_socks_proxy_still_checked(self):
+		with mock.patch.object(fu, 'check_proxy_url', return_value=None), \
+			mock.patch('socket.getaddrinfo', return_value=_gai('10.1.2.3')), mock.patch('requests.Session.get') as get:
+			result, err = fetch_url('https://evil.example/', strict=True, proxy_url='socks5://10.0.0.1:1080')
+		self.assertIn('resolves to a private/non-public address 10.1.2.3', err)
+		get.assert_not_called()
 
 	def test_peer_validation_adapter_without_proxy(self):
 		s = _build_session(strict=True)
@@ -146,12 +161,6 @@ class TestStrictOn(unittest.TestCase):
 	def test_no_peer_validation_through_proxy(self):
 		s = _build_session(strict=True, proxy_url='http://10.0.0.1:3128')
 		self.assertNotIsInstance(s.get_adapter('https://x/'), fu._PeerValidatingHTTPAdapter)
-
-	def test_strict_proxy_fetch_when_resolvable(self):
-		with mock.patch('socket.getaddrinfo', return_value=_gai('140.82.112.3')), \
-			mock.patch('requests.Session.get', return_value=_Resp()):
-			result, err = fetch_url('https://github.com/', strict=True, proxy_url='http://10.0.0.1:3128')
-		self.assertIsNone(err)
 
 
 class _Handler(BaseHTTPRequestHandler):
