@@ -20,7 +20,6 @@ _KV_START = r"(?:(?<![A-Za-z0-9])|" + _AFTER_ESCAPE + r"|(?-i:(?<=[a-z])(?=[A-Z]
 _KV_QUOTED = (r"(?:\"(?P<{0}>(?:[^\"\\\r\n]|\\.)+)\"|'(?P<{1}>(?:[^'\\\r\n]|\\.)+)'"
 	r"|\\\"(?P<{2}>(?:[^\"\\\r\n]|\\\\\\\"|\\[^\"\r\n])+)\\\")")
 
-
 # Short password labels, ``key=value`` form only (``user=x&pass=y``, ``mysql_pwd=x``). The bare
 # upper-case ``PWD`` is the shell's working directory in env dumps (``PWD=/home/user``), so
 # ``PWD`` only counts with a prefix (``MYSQL_PWD``, ``DB_PWD``); ``pwd`` / ``Pwd`` always count.
@@ -28,7 +27,7 @@ _KV_PASSWORD_EQ_KEYS = r"(?:pass|(?-i:pwd|Pwd|(?<=_)PWD))"
 
 
 def _kv_pattern(keys: str, eq_only_keys: Optional[str] = None) -> re.Pattern:
-	"""Build a ``key=value`` / ``key: value`` pattern; the value is one of the groups ``v1``..``v9``."""
+	"""Build a ``key=value`` / ``key: value`` pattern; the value is one of the groups ``v1``..``v12``."""
 	def _eq(a, b, c, d):
 		# key=value (query strings, env files, CLI flags); `==` is a comparison, not a value
 		return (r"[ \t]*=(?!=)[ \t]*(?:" + _KV_QUOTED.format(a, b, d)
@@ -110,9 +109,7 @@ PII_PATTERNS = {
 		r"(?<![0-9A-Za-z])(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
 		r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(?![0-9A-Za-z])"
 	),
-	"host": re.compile(
-		r"\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b"
-	),
+	"host": re.compile(r"\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b"),
 }
 
 # Placeholder type minted for each pattern (default: the pattern name). Kept to a few types
@@ -138,31 +135,25 @@ _FAKE_HOST_EXTENSIONS = frozenset({
 
 
 def _is_ipv6(value: str) -> bool:
-	"""Return True if ``value`` is a real IPv6 address with at least one hex digit (not a bare ``::``)."""
-	if not re.search(r"[0-9A-Fa-f]", value):
-		return False
+	"""Whether ``value`` is an IPv6 address with at least one hex digit (not a bare ``::``)."""
 	try:
 		ipaddress.IPv6Address(value)
 	except ValueError:
 		return False
-	return True
+	return bool(re.search(r"[0-9A-Fa-f]", value))
 
 
 def _is_hash_filename(hostname: str) -> bool:
 	"""Whether a host match is a hash-named file (``d41d8cd98f00b204e9800998ecf8427e.json``), not a host."""
-	dot_idx = hostname.rfind('.')
-	if dot_idx < 0:
-		return False
-	label = hostname[:dot_idx].lower()
-	ext = hostname[dot_idx + 1:].lower()
-	if ext in _FAKE_HOST_EXTENSIONS and re.fullmatch(r'[0-9a-f]{8,}', label):
-		return True
-	return False
+	label, _, ext = hostname.lower().rpartition('.')
+	return ext in _FAKE_HOST_EXTENSIONS and bool(re.fullmatch(r'[0-9a-f]{8,}', label))
 
+
+# Checks a whole match must pass to be encrypted.
+_VALID = {"host": lambda value: not _is_hash_filename(value), "ipv6": _is_ipv6}
 
 # Placeholder types: the ones minted today, plus the custom types found in maps of older sessions.
 _PH_TYPES = r"(?:EMAIL|IPV4|IPV6|HOST|SECRET|PASSWORD|CUSTOM_\d+)"
-
 
 # A placeholder as a model may write it back: ``[HOST:1a2b3c4d5e6f]``, with any alphanumeric hash
 # so a garbled one (``[HOST:shhfurirind]``) is caught too, or bracket-stripped with an exact hash.
@@ -171,11 +162,9 @@ _PLACEHOLDER_RE = re.compile(
 	r"|\b" + _PH_TYPES + r":[0-9a-f]{12}\b"
 )
 
-
 # A placeholder exactly as minted. encrypt() never matches into one, so a later pattern cannot
 # rewrite part of an earlier placeholder.
 _MINTED_PLACEHOLDER_RE = re.compile(r"\[" + _PH_TYPES + r":[0-9a-f]{12}\]")
-
 
 # Every token shape decrypt() restores, longest first: full placeholder, bracket-stripped form,
 # bare hash. Bare forms must not touch a letter or digit, so a hash inside a longer token is
@@ -185,7 +174,6 @@ _DECRYPT_TOKEN_RE = re.compile(
 	r"|(?<![0-9A-Za-z])" + _PH_TYPES + r":[0-9a-f]{12}(?![0-9A-Za-z])"
 	r"|(?<![0-9A-Za-z])[0-9a-f]{12}(?![0-9A-Za-z])"
 )
-
 
 # Backslash escapes as JSON serialization writes them (tool results are serialized before they
 # are encrypted). ``\\`` is matched first so ``\\n`` stays a backslash plus ``n``.
@@ -205,23 +193,16 @@ def _unescaped_view(text: str) -> str:
 	return _ESCAPE_RE.sub(lambda m: m.group() if m.group() == "\\\\" else " " * len(m.group()), text)
 
 
-# A secret finding's value shorter than this is not replaced inside other fields (too likely
-# to hit unrelated text); it is still replaced where it is the whole field.
+# A secret shorter than this is not replaced inside other text: too likely to hit unrelated text.
 _MIN_INLINE_SECRET_LEN = 4
 
 
 def find_placeholders(value) -> list:
 	"""The placeholders left in decrypted tool arguments: ones the map cannot resolve, never to run as is."""
-	found = []
 	if isinstance(value, str):
-		found.extend(m.group() for m in _PLACEHOLDER_RE.finditer(value))
-	elif isinstance(value, dict):
-		for v in value.values():
-			found.extend(find_placeholders(v))
-	elif isinstance(value, (list, tuple)):
-		for v in value:
-			found.extend(find_placeholders(v))
-	return list(dict.fromkeys(found))
+		return list(dict.fromkeys(_PLACEHOLDER_RE.findall(value)))
+	children = value.values() if isinstance(value, dict) else value if isinstance(value, (list, tuple)) else ()
+	return list(dict.fromkeys(ph for child in children for ph in find_placeholders(child)))
 
 
 class SensitiveDataEncryptor:
@@ -236,8 +217,7 @@ class SensitiveDataEncryptor:
 
 	def _hash_value(self, value: str, pii_type: str) -> str:
 		"""Mint (and record) the placeholder of a value. Stored sessions depend on this exact recipe."""
-		hash_input = f"{self.salt}:{pii_type}:{value}"
-		hash_value = hashlib.sha256(hash_input.encode()).hexdigest()[:12]
+		hash_value = hashlib.sha256(f"{self.salt}:{pii_type}:{value}".encode()).hexdigest()[:12]
 		placeholder = f"[{pii_type.upper()}:{hash_value}]"
 		self.pii_map[placeholder] = value
 		self.hash_map[hash_value] = value
@@ -245,54 +225,46 @@ class SensitiveDataEncryptor:
 
 	def _sub_outside_placeholders(self, text: str, pattern: re.Pattern, pii_type: str) -> str:
 		"""Replace each match of ``pattern`` by its placeholder, by span, never inside an earlier placeholder."""
-		value_groups = [g for g in pattern.groupindex if g == "v" or (g[:1] == "v" and g[1:].isdigit())]
+		view = _unescaped_view(text) if pii_type in _ESCAPE_SEPARATED else text
+		out = []
 
-		def _repl(match):
-			original = text[match.start():match.end()]
-			if not original:
-				return original
-			if pii_type == "host" and _is_hash_filename(original):
-				return original
-			if pii_type == "ipv6" and not _is_ipv6(original):
-				return original
-			if pii_type == "email":
-				value = original.lstrip("._%+-")
-				return original[:len(original) - len(value)] + self._hash_value(value, "email")
-			ph_type = PII_TYPES.get(pii_type, pii_type)
-			if not value_groups:
-				return self._hash_value(original, ph_type)
-			# Encrypt only the value group; the key name / header around it stays readable.
-			group = next((g for g in value_groups if match.group(g)), None)
-			if group is None:
-				return original
-			start, end = match.start(group) - match.start(), match.end(group) - match.start()
-			return original[:start] + self._hash_value(original[start:end], ph_type) + original[end:]
+		def placeholder(match):
+			start, end = match.span()
+			value_start, value_end = start, end
+			if pattern.groupindex:
+				# Only the value group is encrypted: the key name or header around it stays readable.
+				group = next((g for g in pattern.groupindex if match.group(g)), None)
+				if group is None:
+					return text[start:end]
+				value_start, value_end = match.span(group)
+			elif pii_type == "email":
+				value_start = end - len(text[start:end].lstrip("._%+-"))
+			value = text[value_start:value_end]
+			if not value or not _VALID.get(pii_type, bool)(value):
+				return text[start:end]
+			return text[start:value_start] + self._hash_value(value, PII_TYPES.get(pii_type, pii_type)) + text[value_end:end]
 
-		def _sub_range(start, end):
+		def sub_range(start, end):
 			# Match on the full string bounded by pos/endpos (not a slice), so anchors and
 			# lookbehinds still see the real surrounding text.
 			last = start
 			for match in pattern.finditer(view, start, end):
-				out.append(text[last:match.start()])
-				out.append(_repl(match))
+				out.extend((text[last:match.start()], placeholder(match)))
 				last = match.end()
 			out.append(text[last:end])
 
-		view = _unescaped_view(text) if pii_type in _ESCAPE_SEPARATED else text
-		out = []
 		last = 0
-		for ph in _MINTED_PLACEHOLDER_RE.finditer(text):
-			_sub_range(last, ph.start())
-			out.append(ph.group())
-			last = ph.end()
-		_sub_range(last, len(text))
+		for minted in _MINTED_PLACEHOLDER_RE.finditer(text):
+			sub_range(last, minted.start())
+			out.append(minted.group())
+			last = minted.end()
+		sub_range(last, len(text))
 		return "".join(out)
 
 	def encrypt(self, text: str) -> str:
 		"""Encrypt all sensitive data in text."""
 		if not text:
 			return text
-
 		for pii_type, pattern in PII_PATTERNS.items():
 			text = self._sub_outside_placeholders(text, pattern, pii_type)
 		return text
@@ -305,13 +277,12 @@ class SensitiveDataEncryptor:
 		if not isinstance(secret, str) or not secret.strip():
 			return item
 		placeholder = self._hash_value(secret, "secret")
+		# A value too short to be specific is only replaced where it is the whole field.
+		inline = len(secret) >= _MIN_INLINE_SECRET_LEN
 
 		def _replace(obj):
-			# Values too short to be specific are only replaced where they are the whole field.
 			if isinstance(obj, str):
-				if obj == secret:
-					return placeholder
-				return obj.replace(secret, placeholder) if len(secret) >= _MIN_INLINE_SECRET_LEN else obj
+				return placeholder if obj == secret else obj.replace(secret, placeholder) if inline else obj
 			if isinstance(obj, dict):
 				return {k: _replace(v) for k, v in obj.items()}
 			if isinstance(obj, (list, tuple)):
@@ -345,12 +316,10 @@ class SensitiveDataEncryptor:
 			return text
 
 		def _restore(match):
-			token = match.group()
-			if token in self.pii_map:
-				return self.pii_map[token]
-			if f"[{token}]" in self.pii_map:
-				return self.pii_map[f"[{token}]"]
-			return self.hash_map.get(token.strip("[]").rsplit(":", 1)[-1], token)
+			bare = match.group().strip("[]")
+			if f"[{bare}]" in self.pii_map:
+				return self.pii_map[f"[{bare}]"]
+			return self.hash_map.get(bare.rsplit(":", 1)[-1], match.group())
 
 		return _DECRYPT_TOKEN_RE.sub(_restore, text)
 
@@ -374,19 +343,8 @@ def _decrypt_dict(d: Dict, encryptor: Any) -> Dict:
 	"""Decrypt every string value of a dict, recursively; a non-dict (a stringified argument) is returned as is."""
 	if not isinstance(d, dict):
 		return d
-	result = {}
-	for k, v in d.items():
-		if isinstance(v, str):
-			result[k] = encryptor.decrypt(v)
-		elif isinstance(v, dict):
-			result[k] = _decrypt_dict(v, encryptor)
-		elif isinstance(v, list):
-			result[k] = [
-				encryptor.decrypt(i) if isinstance(i, str)
-				else _decrypt_dict(i, encryptor) if isinstance(i, dict)
-				else i
-				for i in v
-			]
-		else:
-			result[k] = v
-	return result
+
+	def decrypt(value):
+		return encryptor.decrypt(value) if isinstance(value, str) else _decrypt_dict(value, encryptor)
+
+	return {k: [decrypt(i) for i in v] if isinstance(v, list) else decrypt(v) for k, v in d.items()}
