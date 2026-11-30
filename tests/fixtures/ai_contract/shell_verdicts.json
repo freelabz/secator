@@ -418,7 +418,7 @@
          "content": "boom[ERR] command Command failed with return code 3\n   Traceback (from command output):\n   boom\n"
         }
        ],
-       "status": "success",
+       "status": "error",
        "task": "run_shell"
       },
       "tail": "",

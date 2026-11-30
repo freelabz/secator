@@ -315,3 +315,16 @@ class TestRunning:
 		with mock.patch('secator.rich.display_denial'):
 			_, outcome = run([tool_call('c1', 'run_shell', {'command': 'printenv'})], ctx)
 		assert outcome.retry_instruction().startswith('Some actions were denied by guardrails.')
+
+
+class TestShellResult:
+
+	@pytest.mark.parametrize('command, status', [('echo fine', 'success'), ('echo boom; exit 3', 'error')])
+	def test_status_is_the_commands_own(self, command, status):
+		_, outcome = run([tool_call('c1', 'run_shell', {'command': command})], context(dangerous=True))
+		body = json.loads(outcome.results[0].content.split('\n')[1])
+		assert body['status'] == status and body['results'][0]['ai_type'] == 'shell_output'
+
+	def test_refused_secret_read_is_a_failure(self):
+		_, outcome = run([tool_call('c1', 'run_shell', {'command': 'cat ~/.secator/config.yml'})], context(dangerous=True))
+		assert json.loads(outcome.results[0].content.split('\n')[1])['status'] == 'error'

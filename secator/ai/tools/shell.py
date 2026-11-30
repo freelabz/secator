@@ -204,6 +204,7 @@ class RunShell(BaseTool):
 		denial = None if ctx.isolated else secret_read(command)
 		if not denial:
 			return None
+		call.failed = True
 		yield Ai(content=command, ai_type="shell")
 		yield Ai(content=f"[denied] {denial}", ai_type="shell_output")
 		return True
@@ -219,6 +220,7 @@ class RunShell(BaseTool):
 			try:
 				exec_command = _wrap_docker_exec(_ensure_sandbox_container(ctx), command)
 			except Exception as e:
+				call.failed = True
 				yield Ai(content=command, ai_type="shell")
 				yield Ai(content=f"[sandbox error] could not start isolation container: {e}", ai_type="shell_output")
 				return
@@ -240,6 +242,7 @@ class RunShell(BaseTool):
 		except Exception as e:
 			raise ToolError(f"Shell command failed: {e}")
 		# Secrets are removed before the cut: one in the dropped middle would otherwise survive.
+		call.failed = runner.return_code != 0 or runner.timed_out
 		output = clip(_scrub_secrets(runner.output or "(no output)"), _MAX_OUTPUT_CHARS)
 		if runner.timed_out:
 			ceiling = CONFIG.celery.task_max_timeout
