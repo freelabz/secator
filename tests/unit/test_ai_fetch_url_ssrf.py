@@ -1,6 +1,9 @@
 """fetch_url: optional strict SSRF mode, clearer errors, dedicated web proxy."""
+import ipaddress
 import socket
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from secator.definitions import ADDONS_ENABLED
@@ -149,6 +152,108 @@ class TestStrictOn(unittest.TestCase):
 			mock.patch('requests.Session.get', return_value=_Resp()):
 			result, err = fetch_url('https://github.com/', strict=True, proxy_url='http://10.0.0.1:3128')
 		self.assertIsNone(err)
+
+
+class _Handler(BaseHTTPRequestHandler):
+	def do_GET(self):
+		self.server.hits.append((self.path, self.headers.get('Host')))
+		body = b'<html><title>Local</title><body>ok</body></html>'
+		self.send_response(200)
+		self.send_header('Content-Type', 'text/html')
+		self.send_header('Content-Length', str(len(body)))
+		self.end_headers()
+		self.wfile.write(body)
+
+	def log_message(self, *args):
+		pass
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestPinnedAddress(unittest.TestCase):
+	"""Strict mode connects to the address it checked, never to a later lookup's answer."""
+
+	# Used only as a lookup answer that passes the public check; never contacted.
+	PUBLIC = '93.184.215.14'
+
+	def setUp(self):
+		self.server = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+		self.server.hits = []
+		self.port = self.server.server_address[1]
+		threading.Thread(target=self.server.serve_forever, daemon=True).start()
+		self.addCleanup(self.server.server_close)
+		self.addCleanup(self.server.shutdown)
+
+	def _lookups(self, *answers):
+		"""Patch getaddrinfo: hostname lookups get ``answers`` in order (last one repeats);
+		IP literals resolve to themselves. Returns the patcher and the list of looked-up hostnames."""
+		names = []
+
+		def fake(host, port, *args, **kwargs):
+			try:
+				ipaddress.ip_address(host)
+				addr = host
+			except ValueError:
+				names.append(host)
+				addr = answers[min(len(names), len(answers)) - 1]
+			return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (addr, port or 0))]
+		return mock.patch('socket.getaddrinfo', side_effect=fake), names
+
+	def test_later_lookup_to_loopback_refused_before_connect(self):
+		lookups, _ = self._lookups(self.PUBLIC, '127.0.0.1')
+		with lookups, mock.patch('urllib3.util.connection.create_connection') as connect:
+			result, err = fetch_url(f'http://example.com:{self.port}/', strict=True, proxy_url='')
+		self.assertIsNone(result)
+		self.assertEqual(
+			err, f"refused to fetch 'http://example.com:{self.port}/': "
+			'host example.com resolves to a non-public address (blocked to prevent SSRF)')
+		connect.assert_not_called()
+		self.assertEqual(self.server.hits, [])
+
+	def test_connects_to_checked_address_keeping_host(self):
+		# Treat the local test server as public so the full strict path runs without network.
+		from urllib3.util import connection
+		lookups, names = self._lookups('127.0.0.1')
+		with lookups, mock.patch.object(fu, '_ip_is_public', return_value=True), \
+			mock.patch('urllib3.util.connection.create_connection', wraps=connection.create_connection) as connect:
+			result, err = fetch_url(f'http://example.com:{self.port}/page', strict=True, proxy_url='')
+		self.assertIsNone(err)
+		self.assertEqual(result['title'], 'Local')
+		self.assertEqual(connect.call_args.args[0], ('127.0.0.1', self.port))
+		self.assertEqual(names, ['example.com', 'example.com'])  # pre-check + connection, nothing after
+		self.assertEqual(self.server.hits, [('/page', f'example.com:{self.port}')])
+
+	def test_strict_off_not_pinned(self):
+		lookups, _ = self._lookups('127.0.0.1')
+		with lookups:
+			result, err = fetch_url(f'http://example.com:{self.port}/', strict=False, proxy_url='')
+		self.assertIsNone(err)
+		self.assertEqual(result['title'], 'Local')
+
+	def test_https_refused_before_tls(self):
+		lookups, _ = self._lookups('10.0.0.5')
+		conn = fu._PinnedHTTPSConnection('example.com', 443)
+		with lookups, mock.patch('urllib3.util.connection.create_connection') as connect:
+			with self.assertRaises(fu._NonPublicAddress):
+				conn.connect()
+		connect.assert_not_called()
+
+	def test_unresolvable_at_connect(self):
+		conn = fu._PinnedHTTPConnection('example.com', 80)
+		with mock.patch('socket.getaddrinfo', side_effect=socket.gaierror(-2, 'nope')), \
+			mock.patch('urllib3.util.connection.create_connection') as connect:
+			with self.assertRaises(socket.gaierror):
+				conn.connect()
+		connect.assert_not_called()
+
+	def test_pools_use_pinned_connections(self):
+		pm = _build_session(strict=True).get_adapter('https://x/').poolmanager
+		self.assertIs(pm.connection_from_url('https://example.com/').ConnectionCls, fu._PinnedHTTPSConnection)
+		self.assertIs(pm.connection_from_url('http://example.com/').ConnectionCls, fu._PinnedHTTPConnection)
+
+	def test_addresses_tried_in_resolver_order(self):
+		infos = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (a, 0)) for a in ('198.51.100.9', '192.0.2.1', '198.51.100.9')]
+		with mock.patch('socket.getaddrinfo', return_value=infos):
+			self.assertEqual(fu._resolve('example.com'), ['198.51.100.9', '192.0.2.1'])
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')

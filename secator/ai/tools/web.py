@@ -20,8 +20,9 @@ enable on shared or server-side deployments) additionally:
 is resolved locally and every A/AAAA record must be global. This blocks the cloud metadata
 endpoints (169.254.169.254, 100.100.100.200), loopback (incl. ``localhost``), RFC 1918 and
 other internal addresses;
-- connects through :class:`_PeerValidatingHTTPAdapter`, which re-validates the *connected*
-peer IP and tears the socket down if it is not public (defeats DNS rebinding).
+- connects through :class:`_PeerValidatingHTTPAdapter`, whose connections resolve the host
+once, refuse it unless every address is public, and connect to that checked address only
+(no second lookup that could answer differently).
 
 With strict mode off, fetch_url is open: no host/address filtering at all.
 
@@ -70,6 +71,9 @@ import html
 import urllib.request
 from urllib.parse import urlparse, urljoin, parse_qs, urlencode
 from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 from typing import Dict, Generator
 from secator.utils import debug
 from secator.output_types import Ai, Error, Info
@@ -107,12 +111,12 @@ def _parse_ip_literal(host):
 
 
 def _resolve(host):
-	"""Resolve ``host`` locally. Returns the set of address strings, or None if it doesn't resolve."""
+	"""Resolve ``host`` locally. Returns its address strings in resolver order, or None if it doesn't resolve."""
 	try:
 		infos = socket.getaddrinfo(host, None)
 	except (socket.gaierror, UnicodeError, OSError):
 		return None
-	return {info[4][0] for info in infos} or None
+	return list(dict.fromkeys(info[4][0] for info in infos)) or None
 
 
 def _host_is_public(host):
@@ -191,39 +195,72 @@ def is_safe_public_url(url, strict=True, proxied=False):
 	return True, ''
 
 
-class _PeerValidatingHTTPAdapter(HTTPAdapter):
-	"""HTTPAdapter that re-validates the *connected* peer IP, defeating DNS rebinding.
+class _NonPublicAddress(NewConnectionError):
+	"""Raised by :class:`_PinnedAddressMixin` when the host resolves to a non-public address."""
 
-	The pre-flight :func:`is_safe_public_url` resolves the host and checks the records,
-	but ``requests`` resolves the host again when it opens the socket, so a TTL-0 domain
-	could answer with a public IP for the check and an internal IP for the connection
-	(169.254.169.254, an RFC-1918 host, …). This adapter inspects the actual socket's
-	peer address after connect and tears the connection down if it is not public."""
 
-	def send(self, request, *args, **kwargs):
-		resp = super().send(request, *args, **kwargs)
-		sock = getattr(getattr(resp, 'raw', None), '_connection', None)
-		# urllib3 keeps the underlying socket on the connection object (.sock).
-		real_sock = getattr(getattr(resp.raw, '_fp', None), 'fp', None)
-		peer = None
-		for candidate in (getattr(sock, 'sock', None), real_sock):
-			getpeername = getattr(candidate, 'getpeername', None) if candidate else None
-			if getpeername:
-				try:
-					peer = getpeername()[0]
-					break
-				except OSError:
-					continue
-		if peer is not None:
+class _PinnedAddressMixin:
+	"""urllib3 connection mixin: resolve the host once, check it, connect to that address only.
+
+	The pre-flight :func:`is_safe_public_url` checks the host's records, but urllib3 would
+	resolve the host again when opening the socket and could get a different answer. Here the
+	connection does its own lookup, refuses it unless every address is public, and connects to
+	one of those IP literals, so no other lookup happens. ``Host`` and TLS SNI / certificate
+	checks still use the hostname: only the address passed to the socket changes."""
+
+	def _new_conn(self):
+		host = self._dns_host
+		addrs = _resolve(host)
+		if addrs is None:
+			raise socket.gaierror(socket.EAI_NONAME, f'could not resolve host {host}')
+		for addr in addrs:
 			try:
-				if not _ip_is_public(ipaddress.ip_address(peer.split('%')[0])):
-					resp.close()
-					raise _requests_lib.RequestException(
-						f'connection peer {peer} is not a public address (SSRF/DNS-rebinding blocked)')
+				public = _ip_is_public(ipaddress.ip_address(addr.split('%')[0]))
 			except ValueError:
-				resp.close()
-				raise _requests_lib.RequestException(f'connection peer {peer!r} is not a valid IP')
-		return resp
+				public = False
+			if not public:
+				raise _NonPublicAddress(self, f'host {host} resolves to a non-public address')
+		error = None
+		for addr in addrs:
+			self._dns_host = addr
+			try:
+				return super()._new_conn()
+			except ConnectTimeoutError as e:  # also NewConnectionError: try the next address
+				error = e
+			finally:
+				self._dns_host = host
+		raise error
+
+
+class _PinnedHTTPConnection(_PinnedAddressMixin, HTTPConnection):
+	pass
+
+
+class _PinnedHTTPSConnection(_PinnedAddressMixin, HTTPSConnection):
+	pass
+
+
+class _PinnedHTTPConnectionPool(HTTPConnectionPool):
+	ConnectionCls = _PinnedHTTPConnection
+
+
+class _PinnedHTTPSConnectionPool(HTTPSConnectionPool):
+	ConnectionCls = _PinnedHTTPSConnection
+
+
+class _PeerValidatingHTTPAdapter(HTTPAdapter):
+	"""HTTPAdapter whose connections only connect to a checked public address (see
+	:class:`_PinnedAddressMixin`). Only used without a proxy: through a proxy the socket
+	goes to the proxy, which resolves the target itself, so there is nothing to pin here."""
+
+	def init_poolmanager(self, *args, **kwargs):
+		super().init_poolmanager(*args, **kwargs)
+		# pool_classes_by_scheme is urllib3's per-manager hook for the pool (and so connection) class.
+		self.poolmanager.pool_classes_by_scheme = {
+			**self.poolmanager.pool_classes_by_scheme,
+			'http': _PinnedHTTPConnectionPool,
+			'https': _PinnedHTTPSConnectionPool,
+		}
 
 
 def _ai_web_settings():
@@ -267,8 +304,8 @@ def _build_session(strict=True, proxy_url=''):
 	may be set for secator tasks and must not change how the AI reaches the web. The only
 	proxy used is the explicit ``proxy_url`` (``addons.ai.web_proxy_url``).
 
-	Strict mode without a proxy mounts the peer-validating adapter (DNS-rebinding guard).
-	With a proxy the connected peer is the proxy (often a private IP), so it is not validated."""
+	Strict mode without a proxy mounts the address-pinning adapter (connects only to a checked
+	public address). With a proxy the socket goes to the proxy (often a private IP), so it is not pinned."""
 	session = _requests_lib.Session()
 	session.trust_env = False
 	session.proxies = {'http': proxy_url, 'https': proxy_url} if proxy_url else {}
@@ -278,8 +315,8 @@ def _build_session(strict=True, proxy_url=''):
 	return session
 
 
-def _is_dns_failure(exc):
-	"""True if a requests/urllib3 error was caused by local name resolution failing."""
+def _exc_chain(exc):
+	"""Yield ``exc`` and every exception it wraps (cause, context, urllib3 ``reason``, args)."""
 	seen = set()
 	stack = [exc]
 	while stack:
@@ -287,11 +324,16 @@ def _is_dns_failure(exc):
 		if e is None or id(e) in seen:
 			continue
 		seen.add(id(e))
-		if isinstance(e, socket.gaierror) or type(e).__name__ == 'NameResolutionError':
-			return True
+		yield e
 		stack.extend([e.__cause__, e.__context__, getattr(e, 'reason', None)])
 		stack.extend(a for a in getattr(e, 'args', ()) if isinstance(a, BaseException))
-	return False
+
+
+def _is_dns_failure(exc):
+	"""True if a requests/urllib3 error was caused by local name resolution failing."""
+	return any(
+		isinstance(e, socket.gaierror) or type(e).__name__ == 'NameResolutionError'
+		for e in _exc_chain(exc))
 
 
 def _extract_text(body, content_type):
@@ -353,8 +395,8 @@ def fetch_url(url, max_chars=_MAX_CHARS_DEFAULT, timeout=_TIMEOUT, strict=None, 
 			return None, f'refused to fetch {current!r}: {reason}'
 		try:
 			# allow_redirects=False so we re-validate every hop against the SSRF guard;
-			# in strict mode the peer-validating adapter also re-checks the connected IP
-			# (DNS rebinding); ambient proxies are ignored, and no cookies/auth are attached.
+			# in strict mode the adapter also connects only to a checked public address;
+			# ambient proxies are ignored, and no cookies/auth are attached.
 			resp = session.get(
 				current,
 				headers={'User-Agent': _UA, 'Accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8'},
@@ -364,6 +406,9 @@ def fetch_url(url, max_chars=_MAX_CHARS_DEFAULT, timeout=_TIMEOUT, strict=None, 
 			)
 		except Exception as e:  # noqa: BLE001 - network error is data for the model
 			debug(f'fetch_url error for {current}: {e}', sub='ai.fetch_url')
+			if any(isinstance(x, _NonPublicAddress) for x in _exc_chain(e)):
+				host = urlparse(current).hostname
+				return None, f'refused to fetch {current!r}: host {host} resolves to a non-public address (blocked to prevent SSRF)'
 			if not proxy_url and _is_dns_failure(e):
 				return None, f'failed to fetch {current!r}: could not resolve host {urlparse(current).hostname} ({_NO_DNS_HINT})'
 			return None, f'failed to fetch {current!r}: {e}'
