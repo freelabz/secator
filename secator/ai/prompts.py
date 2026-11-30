@@ -1,28 +1,29 @@
 """System prompt assembly and the mode registry.
 
-Prompt files are Markdown with a YAML frontmatter header, stripped before rendering:
-
-* ``name``: the file stem.
-* ``type``: ``mode`` (a system prompt), ``partial`` (pulled in by a ``${name}`` include),
-  ``injected`` (appended at build time, e.g. ``stop``) or ``utility`` (standalone).
-* ``description``: one line; for a mode, what the mode does (shown in its banner).
-
-``type: mode`` files also define the mode itself:
-
-* ``modes``: the mode(s) the prompt serves.
-* ``tools``: fnmatch globs over built-in tool names (``!pat`` excludes); default all.
-* ``max_iterations``: optional floor for the iteration budget.
-* ``order``: position of the mode in listings.
+Prompt files are Markdown with a YAML frontmatter header (stripped before rendering): ``name``
+(the file stem), ``type`` (see PROMPT_TYPES) and ``description``. A ``type: mode`` file also
+defines its mode: ``tools`` (fnmatch globs over built-in tool names, ``!pat`` excludes, default
+all), ``max_iterations`` (optional floor of the iteration budget) and ``order`` (in listings).
 """
 # flake8: noqa: E501
 import fnmatch
+import functools
 import json
+import os
 import re
+import shutil
+import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
 from string import Template
+from typing import Any, Dict, List, Tuple
 
 import yaml
+
+from secator.config import CONFIG
+from secator.output_types import FINDING_TYPES, Warning
+from secator.rich import console
+from secator.scope import as_scope_list
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 SECATOR_DIR = Path(__file__).parent.parent
@@ -40,7 +41,14 @@ proxy|http://host:port|HTTP/SOCKS proxy URL
 wordlist|name_or_path|Use predefined name or file path
 ports|1-1000,8080,8443|Comma-separated ports or ranges"""
 
+REFERENCE_FORMAT = """\
+Format: name|description|[tags]|options|meta:shared_options
+- Options: name(type) where type is str, int, float, flag, list, dict, or Choice([...])
+- Meta options are shared across tools and defined in <meta_options>. Each task/workflow lists which ones it supports.
+- Profiles can be applied to any task/workflow via opts: {"profiles": ["profile_name"]}"""
 
+# mode: a system prompt; partial: pulled in by a ``${name}`` include; injected: appended at
+# build time (e.g. ``stop``); utility: standalone.
 PROMPT_TYPES = ("mode", "partial", "injected", "utility")
 
 _FRONTMATTER = re.compile(r'^---\s*\n(.*?)\n---\s*\n?', re.DOTALL)
@@ -51,33 +59,23 @@ def split_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
 	match = _FRONTMATTER.match(text)
 	if not match:
 		return {}, text
-	meta = yaml.safe_load(match.group(1)) or {}
-	if not isinstance(meta, dict):
-		meta = {}
-	return meta, text[match.end():]
+	return yaml.safe_load(match.group(1)) or {}, text[match.end():]
 
 
 def load_prompt_meta(path: str) -> Dict[str, Any]:
 	"""The frontmatter of a prompt file (``{}`` when it has none)."""
-	meta, _ = split_frontmatter((PROMPTS_DIR / path).read_text())
-	return meta
+	return split_frontmatter((PROMPTS_DIR / path).read_text())[0]
 
 
 def load_prompt(path: str) -> str:
 	"""The body of a prompt file, each ``${name}`` replaced by the body of ``constraints/<name>.md``."""
-	_, content = split_frontmatter((PROMPTS_DIR / path).read_text())
+	def include(match):
+		partial = PROMPTS_DIR / "constraints" / f"{match.group(1)}.md"
+		if not partial.exists():
+			return match.group(0)  # a Template variable, substituted later
+		return split_frontmatter(partial.read_text())[1].rstrip()
 
-	common_dir = PROMPTS_DIR / "constraints"
-	available = {f.stem for f in common_dir.glob("*.md")}
-
-	def _resolve(match):
-		name = match.group(1)
-		if name in available:
-			_, body = split_frontmatter((common_dir / f"{name}.md").read_text())
-			return body.rstrip()
-		return match.group(0)  # a Template variable, substituted later
-
-	return re.sub(r'\$\{(\w+)\}', _resolve, content)
+	return re.sub(r'\$\{(\w+)\}', include, split_frontmatter((PROMPTS_DIR / path).read_text())[1])
 
 
 def _load_modes() -> Dict[str, dict]:
@@ -101,43 +99,6 @@ def _load_modes() -> Dict[str, dict]:
 
 MODES = _load_modes()
 
-
-def mode_tool_patterns(mode: str) -> List[str]:
-	"""The ``tools`` patterns of a mode (default: all tools)."""
-	return MODES.get(normalize_mode(mode), {}).get("tools", ["*"])
-
-
-def mode_excludes_tool(tool_name: str, patterns: List[str]) -> bool:
-	"""Whether a ``!pattern`` of a mode excludes the tool, built-in or not."""
-	for pat in patterns:
-		p = str(pat)
-		if p.startswith("!") and fnmatch.fnmatchcase(tool_name, p[1:]):
-			return True
-	return False
-
-
-def tool_matches_mode(tool_name: str, patterns: List[str], external: bool = False) -> bool:
-	"""Whether a built-in tool is exposed by a mode's patterns. External tools never are: they are opted in by name."""
-	if external:
-		return False
-	includes = [str(p) for p in patterns if not str(p).startswith("!")]
-	if not any(fnmatch.fnmatchcase(tool_name, p) for p in includes):
-		return False
-	return not mode_excludes_tool(tool_name, patterns)
-
-
-def build_mode_banner(mode: str, mode_config: dict = None) -> str:
-	"""The ``<current_mode>`` block that opens the system prompt."""
-	cfg = mode_config or MODES.get(mode, {})
-	desc = cfg.get("description")
-	line = f"You are operating in {mode.upper()} mode"
-	line += f": {desc}." if desc else "."
-	if tool_matches_mode("change_mode", cfg.get("tools", [])):
-		line += (" You are ALREADY in this mode — do NOT call change_mode to re-enter it; "
-		         "change_mode only moves UP to a more capable mode and cannot de-escalate.")
-	return f"<current_mode>\n{line}\n</current_mode>"
-
-
 # Former mode names, still found in stored sessions and passed by older callers.
 MODE_ALIASES = {"attack": "scan"}
 
@@ -153,134 +114,124 @@ def get_mode_config(mode: str) -> dict:
 	return MODES.get(normalize_mode(mode), MODES["chat"])
 
 
-def _format_opt_type(opt_config: dict) -> str:
-	"""The type of an option, as shown in the library reference."""
-	opt_type = opt_config.get('type', 'flag' if opt_config.get('is_flag') else 'unknown')
-	if isinstance(opt_type, type):
-		opt_type = opt_type.__name__
-	return str(opt_type)
+def mode_tool_patterns(mode: str) -> List[str]:
+	"""The ``tools`` patterns of a mode (default: all tools)."""
+	return MODES.get(normalize_mode(mode), {}).get("tools", ["*"])
 
 
-def _build_runner_reference(config_type: str) -> str:
-	"""One line per task or workflow: ``name|description|[tags]|options|meta:names``."""
-	from secator.loader import get_configs_by_type
+def mode_excludes_tool(tool_name: str, patterns: List[str]) -> bool:
+	"""Whether a ``!pattern`` of a mode excludes the tool, built-in or not."""
+	return any(str(p).startswith("!") and fnmatch.fnmatchcase(tool_name, str(p)[1:]) for p in patterns)
+
+
+def tool_matches_mode(tool_name: str, patterns: List[str], external: bool = False) -> bool:
+	"""Whether a built-in tool is exposed by a mode's patterns. External tools never are: they are opted in by name."""
+	if external or mode_excludes_tool(tool_name, patterns):
+		return False
+	return any(fnmatch.fnmatchcase(tool_name, str(p)) for p in patterns if not str(p).startswith("!"))
+
+
+def build_mode_banner(mode: str, mode_config: dict = None) -> str:
+	"""The ``<current_mode>`` block that opens the system prompt."""
+	cfg = mode_config or MODES.get(mode, {})
+	desc = cfg.get("description")
+	line = f"You are operating in {mode.upper()} mode" + (f": {desc}." if desc else ".")
+	if tool_matches_mode("change_mode", cfg.get("tools", [])):
+		line += (" You are ALREADY in this mode — do NOT call change_mode to re-enter it; "
+		         "change_mode only moves UP to a more capable mode and cannot de-escalate.")
+	return f"<current_mode>\n{line}\n</current_mode>"
+
+
+def _options(config):
+	"""``(name, type, is_meta)`` of each option of a task or workflow."""
 	from secator.template import get_config_options
+	for name, opt in get_config_options(config).items():
+		opt_type = opt.get('type', 'flag' if opt.get('is_flag') else 'unknown')
+		opt_type = opt_type.__name__ if isinstance(opt_type, type) else str(opt_type)
+		yield name.replace('-', '_'), opt_type, opt.get('prefix') == 'Meta'
 
+
+def _configs(config_type):
+	from secator.loader import get_configs_by_type
+	return sorted(get_configs_by_type(config_type), key=lambda c: c.name)
+
+
+def build_runner_reference(config_type: str) -> str:
+	"""One line per task or workflow: ``name|description|[tags]|options|meta:names``."""
 	lines = []
-	runner_refs = get_configs_by_type(config_type)
-	for r in sorted(runner_refs, key=lambda x: x.name):
-		desc = getattr(r, 'long_description', '') or getattr(r, 'description', '') or ''
-		desc = desc.strip().split('\n')[0][:50]
-		tags = getattr(r, 'tags', []) or []
-		tags_str = f"[{','.join(tags)}]" if tags else ""
-		opts = get_config_options(r)
-		non_meta = []
-		meta_names = []
-		for opt_name, opt_config in opts.items():
-			opt_name = opt_name.replace('-', '_')
-			if opt_config.get('prefix') == 'Meta':
-				meta_names.append(opt_name)
-			else:
-				non_meta.append(f"{opt_name}({_format_opt_type(opt_config)})")
-		line = f"{r.name}|{desc}|{tags_str}|{','.join(non_meta)}"
-		if meta_names:
-			line += f"|meta:{','.join(meta_names)}"
-		lines.append(line)
-
+	for r in _configs(config_type):
+		desc = (r.long_description or r.description or '').strip().split('\n')[0][:50]
+		tags = f"[{','.join(r.tags)}]" if r.tags else ""
+		opts = list(_options(r))
+		line = f"{r.name}|{desc}|{tags}|{','.join(f'{name}({opt_type})' for name, opt_type, meta in opts if not meta)}"
+		meta_names = [name for name, _, meta in opts if meta]
+		lines.append(line + (f"|meta:{','.join(meta_names)}" if meta_names else ""))
 	return "\n\n".join(lines)
 
 
 def build_meta_options_reference() -> str:
 	"""``name(type)`` of every meta option of the tasks and workflows."""
-	from secator.loader import get_configs_by_type
-	from secator.template import get_config_options
-
 	meta_opts = {}
-	for config_type in ('task', 'workflow'):
-		for r in get_configs_by_type(config_type):
-			opts = get_config_options(r)
-			for k, v in opts.items():
-				k = k.replace('-', '_')
-				if v.get('prefix') == 'Meta' and k not in meta_opts:
-					meta_opts[k] = _format_opt_type(v)
-
+	for r in _configs('task') + _configs('workflow'):
+		for name, opt_type, meta in _options(r):
+			if meta:
+				meta_opts.setdefault(name, opt_type)
 	return ",".join(f"{k}({v})" for k, v in sorted(meta_opts.items()))
-
-
-def build_tasks_reference() -> str:
-	"""The library reference lines of the tasks."""
-	return _build_runner_reference('task')
-
-
-def build_workflows_reference() -> str:
-	"""The library reference lines of the workflows."""
-	return _build_runner_reference('workflow')
 
 
 def build_profiles_reference() -> str:
 	"""One ``name|description`` line per profile."""
-	from secator.loader import get_configs_by_type
-	profiles = get_configs_by_type('profile')
-	lines = []
-	for p in sorted(profiles, key=lambda x: x.name):
-		desc = getattr(p, 'description', '') or ''
-		lines.append(f"{p.name}|{desc}")
-	return "\n".join(lines)
+	return "\n".join(f"{p.name}|{p.description or ''}" for p in _configs('profile'))
 
 
 def build_wordlists_reference() -> str:
 	"""The configured wordlist names, and a note on remote wordlists."""
-	from secator.config import CONFIG
-	lines = []
-	if CONFIG.wordlists.templates:
-		for name in sorted(CONFIG.wordlists.templates.keys()):
-			lines.append(name)
-	lines.append("")
-	lines.append("You can also use any remote wordlist URL directly (e.g. from GitHub raw URLs).")
-	lines.append("Pick or find wordlists appropriate for the task: LFI, XSS, SQLi, directory brute-force, etc.")
-	return "\n".join(lines)
+	return "\n".join([
+		*sorted(CONFIG.wordlists.templates),
+		"",
+		"You can also use any remote wordlist URL directly (e.g. from GitHub raw URLs).",
+		"Pick or find wordlists appropriate for the task: LFI, XSS, SQLi, directory brute-force, etc.",
+	])
 
 
 def _type_name(tp) -> str:
-	"""The name of a dataclass field type."""
-	type_names = {str: 'str', int: 'int', float: 'float', dict: 'dict', list: 'list', bool: 'bool'}
-	if tp in type_names:
-		return type_names[tp]
+	"""The name of a dataclass field type (``List[str]`` is ``list``)."""
 	origin = getattr(tp, '__origin__', None)
-	if origin in type_names:
-		return type_names[origin]
+	if origin in (str, int, float, dict, list, bool):
+		return origin.__name__
 	return getattr(tp, '__name__', str(tp))
 
 
 def build_output_types_reference() -> str:
 	"""One ``name|field(type),...`` line per finding type."""
-	from secator.output_types import FINDING_TYPES
-	lines = []
-	for cls in FINDING_TYPES:
-		name = cls.get_name()
-		if hasattr(cls, '__dataclass_fields__'):
-			fields = ",".join(
-				f"{f.name}({_type_name(f.type)})"
-				for f in cls.__dataclass_fields__.values()
-				if not f.name.startswith('_')
-			)
-		else:
-			fields = ""
-		lines.append(f"{name}|{fields}")
-	return "\n".join(lines)
+	return "\n".join(
+		f"{cls.get_name()}|" + ",".join(
+			f"{f.name}({_type_name(f.type)})" for f in cls.__dataclass_fields__.values() if not f.name.startswith('_'))
+		for cls in FINDING_TYPES)
 
 
 def build_query_types() -> str:
 	"""The ``_type`` values a workspace query can filter on."""
-	from secator.output_types import FINDING_TYPES
 	return ", ".join(cls.get_name() for cls in FINDING_TYPES)
+
+
+def build_library_reference() -> str:
+	"""The library reference: tasks, workflows, profiles, wordlists, output types and option formats."""
+	sections = {
+		"meta_options": build_meta_options_reference(),
+		"tasks": build_runner_reference('task'),
+		"workflows": build_runner_reference('workflow'),
+		"profiles": build_profiles_reference(),
+		"wordlists": build_wordlists_reference(),
+		"output_types": build_output_types_reference(),
+		"option_formats": OPTION_FORMATS,
+	}
+	return "\n\n".join([REFERENCE_FORMAT, *(f"<{tag}>\n{body}\n</{tag}>" for tag, body in sections.items())])
 
 
 def build_scope_section(in_scope=None, out_of_scope=None) -> str:
 	"""The ``<scope>`` block listing in-scope and out-of-scope targets, or ``''`` without a scope."""
-	from secator.scope import as_scope_list
-	in_scope = as_scope_list(in_scope)
-	out_of_scope = as_scope_list(out_of_scope)
+	in_scope, out_of_scope = as_scope_list(in_scope), as_scope_list(out_of_scope)
 	if not in_scope and not out_of_scope:
 		return ""
 	lines = ["<scope>"]
@@ -294,89 +245,61 @@ def build_scope_section(in_scope=None, out_of_scope=None) -> str:
 	return "\n".join(lines)
 
 
-# Host facts (OS, package manager, sudo) do not change within a process: probed once.
-_SHELL_ENV_CACHE: Dict[bool, List[str]] = {}
-
-
-def _sudo_status_lines() -> List[str]:
+def _sudo_status() -> str:
 	"""What the model may do with sudo on this host, found without ever prompting."""
-	import os
-	import shutil
-	import subprocess
 	if hasattr(os, "geteuid") and os.geteuid() == 0:
-		return ["Privileges: running as root — no sudo needed."]
-	try:
-		from secator.config import CONFIG
-		if CONFIG.security.sudo_password:
-			return ["Privileges: non-root; sudo available via a configured password (security.sudo_password)."]
-	except Exception:
-		pass
+		return "Privileges: running as root — no sudo needed."
+	if CONFIG.security.sudo_password:
+		return "Privileges: non-root; sudo available via a configured password (security.sudo_password)."
 	if shutil.which("sudo") is None:
-		return ["Privileges: non-root and sudo is NOT installed — do not use sudo; run only commands that work unprivileged."]
+		return "Privileges: non-root and sudo is NOT installed — do not use sudo; run only commands that work unprivileged."
 	try:
 		# `sudo -n` fails instead of prompting.
-		rc = subprocess.run(
+		passwordless = subprocess.run(
 			["sudo", "-n", "true"],
 			stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
-		).returncode
-		if rc == 0:
-			return ["Privileges: non-root; passwordless sudo IS available."]
+		).returncode == 0
 	except Exception:
-		pass
-	return [
+		passwordless = False
+	if passwordless:
+		return "Privileges: non-root; passwordless sudo IS available."
+	return (
 		"Privileges: non-root; sudo requires a password and none is configured. Do NOT run sudo "
 		"commands — they fail fast in this non-interactive session (no password prompt). Prefer an "
 		"unprivileged alternative, or ask the user to enable passwordless sudo or set "
-		"SECATOR_SECURITY_SUDO_PASSWORD.",
-	]
+		"SECATOR_SECURITY_SUDO_PASSWORD.")
 
 
-def _host_shell_env_lines() -> List[str]:
+@functools.lru_cache(maxsize=None)  # host facts do not change within a process
+def _host_shell_env() -> str:
 	"""The host's OS, package manager and sudo status."""
-	lines = ["Shell environment: this host — run_shell commands execute directly on it."]
-	try:
-		from secator.installer import get_distro_config
-		d = get_distro_config()
-		system = getattr(d, "system", "") or ""
-		name = getattr(d, "name", "") or ""
-		pm_name = getattr(d, "pm_name", "") or ""
-		pm_installer = getattr(d, "pm_installer", "") or ""
-		os_line = f"Operating system: {system}" + (f" ({name})" if name else "")
-		lines.append(os_line + ".")
-		if pm_installer:
-			lines.append(f"Package manager: {pm_name} — install packages with `{pm_installer} <pkg>`.")
-		elif pm_name:
-			lines.append(f"Package manager: {pm_name}.")
-		else:
-			lines.append("Package manager: unknown — detect it before installing anything.")
-	except Exception:
-		lines.append("Package manager: unknown — detect it before installing anything.")
-	lines.extend(_sudo_status_lines())
-	return lines
+	from secator.installer import get_distro_config
+	d = get_distro_config()
+	if d.pm_installer:
+		package_manager = f"{d.pm_name} — install packages with `{d.pm_installer} <pkg>`."
+	elif d.pm_name:
+		package_manager = f"{d.pm_name}."
+	else:
+		package_manager = "unknown — detect it before installing anything."
+	return "\n".join([
+		"Shell environment: this host — run_shell commands execute directly on it.",
+		f"Operating system: {d.system}" + (f" ({d.name})" if d.name else "") + ".",
+		f"Package manager: {package_manager}",
+		_sudo_status(),
+	])
 
 
 def build_session_context(isolated: bool = False) -> str:
-	"""The ``<session_context>`` block: today's date and where run_shell runs.
-
-	The date has no time of day: the block is part of the cached prompt prefix.
-	"""
-	from datetime import datetime, timezone
-	lines = [
+	"""The ``<session_context>`` block: today's date (no time of day: the block is cached) and where run_shell runs."""
+	shell = (
+		"Shell environment: this run's sandbox container — run_shell runs there, not on the host "
+		"(image, package manager and install commands: see <shell_environment>)." if isolated else _host_shell_env())
+	return "\n".join([
 		"<session_context>",
-		f"Current date (UTC): {datetime.now(timezone.utc).strftime('%Y-%m-%d')}. "
-		"Run `date` for the exact current time.",
-	]
-	if isolated:
-		lines += [
-			"Shell environment: this run's sandbox container — run_shell runs there, not on the host "
-			"(image, package manager and install commands: see <shell_environment>).",
-		]
-	else:
-		if isolated not in _SHELL_ENV_CACHE:
-			_SHELL_ENV_CACHE[isolated] = _host_shell_env_lines()
-		lines += _SHELL_ENV_CACHE[isolated]
-	lines.append("</session_context>")
-	return "\n".join(lines)
+		f"Current date (UTC): {datetime.now(timezone.utc).strftime('%Y-%m-%d')}. Run `date` for the exact current time.",
+		shell,
+		"</session_context>",
+	])
 
 
 # The default sandbox image (`-lite`, Alpine) runs unprivileged with sudo for `apk add` only. Any
@@ -433,32 +356,29 @@ def build_subagent_permissions(engine, isolated: bool = False, max_unapproved: i
 	"""The ``<subagent_permissions>`` block: what a subagent may do under ``engine``, so it does not try the rest."""
 	env = engine.envelope()
 
-	def _fmt(rule_type, category="allow"):
-		values = env[category].get(rule_type) or []
+	def allowed(rule_type):
+		if isolated and rule_type in ("shell", "read", "write"):
+			return "any (run_shell runs in a sandbox container)"
+		values = env["allow"].get(rule_type) or []
 		return "any" if "*" in values else (", ".join(values) or "none")
 
-	denied = "; ".join(f"{rt}: {', '.join(values)}" for rt, values in env["deny"].items() if values) or "none"
-	sandbox = "any (run_shell runs in a sandbox container)"
 	stop_rule = (
 		f" After {max_unapproved} actions in a row are denied for lack of approval, you are stopped and what "
 		f"was blocked is handed back to the parent agent." if max_unapproved > 0 else "")
 	return Template(load_prompt("constraints/subagent_permissions.md")).safe_substitute(
-		shell=sandbox if isolated else _fmt("shell"),
-		targets=_fmt("target"),
-		read=sandbox if isolated else _fmt("read"),
-		write=sandbox if isolated else _fmt("write"),
-		tasks=_fmt("task"),
-		workflows=_fmt("workflow"),
-		denied=denied,
+		shell=allowed("shell"),
+		targets=allowed("target"),
+		read=allowed("read"),
+		write=allowed("write"),
+		tasks=allowed("task"),
+		workflows=allowed("workflow"),
+		denied="; ".join(f"{rt}: {', '.join(values)}" for rt, values in env["deny"].items() if values) or "none",
 		stop_rule=stop_rule,
 	).strip()
 
 
 def build_contribute_deliverable(backend=None) -> str:
 	"""The ``<deliverable>`` block of contribute mode: open a change request from a local run, else paste the files."""
-	name = backend.__class__.__name__ if backend is not None else "CLIBackend"
-	interactive = getattr(backend, "interactive", True) if backend is not None else True
-	is_local = interactive and name in ("CLIBackend", "TUIBackend")
 	inline = (
 		"Paste EVERY file you produced inline in your final message, each as a fenced code block "
 		"headed by a comment with its intended path RELATIVE TO THE SECATOR REPO — e.g.\n"
@@ -467,7 +387,7 @@ def build_contribute_deliverable(backend=None) -> str:
 		"Cover the task/config file, the fixtures, and the test wiring (tests/integration/inputs.py "
 		"+ outputs.py). The user copies these into their own clone and opens the PR."
 	)
-	if is_local:
+	if backend is None or (backend.interactive and type(backend).__name__ in ("CLIBackend", "TUIBackend")):
 		return (
 			"<deliverable>\n"
 			"You are on the user's OWN machine. Write the finished files into their Secator checkout, "
@@ -483,47 +403,40 @@ def build_contribute_deliverable(backend=None) -> str:
 	)
 
 
+def _drop_block(text: str, tag: str, joiner: str) -> str:
+	"""``text`` without its ``<tag>`` block. Tags are matched at line starts only: prompts also mention them inline."""
+	return re.sub(rf'\n*^<{tag}>$.*?^</{tag}>$\n*', joiner, text, flags=re.DOTALL | re.MULTILINE)
+
+
 def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scope=None, out_of_scope=None,
                       isolated=None, is_subagent: bool = False, workspace_name=None, workspace_id=None,
                       context_includes=None, subagent_permissions: str = "") -> str:
-	"""The system prompt of a mode.
-
-	``isolated`` picks the shell environment block (None: the configured default, and no session
-	context block, for a prompt that does not depend on the day or the host).
-	"""
+	"""The system prompt of a mode. ``isolated`` None: the configured shell default, and no session context block."""
+	from secator.ai.context import load_context_blocks
 	mode = normalize_mode(mode)
 	if mode not in MODES:
-		from secator.rich import console
-		from secator.output_types import Warning
 		console.print(Warning(message=f"Unknown mode {mode!r}, falling back to 'chat'. Valid modes: {list(MODES.keys())}"))
 		mode = "chat"
-
 	mode_config = MODES[mode]
-	system_prompt = mode_config["system_prompt"]
-	ws = workspace_path or "<workspace>"
+	template = mode_config["system_prompt"]
 
-	subst = dict(query_types=build_query_types(), output_types_reference=build_output_types_reference())
-	if mode in ("scan", "exploit", "contribute", "monitor", "research"):
-		path_vars = dict(tasks_path=str(TASKS_PATH), workflows_path=str(WORKFLOWS_PATH), profiles_path=str(PROFILES_PATH))
-		subst.update(library_reference=build_library_reference(), **path_vars)
-	if mode == "contribute":
-		subst["deliverable"] = build_contribute_deliverable(backend)
-	if mode in ("scan", "exploit", "contribute", "monitor", "research"):
-		if isolated is None:
-			from secator.config import CONFIG
-			shell_isolated = bool(CONFIG.security.shell_isolated)
-		else:
-			shell_isolated = bool(isolated)
-		subst["shell_environment"] = build_shell_environment(shell_isolated)
-	result = system_prompt.safe_substitute(**subst)
-
+	shell_isolated = bool(CONFIG.security.shell_isolated if isolated is None else isolated)
+	builders = {
+		"query_types": build_query_types,
+		"output_types_reference": build_output_types_reference,
+		"library_reference": build_library_reference,
+		"deliverable": lambda: build_contribute_deliverable(backend),
+		"shell_environment": lambda: build_shell_environment(shell_isolated),
+	}
+	wanted = set(re.findall(r'\$\{?(\w+)', template.template))
+	result = template.safe_substitute(
+		tasks_path=str(TASKS_PATH), workflows_path=str(WORKFLOWS_PATH), profiles_path=str(PROFILES_PATH),
+		**{name: build() for name, build in builders.items() if name in wanted})
 	result = build_mode_banner(mode, mode_config) + "\n\n" + result
 
 	# A subagent cannot delegate: drop the blocks telling it to.
 	if is_subagent:
-		# Tags are anchored to line starts: prompts also mention them inline.
-		result = re.sub(r'\n*^<subagents>$.*?^</subagents>$\n*', '\n\n', result, flags=re.DOTALL | re.MULTILINE)
-		result = re.sub(r'\n*^<vulnerability_handling>$.*?^</vulnerability_handling>$\n*', '\n\n', result, flags=re.DOTALL | re.MULTILINE)
+		result = _drop_block(_drop_block(result, "subagents", "\n\n"), "vulnerability_handling", "\n\n")
 		# Scan's role line refers to that block.
 		result = re.sub(r'; and hand [^;.]*?\(see <vulnerability_handling>\)[^;.]*', '', result)
 		result += "\n\n" + load_prompt("constraints/subagent.md")
@@ -531,13 +444,13 @@ def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scop
 			result += "\n\n" + subagent_permissions
 
 	# Drop the rules about a tool the mode does not expose.
-	for tag, needed in (("query_running_runner", "get_runner"), ("stop_runner_rule", "stop_runner")):
-		if not tool_matches_mode(needed, mode_config["tools"]):
-			result = re.sub(rf'\n*^<{tag}>$.*?^</{tag}>$\n*', '\n', result, flags=re.DOTALL | re.MULTILINE)
+	for tag, tool in (("query_running_runner", "get_runner"), ("stop_runner_rule", "stop_runner")):
+		if not tool_matches_mode(tool, mode_config["tools"]):
+			result = _drop_block(result, tag, "\n")
 
 	# The `stop` rules offer choices only when someone can answer. They go before
 	# <operating_rules>, which must stay last.
-	interactive = getattr(backend, "interactive", True) if backend is not None else True
+	interactive = backend is None or backend.interactive
 	stop_rules = load_prompt("constraints/stop.md" if interactive else "constraints/stop_autonomous.md")
 	marker = "<operating_rules>"
 	if marker in result:
@@ -548,76 +461,29 @@ def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scop
 	scope_section = build_scope_section(in_scope, out_of_scope)
 	if scope_section:
 		result += "\n\n" + scope_section
-
 	if isolated is not None:
 		result += "\n\n" + build_session_context(isolated=bool(isolated))
 
 	# Before the user context is appended: its text is never substituted.
-	result = result.replace("$runner_dir", ws)
-
-	from secator.ai.context import load_context_blocks
-	blocks = load_context_blocks(
-		mode, workspace_name=workspace_name, workspace_id=workspace_id, includes=context_includes)
-	if blocks:
-		result += "\n\n" + "\n\n".join(blocks)
-
-	return result
+	result = result.replace("$runner_dir", workspace_path or "<workspace>")
+	blocks = load_context_blocks(mode, workspace_name=workspace_name, workspace_id=workspace_id, includes=context_includes)
+	return "\n\n".join([result, *blocks])
 
 
 def format_tool_result(name: str, status: str, count: int, results: Any, max_items: int = AI_MAX_RESULTS) -> str:
 	"""A tool result as compact JSON, cut to ``max_items`` results with a hint on how to get the rest."""
-	truncated = False
+	data = {"task": name, "status": status, "count": count, "results": results}
 	if isinstance(results, list) and len(results) > max_items:
-		results = results[:max_items]
-		truncated = True
-	data = {
-		"task": name,
-		"status": status,
-		"count": count,
-		"results": results,
-	}
-	if truncated:
-		data["truncated"] = True
-		data["total_count"] = count
-		data["hint"] = (
+		data.update(results=results[:max_items], truncated=True, total_count=count, hint=(
 			f'Only the first {max_items} of {count} results are shown. Narrow the scope '
 			'to see the rest: add/tighten a filter, target a single runner or item, or '
-			'page through results with an offset once supported.')
-		from secator.rich import console
-		from secator.output_types import Warning
+			'page through results with an offset once supported.'))
 		console.print(Warning(
 			message=f'Output truncated to {max_items} items.'
-			' Increase max_items to get more (but watch your context explode !)'
-		))
+			' Increase max_items to get more (but watch your context explode !)'))
 	return json.dumps(data, separators=(',', ':'), default=str)
 
 
 def format_continue(iteration: int, max_iterations: int, instruction="continue") -> str:
 	"""The control message added after each tool round, as compact JSON."""
-	return json.dumps({
-		"iteration": iteration,
-		"max": max_iterations,
-		"instruction": instruction
-	}, separators=(',', ':'))
-
-
-REFERENCE_FORMAT = """\
-Format: name|description|[tags]|options|meta:shared_options
-- Options: name(type) where type is str, int, float, flag, list, dict, or Choice([...])
-- Meta options are shared across tools and defined in <meta_options>. Each task/workflow lists which ones it supports.
-- Profiles can be applied to any task/workflow via opts: {"profiles": ["profile_name"]}"""
-
-
-def build_library_reference() -> str:
-	"""The library reference: tasks, workflows, profiles, wordlists, output types and option formats."""
-	sections = [
-		REFERENCE_FORMAT,
-		f"<meta_options>\n{build_meta_options_reference()}\n</meta_options>",
-		f"<tasks>\n{build_tasks_reference()}\n</tasks>",
-		f"<workflows>\n{build_workflows_reference()}\n</workflows>",
-		f"<profiles>\n{build_profiles_reference()}\n</profiles>",
-		f"<wordlists>\n{build_wordlists_reference()}\n</wordlists>",
-		f"<output_types>\n{build_output_types_reference()}\n</output_types>",
-		f"<option_formats>\n{OPTION_FORMATS}\n</option_formats>",
-	]
-	return "\n\n".join(sections)
+	return json.dumps({"iteration": iteration, "max": max_iterations, "instruction": instruction}, separators=(',', ':'))

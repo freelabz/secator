@@ -14,44 +14,29 @@ from secator.output_types import OutputType
 from secator.utils import rich_to_ansi, rich_escape as _s, format_token_count, format_object
 
 
+_MARKDOWN_PATTERNS = (
+	r'^#{1,6}\s+',          # Headers: # Header
+	r'\*\*[^*]+\*\*',       # Bold: **text**
+	r'^\s*[-*+]\s+',        # Unordered lists: - item
+	r'^\s*\d+\.\s+',        # Ordered lists: 1. item
+	r'^\s*>\s+',            # Blockquotes: > quote
+	r'`[^`]+`',             # Inline code: `code`
+	r'```',                 # Code blocks: ```
+	r'\[.+\]\(.+\)',        # Links: [text](url)
+)
+
+
 def is_markdown(text: str) -> bool:
 	"""Detect if text contains Markdown formatting."""
-	if not text or len(text) < 10:
-		return False
-
-	markdown_patterns = [
-		r'^#{1,6}\s+',          # Headers: # Header
-		r'\*\*[^*]+\*\*',       # Bold: **text**
-		r'^\s*[-*+]\s+',        # Unordered lists: - item
-		r'^\s*\d+\.\s+',        # Ordered lists: 1. item
-		r'^\s*>\s+',            # Blockquotes: > quote
-		r'`[^`]+`',             # Inline code: `code`
-		r'```',                 # Code blocks: ```
-		r'\[.+\]\(.+\)',        # Links: [text](url)
-	]
-
-	for pattern in markdown_patterns:
-		if re.search(pattern, text, re.MULTILINE):
-			return True
-	return False
+	return len(text) >= 10 and any(re.search(pattern, text, re.MULTILINE) for pattern in _MARKDOWN_PATTERNS)
 
 
-def render_markdown_for_rich(text: str, title: str = '') -> str:
-	"""Render Markdown text for rich console output, optionally in a Panel."""
-	# Pre-process: collapse 3+ consecutive newlines to 2 (single blank line)
+def render_markdown_for_rich(text: str, title: str) -> str:
+	"""Markdown text rendered in a titled panel, with runs of blank lines collapsed before and after rendering."""
 	text = re.sub(r'\n{3,}', '\n\n', text)
-	terminal_width = shutil.get_terminal_size().columns
-	console = Console(file=StringIO(), force_terminal=True, width=terminal_width)
-	md = Markdown(text)
-	if title:
-		panel = Panel(md, title=title, title_align="left", border_style="dim", padding=(0, 1))
-		console.print(panel)
-	else:
-		console.print(md)
-	# Post-process: collapse consecutive blank lines in rendered output
-	output = console.file.getvalue()
-	output = re.sub(r'(\n\s*){3,}', '\n\n', output)
-	return output
+	console = Console(file=StringIO(), force_terminal=True, width=shutil.get_terminal_size().columns)
+	console.print(Panel(Markdown(text), title=title, title_align="left", border_style="dim", padding=(0, 1)))
+	return re.sub(r'(\n\s*){3,}', '\n\n', console.file.getvalue())
 
 
 def _card(label, action, **kwargs):

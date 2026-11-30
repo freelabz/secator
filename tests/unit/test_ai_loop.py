@@ -734,7 +734,7 @@ class TestAutoModeFlow(unittest.TestCase):
 		# In the main loop, the denial is added to history as a tool result error. The
 		# assistant's tool_call must be recorded first, else the tool result is a leading
 		# orphan that to_messages() strips for provider-compat.
-		history.add_assistant_with_tool_calls(None, [_make_tool_call("run_shell", shell_action, tc_id="tc1")])
+		history.add_assistant_with_tool_calls(None, [{"id": "tc1", "function": {"name": "run_shell", "arguments": "{}"}}])
 		error_msg = json.dumps({"error": denial})
 		history.add_tool_result("run_shell", "tc1", error_msg)
 
