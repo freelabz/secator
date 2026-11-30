@@ -179,7 +179,10 @@ def _ai_dirs():
 	# shell allow-list (an unknown command is denied by a non-interactive run).
 	allow = CONFIG.addons.ai.permissions['allow']
 	allow.append(EXTRA_ALLOW)
+	# The scripts end a turn with plain text: no extra "use the stop tool" model call.
+	old_nudges, CONFIG.addons.ai.text_only_nudges = CONFIG.addons.ai.text_only_nudges, 0
 	yield root
+	CONFIG.addons.ai.text_only_nudges = old_nudges
 	allow.remove(EXTRA_ALLOW)
 	CONFIG.dirs.reports, CONFIG.dirs.templates = old, old_templates
 	from secator import loader  # templates were loaded from the temp dir: forget them
