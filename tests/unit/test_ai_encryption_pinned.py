@@ -1,4 +1,4 @@
-"""Placeholders stored in existing sessions must keep resolving: the token format, hash recipe and default salt are fixed."""
+"""Placeholders stored in existing sessions must keep resolving: token format, hash recipe and salt are fixed."""
 import unittest
 
 from secator.ai.encryption import SensitiveDataEncryptor
