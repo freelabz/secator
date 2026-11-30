@@ -1,4 +1,6 @@
 # tests/unit/test_ai_guardrails.py
+import shlex
+import shutil
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -9,28 +11,21 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai.actions import check_guardrails_sync as check_guardrails, dispatch_action, ActionContext
 	from secator.ai.guardrails import PermissionEngine, Rule, approvals, parse_rule, shell
 	from secator.ai.guardrails import targets as target_utils
-	from secator.ai.guardrails.engine import match_pattern
+	from secator.ai.guardrails.engine import match_path, match_target
 	from secator.output_types import Warning, Error
 
-RESOLVES = 'secator.ai.guardrails.targets.resolves'
 MENU = 'secator.rich.InteractiveMenu'
-_resolves_patch = patch(RESOLVES, return_value=True)
+HAS_PARSER = bool(shutil.which('shfmt'))
 
 
-def setUpModule():
-	# No DNS in these tests: every name resolves unless a test says otherwise.
-	if ADDONS_ENABLED['ai']:
-		_resolves_patch.start()
-
-
-def tearDownModule():
-	if ADDONS_ENABLED['ai']:
-		_resolves_patch.stop()
+def match_pattern(value, pattern, basename=False):
+	"""True when a value matches a pattern as a target or as a path."""
+	return match_target(value, pattern) or match_path(value, pattern)
 
 
 def command_targets(command):
 	"""Targets of a shell command."""
-	return target_utils.command_targets(shell.parse(command))
+	return shell.parse(command).targets
 
 
 def command_paths(command):
@@ -111,18 +106,16 @@ class TestGithubCloneAlwaysAllowed(unittest.TestCase):
 			res = self._engine().check_action(self._clone(url))
 			self.assertEqual(res.decision, "allow", f"{url} -> {res.decision} ({res.reason})")
 
-	def test_github_allowed_even_when_out_of_scope(self):
-		"""Standing rule: code-hosting is ALWAYS allowed — a mandate out_of_scope
-		entry for github.com must NOT block a PoC clone (regression fix)."""
+	def test_out_of_scope_entry_excludes_a_code_host(self):
+		"""An out_of_scope entry naming a code host wins over the built-in allow."""
 		res = self._engine(out_of_scope=["github.com"]).check_action(
 			self._clone("https://github.com/foo/bar.git"))
-		self.assertEqual(res.decision, "allow")
+		self.assertEqual((res.decision, res.kind), ("deny", "out_of_scope"))
 
-	def test_github_wildcard_host_allowed_out_of_scope(self):
-		"""A `*.github.com` match (codeload) is allowed even with the host out_of_scope."""
+	def test_out_of_scope_wildcard_excludes_code_host_subdomains(self):
 		res = self._engine(out_of_scope=["*.github.com"]).check_action(
 			self._clone("https://codeload.github.com/foo/bar/zip/main"))
-		self.assertEqual(res.decision, "allow")
+		self.assertEqual((res.decision, res.kind), ("deny", "out_of_scope"))
 
 	def test_raw_github_allowed_with_in_scope_set(self):
 		"""A raw-file fetch host is allowed even when a restrictive in_scope excludes it."""
@@ -298,7 +291,7 @@ class TestDetection(unittest.TestCase):
 		"""The file/code skip must NOT un-scope a real host on a network command: a
 		capitalized domain (Example.com) or an ext-TLD host on curl/nmap must still reach
 		the target-scope check (regression guard for the skip being command-scoped)."""
-		self.assertIn("Example.com", command_targets("nmap Example.com"))
+		self.assertIn("example.com", command_targets("nmap Example.com"))
 
 	def test_extract_command_targets_host_in_url_not_duplicated(self):
 		"""Host inside a URL should not be extracted as a separate target."""
@@ -595,8 +588,7 @@ class TestInScope(unittest.TestCase):
 		"""A target not covered by in_scope must NOT be silently allowed."""
 		engine = self._make_engine(allow=["shell(nmap)"], in_scope=["*.example.com"])
 		# Patch DNS so the hostname target is extracted deterministically (no network).
-		with patch(RESOLVES, return_value=True):
-			result = engine.check_action({"action": "shell", "command": "nmap evil.attacker.com"})
+		result = engine.check_action({"action": "shell", "command": "nmap evil.attacker.com"})
 		self.assertNotEqual(result.decision, "allow")
 
 	def test_in_scope_presence_forces_target_check(self):
@@ -644,16 +636,14 @@ class TestOutOfScope(unittest.TestCase):
 	def test_out_of_scope_wildcard_match(self):
 		# Hostnames are only extracted if they resolve — patch DNS so the host is seen.
 		engine = self._make_engine(allow=["shell(nmap)"], out_of_scope=["*.evil.com"])
-		with patch(RESOLVES, return_value=True):
-			result = engine.check_action({"action": "shell", "command": "nmap api.evil.com"})
+		result = engine.check_action({"action": "shell", "command": "nmap api.evil.com"})
 		self.assertEqual(result.decision, "deny")
 
 	def test_deny_wins_when_target_in_both_scopes(self):
 		"""A target in BOTH in_scope and out_of_scope must be DENIED."""
 		engine = self._make_engine(
 			allow=["shell(nmap)"], in_scope=["*.example.com"], out_of_scope=["admin.example.com"])
-		with patch(RESOLVES, return_value=True):
-			result = engine.check_action({"action": "shell", "command": "nmap admin.example.com"})
+		result = engine.check_action({"action": "shell", "command": "nmap admin.example.com"})
 		self.assertEqual(result.decision, "deny")
 
 	def test_deny_wins_at_check_value_level(self):
@@ -690,8 +680,7 @@ class TestOutOfScope(unittest.TestCase):
 
 	def test_out_of_scope_url_host_component(self):
 		engine = self._make_engine(allow=["shell(curl)"], out_of_scope=["evil.com"])
-		with patch(RESOLVES, return_value=True):
-			result = engine.check_action({"action": "shell", "command": "curl https://evil.com/path"})
+		result = engine.check_action({"action": "shell", "command": "curl https://evil.com/path"})
 		self.assertEqual(result.decision, "deny")
 
 
@@ -1188,32 +1177,32 @@ class TestEdgeCases(unittest.TestCase):
 
 	def test_detect_sensitive_env_var_api_key(self):
 		"""Should detect $ANTHROPIC_API_KEY."""
-		vars = shell.sensitive_env_vars("echo $ANTHROPIC_API_KEY")
+		vars = shell.parse("echo $ANTHROPIC_API_KEY").env
 		self.assertIn("ANTHROPIC_API_KEY", vars)
 
 	def test_detect_sensitive_env_var_braces(self):
 		"""Should detect ${SECRET_TOKEN}."""
-		vars = shell.sensitive_env_vars("echo ${SECRET_TOKEN}")
+		vars = shell.parse("echo ${SECRET_TOKEN}").env
 		self.assertIn("SECRET_TOKEN", vars)
 
 	def test_detect_sensitive_env_var_password(self):
 		"""Should detect $DB_PASSWORD."""
-		vars = shell.sensitive_env_vars("mysql -p$DB_PASSWORD")
+		vars = shell.parse("mysql -p$DB_PASSWORD").env
 		self.assertIn("DB_PASSWORD", vars)
 
 	def test_detect_sensitive_env_var_auth(self):
 		"""Should detect $AUTH_TOKEN."""
-		vars = shell.sensitive_env_vars('curl -H "Authorization: $AUTH_TOKEN"')
+		vars = shell.parse('curl -H "Authorization: $AUTH_TOKEN"').env
 		self.assertIn("AUTH_TOKEN", vars)
 
 	def test_no_false_positive_env_var_home(self):
 		"""$HOME should NOT be flagged as sensitive."""
-		vars = shell.sensitive_env_vars("echo $HOME")
+		vars = shell.parse("echo $HOME").env
 		self.assertEqual(vars, [])
 
 	def test_no_false_positive_env_var_path(self):
 		"""$PATH should NOT be flagged as sensitive."""
-		vars = shell.sensitive_env_vars("echo $PATH")
+		vars = shell.parse("echo $PATH").env
 		self.assertEqual(vars, [])
 
 	def test_env_var_triggers_ask(self):
@@ -1254,26 +1243,26 @@ class TestEdgeCases(unittest.TestCase):
 	# --- File path validation ---
 
 	def test_is_file_path_absolute(self):
-		self.assertTrue(target_utils.is_file_path("/etc/passwd"))
+		self.assertTrue(target_utils.is_path("/etc/passwd"))
 
 	def test_is_file_path_home(self):
-		self.assertTrue(target_utils.is_file_path("~/.ssh/id_rsa"))
+		self.assertTrue(target_utils.is_path("~/.ssh/id_rsa"))
 
 	def test_is_file_path_relative_dot(self):
-		self.assertTrue(target_utils.is_file_path("./config.yaml"))
+		self.assertTrue(target_utils.is_path("./config.yaml"))
 
 	def test_is_file_path_relative_dotdot(self):
-		self.assertTrue(target_utils.is_file_path("../parent/file.txt"))
+		self.assertTrue(target_utils.is_path("../parent/file.txt"))
 
 	def test_is_file_path_url_rejected(self):
-		self.assertFalse(target_utils.is_file_path("https://example.com/path"))
+		self.assertFalse(target_utils.is_path("https://example.com/path"))
 
 	def test_is_file_path_no_slash_rejected(self):
-		self.assertFalse(target_utils.is_file_path("example.com"))
+		self.assertFalse(target_utils.is_path("example.com"))
 
 	def test_is_file_path_weird_unix_valid(self):
 		"""Weird but valid unix paths like /test_?{ds}/ should be accepted."""
-		self.assertTrue(target_utils.is_file_path("/test_?{ds}/bar"))
+		self.assertTrue(target_utils.is_path("/test_?{ds}/bar"))
 
 	# --- Compound commands ---
 
@@ -1403,15 +1392,13 @@ class TestEdgeCases(unittest.TestCase):
 		self.assertEqual(result.decision, "allow")
 
 
+@unittest.skipUnless(ADDONS_ENABLED['ai'] and HAS_PARSER, 'ai addon or shfmt not installed')
 class TestOutputFlagWrites(unittest.TestCase):
-	"""M9: output-flag write classification, proven locally by stubbing the shell
-	parser (real shfmt is absent in CI-less envs, which makes the tests above no-ops)."""
+	"""Output-flag write classification."""
 
 	def _paths(self, argv, redirects=None):
-		"""Run detect_paths_with_access with a stubbed extract_commands (no shfmt)."""
-		with patch('safecmd.bashxtract.extract_commands',
-				   return_value=([argv], [], redirects or [])):
-			return command_paths(" ".join(argv))
+		"""(path, access) pairs of a command line given as tokens, with its redirects."""
+		return command_paths(shlex.join(argv) + ''.join(f' > {dest}' for _, dest in redirects or []))
 
 	def test_curl_o_space_form_is_write(self):
 		paths = self._paths(["curl", "-o", "/etc/passwd", "http://x"])
@@ -1447,23 +1434,13 @@ class TestOutputFlagWrites(unittest.TestCase):
 		self.assertIn(("/etc/y", "write"), paths)
 
 
-@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+@unittest.skipUnless(ADDONS_ENABLED['ai'] and HAS_PARSER, 'ai addon or shfmt not installed')
 class TestWrapperPeelingM11(unittest.TestCase):
-	"""M11: broadened + arg-grammar-aware exec-wrapper peeling closes the C2 laundering class.
-
-	The `shell.peel` assertions are PROVEN (they take a token list — no shfmt needed).
-	The `check_action` integration assertions stub `extract_commands` (real shfmt is absent
-	in CI-less envs, which no-ops every parser-dependent test), same pattern as
-	TestOutputFlagWrites."""
-
-	# --- PROVEN: peel locates the leaf command past each wrapper's own arg grammar ---
+	"""A wrapper is replaced by the command it runs, past the wrapper's own options and arguments."""
 
 	def _leaf(self, tokens):
-		"""The command a wrapped command line runs; a command string is read as a script."""
-		inner, script = shell.peel(tokens)
-		if script is None:
-			return inner
-		return [cmd.tokens for cmd in shell.parse(script).commands if cmd.checked][0]
+		"""The first command a command line is checked under."""
+		return shell.parse(shlex.join(tokens)).commands[0]
 
 	def test_proxychains_peels_to_inner(self):
 		self.assertEqual(self._leaf(["proxychains", "curl", "http://evil"]), ["curl", "http://evil"])
@@ -1505,7 +1482,7 @@ class TestWrapperPeelingM11(unittest.TestCase):
 		self.assertEqual(self._leaf(["timeout", "60", "rm", "-rf", "/"]), ["rm", "-rf", "/"])
 
 	def test_c2_interpreter_gate_preserved(self):
-		# bash is NOT a wrapper — it stays the leaf so its ask-gate still fires
+		# bash is not a wrapper: it is checked by name, and so is the script it runs
 		self.assertEqual(self._leaf(["timeout", "60", "bash", "-c", "rm -rf /"]), ["bash", "-c", "rm -rf /"])
 
 	def test_normal_command_untouched(self):
@@ -1527,8 +1504,7 @@ class TestWrapperPeelingM11(unittest.TestCase):
 	def _decide(self, argv):
 		engine = PermissionEngine(dict(CONFIG.addons.ai.permissions), targets=["10.0.0.1"],
 								  workspace="/home/user/.secator/reports/test/tasks/ai_1")
-		with patch('safecmd.bashxtract.extract_commands', return_value=([argv], [], [])):
-			return engine.check_action({"action": "shell", "command": " ".join(argv)}).decision
+		return engine.check_action({"action": "shell", "command": " ".join(argv)}).decision
 
 	def test_proxychains_denied_inner_command(self):
 		self.assertEqual(self._decide(["proxychains", "dd", "if=/dev/zero"]), "deny")  # dd is deny-listed
@@ -1542,47 +1518,37 @@ class TestWrapperPeelingM11(unittest.TestCase):
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestShellParserFallback(unittest.TestCase):
-	"""When the shfmt-based shell parser (safecmd/shfmt) is unavailable, the
-	guardrail must Warn (NOT claim 'Missing ai addon') and fall back to
-	whole-command approval — an empty sub-command list makes the caller `ask`."""
+	"""Without the shell parser a command is read roughly, put to the user, and the engine warns once."""
 
-	def setUp(self):
-		shell._parser_warned = False  # reset warn-once flag per test
-
-	def _run_and_capture(self):
+	def _check(self, commands=('curl -s https://x.com | head -5',)):
+		engine = PermissionEngine(dict(CONFIG.addons.ai.permissions), targets=['x.com'], workspace='/ws')
 		printed = []
 		with patch('secator.rich.console.print', side_effect=lambda x, *a, **k: printed.append(x)):
-			result = shell.parse('curl -s https://x.com | head -5')
-		return result, printed
+			verdicts = [engine.check_action({'action': 'shell', 'command': command}) for command in commands]
+		return verdicts, printed
 
 	def test_missing_safecmd_warns_not_ai_addon(self):
-		# Simulate safecmd not installed -> ImportError on the in-function import.
 		with patch.dict('sys.modules', {'safecmd': None}):
-			result, printed = self._run_and_capture()
-		self.assertFalse(result.exact)  # unparseable -> caller falls back to ask
+			verdicts, printed = self._check()
+		self.assertEqual((verdicts[0].decision, verdicts[0].kind), ('ask', 'parse_failed'))
 		self.assertEqual(len(printed), 1)
-		item = printed[0]
-		self.assertIsInstance(item, Warning)  # a Warning, not an Error
-		self.assertIn('safecmd', item.message)
-		self.assertNotIn('ai addon', item.message.lower())
+		self.assertIsInstance(printed[0], Warning)
+		self.assertIn('safecmd', printed[0].message)
+		self.assertNotIn('ai addon', printed[0].message.lower())
 
 	def test_missing_shfmt_binary_warns(self):
-		# safecmd imports, but the shfmt binary it shells out to is not on PATH.
-		with patch('safecmd.bashxtract.extract_commands', side_effect=FileNotFoundError('shfmt')):
-			result, printed = self._run_and_capture()
-		self.assertFalse(result.exact)
+		with patch('safecmd.bashxtract.parse_bash', side_effect=FileNotFoundError('shfmt')):
+			verdicts, printed = self._check()
+		self.assertEqual((verdicts[0].decision, verdicts[0].kind), ('ask', 'parse_failed'))
 		self.assertEqual(len(printed), 1)
 		self.assertIsInstance(printed[0], Warning)
 		self.assertIn('shfmt', printed[0].message)
 		self.assertNotIn('ai addon', printed[0].message.lower())
 
 	def test_warns_only_once_across_commands(self):
-		printed = []
-		with patch('safecmd.bashxtract.extract_commands', side_effect=FileNotFoundError):
-			with patch('secator.rich.console.print', side_effect=lambda x, *a, **k: printed.append(x)):
-				shell.parse('a | b')
-				shell.parse('c | d')
-		self.assertEqual(len(printed), 1)  # warn-once, no per-command spam
+		with patch('safecmd.bashxtract.parse_bash', side_effect=FileNotFoundError):
+			_, printed = self._check(('a | b', 'c | d'))
+		self.assertEqual(len(printed), 1)
 
 
 class TestRunShellScopeHardening(unittest.TestCase):

@@ -1,9 +1,9 @@
 """Approvals: the rules an answer to a permission prompt grants, and the terminal menu that asks."""
 import glob
-import re
+import os
 
 from secator.ai.guardrails.engine import Rule
-from secator.ai.guardrails.targets import bare_host, canonical_authority, target_forms
+from secator.ai.guardrails.targets import UNVERIFIED, authority, host_of, target_forms
 
 DENY_LABEL = 'Deny (block this action)'
 _TITLES = {
@@ -24,15 +24,23 @@ def _target_choices(value):
 		return []
 	choices = []
 	if forms[0].startswith(('http://', 'https://')):
-		base = re.split(r'[?#]', forms[0])[0]  # a prefix of the looked-up URL, so the re-check matches it
-		choices.append((f'Allow this URL only ({base})', [_exact('target', base, '*')]))
+		choices.append((f'Allow this URL only ({forms[0]})', [_exact('target', forms[0])]))
 		hosts = forms[:0:-1]  # host:port, then the host
 	else:
-		canon = canonical_authority(forms[0])
-		hosts = [canon, bare_host(canon)] if canon else forms[:1]
+		canon = authority(forms[0])
+		hosts = [canon, host_of(canon)] if canon else forms[:1]
 	hosts = list(dict.fromkeys(hosts))
 	choices += [(f'Allow {host} only', [_exact('target', host)]) for host in hosts[:-1]]
 	return choices + [(f'Allow {hosts[-1]} (any port)', [_exact('target', hosts[-1])])] if hosts else choices
+
+
+def _path_choices(ptype, value):
+	"""This path, or its folder (the path itself when it is one) with everything below it."""
+	folder = value if os.path.isdir(value) else os.path.dirname(value)
+	choices = [(f'Allow {ptype}({value})', [_exact(ptype, value)])]
+	if folder.strip('/'):
+		choices.append((f'Allow {ptype}({folder}/*, sub-folders included)', [_exact(ptype, folder, '/*')]))
+	return choices
 
 
 def choices(engine, ptype, value):
@@ -41,17 +49,17 @@ def choices(engine, ptype, value):
 		names = engine.unapproved_commands(value)
 		broad = [(f"Allow all '{', '.join(names)}' commands", [_exact('shell', n) for n in names])] if names else []
 		return [('Allow this command', [])] + broad
+	if ptype in ('target', 'read', 'write') and value.startswith(UNVERIFIED):
+		return [('Allow for this action', [Rule(ptype, value)])]  # the engine drops it once the action passes
 	if ptype == 'env':
-		return [(f'Allow {value} for this run', [Rule('env', name) for name in value.split(', ')])]
+		return [(f'Allow {value} for this run', [Rule('env', value)])]
 	if ptype == 'target':
 		return _target_choices(value)
 	if ptype in ('task', 'workflow'):
 		return [(f'Allow {ptype} {value}', [_exact(ptype, value)])]
-	if ptype not in ('read', 'write'):  # one-shot asks (a subagent spawn, stopping a runner) grant no rule
-		return []
-	parent = value.rsplit('/', 1)[0]
-	folder = [_exact(ptype, parent, '/*')] + ([_exact(ptype, parent)] if parent else [])
-	return [(f'Allow {ptype}({value})', [_exact(ptype, value)]), (f'Allow {ptype}({parent}/*)', folder)]
+	if ptype in ('read', 'write'):
+		return _path_choices(ptype, value)
+	return []  # one-shot asks (a subagent spawn, stopping a runner) grant no rule
 
 
 def rules_for(engine, ptype, value, broad=False):

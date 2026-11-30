@@ -117,7 +117,14 @@ class TestIsolatedAlwaysAllowsShellAndPath(unittest.TestCase):
 		self._assert_isolated_allow("shell-simple")
 
 	def test_isolated_shell_compound_unparseable(self):
-		self._assert_isolated_allow("shell-compound")
+		"""A command the parser cannot read may reach anything: the sandbox bounds its commands and
+		paths, so only its unverified targets are put to the user (one prompt, never a shell prompt)."""
+		backend = SpyCLI()
+		denial, _ = _guard(ACTIONS["shell-compound"], isolated=True, backend=backend)
+		self.assertIn("unverified targets", denial)
+		self.assertEqual(backend.ask_calls, 1)
+		denial, _ = _guard(ACTIONS["shell-compound"], isolated=True, backend=SpyAuto())
+		self.assertIn("unverified targets", denial)
 
 	def test_isolated_path(self):
 		self._assert_isolated_allow("path")
@@ -229,13 +236,13 @@ class TestCheckerExceptionIsDeterministic(unittest.TestCase):
 	# returns a deterministic verdict), so a checker fault is a fault INSIDE check_action —
 	# raised here from an internal layer (_command_layer) rather than by replacing the
 	# whole method. ValueError stands in for the enumerated scope/regex/path faults.
-	def test_isolated_shell_exception_allows(self):
+	def test_isolated_shell_exception_fails_closed(self):
 		engine = _engine()
 		backend = SpyCLI()
 		ctx = _ctx(engine, backend, isolated=True)
 		with patch.object(engine, "_command_layer", side_effect=ValueError("boom")):
 			denial, _ = check_guardrails_sync(ACTIONS["shell-simple"], ctx)
-		self.assertIsNone(denial)             # sandbox is the boundary
+		self.assertIn("fail-closed", denial)   # a fault never passes, in the sandbox either
 		self.assertEqual(backend.ask_calls, 0)
 
 	def test_non_isolated_exception_fails_closed_no_spin(self):
@@ -266,20 +273,21 @@ class TestFollowUpNotSuppressedByIsolation(unittest.TestCase):
 class TestObservedRegressions(unittest.TestCase):
 
 	def test_regression_isolated_compound_command_no_spin(self):
-		"""RC1: a compound `for..do..done` command the shell parser cannot parse (the
-		original condition — here an unparseable for-loop naming no target), isolated ->
-		allow, 0 prompts, no 5-round spin-deny."""
-		from secator.ai.guardrails import shell, targets
+		"""RC1: a compound `for..do..done` command the shell parser cannot parse, isolated: one
+		ask for its unverified targets, and the approval clears it (no 5-round spin-deny)."""
+		from secator.ai.guardrails import approvals, shell
 		cmd = 'for dir in a b c; do ls $dir; done "x'  # unbalanced quote -> unparseable for-loop
 		parsed = shell.parse(cmd)
-		self.assertFalse(parsed.exact)                          # parser genuinely fails
-		self.assertEqual(targets.command_targets(parsed), [])   # and the command names no target
+		self.assertFalse(parsed.exact)          # parser genuinely fails
+		self.assertEqual(parsed.targets, [])    # and the command names no target
 		action = {"action": "shell", "command": cmd}
-		for backend in (SpyCLI(), SpyAuto()):
-			denial, pending = _guard(action, isolated=True, backend=backend)
-			self.assertIsNone(denial, f"{type(backend).__name__}: {denial}")
-			self.assertEqual(backend.ask_calls, 0)
-			self.assertEqual(pending, 0)
+		engine = _engine()
+		engine.isolated = True
+		verdict = engine.check_action(action)
+		self.assertEqual([(ask.ptype, ask.kind) for ask in verdict.pending], [("target", "ask_rule")])
+		engine.add_runtime_allow(approvals.rules_for(engine, "target", verdict.pending[0].value))
+		self.assertEqual(engine.check_action(action).decision, "allow")
+		self.assertEqual(engine.check_action(action).decision, "ask")  # the approval covered one action
 
 	def test_regression_isolated_ip_from_in_scope_hostname(self):
 		"""RC2: in_scope hostname resolves to an IP; target given as that IP -> allow."""

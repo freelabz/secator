@@ -536,7 +536,7 @@ def test_remote_permission_prompt(remote_run, lab, reply):
 		_shell('first', f'curl -s http://localhost:{lab.port}/ >/dev/null && echo reached'),
 		_shell('second', f'curl -s http://localhost:{lab.port}/login >/dev/null && echo reached-again'),
 		say('done'),
-	], [answer('permission', reply)], unused=1 if reply == 'deny' else 0)
+	], [answer('permission', reply)], unused=0 if reply == 'allow_all' else 1)
 
 
 @pytest.mark.parametrize('reply', ['allow', 'deny'])
