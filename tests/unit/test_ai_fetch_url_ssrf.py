@@ -150,7 +150,8 @@ class TestStrictOn(unittest.TestCase):
 
 	def test_redirect_to_private_address_blocked(self):
 		redirect = _Resp()
-		redirect.status_code, redirect.headers, redirect.close = 302, {'Location': 'http://127.0.0.1/'}, mock.Mock()
+		redirect.status_code, redirect.headers, redirect.close = 302, {'location': 'http://127.0.0.1/'}, mock.Mock()
+		redirect.is_redirect = True
 		with mock.patch('requests.Session.get', return_value=redirect) as get:
 			result, err = fetch_url('http://140.82.112.3/', strict=True, proxy_url='http://10.0.0.1:3128')
 		self.assertIn("refused to fetch 'http://127.0.0.1/'", err)

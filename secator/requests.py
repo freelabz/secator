@@ -123,9 +123,10 @@ def fetch(url, session=None, check=None, max_redirects=requests_lib.models.DEFAU
 		if resp.status_code not in (301, 302, 303, 307, 308):
 			return resp
 		resp.close()
-		if not resp.headers.get('Location'):
+		location = requests_lib.Session.get_redirect_target(session, resp)  # decodes a UTF-8 Location
+		if not location:
 			raise ValueError(f'redirect from {url!r} with no Location')
-		url = urljoin(url, resp.headers['Location'])
+		url = urljoin(url, location)
 	raise ValueError(f'too many redirects (>{max_redirects})')
 
 
