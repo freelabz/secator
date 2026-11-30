@@ -464,7 +464,7 @@
       {
        "_id": "tasks/<N>",
        "_type": "task",
-       "elapsed_human": "a moment",
+       "elapsed_human": "<str>",
        "end_time": null,
        "name": "ai",
        "progress": 0,
@@ -497,7 +497,7 @@
       {
        "_id": "tasks/<N>",
        "_type": "task",
-       "elapsed_human": "a moment",
+       "elapsed_human": "<str>",
        "end_time": null,
        "name": "ai",
        "progress": 0,
@@ -530,7 +530,7 @@
       {
        "_id": "tasks/<N>/httpx",
        "_type": "task",
-       "elapsed_human": "a moment",
+       "elapsed_human": "<str>",
        "end_time": "<DATE>",
        "name": "httpx",
        "progress": 100,
@@ -544,7 +544,7 @@
       {
        "_id": "tasks/<N>",
        "_type": "task",
-       "elapsed_human": "a moment",
+       "elapsed_human": "<str>",
        "end_time": null,
        "name": "httpx",
        "progress": 0,
@@ -558,7 +558,7 @@
       {
        "_id": "tasks/<N>",
        "_type": "task",
-       "elapsed_human": "a moment",
+       "elapsed_human": "<str>",
        "end_time": null,
        "name": "ai",
        "progress": 0,
@@ -826,7 +826,7 @@
     {
      "_id": "tasks/<N>",
      "_type": "task",
-     "elapsed_human": "a moment",
+     "elapsed_human": "<str>",
      "end_time": null,
      "name": "ai",
      "progress": 0,
@@ -858,7 +858,7 @@
     {
      "_id": "tasks/<N>/httpx",
      "_type": "task",
-     "elapsed_human": "a moment",
+     "elapsed_human": "<str>",
      "end_time": "<DATE>",
      "name": "httpx",
      "progress": 100,
@@ -872,7 +872,7 @@
     {
      "_id": "tasks/<N>",
      "_type": "task",
-     "elapsed_human": "a moment",
+     "elapsed_human": "<str>",
      "end_time": null,
      "name": "httpx",
      "progress": 0,
@@ -886,7 +886,7 @@
     {
      "_id": "tasks/<N>",
      "_type": "task",
-     "elapsed_human": "a moment",
+     "elapsed_human": "<str>",
      "end_time": null,
      "name": "ai",
      "progress": 0,
@@ -907,7 +907,7 @@
     {
      "_id": "tasks/<N>",
      "_type": "task",
-     "elapsed_human": "a moment",
+     "elapsed_human": "<str>",
      "end_time": null,
      "name": "ai",
      "progress": 0,

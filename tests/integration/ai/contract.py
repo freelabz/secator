@@ -33,6 +33,7 @@ VOLATILE_EXTRA = {
 	'tokens', 'prompt_tokens', 'completion_tokens', 'cost', 'context_window', 'by_role', 'usage', 'runner_id',
 	'prompt_uuid', 'turn_uuid', 'subagent_session_id', 'pii_map', 'hash_map',
 }
+WORDED_DURATIONS = {'elapsed_human'}  # "a moment", "a second": depends on how long a child ran
 SKIPPED_TYPES = {'stat', 'progress', 'state'}  # timing-dependent execution metadata
 EXEC_TYPES = {'info', 'warning', 'error', 'target'}  # yielded, not part of the stored stream
 FINDING_FIELDS = (
@@ -87,7 +88,8 @@ class Normalizer:
 
 	def deep(self, value):
 		if isinstance(value, dict):
-			return {self.text(k): self.deep(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
+			return {self.text(k): '<str>' if k in WORDED_DURATIONS and v else self.deep(v)
+			        for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
 		if isinstance(value, (list, tuple)):
 			return [self.deep(v) for v in value]
 		if isinstance(value, (int, float)) and not isinstance(value, bool) and 1.6e9 < value < 2e9:

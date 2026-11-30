@@ -11,7 +11,7 @@ from tests.integration.ai.contract import Normalizer, workspace_docs
 # Rows that `Normalizer.result` already reduces to their identity fields.
 REDUCED_TYPES = {'target', 'url', 'technology', 'vulnerability', 'info', 'warning', 'error', 'ai'}
 # Row values that depend on how long the child ran.
-TIMING_KEYS = {'elapsed', 'findings_total'}
+TIMING_KEYS = {'elapsed', 'elapsed_human', 'findings_total'}
 
 
 class FakeWeb:
