@@ -1182,6 +1182,7 @@ class TestSanitizeChildOpts(unittest.TestCase):
 			'sync': False, 'subagent': True, 'tty': True, 'dry_run': True,
 			'exporters': ['csv'], 'enable_reports': False,
 			'in_scope': ['*'], 'out_of_scope': [], 'env': {'PATH': '/tmp'},
+			'pii_map': {'[HOST:aaaaaaaaaaaa]': 'x.example.com'},
 		}
 		clean = _sanitize_child_opts(opts)
 		self.assertEqual(clean, {})
