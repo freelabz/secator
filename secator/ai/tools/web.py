@@ -287,10 +287,15 @@ class FetchUrl(BaseTool):
 		}
 	}}
 
+	def urls(self, call):
+		return [url for url in [str(call.get("url") or "").strip()] if url]
+
 	def run(self, call, ctx):
+		from secator.ai.tools.pipeline import url_denial
 		url = str(call.get("url") or "").strip()
 		if not url:
 			raise ToolError("fetch_url requires a `url`.")
+		engine = None if ctx.dangerous else ctx.permission_engine
 		max_chars = clamp(call.get("max_chars"), 200, 200_000, _MAX_CHARS)
 		strict, proxy_url = CONFIG.addons.ai.fetch_url_ssrf_protection, web_proxy()
 		error = check_proxy_url(proxy_url) if proxy_url else None
@@ -301,7 +306,7 @@ class FetchUrl(BaseTool):
 
 		def refusal(hop):
 			"""Why a hop (the URL asked for, then each redirect target) may not be requested, or None."""
-			return url_refusal(hop, strict, proxied)
+			return (url_denial(engine, hop) if engine else None) or url_refusal(hop, strict, proxied)
 
 		try:
 			resp = fetch(url, session=_build_session(strict, proxy_url), check=refusal, max_redirects=_MAX_REDIRECTS,
