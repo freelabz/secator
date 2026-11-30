@@ -703,7 +703,7 @@ class TestShellCommandTasks(unittest.TestCase):
 			return self._errors({'action': 'workflow', 'name': 'custom', 'targets': ['192.0.2.1']}, 'workflow')
 
 	def test_workflow_with_shell_command_step_refused(self):
-		for tasks in ({'httpx': {}, '_group/g': {'command': {}}}, {'command/list': {}}, {'msfconsole': {}}):
+		for tasks in ({'httpx': {}, '_group/g': {'command': {}}}, {'command/list': {}}, {'msfconsole': {}}, {'httpx': 'x'}):
 			with self.subTest(tasks=tasks):
 				errors, results = self._workflow_errors(tasks)
 				self.assertEqual(len(results), 1)

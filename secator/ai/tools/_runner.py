@@ -35,7 +35,10 @@ _SHELL_COMMAND_TASKS = frozenset({"command", "msfconsole"})
 
 def _workflow_task_classes(tpl) -> Optional[list]:
 	"""Task classes a workflow template runs, or None if its task tree cannot be built."""
-	tree = build_runner_tree(tpl)
+	try:
+		tree = build_runner_tree(tpl)
+	except Exception:  # malformed template (e.g. a task entry that is not a mapping)
+		return None
 	if isinstance(tree, str):
 		return None
 	classes = []
