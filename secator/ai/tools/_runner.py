@@ -386,6 +386,9 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		opts.pop("model", None)
 		if ctx.model:
 			opts["model"] = ctx.model
+		opts.pop("fallback_model", None)
+		if ctx.fallback_model:
+			opts["fallback_model"] = ctx.fallback_model
 		opts.pop("api_key", None)
 		opts.pop("api_base", None)
 		if ctx.api_key:
