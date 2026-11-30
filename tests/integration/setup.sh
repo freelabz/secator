@@ -39,3 +39,11 @@ if docker image inspect alpine:latest >/dev/null 2>&1; then
 else
 	echo "WARN: could not pull alpine:latest; local registry left empty (dockerregistrygrabber test will fail)"
 fi
+
+# ---------------------------------------------------------------------------
+# Samba (manspider): seed one file with a 'passw' match in the anonymously
+# readable public share (/share is a tmpfs, so it starts empty on every up).
+# ---------------------------------------------------------------------------
+echo "Seeding Samba public share ..."
+$BIN_NAME exec -T samba sh -c 'printf "db_password=secator-test\n" > /share/secret.txt' || \
+	echo "WARN: could not seed the Samba public share (manspider test will fail)"

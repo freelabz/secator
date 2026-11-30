@@ -228,6 +228,12 @@ OUTPUTS_TASKS = {
 		Vulnerability(name='SMB - Null Auth Login', matched_at='127.0.0.1:10445', severity='medium', _source='nxc_smb'),
 		Vulnerability(name='SMB - Unauthenticated Access To Network Share', matched_at='127.0.0.1:10445', severity='high', _source='nxc_smb'),  # noqa: E501
 	],
+	'manspider': [
+		# setup.sh seeds /share/secret.txt (a 'passw' match) in the anonymously readable public share.
+		Tag(name='smb_share', category='info', match='127.0.0.1:10445', value='public', _source='manspider'),
+		Vulnerability(name='SMB - Unauthenticated Share Access', matched_at='127.0.0.1:10445', severity='high', _source='manspider'),  # noqa: E501
+		Vulnerability(name='SMB - Secrets Detected', matched_at='127.0.0.1:10445', severity='critical', _source='manspider'),
+	],
 	'nxc_ftp': [
 		# vsftpd accepts testuser:testpass → successful-login tag.
 		Tag(name='ftp_login_successful', category='info', match='127.0.0.1:10021', value='testuser:testpass', _source='nxc_ftp'),  # noqa: E501

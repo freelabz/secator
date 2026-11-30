@@ -67,7 +67,8 @@ services:
       WORDPRESS_ADMIN_PASSWORD: 'admin'
       WORDPRESS_ADMIN_EMAIL: 'admin@example.com'
 
-  # Samba (SMB) — exercises nxc_smb (null-auth + share enumeration).
+  # Samba (SMB) — exercises nxc_smb (null-auth + share enumeration) and manspider
+  # (content match on a file seeded in the public share by setup.sh).
   samba:
     image: dperson/samba
     restart: always

@@ -73,6 +73,10 @@ class TestTasks(unittest.TestCase, CommandOutputTester):
 			# the SMB/FTP handshake + enumeration, which makes nxc exit before producing output).
 			'nxc_smb.shares': True,
 			'nxc_smb.timeout': 30,
+			# Single host, shallow crawl: match the file seeded in the public share by setup.sh.
+			'manspider.content': 'passw',
+			'manspider.max_depth': 2,
+			'manspider.threads': 2,
 			'nxc_ftp.username': 'testuser',
 			'nxc_ftp.password': 'testpass',
 			'nxc_ftp.timeout': 30,
