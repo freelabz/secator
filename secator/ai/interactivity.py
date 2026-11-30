@@ -9,6 +9,7 @@ import time
 from time import sleep
 from typing import Any, Dict, List, Optional
 
+from secator.ai.guardrails.approvals import prompt as permission_prompt, rules_for
 from secator.ai.tools import STOP_TOOL_SCHEMA, STOP_TOOL_SCHEMA_SIMPLE
 from secator.rich import console
 
@@ -154,16 +155,8 @@ class CLIBackend(InteractivityBackend):
 		if not engine:
 			return None
 
-		if ptype == "shell":
-			decision = engine.prompt_shell(value, reason=context.get("reason", ""))
-			return {"answer": decision}
-		elif ptype == "target":
-			decision = engine.prompt_target(value, command=context.get("command", ""))
-			return {"answer": decision}
-		elif ptype in ("read", "write"):
-			decision = engine.prompt_path(value, access_type=ptype, command=context.get("command", ""))
-			return {"answer": decision}
-		return None
+		return {"answer": permission_prompt(
+			engine, ptype, value, question=context.get("question", ""), command=context.get("command", ""))}
 
 	def _handle_end_prompt(self, choices, **context):
 		"""Delegate the end-of-turn pause to the rich interactive menu."""
@@ -283,7 +276,7 @@ class RemoteBackend(InteractivityBackend):
 				if engine:
 					ptype = context.get("permission_type")
 					value = context.get("value", "")
-					self._add_permission_rules(engine, ptype, value, all_scope=(answer == "allow_all"))
+					engine.add_runtime_allow(rules_for(engine, ptype, value, broad=(answer == "allow_all")))
 				return {"answer": "allow"}
 			return {"answer": "deny"}
 
@@ -534,46 +527,6 @@ class RemoteBackend(InteractivityBackend):
 				{"$set": {"status": "timed_out"}},
 			)
 
-	@staticmethod
-	def _add_permission_rules(engine, ptype, value, all_scope=False):
-		"""Add runtime allow rules after a remote permission approval.
-
-		``all_scope`` False (the "allow" button) grants the exact value; True (the
-		"allow all" button) grants a broader scope — the whole host for a target, the
-		parent directory for a path — mirroring the CLI's narrow-vs-broad menu.
-		"""
-		from secator.ai.guardrails import _extract_cmd_names, build_target_choices
-		if ptype == "shell":
-			# A single "allow" approves only the EXACT command (recorded separately in
-			# approved_shell_commands by the caller), so add no broad rule here; only
-			# "allow all" grants the binary(ies) for the whole run.
-			if not all_scope:
-				return
-			cmd_names = _extract_cmd_names(value)
-			if cmd_names:
-				engine.add_runtime_allow([f"shell({','.join(cmd_names)})"])
-			else:
-				first_word = value.split()[0] if value.split() else value
-				engine.add_runtime_allow([f"shell({first_word})"])
-		elif ptype == "target":
-			# Reuse the CLI menu's rule sets: narrow-first, broad-last. "allow" takes
-			# the exact-value choice; "allow all" the broadest (whole host).
-			choices = [c for c in build_target_choices(value) if c.get("rules")]
-			if choices:
-				rules = (choices[-1] if all_scope else choices[0])["rules"]
-			else:
-				rules = [f"target({value})"]
-			engine.add_runtime_allow(rules)
-		elif ptype in ("read", "write"):
-			if all_scope and "/" in value:
-				# A top-level path (`/foo`) has parent '' -> grant `/*`, never `//*`
-				# (which matches nothing, so the re-check re-prompted until it denied).
-				parent = value.rsplit("/", 1)[0]
-				rules = [f"{ptype}({parent}/*)"] + ([f"{ptype}({parent})"] if parent else [])
-				engine.add_runtime_allow(rules)
-			else:
-				engine.add_runtime_allow([f"{ptype}({value})"])
-
 
 class AutoBackend(InteractivityBackend):
 	"""Non-interactive autonomous backend (subagents + autonomous remote workers)."""
@@ -622,9 +575,8 @@ class TUIBackend(InteractivityBackend):
 			if answer in ("allow", "allow_all"):
 				engine = context.get("engine")
 				if engine:
-					RemoteBackend._add_permission_rules(
-						engine, context.get("permission_type"), context.get("value", ""),
-						all_scope=(answer == "allow_all"))
+					engine.add_runtime_allow(rules_for(
+						engine, context.get("permission_type"), context.get("value", ""), broad=(answer == "allow_all")))
 				return {"answer": "allow"}
 			return {"answer": "deny"}
 		return {"answer": answer}

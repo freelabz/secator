@@ -9,10 +9,27 @@ from secator.definitions import ADDONS_ENABLED
 if ADDONS_ENABLED['ai']:
 	from secator.config import CONFIG
 	from secator.ai.actions import ActionContext, check_guardrails_sync
-	from secator.ai.guardrails import (
-		PermissionEngine, build_target_choices, detect_paths, extract_command_targets, normalize_target,
-	)
-	from secator.ai.interactivity import InteractivityBackend, RemoteBackend
+	from secator.ai.guardrails import PermissionEngine, Rule, approvals, shell
+	from secator.ai.guardrails import targets as target_utils
+	from secator.ai.guardrails.targets import normalize_target
+	from secator.ai.interactivity import InteractivityBackend
+
+RESOLVES = 'secator.ai.guardrails.targets.resolves'
+
+
+def command_targets(command):
+	"""Targets of a shell command."""
+	return target_utils.command_targets(shell.parse(command))
+
+
+def path_names(command):
+	"""Paths of a shell command, without their access."""
+	return list(dict.fromkeys(path for path, _ in shell.parse(command).paths))
+
+
+def asked(verdict, *ptypes):
+	"""Values an ask verdict puts to the user for the given rule types."""
+	return [ask.value for ask in verdict.pending if ask.ptype in ptypes]
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -40,17 +57,17 @@ class TestNormalizeTarget(unittest.TestCase):
 				self.assertEqual(normalize_target(raw), expected)
 
 	def test_choices_built_from_normalized_form(self):
-		rules = build_target_choices('//localhost')[0]['rules']
-		self.assertEqual(rules, ['target(localhost)'])
+		rules = approvals.choices(None, 'target', '//localhost')[0][1]
+		self.assertEqual(rules, [Rule('target', 'localhost')])
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestExtractCommandTargets(unittest.TestCase):
 
 	def _check(self, command, targets, paths=()):
-		with patch('secator.ai.guardrails._resolves', return_value=True):
-			self.assertEqual(extract_command_targets(command), list(targets))
-		self.assertEqual(detect_paths(command), list(paths))
+		with patch(RESOLVES, return_value=True):
+			self.assertEqual(command_targets(command), list(targets))
+		self.assertEqual(path_names(command), list(paths))
 
 	def test_unc_and_smb_forms(self):
 		cases = [
@@ -111,7 +128,7 @@ class TestShellTargetDecisions(unittest.TestCase):
 		perms = {k: list(v) for k, v in dict(CONFIG.addons.ai.permissions).items()}
 		perms['allow'] = perms.get('allow', []) + ['shell(rsync,scp,ssh,curl,redis-cli,mongosh,psql)']
 		engine = PermissionEngine(perms, targets=self.TARGETS, workspace='/tmp/ws', in_scope=list(in_scope))
-		with patch('secator.ai.guardrails._resolves', return_value=True):
+		with patch(RESOLVES, return_value=True):
 			return engine.check_action({'action': 'shell', 'command': command})
 
 	def test_double_slash_path_deny_is_not_bypassed(self):
@@ -120,7 +137,7 @@ class TestShellTargetDecisions(unittest.TestCase):
 				with self.subTest(command=command, scope=scope):
 					res = self._decide(command, scope)
 					self.assertEqual(res.decision, 'deny')
-					self.assertIn('read(/etc/shadow)', res.reason)
+					self.assertEqual((res.kind, res.ptype, res.value), ('rule_deny', 'read', '/etc/shadow'))
 
 	def test_double_slash_read_is_still_asked(self):
 		# A path no default rule covers (independent of the user's home directory).
@@ -129,7 +146,7 @@ class TestShellTargetDecisions(unittest.TestCase):
 				with self.subTest(command=command, scope=scope):
 					res = self._decide(command, scope)
 					self.assertEqual(res.decision, 'ask')
-					self.assertIn('/opt/keys/id_rsa', res.reason)
+					self.assertIn('/opt/keys/id_rsa', asked(res, 'read'))
 
 	def test_scheme_url_host_port_covered_by_host_rule(self):
 		# No mandate scope: only the `target({targets})` rule covers the run targets.
@@ -152,8 +169,8 @@ class TestShellTargetDecisions(unittest.TestCase):
 		engine = PermissionEngine(perms, targets=[], workspace='/tmp/ws')
 		for value in ('example.com', 'EXAMPLE.COM', 'example.com.', 'EXAMPLE.COM:443', 'example.com.:443'):
 			with self.subTest(value=value):
-				self.assertEqual(engine._check_value('target', value).decision, 'deny')
-		self.assertEqual(engine._check_value('target', 'other.com:443').decision, 'allow')
+				self.assertEqual(engine.check_value('target', value).decision, 'deny')
+		self.assertEqual(engine.check_value('target', 'other.com:443').decision, 'allow')
 
 	def test_unknown_host_port_is_still_asked(self):
 		self.assertEqual(self._decide('redis-cli -u redis://10.9.9.9:6379').decision, 'ask')
@@ -168,14 +185,14 @@ class TestShellTargetDecisions(unittest.TestCase):
 		self.assertEqual(self._decide('curl http://example.com/', ['example.com']).decision, 'allow')
 		self.assertEqual(self._decide('curl http://example.org/', ['example.com']).decision, 'ask')
 		self.assertEqual(self._decide('curl -T /tmp/README.md http://example.com/', ['example.com']).decision, 'allow')
-		self.assertEqual(extract_command_targets('ping -c 60 -p 8080'), [])
+		self.assertEqual(command_targets('ping -c 60 -p 8080'), [])
 
 	def test_host_from_shell_expansion_is_unverified(self):
 		for command in ('curl $u', 'curl -s "${u}/x"', 'curl $(cat hosts.txt)', 'curl `cat hosts.txt`',
 				'curl http://$u/', 'curl http://example.com/ $u', 'curl "${u:-http://example.com/}"'):
 			with self.subTest(command=command):
 				self.assertEqual(self._decide(command, ['example.com']).decision, 'ask')
-				with patch.object(CONFIG.security, 'scope_hard_deny', True):
+				with patch.dict(CONFIG.security, {'scope_hard_deny': True}):
 					self.assertEqual(self._decide(command, ['example.com']).decision, 'deny')
 		# option values next to a literal host are not the host
 		for command in ('curl -A $UA http://10.0.0.5/', 'curl -H "Authorization: Bearer $T" http://10.0.0.5/',
@@ -190,7 +207,7 @@ class TestShellTargetDecisions(unittest.TestCase):
 			with self.subTest(command=command):
 				self.assertEqual(self._decide(command, ['10.0.0.7']).decision, 'allow')
 				self.assertEqual(self._decide(command, ['10.0.0.8']).decision, 'ask')
-		self.assertEqual(extract_command_targets('nmap --max-rate 20000000 10.0.0.5'), ['10.0.0.5'])
+		self.assertEqual(command_targets('nmap --max-rate 20000000 10.0.0.5'), ['10.0.0.5'])
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -205,8 +222,8 @@ class TestApproveThenRecheck(unittest.TestCase):
 				prompts.append((ctx.get('permission_type'), ctx.get('value')))
 				if answer == 'deny':
 					return {'answer': 'deny'}
-				RemoteBackend._add_permission_rules(
-					ctx['engine'], ctx['permission_type'], ctx['value'], all_scope=(answer == 'allow_all'))
+				ctx['engine'].add_runtime_allow(approvals.rules_for(
+					ctx['engine'], ctx['permission_type'], ctx['value'], broad=(answer == 'allow_all')))
 				return {'answer': 'allow'}
 
 		engine = PermissionEngine(dict(CONFIG.addons.ai.permissions), targets=['example.com'], workspace='/tmp/ws')
@@ -227,7 +244,7 @@ class TestApproveThenRecheck(unittest.TestCase):
 		_, _, engine = self._run('smbclient -L //localhost', 'allow_all')
 		res = engine.check_action({'action': 'shell', 'command': 'smbclient -L //10.0.0.5'})
 		self.assertEqual(res.decision, 'ask')
-		self.assertEqual(res.targets, ['10.0.0.5'])
+		self.assertEqual(asked(res, 'target'), ['10.0.0.5'])
 
 	def test_denied_target_stays_blocked(self):
 		denial, _, _ = self._run('smbclient -L //localhost', 'deny')
@@ -249,8 +266,8 @@ class TestContainerCommandTargets(unittest.TestCase):
 	"""Scope checks also apply to the command a docker/podman invocation runs in its container."""
 
 	def _targets(self, command):
-		with patch('secator.ai.guardrails._resolves', side_effect=lambda h: h.endswith('.example')):
-			return extract_command_targets(command)
+		with patch(RESOLVES, side_effect=lambda h: h.endswith('.example')):
+			return command_targets(command)
 
 	def test_container_command_targets_are_extracted(self):
 		cases = {
@@ -313,11 +330,11 @@ class TestContainerCommandTargets(unittest.TestCase):
 		perms = {k: list(v) for k, v in dict(CONFIG.addons.ai.permissions).items()}
 		perms['allow'] = perms.get('allow', []) + ['shell(docker)']
 		engine = PermissionEngine(perms, targets=['10.0.0.5'], workspace='/tmp/ws')
-		with patch('secator.ai.guardrails._resolves', return_value=False):
+		with patch(RESOLVES, return_value=False):
 			res = engine.check_action({
 				'action': 'shell', 'command': 'docker run --rm curlimages/curl https://out-of-scope.example'})
 		self.assertNotEqual(res.decision, 'allow')
-		self.assertIn('https://out-of-scope.example', res.targets)
+		self.assertIn('https://out-of-scope.example', asked(res, 'target'))
 
 
 if __name__ == '__main__':

@@ -598,7 +598,7 @@ class _AskBackend:
 		# Like the real backends: an "allow" persists a runtime rule on the engine so the
 		# guardrail re-check resolves.
 		if self.answer == "allow" and kwargs.get("engine") is not None:
-			kwargs["engine"].add_runtime_allow([f"{kwargs['permission_type']}({kwargs['value']})"])
+			kwargs["engine"].add_runtime_allow([(kwargs["permission_type"], kwargs["value"])])
 		return {"answer": self.answer}
 
 

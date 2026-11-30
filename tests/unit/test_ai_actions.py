@@ -1926,8 +1926,10 @@ class TestApprovalAllowList(unittest.TestCase):
 
 	def _run(self, answer):
 		from secator.ai.actions import check_guardrails_sync
-		ask = MagicMock(decision="ask", shell_command="somecmd", targets=[], paths=[], reason="needs approval")
-		allow = MagicMock(decision="allow", shell_command="", targets=[], paths=[], reason="")
+		from secator.ai.guardrails import Verdict
+		pending = Verdict("ask", "no_rule", "shell", "somecmd", "needs approval")
+		ask = Verdict("ask", "no_rule", "shell", "somecmd", "needs approval", pending=(pending,))
+		allow = Verdict("allow", "rule")
 		engine = MagicMock()
 		engine.check_action.side_effect = [ask, allow]
 		backend = MagicMock()

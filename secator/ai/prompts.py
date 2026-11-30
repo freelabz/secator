@@ -405,8 +405,8 @@ def build_sandbox_packages(image: str) -> str:
 
 def build_sandbox_loopback() -> str:
 	"""The loopback rule of the sandbox, as the permission engine enforces it."""
-	from secator.ai.guardrails import _sandbox_has_private_loopback
-	if _sandbox_has_private_loopback():
+	from secator.ai.guardrails.targets import sandbox_has_private_loopback
+	if sandbox_has_private_loopback():
 		return (
 			"The sandbox has its own network namespace, so its loopback (127.0.0.1, ::1, localhost) is\n"
 			"its own: a lab or PoC service you start there can be reached on loopback from run_shell\n"

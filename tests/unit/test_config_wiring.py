@@ -82,13 +82,13 @@ class TestSchemaKeys(unittest.TestCase):
 		self.assertTrue(config.runners.show_subtasks)
 
 	def test_exec_wrappers(self):
-		from secator.ai import guardrails
+		from secator.ai.guardrails import shell
 		config = Config.parse({'addons': {'ai': {'exec_wrappers': ['firejail']}}})
 		self.assertEqual(config.addons.ai.exec_wrappers, ['firejail'])
 		with mock.patch.dict(CONFIG.addons.ai, {'exec_wrappers': ['firejail']}):
-			wrappers = guardrails._exec_wrappers()
+			wrappers = shell.exec_wrappers()
 		self.assertIn('firejail', wrappers)
-		self.assertTrue(guardrails.EXEC_WRAPPERS.issubset(wrappers))
+		self.assertTrue(shell.EXEC_WRAPPERS.issubset(wrappers))
 
 	def test_response_max_size_bytes_default(self):
 		self.assertEqual(Config.parse().http.response_max_size_bytes, 100000)

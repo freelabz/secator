@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from secator.definitions import ADDONS_ENABLED
+
+PROMPT = 'secator.ai.interactivity.permission_prompt'  # the terminal permission menu
 HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
@@ -18,6 +20,7 @@ if HAS_AI:
 		ActionContext, check_guardrails_sync as check_guardrails, dispatch_action
 	)
 	from secator.ai.guardrails import PermissionEngine
+	from secator.ai.guardrails.approvals import rules_for
 	from secator.ai.interactivity import CLIBackend, RemoteBackend, AutoBackend, create_backend
 	from secator.ai.tools import build_tool_schemas, tool_call_to_action
 	from secator.ai.prompts import get_system_prompt
@@ -110,16 +113,16 @@ class TestGuardrailsLocalMode(unittest.TestCase):
 		self.assertIsNone(denial)
 
 	def test_unknown_command_prompts_user_and_approves(self):
-		"""Unknown commands trigger prompt_shell; approval continues the loop."""
+		"""Unknown commands trigger the shell prompt; approval continues the loop."""
 		ctx = _make_ctx(interactive="local")
 		action = {"action": "shell", "command": "python3 exploit.py 10.0.0.1"}
 
-		def mock_approve(command, reason="", interactive=True):
-			# Simulate what the real prompt_shell does: add runtime rule on approval
-			ctx.permission_engine.add_runtime_allow(["shell(python3)"])
+		def mock_approve(engine, ptype, value, **kwargs):
+			# what the terminal prompt does on approval: grant a runtime rule
+			ctx.permission_engine.add_runtime_allow([("shell", "python3")])
 			return "allow"
 
-		with patch.object(ctx.permission_engine, 'prompt_shell', side_effect=mock_approve) as mock_prompt:
+		with patch(PROMPT, side_effect=mock_approve) as mock_prompt:
 			denial, warnings = check_guardrails(action, ctx)
 
 		self.assertIsNone(denial, f"Expected approval but got: {denial}")
@@ -130,32 +133,27 @@ class TestGuardrailsLocalMode(unittest.TestCase):
 		ctx = _make_ctx(interactive="local")
 		action = {"action": "shell", "command": "python3 exploit.py 10.0.0.1"}
 
-		def mock_deny(command, reason="", interactive=True):
+		def mock_deny(engine, ptype, value, **kwargs):
 			ctx.permission_engine.add_runtime_allow([])  # no-op, just for consistency
 			return "deny"
 
-		with patch.object(ctx.permission_engine, 'prompt_shell', side_effect=mock_deny):
+		with patch(PROMPT, side_effect=mock_deny):
 			denial, warnings = check_guardrails(action, ctx)
 
 		self.assertIsNotNone(denial)
 		self.assertIn("not approved", denial)
 
 	def test_unknown_target_prompts_and_approves(self):
-		"""Targets not in the allow list trigger prompt_target."""
+		"""Targets not in the allow list trigger the target prompt."""
 		ctx = _make_ctx(interactive="local")
 		action = {"action": "shell", "command": "curl http://unknown-host.com/api"}
 
-		def mock_shell_approve(command, reason="", interactive=True):
-			ctx.permission_engine.add_runtime_allow(["shell(curl)"])
+		def mock_approve(engine, ptype, value, **kwargs):
+			engine.add_runtime_allow([(ptype, value)])
 			return "allow"
 
-		def mock_target_approve(target, interactive=True, command=""):
-			ctx.permission_engine.add_runtime_allow([f"target({target})"])
-			return "allow"
-
-		with patch.object(ctx.permission_engine, 'prompt_shell', side_effect=mock_shell_approve):
-			with patch.object(ctx.permission_engine, 'prompt_target', side_effect=mock_target_approve):
-				denial, warnings = check_guardrails(action, ctx)
+		with patch(PROMPT, side_effect=mock_approve):
+			denial, warnings = check_guardrails(action, ctx)
 
 		self.assertIsNone(denial, f"Expected approval but got: {denial}")
 
@@ -185,7 +183,7 @@ class TestGuardrailsRemoteMode(unittest.TestCase):
 				ptype = kwargs.get("permission_type")
 				value = kwargs.get("value", "")
 				if eng:
-					RemoteBackend._add_permission_rules(eng, ptype, value)
+					eng.add_runtime_allow(rules_for(eng, ptype, value))
 				return {"answer": "allow"}
 			return {"answer": "yes"}
 
@@ -221,7 +219,7 @@ class TestGuardrailsRemoteMode(unittest.TestCase):
 				ptype = kwargs.get("permission_type")
 				value = kwargs.get("value", "")
 				if eng:
-					RemoteBackend._add_permission_rules(eng, ptype, value)
+					eng.add_runtime_allow(rules_for(eng, ptype, value))
 				return {"answer": "allow"}
 			return {"answer": "yes"}
 
@@ -463,7 +461,7 @@ class TestBackendToolSchemas(unittest.TestCase):
 
 @unittest.skipUnless(HAS_AI, "ai addon required")
 class TestRemoteBackendPermissions(unittest.TestCase):
-	"""Test RemoteBackend._add_permission_rules (rule addition logic)."""
+	"""Test the rules a remote approval grants."""
 
 	def test_shell_rule_added(self):
 		"""A single shell 'allow' is one-shot (no rule); 'allow all' persists the binary.
@@ -476,27 +474,27 @@ class TestRemoteBackendPermissions(unittest.TestCase):
 		engine = PermissionEngine(_make_permission_config(), targets=["10.0.0.1"], workspace="/tmp/ws")
 
 		# Single "allow" (all_scope=False) -> one-shot, no persistent rule.
-		RemoteBackend._add_permission_rules(engine, "shell", "python3 exploit.py")
-		self.assertNotEqual(engine._check_value("shell", "python3").decision, "allow")
+		engine.add_runtime_allow(rules_for(engine, "shell", "python3 exploit.py"))
+		self.assertNotEqual(engine.check_value("shell", "python3").decision, "allow")
 
 		# "allow all" (all_scope=True) -> persists the binary for the whole run.
-		RemoteBackend._add_permission_rules(engine, "shell", "python3 exploit.py", all_scope=True)
-		self.assertEqual(engine._check_value("shell", "python3").decision, "allow")
+		engine.add_runtime_allow(rules_for(engine, "shell", "python3 exploit.py", broad=True))
+		self.assertEqual(engine.check_value("shell", "python3").decision, "allow")
 
 	def test_target_rule_added(self):
 		"""Target permission adds a target runtime rule."""
 		engine = PermissionEngine(_make_permission_config(), targets=["10.0.0.1"], workspace="/tmp/ws")
-		RemoteBackend._add_permission_rules(engine, "target", "evil.com")
+		engine.add_runtime_allow(rules_for(engine, "target", "evil.com"))
 
-		check = engine._check_value("target", "evil.com")
+		check = engine.check_value("target", "evil.com")
 		self.assertEqual(check.decision, "allow")
 
 	def test_path_rule_added(self):
 		"""Read/write permission adds a path runtime rule."""
 		engine = PermissionEngine(_make_permission_config(), targets=["10.0.0.1"], workspace="/tmp/ws")
-		RemoteBackend._add_permission_rules(engine, "read", "/etc/passwd")
+		engine.add_runtime_allow(rules_for(engine, "read", "/etc/passwd"))
 
-		check = engine._check_value("read", "/etc/passwd")
+		check = engine.check_value("read", "/etc/passwd")
 		self.assertEqual(check.decision, "allow")
 
 	def test_full_remote_permission_flow(self):
@@ -519,7 +517,7 @@ class TestRemoteBackendPermissions(unittest.TestCase):
 
 		self.assertIsNotNone(result)
 		self.assertEqual(result["answer"], "allow")
-		check = engine._check_value("shell", "python3")
+		check = engine.check_value("shell", "python3")
 		self.assertEqual(check.decision, "allow")
 
 
@@ -549,11 +547,11 @@ class TestLocalModeFlow(unittest.TestCase):
 		}
 
 		# Guardrails: python3 not allowed → prompts user → user approves
-		def mock_approve(command, reason="", interactive=True):
-			ctx.permission_engine.add_runtime_allow(["shell(python3)"])
+		def mock_approve(engine, ptype, value, **kwargs):
+			ctx.permission_engine.add_runtime_allow([("shell", "python3")])
 			return "allow"
 
-		with patch.object(ctx.permission_engine, 'prompt_shell', side_effect=mock_approve) as mock_shell_prompt:
+		with patch(PROMPT, side_effect=mock_approve) as mock_shell_prompt:
 			denial, warnings = check_guardrails(shell_action, ctx)
 
 		self.assertIsNone(denial, f"Expected approval but got: {denial}")
@@ -619,7 +617,7 @@ class TestRemoteModeFlow(unittest.TestCase):
 				ptype = kwargs.get("permission_type")
 				value = kwargs.get("value", "")
 				if eng:
-					RemoteBackend._add_permission_rules(eng, ptype, value)
+					eng.add_runtime_allow(rules_for(eng, ptype, value))
 				return {"answer": "allow"}
 			return {"answer": "Pivot to internal network"}
 
@@ -798,11 +796,11 @@ class TestSubagentPermissionDelegation(unittest.TestCase):
 		engine = PermissionEngine(_make_permission_config(), targets=["10.0.0.1"], workspace="/tmp/ws")
 		parent_ctx = _make_ctx(interactive="local", engine=engine)
 
-		def mock_approve(command, reason="", interactive=True):
-			engine.add_runtime_allow(["shell(python3)"])
+		def mock_approve(engine, ptype, value, **kwargs):
+			engine.add_runtime_allow([("shell", "python3")])
 			return "allow"
 
-		with patch.object(engine, 'prompt_shell', side_effect=mock_approve):
+		with patch(PROMPT, side_effect=mock_approve):
 			denial, _ = check_guardrails(
 				{"action": "shell", "command": "python3 exploit.py 10.0.0.1"}, parent_ctx)
 		self.assertIsNone(denial)
@@ -836,7 +834,7 @@ class TestSubagentPermissionDelegation(unittest.TestCase):
 					# subagent (shared engine) inherits it. A single shell "allow" is a
 					# one-shot exact-command grant, invisible across contexts. The backend
 					# still maps the answer to "allow" for the caller.
-					RemoteBackend._add_permission_rules(eng, ptype, value, all_scope=True)
+					eng.add_runtime_allow(rules_for(eng, ptype, value, broad=True))
 				return {"answer": "allow"}
 			return {"answer": "yes"}
 
@@ -953,7 +951,7 @@ class TestMainLoopRemoteE2E(unittest.TestCase):
 				ptype = kwargs.get("permission_type")
 				value = kwargs.get("value", "")
 				if eng:
-					RemoteBackend._add_permission_rules(eng, ptype, value)
+					eng.add_runtime_allow(rules_for(eng, ptype, value))
 				return {"answer": "allow"}
 			# follow_up
 			return {"answer": "Exploit SSH"}

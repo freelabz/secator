@@ -649,7 +649,7 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 	# Auto-allow reading from the spawned runner's reports folder
 	if ctx.permission_engine and hasattr(runner, 'reports_folder') and runner.reports_folder:
 		reports_path = str(runner.reports_folder)
-		ctx.permission_engine.add_runtime_allow([f"read({reports_path}/*)", f"read({reports_path})"])
+		ctx.permission_engine.add_runtime_allow([("read", f"{reports_path}/*"), ("read", reports_path)])
 
 
 def _is_heavy_runner(runner_type: str, name: str, opts: dict = None, targets: list = None) -> bool:

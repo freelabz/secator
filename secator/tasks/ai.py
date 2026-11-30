@@ -1767,7 +1767,7 @@ class ai(PythonRunner):
 			self.permission_engine.inherit_runtime_allow(self.context.get("ai_inherited_runtime_allow"))
 			granted = self.context.get("ai_subagent_granted_allow")
 			if isinstance(granted, list) and granted:
-				self.permission_engine.add_runtime_allow([str(r) for r in granted])
+				self.permission_engine.add_runtime_allow(granted)
 
 		self._init_usage_counters()
 

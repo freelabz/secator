@@ -10,9 +10,10 @@ for ``run_shell``).
 """
 import os
 import re
-from typing import Dict, Generator, Optional
+from typing import Dict, Generator
 from secator.output_types import Error, Ai, Info, Warning
 from secator.ai.actions import ActionContext, _get_result_context, _truncate
+from secator.ai.guardrails.shell import secret_read
 from secator.ai.tools._runner import _run_runner, resolves_to_ai_task, _child_preamble, _child_run_opts, _record_spawn
 from secator.ai.tools.base import BaseTool, _TARGETS_SCHEMA, _DESCRIPTION_SCHEMA
 from secator.runners import Task
@@ -200,7 +201,7 @@ class RunShell(BaseTool):
 		# Skipped when --isolated: the command runs in the container, which has none of the
 		# worker's config/.env/secrets, so the deny is moot (and would over-block in-container reads).
 		if not ctx.isolated:
-			secret_denial = _denied_secret_read(command)
+			secret_denial = secret_read(command)
 			if secret_denial:
 				yield Ai(content=command, ai_type="shell", _context=context)
 				yield Ai(content=f"[denied] {secret_denial}", ai_type="shell_output", _context=context)
@@ -812,34 +813,8 @@ def _sanitized_env() -> dict:
 	return {k: v for k, v in os.environ.items() if not _sensitive(k)}
 
 
-# Files/paths that hold platform secrets (Mongo/Celery URLs, LLM keys). Reading any
-# of these from an AI shell command is forbidden UNCONDITIONALLY — this deny lives
-# outside the permission engine on purpose, so it still holds when dangerous=True
-# nulls the engine and disables every other guardrail.
-_SECRET_READ_MARKERS = ("/.secator/config.yml", "/.secator/config.yaml", "/.secator/.env")
-
-
-_PROC_ENVIRON_RE = re.compile(r"/proc/\S*/environ")
-
-
 # A connection URL carrying inline credentials: scheme://user:pass@host…
 _CREDS_URL_RE = re.compile(r"[a-zA-Z][\w+.\-]*://[^\s:/@]+:[^\s@/]+@[^\s'\"]*")
-
-
-def _denied_secret_read(command: str) -> Optional[str]:
-	"""Return a denial reason if the command would read a secator secret source, else None.
-
-	Blocks the two file sources (``~/.secator/config.yml`` / ``.env``) and the
-	parent-process env-leak vector (``/proc/<pid>/environ`` bypasses _sanitized_env,
-	which only cleans the child's own environment). Reads elsewhere (e.g. the run's
-	report outputs under ~/.secator/reports/) are unaffected.
-	"""
-	c = command.lower()
-	if any(m in c for m in _SECRET_READ_MARKERS):
-		return "Reading secator config/.env files is forbidden — they contain platform secrets."
-	if _PROC_ENVIRON_RE.search(c):
-		return "Reading process environment via /proc is forbidden — it exposes platform secrets."
-	return None
 
 
 def _secret_values() -> set:

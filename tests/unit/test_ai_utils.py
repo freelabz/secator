@@ -1103,7 +1103,7 @@ class TestSecretGuards(unittest.TestCase):
     dangerous=True disables the permission engine)."""
 
     def test_denies_config_env_and_proc_environ_reads(self):
-        from secator.ai.tools.runners import _denied_secret_read
+        from secator.ai.guardrails.shell import secret_read
         for cmd in (
             "cat /home/secator/.secator/config.yml",
             "cat ~/.secator/config.yaml",
@@ -1111,16 +1111,16 @@ class TestSecretGuards(unittest.TestCase):
             "cat /proc/1/environ",
             "cat /proc/self/environ | tr '\\0' '\\n'",
         ):
-            self.assertIsNotNone(_denied_secret_read(cmd), cmd)
+            self.assertIsNotNone(secret_read(cmd), cmd)
 
     def test_allows_legit_reads(self):
-        from secator.ai.tools.runners import _denied_secret_read
+        from secator.ai.guardrails.shell import secret_read
         for cmd in (
             "cat ~/.secator/reports/Test_lab/tasks/0/.outputs/CVE-2021-41773/Dockerfile",
             "curl http://target/etc/passwd",
             "ls -la",
         ):
-            self.assertIsNone(_denied_secret_read(cmd), cmd)
+            self.assertIsNone(secret_read(cmd), cmd)
 
     def test_scrubs_connection_string_and_key_values(self):
         from secator.ai.tools.runners import _scrub_secrets

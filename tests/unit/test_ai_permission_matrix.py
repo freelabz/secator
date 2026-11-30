@@ -61,8 +61,8 @@ class _FakeQE:
 
 ACTIONS = {
 	"shell-simple": {"action": "shell", "command": "whoami"},
-	# Genuinely unparseable compound command (unbalanced quote) -> _parse_subcommands
-	# returns [] -> the "Could not parse" ask. This is RC1's trigger condition.
+	# Genuinely unparseable compound command (unbalanced quote) -> the parser cannot read
+	# it -> the "Could not parse" ask. This is RC1's trigger condition.
 	"shell-compound": {"action": "shell", "command": 'for i in 1 2; do echo "$i; done'},
 	"path": {"action": "shell", "command": "cat /etc/shadow"},
 }
@@ -91,7 +91,7 @@ def _guard(action, *, isolated, backend, engine=None, in_scope=None, out_of_scop
 	from secator.config import CONFIG
 	engine = engine or _engine(in_scope, out_of_scope)
 	ctx = _ctx(engine, backend, isolated)
-	with patch.object(CONFIG.security, "scope_hard_deny", hard_deny):
+	with patch.dict(CONFIG.security, {"scope_hard_deny": hard_deny}):
 		denial, items = check_guardrails_sync(action, ctx)
 	pending = [i for i in items if isinstance(i, Ai) and getattr(i, "status", "") == "pending"]
 	return denial, len(pending)
@@ -227,13 +227,13 @@ class TestCheckerExceptionIsDeterministic(unittest.TestCase):
 
 	# The engine now OWNS the fail-safe (check_action catches its sub-step faults and
 	# returns a deterministic verdict), so a checker fault is a fault INSIDE check_action —
-	# raised here from an internal layer (_check_action_type) rather than by replacing the
+	# raised here from an internal layer (_command_layer) rather than by replacing the
 	# whole method. ValueError stands in for the enumerated scope/regex/path faults.
 	def test_isolated_shell_exception_allows(self):
 		engine = _engine()
 		backend = SpyCLI()
 		ctx = _ctx(engine, backend, isolated=True)
-		with patch.object(engine, "_check_action_type", side_effect=ValueError("boom")):
+		with patch.object(engine, "_command_layer", side_effect=ValueError("boom")):
 			denial, _ = check_guardrails_sync(ACTIONS["shell-simple"], ctx)
 		self.assertIsNone(denial)             # sandbox is the boundary
 		self.assertEqual(backend.ask_calls, 0)
@@ -242,7 +242,7 @@ class TestCheckerExceptionIsDeterministic(unittest.TestCase):
 		engine = _engine()
 		backend = SpyAuto()
 		ctx = _ctx(engine, backend, isolated=False)
-		with patch.object(engine, "_check_action_type", side_effect=ValueError("boom")):
+		with patch.object(engine, "_command_layer", side_effect=ValueError("boom")):
 			denial, _ = check_guardrails_sync(ACTIONS["shell-simple"], ctx)
 		self.assertIsNotNone(denial)
 		self.assertNotIn("unresolved after", denial)
@@ -267,12 +267,13 @@ class TestObservedRegressions(unittest.TestCase):
 
 	def test_regression_isolated_compound_command_no_spin(self):
 		"""RC1: a compound `for..do..done` command the shell parser cannot parse (the
-		original condition — here an unparseable for-loop, so _parse_subcommands -> [] and
-		no target is extracted), isolated -> allow, 0 prompts, no 5-round spin-deny."""
-		from secator.ai.guardrails import _parse_subcommands, extract_command_targets
-		cmd = 'for dir in a b c; do curl $dir; done "x'  # unbalanced quote -> unparseable for-loop
-		self.assertEqual(_parse_subcommands(cmd), [])           # parser genuinely fails
-		self.assertEqual(extract_command_targets(cmd), [])      # so no target is extracted either
+		original condition — here an unparseable for-loop naming no target), isolated ->
+		allow, 0 prompts, no 5-round spin-deny."""
+		from secator.ai.guardrails import shell, targets
+		cmd = 'for dir in a b c; do ls $dir; done "x'  # unbalanced quote -> unparseable for-loop
+		parsed = shell.parse(cmd)
+		self.assertFalse(parsed.exact)                          # parser genuinely fails
+		self.assertEqual(targets.command_targets(parsed), [])   # and the command names no target
 		action = {"action": "shell", "command": cmd}
 		for backend in (SpyCLI(), SpyAuto()):
 			denial, pending = _guard(action, isolated=True, backend=backend)

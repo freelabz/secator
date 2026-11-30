@@ -508,12 +508,12 @@ class TestRemoteBackend(unittest.TestCase):
 	def _shell_name_allowed(engine, cmd_name):
 		"""True if the engine auto-allows this shell command NAME (no re-prompt).
 
-		Asserted at the command-name layer (``_check_value``) rather than via
+		Asserted at the command-name layer (``check_value``) rather than via
 		check_action() so the test does not depend on the safecmd/shfmt parser,
 		which is not present in every env. This is the exact layer a persisted
 		``shell(<cmd>)`` session rule matches on.
 		"""
-		return engine._check_value("shell", cmd_name).decision == "allow"
+		return engine.check_value("shell", cmd_name).decision == "allow"
 
 	def test_allow_all_persists_session_rule_second_action_auto_allowed(self):
 		"""M12: allow_all adds a session-scoped rule; a 2nd matching action needs no prompt."""
@@ -532,7 +532,7 @@ class TestRemoteBackend(unittest.TestCase):
 		self.assertEqual(result["answer"], "allow")
 		# A session-scoped shell(nmap) pattern rule must now be present.
 		self.assertTrue(
-			any(rt == "shell" and "nmap" in patterns for rt, patterns in engine.runtime_allow),
+			("shell", "nmap") in engine.runtime_allow,
 			"allow_all must persist a session-scoped shell(nmap) rule",
 		)
 		# A SECOND, DIFFERENT nmap invocation is auto-allowed without a new prompt.
