@@ -310,6 +310,24 @@ class TestClassifyTarget(unittest.TestCase):
 					self.assertNotEqual(host, absorbed)
 
 
+class TestResolveHostSystem(unittest.TestCase):
+	"""resolve_host(system=True) uses getaddrinfo (hosts file, NSS) with a timeout; never the DNS-only resolver."""
+
+	def test_resolves_fails_and_times_out(self):
+		import socket
+		import threading
+		from secator.utils import resolve_host
+		release = threading.Event()
+		with mock.patch.object(dns.resolver.Resolver, 'resolve', side_effect=AssertionError('DNS called')):
+			with mock.patch('socket.getaddrinfo', return_value=[mock.MagicMock()]):
+				self.assertTrue(resolve_host('dc01', 2, system=True))
+			with mock.patch('socket.getaddrinfo', side_effect=socket.gaierror):
+				self.assertFalse(resolve_host('dc01', 2, system=True))
+			with mock.patch('socket.getaddrinfo', side_effect=lambda *_: release.wait(5)):
+				self.assertFalse(resolve_host('dc01', 0.05, system=True))
+			release.set()
+
+
 from secator.utils import remove_duplicates
 from secator.output_types import Vulnerability
 

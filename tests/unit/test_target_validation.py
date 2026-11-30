@@ -49,7 +49,7 @@ class TestInternalHostNames(unittest.TestCase):
             self.assertEqual(nmap(['dc01', 'my_host', 'example.com.']).inputs, ['dc01', 'example.com.', 'my_host'])
             self.assertEqual(nxc_smb(['dc01:445']).inputs, ['dc01:445'])
             self.assertEqual(nmap(['dc01:445']).inputs, [])  # host:port not supported by nmap
-            resolve.assert_any_call('dc01', 2, search=True)
+            resolve.assert_any_call('dc01', 2, system=True)
 
     def test_unresolved_name_skipped(self):
         packed = ['a.test,10.0.0.1', 'a.test 10.0.0.1', 'a.test;10.0.0.1', 'a.test\n10.0.0.1']

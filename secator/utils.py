@@ -1362,25 +1362,37 @@ def split_targets(raw):
 	return [t.strip() for t in re.split(r'[,\n]', str(raw)) if t.strip()]
 
 
-def resolve_host(host, timeout, search=False):
+def resolve_host(host, timeout, system=False):
 	"""DNS-resolve a hostname (A then AAAA) with a short timeout. Network I/O.
 
 	Args:
 		host (str): Hostname to resolve.
 		timeout (float): Per-query DNS timeout in seconds.
-		search (bool): Also try the system resolver's search domains (e.g. a bare 'dc01').
+		system (bool): Use the system resolver instead (hosts file, NSS, search domains), as tools do.
 
 	Returns:
 		bool: True if it resolves, False on NXDOMAIN / no answer / timeout / any DNS error.
 	"""
 	if not host:
 		return False
+	if system:  # getaddrinfo has no timeout: run it in a daemon thread and give up after `timeout`
+		resolved = []
+
+		def lookup():
+			try:
+				resolved.append(socket.getaddrinfo(host, None))
+			except (OSError, UnicodeError):
+				pass
+		thread = threading.Thread(target=lookup, daemon=True)
+		thread.start()
+		thread.join(timeout)
+		return bool(resolved)
 	resolver = dns.resolver.Resolver()
 	resolver.timeout = timeout
 	resolver.lifetime = timeout
 	for rdtype in ('A', 'AAAA'):
 		try:
-			resolver.resolve(host, rdtype, search=search)
+			resolver.resolve(host, rdtype)
 			return True
 		except dns.resolver.NoAnswer:
 			continue  # no A record, try AAAA

@@ -1610,7 +1610,7 @@ class Runner:
 				if host and host_type in input_types:
 					if not self.sync:
 						continue
-					if resolve_host(host, 2, search=True):
+					if resolve_host(host, 2, system=True):
 						input_type = host_type
 						scope = self.run_opts.get('in_scope'), self.run_opts.get('out_of_scope')
 						if not host_in_scope(host, *scope, as_host=True):
