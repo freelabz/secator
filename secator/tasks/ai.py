@@ -193,9 +193,8 @@ def _yield_tool_results(runner, collected):
 			serialized = [runner.encryptor.encrypt_finding(r) for r in serialized]
 		# Uniform runner-scope contract: a runner's findings are ALWAYS scoped by
 		# `_context.<type>_id` == runner.id (the minted {type}_id) — for task/workflow/scan
-		# alike. That single handle is what the model re-reads by. NOT `task_chunk_id`: it
-		# is an internal doc-keying id that, for an AI-spawned task, differs from runner.id,
-		# so pairing it with a `_context.<type>_id` filter returns nothing.
+		# alike. That single handle is what the model re-reads by (and what every store keys
+		# a spawned runner's run on).
 		runner_type = {"run_task": "task", "run_workflow": "workflow",
 		               "run_scan": "scan"}.get(tc_name)
 		runner_id = ""
@@ -239,8 +238,8 @@ def _yield_tool_results(runner, collected):
 			}, separators=(',', ':'))
 			tool_result_str = tool_result_str.rstrip() + "\n" + scope_note
 		# On truncation, tell the model how to get the rest. A task/workflow's results
-		# are persisted as workspace findings keyed by `_context.task_chunk_id` (the
-		# runner's own chunk id), so point it at a TARGETED query_workspace on that id
+		# are persisted as workspace findings keyed by `_context.<type>_id` (the
+		# runner's own id), so point it at a TARGETED query_workspace on that id
 		# — works in every mode incl. read-only chat (no shell needed). For any other
 		# tool (query, shell) give a brief narrowing hint: re-run with a narrower
 		# query/command.
