@@ -696,12 +696,27 @@ class TestShellCommandTasks(unittest.TestCase):
 				self.assertEqual(len(results), 1)
 				self.assertIn('run_shell', errors[0].message)
 
-	def test_workflow_with_command_step_refused(self):
+	def _workflow_errors(self, tasks):
 		from secator.template import TemplateLoader as RealLoader
-		config = {'type': 'workflow', 'name': 'custom', 'tasks': {'httpx': {}, '_group/g': {'command': {}}}}
+		config = {'type': 'workflow', 'name': 'custom', 'tasks': tasks}
 		with patch('secator.ai.tools._runner.TemplateLoader', side_effect=lambda **kw: RealLoader(input=config)):
-			errors, results = self._errors({'action': 'workflow', 'name': 'custom', 'targets': ['192.0.2.1']}, 'workflow')
-		self.assertEqual(len(results), 1)
+			return self._errors({'action': 'workflow', 'name': 'custom', 'targets': ['192.0.2.1']}, 'workflow')
+
+	def test_workflow_with_shell_command_step_refused(self):
+		for tasks in ({'httpx': {}, '_group/g': {'command': {}}}, {'command/list': {}}, {'msfconsole': {}}):
+			with self.subTest(tasks=tasks):
+				errors, results = self._workflow_errors(tasks)
+				self.assertEqual(len(results), 1)
+				self.assertIn('run_shell', errors[0].message)
+
+	def test_task_built_on_command_refused(self):
+		from secator.tasks.command import command
+
+		class shell_alias(command):
+			pass
+		real = Task.get_task_class
+		with patch.object(Task, 'get_task_class', side_effect=lambda n: shell_alias if n == 'shell_alias' else real(n)):
+			errors, _ = self._errors({'action': 'task', 'name': 'shell_alias', 'targets': ['echo hello']}, 'task')
 		self.assertIn('run_shell', errors[0].message)
 
 	def test_other_tasks_and_workflows_unaffected(self):
@@ -711,8 +726,10 @@ class TestShellCommandTasks(unittest.TestCase):
 				errors, results = self._errors(action, runner_type)
 				self.assertEqual(errors, [])
 				self.assertIn('DRY RUN', results[0].message)
+		errors, results = self._workflow_errors({'httpx': {}})
+		self.assertEqual(errors, [])
 
-	def test_command_task_still_runs_outside_the_ai_task(self):
+	def test_command_task_builds_outside_the_ai_task(self):
 		from secator.tasks.command import command
 		task = command('echo hello', sync=True)
 		self.assertEqual(task.cmd, 'echo hello')

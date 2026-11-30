@@ -1422,8 +1422,6 @@ class PermissionEngine:
 		* Isolation (``self.isolated``): the sandbox container is the command/filesystem
 		  boundary, so the shell-command and path layers are dropped to ``allow``. Target
 		  (network egress) and sensitive-env layers are UNAFFECTED — those still gate.
-		  For shell actions the target layer is best-effort (it reads the command text); a
-		  strict egress boundary for isolated shells needs a network policy on the sandbox.
 		* Fail-safe: a fault in the sub-steps (rule/regex matching, path/env detection —
 		  all over LLM-shaped input) resolves deterministically to a non-``ask`` verdict,
 		  never an ``ask`` (which would spin the caller's prompt loop) and never a
