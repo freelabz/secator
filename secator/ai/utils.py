@@ -1353,12 +1353,13 @@ def _format_token_breakdown(token_count, ctx_window, by_role):
 	return token_str, ctx_str, role_str
 
 
-def format_llm_status(token_count, ctx_window, by_role):
-	"""Format a rich status message for LLM calls with token counts and a spinner message."""
+def format_llm_status(token_count, ctx_window, by_role, model=None):
+	"""Format a rich status message for LLM calls with model, token counts and a spinner message."""
 	token_str, ctx_str, role_str = _format_token_breakdown(token_count, ctx_window, by_role)
+	model_str = f"{escape(model.rsplit('/', 1)[-1] or model)} • " if model else ""
 	return (
 		f"[bold orange3]{random.choice(LLM_SPINNER_MESSAGES)}[/]"
-		f" [gray42] • {token_str}/[dim red]{ctx_str}[/] ({role_str})[/]"
+		f" [gray42] • {model_str}{token_str}/[dim red]{ctx_str}[/] ({role_str})[/]"
 	)
 
 
