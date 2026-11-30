@@ -2,7 +2,9 @@
 import unittest
 from unittest import mock
 
-from secator.tasks import jdwp_shellifier, nfswolf, nxc_ftp, nxc_mssql, nxc_rdp, nxc_smb, zabbix_get
+from secator.tasks import (
+	apachetomcatscanner, jdwp_shellifier, nfswolf, nxc_ftp, nxc_mssql, nxc_rdp, nxc_smb, zabbix_get,
+)
 
 TASKS = [  # (task, command start with the host, port flag)
 	(nxc_smb, 'nxc smb {host} ', '--port'),
@@ -44,6 +46,24 @@ class TestSplitPortInput(unittest.TestCase):
 				task = cls(['a.corp.local:4455', 'b.corp.local:4455'])
 				self.assertEqual(task.inputs, ['a.corp.local:4455', 'b.corp.local:4455'])
 				self.assertNotIn(f'{flag} 4455', task.cmd)
+
+	def test_no_input_left(self):
+		for cls, _, _ in TASKS:
+			with self.subTest(task=cls.__name__):
+				self.assertEqual(cls(['http://a.corp.local:4455']).inputs, [])  # dropped by input validation
+
+	def test_apachetomcatscanner_port_flag(self):
+		with mock.patch('secator.runners._base.resolve_host', return_value=True):
+			for target, host in [('fs.corp.local:8443', 'fs.corp.local'), ('dc01:8443', 'dc01'), ('[::1]:8443', '::1')]:
+				with self.subTest(target=target):
+					task = apachetomcatscanner([target])
+					self.assertEqual(task.inputs, [host])
+					self.assertIn(' -tp 8443', task.cmd)
+		for target in ['fs.corp.local', '2001:db8::1', 'http://fs.corp.local:8443']:
+			with self.subTest(target=target):
+				task = apachetomcatscanner([target])
+				self.assertEqual(task.inputs, [target])
+				self.assertNotIn(' -tp ', task.cmd)
 
 
 if __name__ == '__main__':

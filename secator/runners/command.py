@@ -16,14 +16,14 @@ from time import time
 import psutil
 from fp.fp import FreeProxy
 
-from secator.definitions import IP, OPT_NOT_SUPPORTED, OPT_PIPE_INPUT, OPT_SPACE_SEPARATED
+from secator.definitions import OPT_NOT_SUPPORTED, OPT_PIPE_INPUT, OPT_SPACE_SEPARATED
 from secator.config import CONFIG
 from secator.output_types import Info, Warning, Error, Stat
 from secator.runners import Runner
 from secator.runners._base import REDACTED_OPT_VALUE
 from secator.runners._helpers import apply_task_overrides, chunking_needed, get_task_overrides
 from secator.template import TemplateLoader
-from secator.utils import autodetect_type, debug, rich_escape as _s, signal_to_name, split_host_port
+from secator.utils import debug, rich_escape as _s, signal_to_name, split_host_port
 
 
 logger = logging.getLogger(__name__)
@@ -1248,7 +1248,8 @@ class Command(Runner):
 			return opts
 		self.full_target = self.inputs[0]
 		host, port = split_host_port(self.inputs[0])
-		if port.isdigit() and 0 < int(port) < 65536 and autodetect_type(self.inputs[0]) != IP:  # not a bare IPv6
+		# A colon left in the host means a bare IPv6 or a URL, not a host:port.
+		if port.isdigit() and 0 < int(port) < 65536 and (':' not in host or self.inputs[0].startswith('[')):
 			self.cmd = self.cmd.replace(self.inputs[0], host)
 			self.inputs[0] = host
 			opts[port_opt]['value'] = int(port)
