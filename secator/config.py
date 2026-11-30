@@ -4,7 +4,7 @@ import re
 from collections.abc import MutableMapping
 from pathlib import Path
 from subprocess import call, DEVNULL
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from typing_extensions import Annotated, Self
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -474,6 +474,12 @@ class AiAddon(StrictModel):
 	custom_disallow_config_token: bool = False
 	default_model: str = 'claude-sonnet-4-6'
 	intent_model: str = 'claude-haiku-4-5'
+	# OpenAI API used for `openai/<id>` models: `chat` (Chat Completions) or `responses`, which sends
+	# every LLM call of an AI run (agent loop, intent, compaction, setup check) to `<api_base>/responses`
+	# through LiteLLM's Responses bridge. Some OpenAI reasoning models only call tools on the Responses
+	# API. An `openai/responses/<id>` model id takes that route whatever this is set to.
+	# Env: SECATOR_ADDONS_AI_OPENAI_API.
+	openai_api: Literal['chat', 'responses'] = 'chat'
 	# Extra (non-core) AI tools ALWAYS added on top of a mode's baseline for every AI run,
 	# by tool name or fnmatch glob (e.g. `sysreptor_*`). A custom installation uses this to
 	# make its own tools (loaded from the templates dir / `SECATOR_AI_TOOLS_DIRS` / a bundle)

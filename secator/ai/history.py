@@ -75,6 +75,18 @@ def classify_user_message(content) -> Tuple[str, str]:
     return "user", text
 
 
+def strip_responses_route(model: str) -> str:
+    """``model`` without LiteLLM's ``responses/`` route segment, for metadata lookups.
+
+    ``openai/responses/<id>`` -> ``openai/<id>``: LiteLLM knows the limits and prices of the
+    bare id only.
+    """
+    provider, sep, rest = (model or '').partition('/')
+    if sep and rest.startswith('responses/'):
+        return f'{provider}/{rest[len("responses/"):]}'
+    return model
+
+
 def get_context_window(model: str) -> int:
     """Get model's context window size from litellm.
 
@@ -87,7 +99,7 @@ def get_context_window(model: str) -> int:
     from secator.config import CONFIG
     import litellm
     try:
-        info = litellm.get_model_info(model)
+        info = litellm.get_model_info(strip_responses_route(model))
         if not info:
             debug('context_window=config fallback (empty model info)', sub='runner.ai.context', obj={'model': model})
             return CONFIG.addons.ai.context_window

@@ -1,0 +1,214 @@
+"""`addons.ai.openai_api: responses`: call_llm through LiteLLM's Responses bridge.
+
+The real litellm talks to an in-process fake OpenAI-compatible server serving
+`/v1/responses`, `/v1/chat/completions` and an OAuth2 token URL, so the request and
+response conversions are the ones a real endpoint gets.
+"""
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
+
+import pytest
+
+from secator.config import CONFIG
+from secator.ai import utils as u
+from secator.ai.history import get_context_window, strip_responses_route
+
+TOOLS = [{'type': 'function', 'function': {
+	'name': 'run_task', 'description': 'Run a task',
+	'parameters': {'type': 'object', 'properties': {'name': {'type': 'string'}}, 'required': ['name']}}}]
+
+
+def _msg(text, phase=None, id='msg_1'):
+	item = {'type': 'message', 'id': id, 'role': 'assistant', 'status': 'completed',
+			'content': [{'type': 'output_text', 'text': text, 'annotations': []}]}
+	if phase:
+		item['phase'] = phase
+	return item
+
+
+def _call_item(name='run_task', args='{"name": "httpx"}', call_id='call_Xk9'):
+	return {'type': 'function_call', 'id': 'fc_1', 'call_id': call_id, 'name': name,
+			'arguments': args, 'status': 'completed'}
+
+
+REASONING = {'type': 'reasoning', 'id': 'rs_1', 'summary': [], 'encrypted_content': 'opaque'}
+
+
+class FakeOpenAI:
+	"""Scripted `/responses` outputs, recorded requests, a chat endpoint and a token URL."""
+
+	def __init__(self):
+		self.requests = []  # (path, headers, body)
+		self.outputs = []
+
+		fake = self
+
+		class Handler(BaseHTTPRequestHandler):
+			def do_POST(self):
+				raw = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+				if self.path.endswith('/oauth2/token'):
+					return self._send({'access_token': 'oauth-tok', 'expires_in': 300})
+				body = json.loads(raw)
+				fake.requests.append((self.path, dict(self.headers), body))
+				if self.path.endswith('/chat/completions'):
+					return self._send({
+						'id': 'c1', 'object': 'chat.completion', 'created': 0, 'model': body['model'],
+						'choices': [{'index': 0, 'finish_reason': 'stop',
+									'message': {'role': 'assistant', 'content': 'chat reply'}}],
+						'usage': {'prompt_tokens': 3, 'completion_tokens': 2, 'total_tokens': 5}})
+				return self._send({
+					'id': 'resp_1', 'object': 'response', 'created_at': 0, 'status': 'completed',
+					'model': body['model'], 'output': fake.outputs.pop(0),
+					'usage': {'input_tokens': 10, 'output_tokens': 5, 'total_tokens': 15},
+					'parallel_tool_calls': True, 'tool_choice': 'auto', 'tools': []})
+
+			def _send(self, payload):
+				data = json.dumps(payload).encode()
+				self.send_response(200)
+				self.send_header('Content-Type', 'application/json')
+				self.send_header('Content-Length', str(len(data)))
+				self.end_headers()
+				self.wfile.write(data)
+
+			def log_message(self, *args):
+				pass
+
+		self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+		self.origin = f'http://127.0.0.1:{self.server.server_port}'
+		self.base = f'{self.origin}/v1'
+		threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+	@property
+	def last(self):
+		return self.requests[-1]
+
+
+@pytest.fixture
+def fake():
+	server = FakeOpenAI()
+	cfg = {'openai_api': 'responses', 'api_base': '', 'api_key': '', 'oauth2_endpoint': ''}
+	with patch.dict(CONFIG.addons.ai, cfg), patch('time.sleep', lambda s: None):
+		yield server
+	server.server.shutdown()
+
+
+def _call(fake, messages, model='openai/gpt-5', **kw):
+	kw.setdefault('api_key', 'sk-test')
+	return u.call_llm(messages, model, api_base=fake.base, **kw)
+
+
+def test_plain_text_reply(fake):
+	fake.outputs.append([REASONING, _msg('Hello.', phase='final_answer')])
+	res = _call(fake, [{'role': 'system', 'content': 'sys'}, {'role': 'user', 'content': 'hi'}])
+	path, headers, body = fake.last
+	assert path == '/v1/responses'
+	assert body['model'] == 'gpt-5'
+	assert body['instructions'] == 'sys'
+	assert body['input'] == [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'hi'}]}]
+	assert headers['Authorization'] == 'Bearer sk-test'
+	assert res['content'] == 'Hello.'
+	assert res['tool_calls'] == []
+	assert res['finish_reason'] == 'stop'
+	assert res['usage']['tokens'] == 15
+	assert res['usage']['prompt_tokens'] == 10 and res['usage']['completion_tokens'] == 5
+	assert res['usage']['cost'] > 0  # priced as the bare id
+
+
+def test_tool_call_and_result_round_trip(fake):
+	fake.outputs.append([REASONING, _call_item()])
+	res = _call(fake, [{'role': 'user', 'content': 'scan'}], tools=TOOLS)
+	body = fake.last[2]
+	assert body['tools'][0]['type'] == 'function' and body['tools'][0]['name'] == 'run_task'
+	assert body['tools'][0]['parameters'] == TOOLS[0]['function']['parameters']
+	[tc] = res['tool_calls']
+	assert (tc.id, tc.function.name, tc.function.arguments) == ('call_Xk9', 'run_task', '{"name": "httpx"}')
+	assert res['finish_reason'] == 'tool_calls'
+
+	# Replay as the loop stores it: assistant(tool_calls, no content) + tool result (with a name).
+	fake.outputs.append([_msg('Found 2 hosts.', phase='final_answer')])
+	history = [
+		{'role': 'user', 'content': 'scan'},
+		{'role': 'assistant', 'content': None, 'tool_calls': [
+			{'id': tc.id, 'type': 'function', 'function': {'name': tc.function.name, 'arguments': tc.function.arguments}}]},
+		{'role': 'tool', 'tool_call_id': tc.id, 'name': 'run_task', 'content': '{"hosts": 2}'},
+	]
+	res = _call(fake, history, tools=TOOLS)
+	items = fake.last[2]['input']
+	assert items[1] == {
+		'type': 'function_call', 'call_id': 'call_Xk9', 'name': 'run_task', 'arguments': '{"name": "httpx"}'}
+	assert items[2] == {'type': 'function_call_output', 'call_id': 'call_Xk9',
+						'output': [{'type': 'input_text', 'text': '{"hosts": 2}'}]}
+	assert res['content'] == 'Found 2 hosts.'
+
+
+def test_commentary_then_tool_call_in_one_response(fake):
+	"""A commentary message followed by a tool call comes back as one turn with both."""
+	fake.outputs.append([REASONING, _msg('Let me scan the host.', phase='commentary'), _call_item()])
+	res = _call(fake, [{'role': 'user', 'content': 'scan'}], tools=TOOLS)
+	assert res['content'] == 'Let me scan the host.'
+	assert [tc.function.name for tc in res['tool_calls']] == ['run_task']
+	assert res['finish_reason'] == 'tool_calls'
+
+
+def test_messages_around_a_tool_call_are_all_kept(fake):
+	"""The bridge returns one choice per output message: none of them is dropped."""
+	fake.outputs.append([_msg('Scanning.', phase='commentary'), _call_item(),
+						_msg('Started.', phase='commentary', id='msg_2')])
+	res = _call(fake, [{'role': 'user', 'content': 'scan'}], tools=TOOLS)
+	assert res['content'] == 'Scanning.\n\nStarted.'
+	assert [tc.id for tc in res['tool_calls']] == ['call_Xk9']
+
+
+def test_oauth2_token_sent_as_bearer(fake):
+	fake.outputs.append([_msg('ok')])
+	cfg = {'api_base': fake.base, 'oauth2_endpoint': f'{fake.origin}/oauth2/token',
+		'oauth2_client_id': 'cid', 'oauth2_client_secret': 'csecret', 'oauth2_scope': ''}
+	with patch.dict(CONFIG.addons.ai, cfg), patch.object(u, '_oauth2_tokens', u.OAuth2TokenCache()):
+		res = _call(fake, [{'role': 'user', 'content': 'hi'}], api_key=None)
+	path, headers, _ = fake.last
+	assert path == '/v1/responses'
+	assert headers['Authorization'] == 'Bearer oauth-tok'
+	assert res['content'] == 'ok'
+
+
+def test_limits_resolve_the_bare_id(fake):
+	fake.outputs.append([_msg('ok')])
+	_call(fake, [{'role': 'user', 'content': 'hi'}], model='openai/responses/gpt-5')
+	path, _, body = fake.last
+	assert path == '/v1/responses' and body['model'] == 'gpt-5'
+	assert body['max_output_tokens'] == u._model_info('openai/gpt-5')['max_output_tokens']
+	assert get_context_window('openai/responses/gpt-5') == get_context_window('openai/gpt-5') > 100000
+
+
+def test_chat_default_keeps_chat_completions(fake):
+	with patch.dict(CONFIG.addons.ai, {'openai_api': 'chat'}):
+		res = _call(fake, [{'role': 'user', 'content': 'hi'}])
+	path, _, body = fake.last
+	assert path == '/v1/chat/completions' and body['model'] == 'gpt-5'
+	assert res['content'] == 'chat reply'
+
+
+@pytest.mark.parametrize('setting,model,expected', [
+	('responses', 'openai/gpt-x', 'openai/responses/gpt-x'),
+	('responses', 'openai/responses/gpt-x', 'openai/responses/gpt-x'),
+	('responses', 'openai/vendor/model-x', 'openai/responses/vendor/model-x'),
+	('responses', 'anthropic/claude-x', 'anthropic/claude-x'),
+	('responses', 'gpt-x', 'gpt-x'),
+	('chat', 'openai/gpt-x', 'openai/gpt-x'),
+])
+def test_openai_api_route(setting, model, expected):
+	with patch.dict(CONFIG.addons.ai, {'openai_api': setting}):
+		assert u._openai_api_route(model) == expected
+
+
+@pytest.mark.parametrize('model,expected', [
+	('openai/responses/gpt-x', 'openai/gpt-x'),
+	('azure/responses/dep', 'azure/dep'),
+	('openai/gpt-x', 'openai/gpt-x'),
+	('gpt-x', 'gpt-x'),
+])
+def test_strip_responses_route(model, expected):
+	assert strip_responses_route(model) == expected

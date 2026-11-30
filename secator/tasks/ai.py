@@ -24,7 +24,7 @@ from secator.ai.actions import (
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import create_backend, DISMISS_ANSWER, RemoteBackend, UserInputTimeout
 from secator.ai.encryption import SensitiveDataEncryptor, find_placeholders, maybe_encrypt
-from secator.ai.history import ChatHistory, truncate_to_tokens, get_context_window, cap_message
+from secator.ai.history import ChatHistory, truncate_to_tokens, get_context_window, cap_message, strip_responses_route
 from secator.ai.prompts import (
 	load_prompt, get_system_prompt, get_mode_config, format_tool_result, format_continue, MODES, MODE_ALIASES,
 	normalize_mode, AI_MAX_RESULTS,
@@ -1740,7 +1740,7 @@ class ai(PythonRunner):
 			return
 		try:
 			import litellm
-			info = litellm.get_model_info(self.model)
+			info = litellm.get_model_info(strip_responses_route(self.model))
 			if not info:
 				debug(
 					f'no litellm model info for "{self.model}"; context window falls back to '
