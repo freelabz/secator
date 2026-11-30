@@ -1,10 +1,9 @@
 """Deterministic simulation of AI chat-message REPEAT on stopped/timed-out resume.
 
-Reproduces (no network / no real LLM) the canary transcript symptom (workspace
-bb_21_arcbbc, session 30c1e268): on resume the initial prompt is re-appended and
-a prior user message (a follow-up answer / a pasted-CSV steer) is re-served as a
-brand-new `prompt` — NOT one broker message redelivered, but DISTINCT task
-invocations each rebuilding history and re-emitting the same user turn.
+Reproduces (no network, no real LLM) a transcript where, on resume, the initial prompt was
+appended again and an earlier user message (a follow-up answer or a steer) was served again as
+a new `prompt`: distinct task invocations each rebuilt the history and emitted the same user
+turn.
 
 Harness: a stateful in-memory FakeQueryEngine with the Mongo semantics the resume
 path relies on (dotted-path equality + `$in` + `$set`), driving the REAL
