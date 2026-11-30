@@ -1,7 +1,8 @@
 """fetch_url: bounded body reads on redirect and non-redirect responses (HTTP layer mocked)."""
-import gzip
 import io
+import tracemalloc
 import unittest
+import zlib
 from unittest import mock
 
 from secator.definitions import ADDONS_ENABLED
@@ -133,13 +134,22 @@ class TestPageBodyBounded(unittest.TestCase):
 		self.assertLessEqual(len(extract.call_args[0][0]), fu._MAX_BYTES)
 		self.assertTrue(big.closed)
 
-	def test_compressed_page_decoded_size_is_capped(self):
-		payload = gzip.compress(b'a' * _BIG)
+	def test_compressed_page_decoded_size_is_bounded(self):
+		# ~400 MB of 'a' gzips to ~400 KB: decoding must stop near the cap, not inflate it all.
+		comp = zlib.compressobj(9, zlib.DEFLATED, 31)
+		block = b'a' * 1_000_000
+		payload = b''.join(comp.compress(block) for _ in range(400)) + comp.flush()
 		routes = {'http://a.example/': (200, {'Content-Type': 'text/plain', 'Content-Encoding': 'gzip'}, io.BytesIO(payload))}
-		res, err, extract = self._fetch(routes, 'http://a.example/')
+		tracemalloc.start()
+		try:
+			res, err, extract = self._fetch(routes, 'http://a.example/')
+			_, peak = tracemalloc.get_traced_memory()
+		finally:
+			tracemalloc.stop()
 		self.assertIsNone(err)
 		self.assertTrue(res['truncated'])
 		self.assertLessEqual(len(extract.call_args[0][0]), fu._MAX_BYTES)
+		self.assertLess(peak, 100_000_000)
 
 	def test_binary_content_type_body_not_read(self):
 		big = _CountingBody(_BIG)
