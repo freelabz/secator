@@ -134,7 +134,7 @@ class TestRemoteBackend(unittest.TestCase):
 		only 'allow_all' worked. 'allow' = this exact target; a different host re-asks."""
 		from secator.ai.interactivity import RemoteBackend
 		from secator.ai.guardrails import PermissionEngine
-		eng = PermissionEngine(dict(allow=["shell(git)"], deny=[], ask=[]),
+		eng = PermissionEngine(dict(allow=["shell(git)", "write(*)"], deny=[], ask=[]),
 							   targets=["scanme.example.com"], workspace="/tmp/ws")
 		# Use a non-code-hosting host: code hosts (github/gitlab/...) are now in
 		# ALWAYS_ALLOWED_HOSTS, so they'd short-circuit to 'allow' and never exercise
@@ -159,7 +159,7 @@ class TestRemoteBackend(unittest.TestCase):
 		same host are then allowed without re-prompting."""
 		from secator.ai.interactivity import RemoteBackend
 		from secator.ai.guardrails import PermissionEngine
-		eng = PermissionEngine(dict(allow=["shell(git)"], deny=[], ask=[]),
+		eng = PermissionEngine(dict(allow=["shell(git)", "write(*)"], deny=[], ask=[]),
 							   targets=["scanme.example.com"], workspace="/tmp/ws")
 		mock_engine = MagicMock()
 		mock_engine.search.return_value = [{"answer": "allow_all"}]
