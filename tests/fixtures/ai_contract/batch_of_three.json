@@ -73,7 +73,7 @@
     "context": "",
     "extra_data": {
      "runner_id": "<str>",
-     "runner_type": null
+     "runner_type": "task"
     },
     "message": {
      "content": {
@@ -147,7 +147,7 @@
     "context": "",
     "extra_data": {
      "runner_id": "<str>",
-     "runner_type": null
+     "runner_type": "task"
     },
     "message": {
      "content": {
@@ -221,7 +221,7 @@
     "context": "",
     "extra_data": {
      "runner_id": "<str>",
-     "runner_type": null
+     "runner_type": "task"
     },
     "message": {
      "content": {

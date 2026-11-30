@@ -167,6 +167,7 @@ def _timeout(requested):
 class RunShell(BaseTool):
 	name = "run_shell"
 	action = "shell"
+	runner_type = "task"
 	untrusted = True
 	truncation_hint = ('\nToo much output — re-run with a narrower command (filter/grep, '
 	                   'limit the range, or target a single item).')

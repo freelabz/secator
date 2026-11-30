@@ -50,7 +50,7 @@ class Result:
 	call: Call
 	content: str
 	kind: str = "ok"          # ok, or the rejection kind
-	runner_id: str = ""
+	runner_id: str = ""       # the runner whose stored findings hold this result, when there is one
 	runner_type: str = ""
 
 
@@ -450,7 +450,8 @@ def _results(out, ctx):
 		if tool.ends_turn and not items:
 			continue
 		content = ctx.encryptor.encrypt(content)
-		out.results.append(Result(call, content, runner_id=runner_id, runner_type=tool.runner_type or ""))
+		out.results.append(Result(call, content, runner_id=runner_id if tool.stored else "",
+		                          runner_type=tool.runner_type if tool.stored else ""))
 		yield Ai(
 			content=f"[{call.name}] {len(items)} result(s)" if items else f"[{call.name}] done", ai_type="tool_result",
 			message=cap_message({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": content}),

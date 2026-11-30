@@ -330,6 +330,12 @@ class TestShellResult:
 		output = next(i for i in items if isinstance(i, Ai) and i.ai_type == 'shell_output')
 		assert 'Command failed with return code 3' in output.content and '\x1b' not in output.content
 
+	def test_result_doc_names_the_command_runner_and_the_history_does_not_stub_it(self):
+		items, outcome = run([tool_call('c1', 'run_shell', {'command': 'echo fine'})], context(dangerous=True))
+		extra = tool_results(items)[0].extra_data
+		assert extra['runner_type'] == 'task' and extra['runner_id']
+		assert (outcome.results[0].runner_id, outcome.results[0].runner_type) == ('', '')
+
 	def test_refused_secret_read_is_a_failure(self):
 		_, outcome = run([tool_call('c1', 'run_shell', {'command': 'cat ~/.secator/config.yml'})], context(dangerous=True))
 		assert json.loads(outcome.results[0].content.split('\n')[1])['status'] == 'error'
