@@ -1111,8 +1111,8 @@ class TestSanitizeChildOpts(unittest.TestCase):
 	def test_strips_output_location_opts(self):
 		opts = {
 			'output_path': '/tmp/out.xml', 'nmap_output_path': '/tmp/out.xml', 'nmap.output_path': '/tmp/out.xml',
-			'oX': '/tmp/out.xml', 'oJ': '/tmp/out.json', 'reports_folder': '/tmp/reports',
-			'httpx_reports_folder': '/tmp/reports', 'ports': '80',
+			'oX': '/tmp/out.xml', 'oJ': '/tmp/out.json', 'reports_folder': '/tmp/reports', 'cwd': '/tmp',
+			'ports': '80',
 		}
 		self.assertEqual(_sanitize_child_opts(opts), {'ports': '80'})
 

@@ -273,6 +273,7 @@ _FORBIDDEN_CHILD_OPT_KEYS = frozenset({
 	# where a child writes its files stays the runner's default (under the reports dir)
 	"output_path",
 	"reports_folder",
+	"cwd",
 })
 
 # Cap a spawned subagent's iteration budget so it can't be told to loop unbounded.
@@ -288,18 +289,18 @@ def _sanitize_child_opts(opts: Any) -> Dict:
 	if not isinstance(opts, dict):
 		return {}
 	from secator.loader import discover_tasks
-	# tasks also read an option from a `<prefix>_<name>` / `<prefix>.<name>` key and from its
-	# short flag (e.g. nmap `oX` for output_path): drop those forms of the path options too
-	path_keys = ("output_path", "reports_folder")
-	suffixes = tuple(f"{sep}{name}" for name in path_keys for sep in "._")
+	# tasks also read output_path from a `<prefix>_output_path` / `<prefix>.output_path` key
+	# and from its short flag (e.g. nmap `oX`): drop those forms too
 	shorts = {
 		conf["short"] for cls in discover_tasks() for name, conf in cls.opts.items()
-		if name in path_keys and conf.get("short")
+		if name == "output_path" and conf.get("short")
 	}
 	clean = {}
 	for key, value in opts.items():
 		k = str(key)
-		if k in _FORBIDDEN_CHILD_OPT_KEYS or k.startswith("print_") or k.endswith(suffixes) or k in shorts:
+		if k in _FORBIDDEN_CHILD_OPT_KEYS or k in shorts or k.startswith("print_"):
+			continue
+		if k.endswith((".output_path", "_output_path")):
 			continue
 		clean[key] = value
 	# Clamp the AI-subagent iteration budget (bool is an int subclass — drop it).
