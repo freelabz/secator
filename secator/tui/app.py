@@ -947,7 +947,7 @@ class TUIApp(App):
 		extra = f"   [#3a4150]·[/]   {extra}" if extra else ""
 		left.update(Text.from_markup(f"{danger}   [#3a4150]·[/]   {mode_seg}{extra}"))
 		right.update(Text.from_markup(self._model_text(m.get("model")) + self._pct_text(m.get("ctx_pct"))))
-		right.tooltip = m.get("model") or None
+		right.tooltip = Text(m["model"]) if m.get("model") else None
 
 	def _meta_extra(self) -> str:
 		"""Extra markup appended to the main meta bar (frontend-specific indicators)."""

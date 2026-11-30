@@ -816,7 +816,7 @@ async def _meta_bar_body():
 		right = str(app.query_one("#meta-right").render())
 		assert "openai/" not in right
 		assert 0 <= right.index("claude-opus-5-5") < right.index("42% context")
-		assert app.query_one("#meta-right").tooltip == "openai/claude-opus-5-5"
+		assert str(app.query_one("#meta-right").tooltip) == "openai/claude-opus-5-5"
 		app._set_meta(None, None, None, None, False, None, model="anthropic/" + "x" * 60)
 		await pilot.pause(0.02)
 		right = str(app.query_one("#meta-right").render())
@@ -842,6 +842,7 @@ async def _meta_bar_body():
 		assert "guardrails enforced" in left
 		assert "7% context" in str(app.query_one("#meta-right").render())
 		assert "xxx" not in str(app.query_one("#meta-right").render())   # main-loop model only
+		assert app.query_one("#meta-right").tooltip is None
 
 
 def test_meta_bar_reports_cycles_and_subagent_readonly():

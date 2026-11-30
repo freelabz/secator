@@ -1178,5 +1178,5 @@ class TestFormatLLMStatus(unittest.TestCase):
         by_role = {"system": 10, "user": 20, "assistant": 0, "tool": 0, "total": 30}
         msg = format_llm_status(30, 200000, by_role, model="openai/claude-opus-5-5")
         self.assertNotIn("openai/", msg)
-        self.assertLess(msg.index("claude-opus-5-5"), msg.index("200"))
+        self.assertLess(msg.index("claude-opus-5-5"), msg.index("[dim red]"))
         self.assertNotIn("claude", format_llm_status(30, 200000, by_role))
