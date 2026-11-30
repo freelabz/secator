@@ -291,7 +291,7 @@
       "confidence_nb": 1,
       "cvss_score": 0.0,
       "cvss_vec": "",
-      "description": "unknown",
+      "description": "",
       "epss_score": 0.0,
       "extra_data": {},
       "id": "",
@@ -384,7 +384,7 @@
       "confidence_nb": 1,
       "cvss_score": 0.0,
       "cvss_vec": "",
-      "description": "unknown",
+      "description": "",
       "epss_score": 0.0,
       "extra_data": {
        "checked": true
@@ -450,7 +450,7 @@
       "confidence_nb": 1,
       "cvss_score": 0.0,
       "cvss_vec": "",
-      "description": "unknown",
+      "description": "",
       "epss_score": 0.0,
       "extra_data": {
        "checked": true,

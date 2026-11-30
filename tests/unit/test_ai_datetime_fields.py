@@ -347,7 +347,6 @@ class TestAddFindingDatetime(unittest.TestCase):
 		ctx = ActionContext(targets=[], model='m', context={'workspace_id': WS})
 		return list(dispatch(Call('add_finding', {'_type': 'certificate', 'fields': fields}), ctx))
 
-	@unittest.expectedFailure  # add_finding still merges the call description (next commit)
 	def test_accepted_formats(self):
 		for name, value in ACCEPTED.items():
 			if isinstance(value, datetime):

@@ -368,7 +368,6 @@ class TestHandleAddFinding(unittest.TestCase):
 		self.assertEqual(len(vulns), 1)
 		self.assertEqual(vulns[0].matched_at, 'http://t.com/search')
 
-	@unittest.expectedFailure  # add_finding still merges the call description (next commit)
 	def test_add_finding_takes_only_the_description_the_model_gave(self):
 		ctx = ActionContext(targets=['t.com'], model='m')
 		args = {'_type': 'vulnerability', 'fields': {'name': 'XSS', 'matched_at': 'http://t.com/search'}}

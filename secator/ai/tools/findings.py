@@ -381,7 +381,7 @@ class AddFinding(BaseTool):
 				"vulnerability's status.")
 		# The fields come nested under `fields`; what a model put next to it is merged in, `fields` wins.
 		nested = call.get("fields")
-		data = {**{k: v for k, v in call.items() if k not in ("_type", "fields")}, "description": call.description}
+		data = {k: v for k, v in call.items() if k not in ("_type", "fields")}
 		data = _drop_readonly_fields({**data, **nested} if isinstance(nested, dict) else data)
 		cls = _FINDING_CLASSES.get(finding_type)
 		if not cls:
