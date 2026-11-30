@@ -1126,6 +1126,9 @@ def call_llm(
 		# (reasoning models) accept only temperature=1.
 		if 'temperature' not in sent:
 			kwargs['temperature'] = 1
+	# The `responses/` prefix alone is ignored for an id LiteLLM knows as a chat model (e.g. a
+	# Claude id), which would then go to /chat/completions as `responses/<id>`: force the bridge.
+	litellm.route_all_chat_openai_to_responses = CONFIG.addons.ai.openai_api == 'responses'
 	if routed_model.startswith('openai/responses/'):
 		# The Responses API stores responses server-side by default; the loop never reads them back.
 		kwargs["store"] = False
@@ -1234,16 +1237,17 @@ def call_llm(
 		raise LLMRefusalError(
 			f"Model {model} declined the {purpose} call ({why}): no answer was generated.{note} {_REFUSAL_ADVICE} "
 			f"Response: {diag}", category=category, usage=refusal_usage)
+	# Claude models answer a safety refusal with no output; an OpenAI-compatible endpoint
+	# that drops the stop reason turns it into an empty `choices` list (or, through the
+	# Responses bridge, an empty message).
+	if empty and usage_raw.get('completion_tokens') == 0 and 'claude' in model:
+		raise LLMRefusalError(
+			f"Model {model} returned nothing for the {purpose} call (0 output tokens, "
+			f"{usage_raw.get('prompt_tokens')} prompt tokens): most likely a safety refusal (e.g. Anthropic's "
+			f"cyber classifier) whose stop reason the endpoint did not pass on. {_REFUSAL_ADVICE} If the endpoint "
+			"also serves the Anthropic Messages API, routing the model as anthropic/<id> with the same api_base "
+			f"keeps the refusal category. Response: {diag}", usage=refusal_usage)
 	if not response.choices:
-		# Claude models answer a safety refusal with no output; an OpenAI-compatible endpoint
-		# that drops the stop reason turns it into an empty `choices` list.
-		if usage_raw.get('completion_tokens') == 0 and 'claude' in model:
-			raise LLMRefusalError(
-				f"Model {model} returned nothing for the {purpose} call (0 output tokens, "
-				f"{usage_raw.get('prompt_tokens')} prompt tokens): most likely a safety refusal (e.g. Anthropic's "
-				f"cyber classifier) whose stop reason the endpoint did not pass on. {_REFUSAL_ADVICE} If the endpoint "
-				"also serves the Anthropic Messages API, routing the model as anthropic/<id> with the same api_base "
-				f"keeps the refusal category. Response: {diag}", usage=refusal_usage)
 		hint = _response_shape_hint(str(sorted(raw)))
 		if not hint and usage_raw.get('completion_tokens') == 0:
 			hint = ('the model generated nothing (0 output tokens): a refusal or an upstream error the endpoint '

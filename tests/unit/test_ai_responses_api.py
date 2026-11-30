@@ -37,12 +37,26 @@ def _call_item(name='run_task', args='{"name": "httpx"}', call_id='call_Xk9'):
 REASONING = {'type': 'reasoning', 'id': 'rs_1', 'summary': [], 'encrypted_content': 'opaque'}
 
 
+def _pairing_error(items):
+	calls, outputs = set(), set()
+	for item in items:
+		if item.get('type') == 'function_call':
+			calls.add(item['call_id'])
+		elif item.get('type') == 'function_call_output':
+			if item['call_id'] not in calls:
+				return f"No tool call found for function call output with call_id {item['call_id']}."
+			outputs.add(item['call_id'])
+	missing = sorted(calls - outputs)
+	return f'No tool output found for function call {missing[0]}.' if missing else None
+
+
 class FakeOpenAI:
 	"""Scripted `/responses` outputs, recorded requests, a chat endpoint and a token URL."""
 
 	def __init__(self):
 		self.requests = []  # (path, headers, body)
 		self.outputs = []
+		self.usage = {'input_tokens': 10, 'output_tokens': 5, 'total_tokens': 15}
 
 		fake = self
 
@@ -55,6 +69,9 @@ class FakeOpenAI:
 				fake.requests.append((self.path, dict(self.headers), body))
 				if self.path.endswith('/responses') and not fake.outputs:
 					return self._send({'error': {'message': 'fake server: no scripted output left'}}, status=400)
+				error = self.path.endswith('/responses') and _pairing_error(body.get('input') or [])
+				if error:  # what OpenAI answers when `store` is false and an item is unpaired
+					return self._send({'error': {'message': error, 'type': 'invalid_request_error'}}, status=400)
 				if self.path.endswith('/chat/completions'):
 					return self._send({
 						'id': 'c1', 'object': 'chat.completion', 'created': 0, 'model': body['model'],
@@ -64,7 +81,7 @@ class FakeOpenAI:
 				return self._send({
 					'id': 'resp_1', 'object': 'response', 'created_at': 0, 'status': 'completed',
 					'model': body['model'], 'output': fake.outputs.pop(0),
-					'usage': {'input_tokens': 10, 'output_tokens': 5, 'total_tokens': 15},
+					'usage': fake.usage,
 					'parallel_tool_calls': True, 'tool_choice': 'auto', 'tools': []})
 
 			def _send(self, payload, status=200):
@@ -217,3 +234,44 @@ def test_openai_api_route(setting, model, expected):
 ])
 def test_strip_responses_route(model, expected):
 	assert strip_responses_route(model) == expected
+
+
+def test_empty_claude_output_is_a_probable_refusal(fake):
+	"""0 output tokens and an empty message on a Claude id: the refusal check runs on the merged result."""
+	fake.outputs.append([_msg('')])
+	fake.usage = {'input_tokens': 10, 'output_tokens': 0, 'total_tokens': 10}
+	with pytest.raises(u.LLMRefusalError, match='most likely a safety refusal'):
+		_call(fake, [{'role': 'user', 'content': 'hi'}], model='openai/claude-opus-4-1')
+
+
+def test_known_chat_model_id_still_bridged(fake):
+	"""An id LiteLLM knows as a chat model (a Claude id here) is not left on /chat/completions."""
+	fake.outputs.append([_msg('ok')])
+	res = _call(fake, [{'role': 'user', 'content': 'hi'}], model='openai/claude-opus-4-1')
+	path, _, body = fake.last
+	assert (path, body['model'], res['content']) == ('/v1/responses', 'claude-opus-4-1', 'ok')
+
+
+def _tc(id, name='run_task'):
+	return {'id': id, 'type': 'function', 'function': {'name': name, 'arguments': '{}'}}
+
+
+def test_unpaired_history_is_sent_paired(fake):
+	"""Trim / compaction / steer leftovers: every function_call_output sent has its function_call."""
+	fake.outputs.append([_msg('ok')])
+	history = [
+		{'role': 'system', 'content': 'sys'},
+		{'role': 'tool', 'tool_call_id': 'call_lead', 'content': 'parent trimmed away'},
+		{'role': 'user', 'content': 'go'},
+		{'role': 'assistant', 'content': 'Scanning.', 'tool_calls': [_tc('call_a'), _tc('call_b')]},
+		{'role': 'user', 'content': '[User interjected]: also check b'},
+		{'role': 'tool', 'tool_call_id': 'call_a', 'content': 'after a user message'},
+		{'role': 'assistant', 'content': None, 'tool_calls': [_tc('call_c'), _tc('call_s', 'stop')]},
+		{'role': 'tool', 'tool_call_id': 'call_c', 'content': 'ok'},
+		{'role': 'tool', 'tool_call_id': 'call_old', 'content': 'id from an earlier turn'},
+		{'role': 'user', 'content': 'next'},
+	]
+	assert _call(fake, history, tools=TOOLS)['content'] == 'ok'
+	items = fake.last[2]['input']
+	assert _pairing_error(items) is None
+	assert [i['call_id'] for i in items if i['type'] == 'function_call_output'] == ['call_a', 'call_b', 'call_c', 'call_s']
