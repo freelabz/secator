@@ -331,3 +331,132 @@ class TestConfigKeys(unittest.TestCase):
 		cfg = SecatorConfig()
 		self.assertFalse(cfg.addons.ai.fetch_url_ssrf_protection)
 		self.assertEqual(cfg.addons.ai.web_proxy_url, '')
+
+
+def _cert_verify_error():
+	"""A requests SSLError shaped like a real certificate failure behind a TLS-intercepting proxy:
+	requests SSLError -> urllib3 MaxRetryError -> urllib3 SSLError -> ssl.SSLCertVerificationError
+	(whose ``reason`` is the str 'CERTIFICATE_VERIFY_FAILED')."""
+	import ssl
+	from urllib3.exceptions import MaxRetryError, SSLError as Urllib3SSLError
+	cert_err = ssl.SSLCertVerificationError(
+		1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate')
+	cert_err.reason = 'CERTIFICATE_VERIFY_FAILED'
+	u3 = Urllib3SSLError(cert_err)
+	u3.__cause__ = cert_err
+	retry = MaxRetryError(None, '/security/vulnerabilities_24.html', reason=u3)
+	return requests.exceptions.SSLError(retry), cert_err
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestTlsErrors(unittest.TestCase):
+
+	def test_exc_chain_skips_str_reason(self):
+		exc, cert_err = _cert_verify_error()
+		self.assertIsInstance(cert_err.reason, str)
+		chain = list(fu._exc_chain(exc))
+		self.assertIn(cert_err, chain)
+		self.assertTrue(all(isinstance(e, BaseException) for e in chain))
+
+	def test_is_dns_failure_false_for_cert_error(self):
+		exc, _ = _cert_verify_error()
+		self.assertFalse(fu._is_dns_failure(exc))
+
+	def test_fetch_url_cert_error_message(self):
+		exc, _ = _cert_verify_error()
+		for proxy in ('', 'http://corp-proxy:3128'):
+			with mock.patch('requests.Session.get', side_effect=exc):
+				result, err = fetch_url('https://example.com/', strict=False, proxy_url=proxy)
+			self.assertIsNone(result)
+			self.assertIn("failed to fetch 'https://example.com/'", err)
+			self.assertIn('TLS certificate not trusted', err)
+			self.assertIn('SSL_VERIFY=False', err)
+			self.assertIn('REQUESTS_CA_BUNDLE', err)
+
+	def test_fetch_url_other_ssl_error_str_reason(self):
+		import ssl
+		from urllib3.exceptions import MaxRetryError
+		inner = ssl.SSLError(1, '[SSL: WRONG_VERSION_NUMBER] wrong version number')
+		inner.reason = 'WRONG_VERSION_NUMBER'
+		exc = requests.exceptions.SSLError(MaxRetryError(None, '/', reason=inner))
+		with mock.patch('requests.Session.get', side_effect=exc):
+			result, err = fetch_url('https://example.com/', strict=False, proxy_url='')
+		self.assertIsNone(result)
+		self.assertTrue(err.startswith("failed to fetch 'https://example.com/'"))
+		self.assertNotIn('not trusted', err)
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestSslVerify(unittest.TestCase):
+
+	def _env(self, **env):
+		"""Set ``env``; SSL_VERIFY / REQUESTS_CA_BUNDLE are unset unless given. Restored on cleanup."""
+		import os
+		patcher = mock.patch.dict('os.environ', env)
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		for k in ('SSL_VERIFY', 'REQUESTS_CA_BUNDLE'):
+			if k not in env:
+				os.environ.pop(k, None)
+
+	def test_verify_on_by_default(self):
+		self._env()
+		self.assertIs(fu.ai_web_verify(), True)
+		self.assertIs(_build_session(strict=False).verify, True)
+
+	def test_ssl_verify_false_disables(self):
+		for val in ('False', 'false', '0', 'no', 'off'):
+			self._env(SSL_VERIFY=val)
+			self.assertIs(_build_session(strict=False).verify, False)
+
+	def test_ssl_verify_true_keeps_verification(self):
+		self._env(SSL_VERIFY='True')
+		self.assertIs(_build_session(strict=False).verify, True)
+
+	def test_ca_bundle_env(self):
+		self._env(REQUESTS_CA_BUNDLE='/etc/proxy-ca.pem')
+		self.assertEqual(_build_session(strict=False).verify, '/etc/proxy-ca.pem')
+
+	def test_verify_sent_and_env_proxy_not_used(self):
+		seen = {}
+
+		def fake_send(adapter, request, **kwargs):
+			seen.update(kwargs)
+			raise requests.ConnectionError('stop')
+
+		self._env(SSL_VERIFY='False', HTTPS_PROXY='http://env-proxy:9999')
+		with mock.patch('requests.adapters.HTTPAdapter.send', autospec=True, side_effect=fake_send):
+			result, err = fetch_url('https://example.com/', strict=False, proxy_url='')
+		self.assertIsNone(result)
+		self.assertIs(seen['verify'], False)
+		self.assertFalse(seen['proxies'].get('https'))
+
+	def test_web_search_engines_follow_ssl_verify(self):
+		from secator.ai.tools import web as ws
+		for env, expected in (({}, True), ({'SSL_VERIFY': 'False'}, False)):
+			self._env(**env)
+			with mock.patch.object(ws.requests, 'post') as post:
+				post.return_value.json.return_value = {'exploits': []}
+				ws.sploitus_search('log4j')
+			self.assertIs(post.call_args.kwargs['verify'], expected)
+
+	def test_urllib_engine_follows_ssl_verify(self):
+		import ssl
+		from secator.ai.tools import web as ws
+		for env, mode in (({}, ssl.CERT_REQUIRED), ({'SSL_VERIFY': 'False'}, ssl.CERT_NONE)):
+			self._env(**env)
+			with mock.patch.object(fu, '_ai_web_settings', return_value=(False, '')), \
+				mock.patch('urllib.request.urlopen') as urlopen:
+				ws._urlopen(mock.Mock(), timeout=1)
+			self.assertEqual(urlopen.call_args.kwargs['context'].verify_mode, mode)
+
+	def test_urllib_engine_proxy_keeps_ssl_verify(self):
+		import ssl
+		import urllib.request
+		from secator.ai.tools import web as ws
+		self._env(SSL_VERIFY='False')
+		with mock.patch.object(fu, '_ai_web_settings', return_value=(False, 'http://corp-proxy:3128')), \
+			mock.patch('urllib.request.build_opener') as build:
+			ws._urlopen(mock.Mock(), timeout=1)
+		https = [h for h in build.call_args.args if isinstance(h, urllib.request.HTTPSHandler)]
+		self.assertEqual(https[0]._context.verify_mode, ssl.CERT_NONE)
