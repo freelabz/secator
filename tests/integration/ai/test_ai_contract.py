@@ -641,7 +641,7 @@ def local_frontend():
 			return {'answer': answers.pop(0)} if answers else None
 
 		return mock.patch.multiple('secator.tasks.ai', show_session_picker=pick), \
-			mock.patch('secator.ai.utils.prompt_user', prompt_user)
+			mock.patch('secator.ai.interactivity.prompt_user', prompt_user)
 	return install
 
 

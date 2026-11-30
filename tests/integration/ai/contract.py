@@ -242,6 +242,22 @@ def _label(item):
 	return item.get('ai_type') if item.get('_type') == 'ai' else item.get('_type')
 
 
+def _uncut(message, previous):
+	"""The earlier user message that ``message`` is a trimmed copy of, else ``message``.
+
+	Whether the trim shortens a short message (``head..tail``) depends on the token count of the
+	system prompt, which holds machine paths: the cut itself is not recorded."""
+	content = message.get('content')
+	if message.get('role') != 'user' or not isinstance(content, str) or '..' not in content:
+		return message
+	head, _, tail = content.partition('..')
+	for old in previous:
+		text = old.get('content')
+		if old.get('role') == 'user' and isinstance(text, str) and text.startswith(head) and text.endswith(tail):
+			return old
+	return message
+
+
 def _requests(norm, requests, tool_results):
 	"""What each model request added to the conversation (per scenario tag), and its tools.
 
@@ -256,7 +272,7 @@ def _requests(norm, requests, tool_results):
 			kept += 1
 		if kept < len(previous):  # trimmed, compacted or restored: the history was rewritten from there
 			entry['rewritten_from'] = kept
-		entry['new'] = [norm.message(m) for m in req.messages[kept:] if m.get('role') != 'system']
+		entry['new'] = [norm.message(_uncut(m, previous)) for m in req.messages[kept:] if m.get('role') != 'system']
 		for message in entry['new']:
 			if message['role'] == 'tool' and tool_results.get(message.get('tool_call_id')) == message.get('content'):
 				message['content'] = '= tool_result item'
