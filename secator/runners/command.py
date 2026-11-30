@@ -1241,7 +1241,8 @@ class Command(Runner):
 	def split_port_input(self, opts, port_opt):
 		"""Pass the port of a single 'host:port' input ('dc01:445', '[::1]:445') through `port_opt` instead.
 
-		For tools that take the host and the port separately. Sets `self.full_target` to the input as given.
+		For tools that take the host and the port separately. Sets `self.full_target` to the input as given, and
+		`port_opt` to the port, so `get_opt_value(port_opt)` returns the port the tool uses.
 		No-op on a parent runner (several inputs) or when no input is left.
 		"""
 		if len(self.inputs) != 1:
@@ -1250,9 +1251,9 @@ class Command(Runner):
 		host, port = split_host_port(self.inputs[0])
 		# A colon left in the host means a bare IPv6 or a URL, not a host:port.
 		if port.isdigit() and 0 < int(port) < 65536 and (':' not in host or self.inputs[0].startswith('[')):
-			self.cmd = self.cmd.replace(self.inputs[0], host)
+			self.cmd = self.cmd.replace(shlex.quote(self.inputs[0]), shlex.quote(host))
 			self.inputs[0] = host
-			opts[port_opt]['value'] = int(port)
+			self.run_opts[port_opt] = opts[port_opt]['value'] = int(port)
 		return opts
 
 	@staticmethod
