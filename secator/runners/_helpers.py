@@ -9,6 +9,12 @@ from secator.scope import as_scope_list, host_in_scope
 from secator.utils import deduplicate, debug
 
 
+def prefix_queue(queue, opts=None):
+	"""Prefix a queue name with ``opts['queue_prefix']`` or ``CONFIG.celery.queue_prefix``, if set."""
+	prefix = (opts or {}).get('queue_prefix') or CONFIG.celery.queue_prefix
+	return f'{prefix}-{queue}' if prefix else queue
+
+
 def get_task_overrides(task_name):
 	"""Return ``tasks.overrides.<task_name>`` as a plain dict (empty when unset).
 
@@ -85,9 +91,9 @@ def resolve_task_queue(task_cls, opts):
 		str: The queue name.
 	"""
 	if callable(task_cls.profile):
-		return task_cls.profile(opts)
+		return prefix_queue(task_cls.profile(opts), opts)
 	override = get_task_overrides(task_cls.__name__).get('profile')
-	return override if override else task_cls.profile
+	return prefix_queue(override if override else task_cls.profile, opts)
 
 
 def _format_nested(template, data):

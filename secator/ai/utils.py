@@ -247,12 +247,12 @@ def _is_heavy_runner(runner_type: str, name: str, opts: dict = None, targets: li
 	would_chunk = getattr(cls, 'would_chunk', None)
 	if would_chunk and (would_chunk(targets, True, opts) or would_chunk(targets, False, opts)):
 		return True
-	from secator.runners._helpers import resolve_task_queue
+	from secator.runners._helpers import prefix_queue, resolve_task_queue
 	try:
 		profile = resolve_task_queue(cls, opts)
 	except Exception:
 		return True  # can't resolve — be conservative and dispatch
-	return profile in set(CONFIG.addons.ai.dispatch_profiles or [])
+	return profile in {prefix_queue(p, opts) for p in CONFIG.addons.ai.dispatch_profiles or []}
 
 
 # Framework control/security keys the LLM must never set on a spawned sub-runner

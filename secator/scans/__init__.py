@@ -1,5 +1,6 @@
 from secator.loader import get_configs_by_type
 from secator.runners import Scan
+from secator.runners._helpers import prefix_queue
 
 
 class DynamicScan(Scan):
@@ -45,7 +46,7 @@ class DynamicScan(Scan):
 				'hooks': hooks,
 				'context': context
 			},
-			queue='celery'
+			queue=prefix_queue('celery', kwargs)
 		)
 
 	def s(self, targets, **kwargs):

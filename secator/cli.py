@@ -33,6 +33,7 @@ from secator.query._format import _apply_format
 from secator.report import Report
 from secator.rich import console
 from secator.runners import Command, Runner
+from secator.runners._helpers import prefix_queue
 from secator.loader import get_configs_by_type, discover_tasks, load_external_addons
 from secator.utils import (
 	debug,
@@ -192,7 +193,8 @@ def worker(hostname, concurrency, reload, queue, pool, quiet, loglevel, check, d
 		return
 
 	if not queue:
-		queue = 'small,medium,large,extra_large,poll,' + ','.join(set([r['queue'] for r in app.conf.task_routes.values()]))
+		default_queues = ['small', 'medium', 'large', 'extra_large', 'poll', 'celery', 'results', 'mongodb']
+		queue = ','.join(prefix_queue(q) for q in default_queues)
 
 	app_str = 'secator.celery.app'
 	celery = f'{sys.executable} -m celery'
@@ -203,7 +205,8 @@ def worker(hostname, concurrency, reload, queue, pool, quiet, loglevel, check, d
 		subcmd = 'stop' if stop else 'show' if show else 'start'
 		logfile = '%n.log'
 		pidfile = '%n.pid'
-		queues = '-Q:1 celery -Q:2 small -Q:3 medium -Q:4 large -Q:5 extra_large'
+		dev_queues = ['celery', 'small', 'medium', 'large', 'extra_large']
+		queues = ' '.join(f'-Q:{i} {prefix_queue(q)}' for i, q in enumerate(dev_queues, 1))
 		concur = '-c:1 10 -c:2 100 -c:3 50 -c:4 20 -c:5 4'
 		pool = 'gevent'
 		cmd = f'{celery} -A {app_str} multi {subcmd} 5 {queues} -P {pool} {concur} --logfile={logfile} --pidfile={pidfile}'

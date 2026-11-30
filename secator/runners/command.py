@@ -21,7 +21,7 @@ from secator.config import CONFIG
 from secator.output_types import Info, Warning, Error, Stat
 from secator.runners import Runner
 from secator.runners._base import REDACTED_OPT_VALUE
-from secator.runners._helpers import apply_task_overrides, chunking_needed, get_task_overrides
+from secator.runners._helpers import apply_task_overrides, chunking_needed, get_task_overrides, resolve_task_queue
 from secator.template import TemplateLoader
 from secator.utils import debug, rich_escape as _s, signal_to_name
 
@@ -341,24 +341,22 @@ class Command(Runner):
 		results = kwargs.get('results', [])
 		kwargs['sync'] = False
 		name = cls.__name__
-		profile = cls.profile(kwargs) if callable(cls.profile) else cls.profile
-		return run_command.apply_async(args=[results, name] + list(args), kwargs={'opts': kwargs}, queue=profile)
+		queue = resolve_task_queue(cls, kwargs)
+		return run_command.apply_async(args=[results, name] + list(args), kwargs={'opts': kwargs}, queue=queue)
 
 	@classmethod
 	def s(cls, *args, **kwargs):
 		# TODO: Move this to TaskBase
 		from secator.celery import run_command
 
-		profile = cls.profile(kwargs) if callable(cls.profile) else cls.profile
-		return run_command.s(cls.__name__, *args, opts=kwargs).set(queue=profile)
+		return run_command.s(cls.__name__, *args, opts=kwargs).set(queue=resolve_task_queue(cls, kwargs))
 
 	@classmethod
 	def si(cls, *args, results=None, **kwargs):
 		# TODO: Move this to TaskBase
 		from secator.celery import run_command
 
-		profile = cls.profile(kwargs) if callable(cls.profile) else cls.profile
-		return run_command.si(results or [], cls.__name__, *args, opts=kwargs).set(queue=profile)
+		return run_command.si(results or [], cls.__name__, *args, opts=kwargs).set(queue=resolve_task_queue(cls, kwargs))
 
 	def get_opt_value(self, opt_name, preprocess=False, process=False):
 		"""Get option value as inputed by the user.

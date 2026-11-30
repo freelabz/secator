@@ -295,6 +295,8 @@ class Celery(StrictModel):
 	# connection, instead of letting them run detached as zombies. Part of the OOM/eviction
 	# robustness layer; enable in deployment alongside task_acks_late + task_reject_on_worker_lost.
 	worker_cancel_long_running_tasks_on_connection_loss: bool = False
+	# Prefix for all Celery queue names (e.g. 'fleet1' -> 'fleet1-small'); empty = none.
+	queue_prefix: str = ''
 
 
 class Cli(StrictModel):
