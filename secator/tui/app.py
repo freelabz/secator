@@ -26,8 +26,8 @@ from textual.widgets.option_list import Option
 from secator.ai.interactivity import DISMISS_ANSWER
 from secator.tui.render import finding_text, message_text
 from secator.tui.widgets import (
-	BackBar, BlockPanel, ChoicePrompt, ConversationScroll, Grip, PermissionPrompt, PromptInput, RunnerPanel,
-	SelectableStatic, SlashCommand, slash_command_help, slash_help)
+	BackBar, BlockPanel, ChoicePrompt, ConversationScroll, Grip, LevelLine, PermissionPrompt, PromptInput,
+	RunnerPanel, SelectableStatic, SlashCommand, slash_command_help, slash_help)
 
 
 class TUIApp(App):
@@ -75,6 +75,7 @@ class TUIApp(App):
 	.runner-out { height: auto; }
 	.out-line { color: #cdd6e4; }
 	.out-raw { color: #9aa3b8; }
+	.level-line:focus { background: #20262f; }   /* an error line with a folded traceback */
 
 	/* follow-up / permission suggestion list */
 	.choice { height: auto; margin: 1 0; }
@@ -1030,15 +1031,19 @@ class TUIApp(App):
 			return
 		t = d.get("_type")
 		if t in ("info", "warning", "error"):
-			renderable = message_text(item, d)
 			src = d.get("_source") or ""
+			own = bool(src) and src == self._parent_source
+			# one compact level line; an error's traceback folds under it (click / Enter)
+			tb, tb_title = (str(d.get("traceback") or ""), str(d.get("traceback_title") or "")) if t == "error" else ("", "")
+			renderable = LevelLine(message_text(item, d, show_source=not own), tb, tb_title,
+			                       classes=("err" if t == "error" else "ai") if own else "out-line")
 			# The parent (ai) task's OWN note/error must show in the conversation — checked
 			# FIRST, before any container/sink route. No card ever renders with the parent's
 			# source, so routing it to a sink (e.g. a query panel, which _sink_for_source
 			# matches for ANY source) or buffering it would hide it forever (e.g. a model
 			# NotFoundError showing nothing).
-			if src and src == self._parent_source:
-				await self._append(Static(renderable, classes="err" if t == "error" else "ai"))
+			if own:
+				await self._append(renderable)
 				return
 			is_err = t == "error"   # an error flips the runner's status icon to a red cross
 			container = self._container_for(d)
@@ -1084,7 +1089,8 @@ class TUIApp(App):
 				if is_err:
 					self._current.mark_failed()
 			else:
-				await self._append(Static(renderable, classes="ai"))
+				renderable.set_classes("ai level-line")   # source-less, no runner: a conversation line
+				await self._append(renderable)
 			return
 		if t in ("progress", "stat", "state", "target"):  # execution / plumbing types
 			return

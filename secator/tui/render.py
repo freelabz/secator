@@ -1,11 +1,10 @@
 """Rendering helpers for the secator TUI.
 
 Generic (not AI-specific): turn secator items into Textual-ready Rich renderables,
-reusing each OutputType's own ``__rich__`` so findings / info lines look exactly like
-secator's console. Reusable by any TUI frontend (the AI task today, normal task /
-workflow output later).
+reusing each OutputType's own ``__rich__`` so findings look exactly like secator's
+console (info / warning / error get a compact level line instead). Reusable by any TUI
+frontend (the AI task today, normal task / workflow output later).
 """
-import dataclasses
 import re
 
 from rich.markup import escape
@@ -98,27 +97,32 @@ def finding_text(item, d: dict) -> Text:
 	return Text.from_markup(finding_markup(d))
 
 
-def message_text(item, d: dict):
-	"""Render an info/warning/error line via its OutputType __rich__ (secator-identical,
-	keeps the [INF]/[WRN]/[ERR] tag + message markup)."""
-	r = getattr(item, "__rich__", None)
-	if callable(r):
-		try:
-			s = item.__rich__()
-			if isinstance(s, str):
-				text = rich_from_markup(s)
-				if text is None and isinstance(getattr(item, "message", None), str):
-					# not markup in the message (e.g. code from a tool): keep the tag, escape the text.
-					# A Warning keeps its markup (or its escaped literal message) in message_color.
-					msg = getattr(item, "message_color", None) or item.message
-					text = rich_from_markup(dataclasses.replace(item, message=escape(msg)).__rich__())
-				return text if text is not None else Text(s)
-			return s
-		except Exception:  # noqa: BLE001
-			pass
-	msg = str(d.get("message", ""))
-	text = rich_from_markup(msg)
-	return text if text is not None else Text(msg)
+# info / warning / error: (marker, marker style, message colour)
+LEVEL_STYLES = {
+	"info": ("ℹ", "bold #7aa2d6", "#9aa3b8"),
+	"warning": ("!", "bold #e0b050", "#e0b050"),
+	"error": ("✗", "bold #ff6b6b", "#ff6b6b"),
+}
+
+
+def message_text(item, d: dict, show_source: bool = True) -> Text:
+	"""Render an info/warning/error as one compact line: a level marker, the message (its
+	markup applied, or shown literally when it is not markup) and the dim source. An error's
+	traceback is NOT included: the caller shows it on demand."""
+	t = d.get("_type")
+	marker, marker_style, color = LEVEL_STYLES.get(t, LEVEL_STYLES["info"])
+	# a Warning keeps its markup (or its escaped literal message) in message_color
+	msg = str(getattr(item, "message_color", None) or d.get("message_color") or d.get("message", ""))
+	body = rich_from_markup(msg)
+	if body is None:
+		body = Text(msg)
+	body.style = color
+	text = Text(f"{marker} ", style=marker_style)
+	text.append_text(body)
+	src = (d.get("_context") or {}).get("node_id") or d.get("_source") or ""
+	if src and show_source:
+		text.append(f"  ({src})", style="#5b6070")
+	return text
 
 
 def finding_markup(d: dict) -> str:
