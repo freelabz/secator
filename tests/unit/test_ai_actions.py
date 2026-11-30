@@ -14,7 +14,6 @@ if ADDONS_ENABLED['ai']:
 		_build_child_hooks_or_denial,
 		_child_preamble,
 		_child_run_opts,
-		_MAX_SUBAGENT_DEPTH,
 		_MAX_SUBAGENTS_PER_TURN,
 	)
 	from secator.ai.tools._sandbox import _sandbox_image
@@ -1979,21 +1978,6 @@ class TestSubagentFanoutCap(unittest.TestCase):
 		self.assertIsInstance(results[0], Warning)
 		self.assertIn('nested subagents', results[0].message)
 
-	def test_depth_cap_refuses_spawn(self):
-		"""Spawning an AI subagent at/over _MAX_SUBAGENT_DEPTH is denied."""
-		ctx = ActionContext(
-			targets=['t.com'], model='m',
-			context={'ai_subagent_depth': _MAX_SUBAGENT_DEPTH},
-		)
-		action = {'action': 'task', 'name': 'ai', 'targets': ['t.com']}
-
-		with patch('secator.ai.tools._runner.Task') as mock_task_cls:
-			results = list(_run_runner(action, ctx, 'task'))
-
-		mock_task_cls.assert_not_called()  # denied before constructing the child
-		self.assertEqual(len(results), 1)
-		self.assertIsInstance(results[0], Warning)
-		self.assertIn('depth cap', results[0].message)
 		# no Ai task item emitted (spawn refused)
 		self.assertFalse([r for r in results if isinstance(r, Ai) and r.ai_type == 'task'])
 
@@ -2137,9 +2121,6 @@ class TestSubagentFanoutCap(unittest.TestCase):
 		ai_items = [r for r in results if isinstance(r, Ai) and r.ai_type == 'task']
 		self.assertEqual(len(ai_items), 1)
 		self.assertFalse([r for r in results if isinstance(r, Warning)])
-		# child context carries incremented depth
-		_, kwargs = mock_task_cls.call_args
-		self.assertEqual(kwargs.get('context', {}).get('ai_subagent_depth'), 1)
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')

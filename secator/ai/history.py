@@ -323,9 +323,6 @@ class ChatHistory:
 		self.messages = trimmed
 		return trimmed
 
-	def clear(self) -> None:
-		self.messages = []
-
 	def count_tokens(self, model: str = None) -> int:
 		"""Count tokens using litellm, with per-message caching.
 
@@ -380,25 +377,6 @@ class ChatHistory:
 			by_role[role] = by_role.get(role, 0) + msg.get("_token_count", 0)
 		by_role["total"] = sum(by_role.values())
 		return by_role
-
-	def get_available_tokens(self, model: str) -> int:
-		"""Return tokens available for new content.
-
-		Args:
-			model: LLM model name
-
-		Returns:
-			Available tokens (context - reservation - used)
-		"""
-		context_window = get_context_window(model)
-		usable = _usable_tokens(model)
-		used = self.count_tokens(model)
-		available = usable - used
-		debug(
-			f'available={available} (context={context_window}, reserved={OUTPUT_TOKEN_RESERVATION}, used={used})',
-			sub='runner.ai.context'
-		)
-		return available
 
 	def should_compact(self, model: str) -> bool:
 		"""Check if compaction needed based on % of context used.
@@ -566,19 +544,8 @@ class ChatHistory:
 		self.messages.extend(to_keep)
 
 	def get_action_budget(self, model: str) -> int:
-		"""Get max tokens allowed for a single action's combined output.
-
-		Returns the smaller of:
-		- MAX_ACTION_TOKENS (10k hard cap)
-		- 50% of available context
-
-		Args:
-			model: LLM model name
-
-		Returns:
-			Token budget for action result
-		"""
-		available = self.get_available_tokens(model)
+		"""Token budget of one tool result: half of what is left in the window, at most MAX_ACTION_TOKENS."""
+		available = _usable_tokens(model) - self.count_tokens(model)
 		budget = min(MAX_ACTION_TOKENS, available // 2)
 		debug(
 			f'action_budget={budget} (max={MAX_ACTION_TOKENS}, 50% of available={available // 2})',

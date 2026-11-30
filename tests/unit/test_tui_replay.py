@@ -54,7 +54,8 @@ def _session():
 
 def test_classify_user_message():
 	assert classify_user_message(format_continue(2, 101, CONTINUE)) == ("internal", "")
-	assert classify_user_message(format_continue(3, float("inf"), "continue")) == ("internal", "")
+	# older transcripts may carry "unlimited" as the max
+	assert classify_user_message('{"iteration":3,"max":"unlimited","instruction":"continue"}') == ("internal", "")
 	assert classify_user_message("Summary of previous iterations:\n\nwe did x") == ("summary", "we did x")
 	assert classify_user_message("[User interjected]: stop that") == ("user", "stop that")
 	assert classify_user_message("scan example.com") == ("user", "scan example.com")

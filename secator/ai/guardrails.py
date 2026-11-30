@@ -111,9 +111,6 @@ def _sandbox_has_private_loopback() -> bool:
 	return not (net == "host" or net.startswith("container:"))
 
 
-# Shell operators that chain commands
-SHELL_OPERATORS = re.compile(r'\s*(?:&&|\|\||[;|])\s*')
-
 # Read-type commands
 READ_COMMANDS = frozenset({
 	"cat", "grep", "head", "tail", "ls", "find", "jq", "wc", "less", "more", "file", "strings",
@@ -1559,17 +1556,6 @@ class PermissionEngine:
 			return PermissionResult(decision="allow", reason="isolated: shell/path allowed (sandbox is the boundary)")
 		return PermissionResult(decision="deny", reason=f"No matching rule for {action_type}")
 
-	def _has_rules_for(self, rule_type: str) -> bool:
-		"""Check if any rules exist for the given rule type."""
-		# in_scope/out_of_scope force the target-check step so out-of-scope targets are caught.
-		if rule_type == "target" and (self.in_scope or self.out_of_scope):
-			return True
-		for category in ("allow", "deny", "ask"):
-			for rt, _ in self.rules[category]:
-				if rt == rule_type:
-					return True
-		return any(rt == rule_type for rt, _ in self._runtime_rules())
-
 	def _runtime_rules(self) -> List[Tuple[str, List[str]]]:
 		"""This engine's runtime allow rules followed by the ones inherited from its parent."""
 		return self.runtime_allow + [parse_rule(r) for r in list(self.inherited_allow)]
@@ -1887,15 +1873,6 @@ class PermissionEngine:
 				values = out[category].setdefault(rt, [])
 				values.extend(p for p in patterns if p and p not in values)
 		return out
-
-	def export_runtime_allow(self) -> List[str]:
-		"""Serialize the runtime allow-list back to `type(p1,p2)` rule strings.
-
-		Round-trips through add_runtime_allow so a subagent can inherit the
-		human-approved allowances granted to its parent (it runs non-interactively
-		and can never surface its own `ask` prompt).
-		"""
-		return [f"{rt}({','.join(patterns)})" for rt, patterns in self.runtime_allow]
 
 	def prompt_target(self, target: str, interactive: bool = True, command: str = "") -> str:
 		"""Show interactive prompt for an unknown target.

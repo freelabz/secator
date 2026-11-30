@@ -59,13 +59,6 @@ class TestChatHistory(unittest.TestCase):
         self.assertIsInstance(messages, list)
         self.assertEqual(len(messages), 3)
 
-    def test_clear(self):
-        history = ChatHistory()
-        history.add_user("test")
-        history.clear()
-
-        self.assertEqual(len(history.to_messages()), 0)
-
     def test_to_messages_returns_copy(self):
         """Ensure to_messages returns a copy, not the original list."""
         history = ChatHistory()
@@ -497,21 +490,6 @@ class TestChatHistory(unittest.TestCase):
 
         self.assertEqual(OUTPUT_TOKEN_RESERVATION, 8192)
         self.assertEqual(COMPACTION_THRESHOLD_PCT, 85)
-
-    @patch('secator.ai.history.get_context_window')
-    @patch('litellm.token_counter')
-    def test_get_available_tokens(self, mock_token_counter, mock_get_ctx):
-        """get_available_tokens returns usable - used tokens."""
-        mock_get_ctx.return_value = 128000
-        mock_token_counter.return_value = 1000
-
-        history = ChatHistory()
-        history.add_user("test")
-
-        available = history.get_available_tokens("gpt-4")
-
-        # 128000 - 8192 (reservation) - 1000 (used) = 118808
-        self.assertEqual(available, 118808)
 
     @patch('secator.ai.history.get_context_window')
     @patch('litellm.token_counter')

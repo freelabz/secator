@@ -120,13 +120,6 @@ class TestLiveInheritance(unittest.TestCase):
 		self.assertEqual(child.inherited_allow, [])
 		self.assertEqual(child._check_value("shell", "python3").decision, "ask")
 
-	def test_export_snapshot_unchanged(self):
-		parent = _engine()
-		parent.add_runtime_allow(["shell(python3)"])
-		snapshot = parent.export_runtime_allow()
-		parent.add_runtime_allow(["shell(perl)"])
-		self.assertEqual(snapshot, ["shell(python3)"])
-
 
 @unittest.skipUnless(HAS_AI, 'ai addon not installed')
 class TestSpawnHandsDownPermissions(unittest.TestCase):

@@ -17,12 +17,6 @@ from secator.tree import build_runner_tree, get_flat_node_list
 from secator.ai.actions import ActionContext, _get_result_context
 
 
-# Bound recursive AI-subagent fan-out so injected output can't drive an
-# exponential subagent/token blow-up. Depth caps recursion (child inherits +1 via
-# context); breadth caps how many subagents one parent turn may spawn.
-_MAX_SUBAGENT_DEPTH = 3
-
-
 _MAX_SUBAGENTS_PER_TURN = 5
 
 
@@ -128,26 +122,19 @@ def _build_child_hooks_or_denial(context: Dict) -> Tuple[Dict, Optional["Warning
 
 
 def _guard_subagent_fanout(ctx: "ActionContext", context: Dict) -> Optional["Warning"]:
-	"""Cap AI-subagent recursion depth, per-turn fan-out and per-run total.
+	"""Refuse a nested spawn and cap AI-subagent per-turn fan-out and per-run total.
 
 	Returns a denial ``Warning`` if a cap is hit (caller yields it and skips the
-	spawn); otherwise stamps the child's depth (+1) into ``context`` and bumps the
-	counters. Breadth is only counted within a batch (one LLM turn); a lone spawn is
+	spawn); otherwise bumps the counters. Breadth is only counted within a batch (one LLM turn); a lone spawn is
 	inherently breadth-1. The per-run total (``CONFIG.addons.ai.max_subagents``)
 	counts every subagent the run spawned, across all its turns.
 	"""
 	# A subagent is already scoped to one task and no longer has the run_subagent tool;
-	# refuse a nested spawn defensively, before the depth/breadth caps, in case a call
+	# refuse a nested spawn defensively, before the breadth caps, in case a call
 	# somehow reaches here (e.g. a replayed/text-parsed tool call).
 	if ctx.subagent:
 		return Warning(
 			message="Subagent spawn denied: a subagent cannot spawn nested subagents",
-			_context=context,
-		)
-	depth = int(ctx.context.get("ai_subagent_depth", 0) or 0)
-	if depth >= _MAX_SUBAGENT_DEPTH:
-		return Warning(
-			message=f"Subagent spawn denied: recursion depth cap ({_MAX_SUBAGENT_DEPTH}) reached",
 			_context=context,
 		)
 	max_total = CONFIG.addons.ai.max_subagents
@@ -173,7 +160,6 @@ def _guard_subagent_fanout(ctx: "ActionContext", context: Dict) -> Optional["War
 			message=f"Subagent spawn denied: per-turn fan-out cap ({_MAX_SUBAGENTS_PER_TURN}) reached",
 			_context=context,
 		)
-	context["ai_subagent_depth"] = depth + 1  # child inherits depth+1
 	return None
 
 
