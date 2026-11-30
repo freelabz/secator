@@ -37,7 +37,8 @@ TLS: certificates are verified by default. ``trust_env=False`` also makes ``requ
 CA env vars, so :func:`ai_web_verify` reads them explicitly: the ``SSL_VERIFY`` env knob (the
 one the AI model calls use) turns verification off ONLY when set to a false value
 (``SSL_VERIFY=False``), and ``REQUESTS_CA_BUNDLE`` points it at another CA file. A proxy that
-re-signs TLS needs one of the two, else every https fetch fails with "TLS certificate not trusted".
+re-signs TLS needs one of the two, else every https fetch fails with "TLS certificate verification
+failed".
 
 Redirects are followed manually so each hop is re-validated; cookies/auth are never sent;
 the response is size-capped and only text-like content types are read. All failures are
@@ -284,8 +285,9 @@ def ai_web_verify():
 	"""``requests`` ``verify`` value for AI outbound web calls (never from config, never a retry).
 
 	True by default; False only when ``SSL_VERIFY`` is explicitly set to a false value (see
-	:func:`secator.ai.utils._ssl_verify`); the ``REQUESTS_CA_BUNDLE`` path when that env var is set."""
-	if not _ssl_verify():
+	:func:`secator.ai.utils._ssl_verify`; an empty value keeps verification on); the
+	``REQUESTS_CA_BUNDLE`` path when that env var is set."""
+	if os.environ.get('SSL_VERIFY', '').strip() and not _ssl_verify():
 		urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 		return False
 	return os.environ.get('REQUESTS_CA_BUNDLE') or True
@@ -435,7 +437,7 @@ def fetch_url(url, max_chars=_MAX_CHARS_DEFAULT, timeout=_TIMEOUT, strict=None, 
 				return None, f'refused to fetch {current!r}: host {host} resolves to a non-public address (blocked to prevent SSRF)'
 			if any(isinstance(x, ssl.SSLCertVerificationError) for x in _exc_chain(e)):
 				return None, (
-					f'failed to fetch {current!r}: TLS certificate not trusted (if a proxy re-signs TLS, '
+					f'failed to fetch {current!r}: TLS certificate verification failed (if a proxy re-signs TLS, '
 					'set REQUESTS_CA_BUNDLE to its CA file, or SSL_VERIFY=False)')
 			if not proxy_url and _is_dns_failure(e):
 				return None, f'failed to fetch {current!r}: could not resolve host {urlparse(current).hostname} ({_NO_DNS_HINT})'

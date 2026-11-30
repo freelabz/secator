@@ -369,7 +369,7 @@ class TestTlsErrors(unittest.TestCase):
 				result, err = fetch_url('https://example.com/', strict=False, proxy_url=proxy)
 			self.assertIsNone(result)
 			self.assertIn("failed to fetch 'https://example.com/'", err)
-			self.assertIn('TLS certificate not trusted', err)
+			self.assertIn('TLS certificate verification failed', err)
 			self.assertIn('SSL_VERIFY=False', err)
 			self.assertIn('REQUESTS_CA_BUNDLE', err)
 
@@ -383,7 +383,7 @@ class TestTlsErrors(unittest.TestCase):
 			result, err = fetch_url('https://example.com/', strict=False, proxy_url='')
 		self.assertIsNone(result)
 		self.assertTrue(err.startswith("failed to fetch 'https://example.com/'"))
-		self.assertNotIn('not trusted', err)
+		self.assertNotIn('verification failed', err)
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -408,6 +408,11 @@ class TestSslVerify(unittest.TestCase):
 		for val in ('False', 'false', '0', 'no', 'off'):
 			self._env(SSL_VERIFY=val)
 			self.assertIs(_build_session(strict=False).verify, False)
+
+	def test_empty_ssl_verify_keeps_verification(self):
+		for val in ('', '  '):
+			self._env(SSL_VERIFY=val)
+			self.assertIs(_build_session(strict=False).verify, True)
 
 	def test_ssl_verify_true_keeps_verification(self):
 		self._env(SSL_VERIFY='True')
