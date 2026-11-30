@@ -14,6 +14,7 @@ pytest.importorskip("textual")
 
 from secator.output_types import Error, Info, Warning  # noqa: E402
 from rich.text import Text  # noqa: E402
+from textual.containers import Vertical  # noqa: E402
 
 from secator.tui.ai import AITUI  # noqa: E402
 from secator.tui.widgets import LevelLine  # noqa: E402
@@ -148,6 +149,41 @@ def test_level_line_source_shown():
 	from secator.tui.render import message_text
 	d = {"_type": "warning", "message": "slow host", "_source": "httpx"}
 	assert message_text(None, d).plain == "! slow host  (httpx)"
+
+
+def test_level_lines_spaced_and_grouped():
+	"""A run of level lines gets one blank line above and below it, none inside it."""
+	async def body():
+		app = AITUI(None, session="ai", mode="scan")
+		app._parent_source = "ai"
+		async with app.run_test(size=(160, 40)) as pilot:
+			await pilot.pause(0.05)
+			await app._render(_ai("response", "first"))
+			await app._render(Info(message="Loaded 3 targets", _source="ai"))
+			await app._render(Warning(message="Rate limit reached", _source="ai"))
+			await app._render(Warning(message="Slow host", _source="ai"))
+			await app._render(Error(message="Connection refused", traceback=TRACEBACK, _source="ai"))
+			await app._render(_ai("response", "second"))
+			for _ in range(3):
+				await pilot.pause()
+			return [w.region.y for w in app.query_one("#convo").children]
+	ys = asyncio.run(body())
+	assert ys == [0, 2, 3, 4, 5, 7]
+
+
+def test_panel_notes_stay_compact():
+	"""Level lines inside a runner panel get no margin and no grouping classes."""
+	async def body():
+		app = AITUI(None, session="ai", mode="scan")
+		async with app.run_test(size=(160, 40)) as pilot:
+			await pilot.pause(0.05)
+			box = Vertical()
+			await app._convo().mount(box)
+			await box.mount(LevelLine(Text("! one")), LevelLine(Text("! two")))
+			await pilot.pause()
+			return [(w.styles.margin.top, w.styles.margin.bottom, w.has_class("level-grouped-above"))
+			        for w in box.query(LevelLine)]
+	assert asyncio.run(body()) == [(0, 0, False), (0, 0, False)]
 
 
 def test_line_without_traceback_is_static():
