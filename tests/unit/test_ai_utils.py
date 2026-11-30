@@ -1168,3 +1168,15 @@ class TestOrphanToolBlockRepair(unittest.TestCase):
         ]
         _repair_orphan_tool_uses(m)
         self.assertEqual([x.get("tool_call_id") for x in m if x["role"] == "tool"], ["b"])
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestFormatLLMStatus(unittest.TestCase):
+
+    def test_model_shown_before_token_counts(self):
+        from secator.ai.utils import format_llm_status
+        by_role = {"system": 10, "user": 20, "assistant": 0, "tool": 0, "total": 30}
+        msg = format_llm_status(30, 200000, by_role, model="openai/claude-opus-5-5")
+        self.assertNotIn("openai/", msg)
+        self.assertLess(msg.index("claude-opus-5-5"), msg.index("200"))
+        self.assertNotIn("claude", format_llm_status(30, 200000, by_role))
