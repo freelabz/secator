@@ -356,6 +356,15 @@ class TestExtractorFunctions(unittest.TestCase):
         self.assertEqual(sorted(kept), sorted(inputs))
         self.assertEqual([m for m in messages if isinstance(m, Warning)], [])
 
+    def test_run_extractors_scope_checks_each_host_of_a_target(self):
+        """A target listing several hosts is dropped if any of them is out of scope."""
+        packed = ['a.test,10.0.0.1', 'a.test 10.0.0.1', 'a.test;10.0.0.1', 'a.test\n10.0.0.1']
+        harmless = ['a.test,a.test', 'apache 2.4.49', 'nginx 1', 'http://a.test/?x=1,2']
+        kept, _opts, _messages = run_extractors([], {'in_scope': ['a.test']}, inputs=packed + harmless)
+        self.assertEqual(kept, harmless)
+        kept, _opts, _messages = run_extractors([], {'out_of_scope': ['10.0.0.1']}, inputs=packed + harmless)
+        self.assertEqual(kept, harmless)
+
     def test_run_extractors_with_group_by(self):
         """Full pipeline: Technology items → grouped search_vulns inputs via group_by extractor."""
         tech1 = Technology(match='10.0.0.1:80', product='apache httpd', version='2.4.50')

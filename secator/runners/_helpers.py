@@ -3,10 +3,11 @@ import os
 import re
 
 from secator.config import CONFIG
+from secator.definitions import STRING
 from secator.output_types import Error, Warning
 from secator.query.ast import substitute_ctx_constants
 from secator.scope import as_scope_list, host_in_scope
-from secator.utils import deduplicate, debug
+from secator.utils import NETWORK_TYPES, autodetect_type, deduplicate, debug
 
 
 def get_task_overrides(task_name):
@@ -188,7 +189,10 @@ def run_extractors(results, opts, inputs=None, ctx=None, dry_run=False):
 	in_scope = as_scope_list(opts.get('in_scope'))
 	out_of_scope = as_scope_list(opts.get('out_of_scope'))
 	if inputs and (in_scope or out_of_scope):
-		kept = [t for t in inputs if host_in_scope(t, in_scope, out_of_scope)]
+		def hosts(t):  # a plain-text target can list several hosts ('a.com,10.0.0.1') that tools split
+			parts = re.split(r'[\s,;]+', t) if autodetect_type(t) == STRING else []
+			return [t] + [p for p in parts if autodetect_type(p) in NETWORK_TYPES]
+		kept = [t for t in inputs if all(host_in_scope(h, in_scope, out_of_scope) for h in hosts(t))]
 		dropped = [t for t in inputs if t not in kept]
 		if dropped:
 			debug(f'dropped {len(dropped)} out-of-scope target(s): {dropped}', sub='scope')
