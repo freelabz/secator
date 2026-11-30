@@ -1363,11 +1363,11 @@ def split_targets(raw):
 
 
 def resolve_host(host, timeout, system=False):
-	"""DNS-resolve a hostname (A then AAAA) with a short timeout. Network I/O.
+	"""Resolve a hostname (DNS A then AAAA, or the system resolver) with a short timeout. Network I/O.
 
 	Args:
 		host (str): Hostname to resolve.
-		timeout (float): Per-query DNS timeout in seconds.
+		timeout (float): Seconds before giving up (per DNS query, or overall with system=True).
 		system (bool): Use the system resolver instead (hosts file, NSS, search domains), as tools do.
 
 	Returns:

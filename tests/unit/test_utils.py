@@ -154,9 +154,11 @@ Content-Type: text/html"""
 		self.assertEqual(result, {})
 
 
+import socket
+import threading
 from unittest import mock
 import dns.resolver
-from secator.utils import canonicalize_target, split_targets, classify_target, _target_host
+from secator.utils import canonicalize_target, split_targets, classify_target, resolve_host, _target_host
 
 
 class TestCanonicalizeTarget(unittest.TestCase):
@@ -314,9 +316,6 @@ class TestResolveHostSystem(unittest.TestCase):
 	"""resolve_host(system=True) uses getaddrinfo (hosts file, NSS) with a timeout; never the DNS-only resolver."""
 
 	def test_resolves_fails_and_times_out(self):
-		import socket
-		import threading
-		from secator.utils import resolve_host
 		release = threading.Event()
 		with mock.patch.object(dns.resolver.Resolver, 'resolve', side_effect=AssertionError('DNS called')):
 			with mock.patch('socket.getaddrinfo', return_value=[mock.MagicMock()]):
