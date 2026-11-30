@@ -96,7 +96,7 @@ class TestChatHistory(unittest.TestCase):
         self.assertEqual(len(history.to_messages()), 2)
 
     @patch('secator.ai.history.get_context_window')
-    @patch('secator.ai.utils.call_llm')
+    @patch('secator.ai.llm.call_llm')
     @patch('litellm.token_counter')
     def test_maybe_summarize_above_threshold(self, mock_token_counter, mock_call_llm, mock_get_ctx):
         """maybe_summarize triggers compaction when over percentage threshold."""
@@ -122,7 +122,7 @@ class TestChatHistory(unittest.TestCase):
         mock_call_llm.assert_called_once()
 
     @patch('secator.ai.history.get_context_window')
-    @patch('secator.ai.utils.call_llm')
+    @patch('secator.ai.llm.call_llm')
     @patch('litellm.token_counter')
     def test_summarize_preserves_system_prompt(self, mock_token_counter, mock_call_llm, mock_get_ctx):
         """Summarization preserves system prompt and first user message."""
@@ -623,7 +623,7 @@ class TestChatHistory(unittest.TestCase):
         self.assertTrue(result.endswith("[TRUNCATED]"))
 
     @patch('secator.ai.history.get_context_window')
-    @patch('secator.ai.utils.call_llm')
+    @patch('secator.ai.llm.call_llm')
     @patch('litellm.token_counter')
     def test_maybe_summarize_uses_percentage_threshold(self, mock_token_counter, mock_call_llm, mock_get_ctx):
         """maybe_summarize uses percentage-based threshold, not fixed tokens."""
@@ -690,7 +690,7 @@ class TestCompactionStubPhase(unittest.TestCase):
         n0 = len(h.messages)
         # after stubbing we're under threshold -> phase 1 only, no summarization call
         with patch.object(ChatHistory, "should_compact", return_value=False), \
-             patch("secator.ai.utils.call_llm", fake_llm):
+             patch("secator.ai.llm.call_llm", fake_llm):
             h.compact("gpt-4o")
 
         self.assertEqual(calls["n"], 0)                       # no LLM summary call
@@ -705,7 +705,7 @@ class TestCompactionStubPhase(unittest.TestCase):
     def test_stub_idempotent_across_repeated_compactions(self):
         h = self._history()
         with patch.object(ChatHistory, "should_compact", return_value=False), \
-             patch("secator.ai.utils.call_llm", lambda *a, **k: {"content": "S", "usage": {}}):
+             patch("secator.ai.llm.call_llm", lambda *a, **k: {"content": "S", "usage": {}}):
             h.compact("gpt-4o")
             first = [m for m in h.messages if m.get("role") == "tool"][0]["content"]
             h.compact("gpt-4o")   # second pass must not double-stub
@@ -722,7 +722,7 @@ class TestCompactionStubPhase(unittest.TestCase):
         h = self._history()
         # still over threshold after stubbing -> phase 2 LLM summary runs
         with patch.object(ChatHistory, "should_compact", return_value=True), \
-             patch("secator.ai.utils.call_llm", fake_llm):
+             patch("secator.ai.llm.call_llm", fake_llm):
             h.compact("gpt-4o")
         self.assertEqual(calls["n"], 1)
         self.assertTrue(any("Summary of previous" in (m.get("content") or "") for m in h.messages))
@@ -792,7 +792,7 @@ class TestChatHistoryToolCalling(unittest.TestCase):
         self.assertEqual(messages[1]["content"], "result 2")
 
     @patch('secator.ai.history.get_context_window')
-    @patch('secator.ai.utils.call_llm')
+    @patch('secator.ai.llm.call_llm')
     @patch('litellm.token_counter')
     def test_summarize_handles_tool_messages(self, mock_token_counter, mock_call_llm, mock_get_ctx):
         """maybe_summarize works when history contains tool_calls and tool messages."""

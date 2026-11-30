@@ -12,17 +12,17 @@ class TestInitLLM(unittest.TestCase):
     """Tests for the init_llm singleton function."""
 
     def setUp(self):
-        import secator.ai.utils as utils_mod
+        import secator.ai.llm as utils_mod
         self._original = utils_mod._llm_initialized
         utils_mod._llm_initialized = False
 
     def tearDown(self):
-        import secator.ai.utils as utils_mod
+        import secator.ai.llm as utils_mod
         utils_mod._llm_initialized = self._original
 
     def test_init_llm_sets_api_key(self):
         import litellm
-        from secator.ai.utils import init_llm
+        from secator.ai.llm import init_llm
 
         old_key = getattr(litellm, 'api_key', None)
         try:
@@ -34,7 +34,7 @@ class TestInitLLM(unittest.TestCase):
     def test_init_llm_clears_a_previous_key(self):
         # litellm.api_key is process-wide: a key-less call must not reuse the previous call's key.
         import litellm
-        from secator.ai.utils import init_llm
+        from secator.ai.llm import init_llm
 
         old_key = getattr(litellm, 'api_key', None)
         try:
@@ -47,8 +47,8 @@ class TestInitLLM(unittest.TestCase):
     def test_init_llm_singleton(self):
         """Second call should not re-register callbacks."""
         import litellm
-        import secator.ai.utils as utils_mod
-        from secator.ai.utils import init_llm
+        import secator.ai.llm as utils_mod
+        from secator.ai.llm import init_llm
 
         old_key = getattr(litellm, 'api_key', None)
         old_callbacks = litellm.callbacks[:]
@@ -82,7 +82,7 @@ class TestCallLLM(unittest.TestCase):
         mock_completion.return_value = mock_response
         mock_cost.return_value = 0.003
 
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         result = call_llm(
             [{"role": "user", "content": "hello"}],
             "test-model",
@@ -108,7 +108,7 @@ class TestCallLLM(unittest.TestCase):
         mock_completion.return_value = mock_response
         mock_cost.return_value = 0.0
 
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         messages = [
             {"role": "user", "content": "hi", "_token_count": 3, "_token_model": "m"},
         ]
@@ -136,7 +136,7 @@ class TestCallLLM(unittest.TestCase):
         # prompt (messages=...) then completion (text=...)
         mock_token_counter.side_effect = [42, 8]
 
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         result = call_llm(
             [{"role": "user", "content": "hello"}],
             "test-model"
@@ -162,7 +162,7 @@ class TestCallLLM(unittest.TestCase):
         mock_completion.return_value = mock_response
         mock_cost.side_effect = Exception("Unknown model")
 
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         result = call_llm(
             [{"role": "user", "content": "hello"}],
             "test-model"
@@ -181,7 +181,7 @@ class TestCallLLM(unittest.TestCase):
         mock_response.usage = None
         mock_completion.return_value = mock_response
 
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         call_llm(
             [{"role": "user", "content": "hi"}],
             "test-model",
@@ -217,7 +217,7 @@ class TestCallLLM(unittest.TestCase):
 
         tools = [{"type": "function", "function": {"name": "run_scan", "parameters": {}}}]
 
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         result = call_llm(
             [{"role": "user", "content": "scan example.com"}],
             "test-model",
@@ -248,7 +248,7 @@ class TestCallLLM(unittest.TestCase):
         mock_response.usage = None
         mock_completion.return_value = mock_response
 
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         result = call_llm(
             [{"role": "user", "content": "hello"}],
             "test-model",
@@ -272,7 +272,7 @@ class TestCallLLM(unittest.TestCase):
         mock_response.usage = None
         mock_completion.return_value = mock_response
 
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         result = call_llm(
             [{"role": "user", "content": "test"}],
             "test-model",
@@ -289,7 +289,7 @@ class TestCallLLM(unittest.TestCase):
     def test_call_llm_non_orphan_400_fails_fast(self, mock_completion, mock_sleep):
         """M4: a plain (non-orphan) 400 is raised immediately, NOT retried 3x."""
         import litellm
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
 
         err = litellm.BadRequestError(
             message="litellm.BadRequestError: context_length_exceeded",
@@ -308,7 +308,7 @@ class TestCallLLM(unittest.TestCase):
     def test_call_llm_orphan_400_repairs_and_retries(self, mock_completion, mock_sleep):
         """M4: the orphan tool_use 400 still triggers repair-and-retry (no fail-fast)."""
         import litellm
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
 
         ok_response = MagicMock()
         ok_response.choices = [MagicMock(message=MagicMock(content="ok", tool_calls=None))]
@@ -344,7 +344,7 @@ class TestCallLLM(unittest.TestCase):
     def test_call_llm_orphan_400_on_every_attempt_raises_it(self, mock_completion, mock_sleep):
         """An orphan 400 repaired on the last attempt raises that 400, not UnboundLocalError."""
         import litellm
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
 
         err = litellm.BadRequestError(
             message="AnthropicException - tool_use ids were found without tool_result blocks",
@@ -373,7 +373,7 @@ class TestCallLLM(unittest.TestCase):
         """A 'multiple tool_result blocks with id' 400 is now deduped and retried,
         instead of failing fast as non-retryable."""
         import litellm
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
 
         ok_response = MagicMock()
         ok_response.choices = [MagicMock(message=MagicMock(content="ok", tool_calls=None))]
@@ -412,7 +412,7 @@ class TestCallLLM(unittest.TestCase):
     def test_call_llm_transient_error_still_retries(self, mock_cost, mock_completion, mock_sleep):
         """M4: genuinely-transient errors (429/500) still retry then succeed."""
         import litellm
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
 
         ok_response = MagicMock()
         ok_response.choices = [MagicMock()]
@@ -436,7 +436,7 @@ class TestCallLLM(unittest.TestCase):
     def test_call_llm_empty_choices_raises_clear_error(self, mock_completion):
         """A response with no choices raises a readable error, not an IndexError."""
         import litellm
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         mock_completion.return_value = litellm.ModelResponse(
             id="resp-1", choices=[], stop_reason="end_turn",
             error={"message": "upstream rejected the request"}, detail="gateway note",
@@ -453,7 +453,7 @@ class TestCallLLM(unittest.TestCase):
     @patch('litellm.completion')
     def test_call_llm_empty_choices_names_the_call(self, mock_completion):
         import litellm
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         mock_completion.return_value = litellm.ModelResponse(id="r", choices=[])
         with self.assertRaisesRegex(ValueError, r"\(compaction call\)"):
             call_llm([{"role": "user", "content": "hi"}], "test-model", purpose="compaction")
@@ -464,7 +464,7 @@ class TestCallLLM(unittest.TestCase):
         """A gateway reporting a prompt over the window as a 5xx (negative computed
         max_tokens) is raised as ContextWindowExceededError at once, not retried."""
         import litellm
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         mock_completion.side_effect = litellm.InternalServerError(
             message="PROVIDER_BAD_REQUEST body.max_tokens: max tokens must be positive, input: -32017",
             llm_provider="openai", model="gemma")
@@ -477,7 +477,7 @@ class TestCallLLM(unittest.TestCase):
     @patch('litellm.completion')
     def test_call_llm_context_overflow_400_is_converted(self, mock_completion, mock_sleep):
         import litellm
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         mock_completion.side_effect = litellm.BadRequestError(
             message="prompt is too long: 300000 tokens > 200000 maximum", llm_provider="openai", model="m")
         with self.assertRaises(litellm.ContextWindowExceededError):
@@ -489,7 +489,7 @@ class TestCallLLM(unittest.TestCase):
     def test_call_llm_unrelated_5xx_mentioning_context_window_is_retried(self, mock_completion, mock_sleep):
         """An error echoing prompt text (e.g. "fresh context window") is not an overflow."""
         import litellm
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         mock_completion.side_effect = litellm.InternalServerError(
             message="upstream error on body.messages: 'runs in a fresh context window'",
             llm_provider="openai", model="m")
@@ -501,7 +501,7 @@ class TestCallLLM(unittest.TestCase):
         """max_tokens is set even for a model LiteLLM does not know, so an endpoint never
         derives it from its own window."""
         from secator.ai.history import OUTPUT_TOKEN_RESERVATION
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         for model, expected in (("openai/my-local-model", OUTPUT_TOKEN_RESERVATION), ("gpt-4o", 16384)):
             with self.subTest(model=model):
                 patcher, calls = self._real_litellm_completion()
@@ -521,7 +521,7 @@ class TestCallLLM(unittest.TestCase):
 
     @patch('time.sleep')
     def test_call_llm_anthropic_shaped_body_is_named(self, mock_sleep):
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         body = {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
                 "content": [{"type": "text", "text": "OK"}], "stop_reason": "end_turn",
                 "usage": {"input_tokens": 10, "output_tokens": 2}}
@@ -532,7 +532,7 @@ class TestCallLLM(unittest.TestCase):
 
     @patch('time.sleep')
     def test_call_llm_sse_body_on_non_stream_request_is_named(self, mock_sleep):
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         chunk = '{"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []}'
         body = f"data: {chunk}\n\ndata: [DONE]\n\n"
         with self._completion_from_body(body, "text/event-stream"), self.assertRaisesRegex(ValueError, "stream"):
@@ -540,14 +540,14 @@ class TestCallLLM(unittest.TestCase):
         mock_sleep.assert_not_called()
 
     def test_call_llm_empty_choices_nothing_generated(self):
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         body = {"id": "x", "object": "chat.completion", "created": 1, "model": "m", "choices": [],
                 "usage": {"prompt_tokens": 57420, "completion_tokens": 0, "total_tokens": 57420}}
         with self._completion_from_body(body), self.assertRaisesRegex(ValueError, "generated nothing"):
             call_llm([{"role": "user", "content": "hi"}], "openai/m", api_base="https://gw3.example.com/v1", api_key="x")
 
     def test_call_llm_empty_choices_refusal_raises_refusal_error(self):
-        from secator.ai.utils import LLMRefusalError, call_llm
+        from secator.ai.llm import LLMRefusalError, call_llm
         for extra in ({"stop_reason": "refusal"}, {"finish_reason": "content_filter"}):
             with self.subTest(extra=extra):
                 body = {"id": "x", "object": "chat.completion", "created": 1, "model": "m", "choices": [],
@@ -557,7 +557,7 @@ class TestCallLLM(unittest.TestCase):
                              api_base=f"https://gw-{next(iter(extra.values()))}.example.com/v1", api_key="x")
 
     def test_call_llm_refusal_with_stop_details(self):
-        from secator.ai.utils import LLMRefusalError, call_llm
+        from secator.ai.llm import LLMRefusalError, call_llm
         body = {"id": "x", "object": "chat.completion", "created": 1, "model": "m", "choices": [],
                 "stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber", "explanation": "nope"},
                 "usage": {"prompt_tokens": 9, "completion_tokens": 0, "total_tokens": 9}}
@@ -570,7 +570,7 @@ class TestCallLLM(unittest.TestCase):
 
     def test_call_llm_empty_choices_on_claude_is_a_probable_refusal(self):
         """An endpoint that drops the stop reason: empty choices, 0 output tokens."""
-        from secator.ai.utils import LLMRefusalError, call_llm
+        from secator.ai.llm import LLMRefusalError, call_llm
         for i, model in enumerate(("openai/claude-opus-5-5", "openai/claude-sonnet-5-5")):
             with self.subTest(model=model):
                 body = {"id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "m", "choices": [],
@@ -588,7 +588,7 @@ class TestCallLLM(unittest.TestCase):
                 self.assertNotIn("secret text", msg)  # never content
 
     def test_call_llm_empty_choices_on_other_model_keeps_generic_error(self):
-        from secator.ai.utils import LLMRefusalError, call_llm
+        from secator.ai.llm import LLMRefusalError, call_llm
         body = {"id": "x", "object": "chat.completion", "created": 1, "model": "m", "choices": [],
                 "usage": {"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5}}
         with self._completion_from_body(body), self.assertRaises(ValueError) as ctx:
@@ -597,7 +597,7 @@ class TestCallLLM(unittest.TestCase):
         self.assertIn("no choices", str(ctx.exception))
 
     def test_refusal_diagnostics_never_carry_model_output(self):
-        from secator.ai.utils import LLMRefusalError, call_llm
+        from secator.ai.llm import LLMRefusalError, call_llm
         body = {"id": "x", "object": "chat.completion", "created": 1, "model": "m",
                 "output_text": "SECRET MODEL TEXT", "note": "y" * 300,
                 "choices": [{"index": 0, "finish_reason": "content_filter", "message": {
@@ -614,7 +614,7 @@ class TestCallLLM(unittest.TestCase):
     def test_call_llm_content_filter_choice_is_a_refusal(self):
         """The anthropic route maps stop_reason=refusal to an empty choice with
         finish_reason=content_filter."""
-        from secator.ai.utils import LLMRefusalError, call_llm
+        from secator.ai.llm import LLMRefusalError, call_llm
         body = {"id": "x", "object": "chat.completion", "created": 1, "model": "m",
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": None}, "finish_reason": "content_filter"}],
                 "usage": {"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5}}
@@ -635,7 +635,7 @@ class TestCallLLM(unittest.TestCase):
     def test_call_llm_drops_temperature_for_reasoning_models(self):
         """Models that only take temperature=1 while reasoning (setup call uses 0, the
         main loop 0.7) no longer fail: litellm drops the temperature."""
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         for model, temperature in (("gpt-6.1-terra", 0), ("claude-opus-5-5", 0.7)):
             with self.subTest(model=model):
                 patcher, calls = self._real_litellm_completion()
@@ -649,7 +649,7 @@ class TestCallLLM(unittest.TestCase):
         """`openai/<id>` through a custom base: litellm has no entry for it on the openai
         route, so the temperature is checked against the id's own provider entry, and set
         to 1 (the only value such models accept) when that entry rejects it."""
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         for model, sent in (("openai/claude-opus-5-5", 1), ("openai/anthropic/claude-opus-5-5", 1),
                             ("openai/my-local-model", 0.7)):
             with self.subTest(model=model):
@@ -665,7 +665,7 @@ class TestCallLLM(unittest.TestCase):
         with tools."""
         import litellm
         from litellm.utils import get_optional_params
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         model = "openai/gpt-6.1-terra-2026-10-26"
         tools = [{"type": "function", "function": {
             "name": "f", "description": "d", "parameters": {"type": "object", "properties": {}}}}]
@@ -688,7 +688,7 @@ class TestCallLLM(unittest.TestCase):
     def test_call_llm_tool_messages_have_no_name(self):
         """Tool messages go out without `name` (not in the Chat Completions schema);
         the caller's history keeps it."""
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         messages = [
             {"role": "user", "content": "hi"},
             {"role": "assistant", "content": None, "tool_calls": [
@@ -711,7 +711,7 @@ class TestCallLLM(unittest.TestCase):
     def test_call_llm_tool_call_turn_empty_content_sent_as_none(self):
         """A saved history may hold `content: ""` on a tool-call turn: it goes out as
         None, so converters do not read it as a text message and drop the calls."""
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         messages = [
             {"role": "user", "content": "hi"},
             {"role": "assistant", "content": "", "tool_calls": [
@@ -727,7 +727,7 @@ class TestCallLLM(unittest.TestCase):
 
     def test_call_llm_keeps_supported_temperature(self):
         """A model that accepts the temperature gets it on the first and only call."""
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
         patcher, calls = self._real_litellm_completion()
         with patcher:
             call_llm([{"role": "user", "content": "hi"}], "claude-sonnet-4-5", 0.7, api_key="x")
@@ -941,7 +941,7 @@ class TestRepairOrphanToolUses(unittest.TestCase):
 
     def test_call_llm_preemptively_repairs_orphan_tool_use(self):
         """call_llm should repair orphan tool_use blocks before the first API call."""
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
 
         ok_response = MagicMock()
         ok_response.choices = [MagicMock(message=MagicMock(content="ok", tool_calls=None))]
@@ -965,7 +965,7 @@ class TestRepairOrphanToolUses(unittest.TestCase):
     def test_call_llm_retries_with_repair_on_error(self):
         """If Anthropic rejects with orphan tool_use error, call_llm repairs and retries without sleep."""
         import litellm
-        from secator.ai.utils import call_llm
+        from secator.ai.llm import call_llm
 
         ok_response = MagicMock()
         ok_response.choices = [MagicMock(message=MagicMock(content="ok", tool_calls=None))]
@@ -1141,7 +1141,7 @@ class TestParseTextToolCalls(unittest.TestCase):
     """Tests for recovering text/Hermes-style <tool_call> blocks from content."""
 
     def test_parses_xml_style_block_and_dispatches(self):
-        from secator.ai.utils import parse_text_tool_calls
+        from secator.ai.llm import parse_text_tool_calls
         from secator.ai.tools import tool_call_to_action
         import json
 
@@ -1172,7 +1172,7 @@ class TestParseTextToolCalls(unittest.TestCase):
         self.assertEqual(action["action"], "task")
 
     def test_parses_multiple_blocks(self):
-        from secator.ai.utils import parse_text_tool_calls
+        from secator.ai.llm import parse_text_tool_calls
         content = (
             "<tool_call><function=run_shell><parameter=description>list</parameter>"
             "<parameter=command>ls -la</parameter></function></tool_call>"
@@ -1184,7 +1184,7 @@ class TestParseTextToolCalls(unittest.TestCase):
         self.assertEqual(cleaned, "")
 
     def test_parses_json_style_block(self):
-        from secator.ai.utils import parse_text_tool_calls
+        from secator.ai.llm import parse_text_tool_calls
         import json
         content = '<tool_call>{"name": "run_task", "arguments": {"task": "nmap", "description": "d"}}</tool_call>'
         calls, _ = parse_text_tool_calls(content)
@@ -1193,7 +1193,7 @@ class TestParseTextToolCalls(unittest.TestCase):
         self.assertEqual(json.loads(calls[0].function.arguments)["task"], "nmap")
 
     def test_malformed_block_is_ignored_not_raised(self):
-        from secator.ai.utils import parse_text_tool_calls
+        from secator.ai.llm import parse_text_tool_calls
         # No <function=...> and not valid JSON -> skipped, content returned unchanged.
         content = "<tool_call>garbage without function or json</tool_call>"
         calls, cleaned = parse_text_tool_calls(content)
@@ -1202,14 +1202,14 @@ class TestParseTextToolCalls(unittest.TestCase):
 
     def test_plain_content_is_untouched(self):
         """A normal assistant message (no <tool_call>) is returned verbatim."""
-        from secator.ai.utils import parse_text_tool_calls
+        from secator.ai.llm import parse_text_tool_calls
         content = "Here is a summary of the findings. No tools to call."
         calls, cleaned = parse_text_tool_calls(content)
         self.assertEqual(calls, [])
         self.assertEqual(cleaned, content)
 
     def test_empty_content(self):
-        from secator.ai.utils import parse_text_tool_calls
+        from secator.ai.llm import parse_text_tool_calls
         self.assertEqual(parse_text_tool_calls(""), ([], ""))
         self.assertEqual(parse_text_tool_calls(None), ([], None))
 
@@ -1308,7 +1308,7 @@ class TestOrphanToolBlockRepair(unittest.TestCase):
 class TestFormatLLMStatus(unittest.TestCase):
 
     def test_model_shown_before_token_counts(self):
-        from secator.ai.utils import format_llm_status
+        from secator.ai.llm import format_llm_status
         by_role = {"system": 10, "user": 20, "assistant": 0, "tool": 0, "total": 30}
         msg = format_llm_status(30, 200000, by_role, model="openai/claude-opus-5-5")
         self.assertNotIn("openai/", msg)

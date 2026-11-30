@@ -89,7 +89,8 @@ from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 from typing import Dict, Generator
 from secator.utils import debug
 from secator.output_types import Ai, Error, Info
-from secator.ai.utils import _decrypt_dict, _ssl_verify
+from secator.ai.utils import _decrypt_dict
+from secator.ai.llm import _ssl_verify
 from secator.ai.actions import ActionContext, _get_result_context
 from secator.ai.tools.base import BaseTool
 from secator.config import CONFIG
@@ -285,7 +286,7 @@ def ai_web_verify():
 	"""``requests`` ``verify`` value for AI outbound web calls (never from config, never a retry).
 
 	True by default; False only when ``SSL_VERIFY`` is explicitly set to a false value (see
-	:func:`secator.ai.utils._ssl_verify`; an empty value keeps verification on); the
+	:func:`secator.ai.llm._ssl_verify`; an empty value keeps verification on); the
 	``REQUESTS_CA_BUNDLE`` path when that env var is set."""
 	if os.environ.get('SSL_VERIFY', '').strip() and not _ssl_verify():
 		urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)

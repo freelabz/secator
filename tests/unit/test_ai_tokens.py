@@ -191,7 +191,7 @@ class TestAiTokenAccounting(unittest.TestCase):
 		history.add_assistant("a3")
 
 		fake = {"content": "summary", "usage": {"tokens": 321, "cost": 0.003}}
-		with patch('secator.ai.utils.call_llm', return_value=fake):
+		with patch('secator.ai.llm.call_llm', return_value=fake):
 			with patch('secator.ai.history.get_context_window', return_value=8000):
 				history.compact("test-model")
 
@@ -210,7 +210,7 @@ class TestAiTokenAccounting(unittest.TestCase):
 		history.add_assistant("a3")
 
 		fake = {"content": "summary", "usage": None}
-		with patch('secator.ai.utils.call_llm', return_value=fake):
+		with patch('secator.ai.llm.call_llm', return_value=fake):
 			with patch('secator.ai.history.get_context_window', return_value=8000):
 				history.compact("test-model")
 
@@ -544,7 +544,7 @@ class TestAiToolPairTrim(unittest.TestCase):
 		history.add_user("u2")
 
 		fake = {"content": "summary", "usage": None}
-		with patch('secator.ai.utils.call_llm', return_value=fake):
+		with patch('secator.ai.llm.call_llm', return_value=fake):
 			with patch('secator.ai.history.get_context_window', return_value=8000):
 				history.compact("test-model")
 

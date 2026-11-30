@@ -510,7 +510,8 @@ class ChatHistory:
             to_summarize = rest
             to_keep = []
 
-        from secator.ai.utils import call_llm, _strip_leading_orphan_tools
+        from secator.ai.utils import _strip_leading_orphan_tools
+        from secator.ai.llm import call_llm
         from secator.rich import console
         from secator.utils import format_token_count
 

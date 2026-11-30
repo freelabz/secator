@@ -509,7 +509,7 @@ class TestToolCallPairingAcrossTurns(unittest.TestCase):
 
 	def test_second_turn_keeps_tool_call_pairing(self):
 		import litellm
-		from secator.ai.utils import call_llm
+		from secator.ai.llm import call_llm
 		task = _make_loop_task()
 		task.model = "openai/gpt-6.1"
 		task.history.set_system("SYS")

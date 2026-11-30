@@ -1,6 +1,6 @@
 """A scripted LLM for end-to-end tests of the ``ai`` task: no real model is ever called.
 
-The ``ai`` task reaches the model through ``litellm.completion`` (``secator.ai.utils.call_llm``)
+The ``ai`` task reaches the model through ``litellm.completion`` (``secator.ai.llm.call_llm``)
 and prices a call with ``litellm.completion_cost``. :class:`ScriptedModel` replaces both and
 replays a list of turns per *scenario*:
 

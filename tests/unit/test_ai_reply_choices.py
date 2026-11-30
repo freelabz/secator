@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from secator.config import CONFIG
-from secator.ai import utils as u
+from secator.ai import llm as u
 
 TOOLS = [{'type': 'function', 'function': {
 	'name': 'run_task', 'description': 'Run a task',

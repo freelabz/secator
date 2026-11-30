@@ -8,7 +8,7 @@ import litellm
 import pytest
 
 from secator.config import CONFIG
-from secator.ai import utils as u
+from secator.ai import llm as u
 from secator.ai.setup import default_oauth2_token_url
 
 BASE = 'https://llm.example.com/v1'

@@ -483,7 +483,7 @@ class TestConversationE2E(unittest.TestCase):
 
 	# Scenario 10: a declined turn (safety refusal) is retried once on the fallback model.
 	def _refusing_llm(self, category=None, fallback_refuses=False):
-		from secator.ai.utils import LLMRefusalError
+		from secator.ai.llm import LLMRefusalError
 		calls = []
 
 		def fn(messages, model, temp, api_base, api_key, tools=None):

@@ -5,7 +5,7 @@ import re
 
 from rich.markup import escape
 
-from secator.ai.utils import OAuth2TokenCache, _model_info, _normalize_api_base, _ssl_verify, call_llm
+from secator.ai.llm import OAuth2TokenCache, _model_info, _normalize_api_base, _ssl_verify, call_llm
 from secator.config import CONFIG, mask_secret, mask_url
 from secator.rich import console, maybe_status
 
