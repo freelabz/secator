@@ -37,7 +37,7 @@ class TestTextOnlyNudge(unittest.TestCase):
 			yield  # generator
 
 		with (
-			patch.object(CONFIG.addons.ai, "text_only_nudges", limit),
+			patch.dict(CONFIG.addons.ai, {"text_only_nudges": limit}),
 			patch.object(ai, "_process_tool_calls", _process),
 			patch.object(ai, "_dispatch_and_collect", _dispatch),
 			_driven(task, responses) as state,
