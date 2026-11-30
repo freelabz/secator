@@ -622,6 +622,36 @@ def build_shell_environment(isolated: bool) -> str:
 		sandbox_loopback=build_sandbox_loopback())
 
 
+def build_subagent_permissions(engine, isolated: bool = False, max_unapproved: int = 0) -> str:
+	"""The <subagent_permissions> block: what a subagent may do under ``engine`` (see
+	``PermissionEngine.envelope``), so it doesn't spend turns on actions that will be denied.
+
+	``isolated``: run_shell runs in the sandbox, where any command and path is allowed.
+	``max_unapproved``: denials in a row after which the subagent is stopped (0: never).
+	"""
+	env = engine.envelope()
+
+	def _fmt(rule_type, category="allow"):
+		values = env[category].get(rule_type) or []
+		return "any" if "*" in values else (", ".join(values) or "none")
+
+	denied = "; ".join(f"{rt}: {', '.join(values)}" for rt, values in env["deny"].items() if values) or "none"
+	sandbox = "any (run_shell runs in a sandbox container)"
+	stop_rule = (
+		f" After {max_unapproved} actions in a row are denied for lack of approval, you are stopped and what "
+		f"was blocked is handed back to the parent agent." if max_unapproved > 0 else "")
+	return Template(load_prompt("constraints/subagent_permissions.md")).safe_substitute(
+		shell=sandbox if isolated else _fmt("shell"),
+		targets=_fmt("target"),
+		read=sandbox if isolated else _fmt("read"),
+		write=sandbox if isolated else _fmt("write"),
+		tasks=_fmt("task"),
+		workflows=_fmt("workflow"),
+		denied=denied,
+		stop_rule=stop_rule,
+	).strip()
+
+
 def build_contribute_deliverable(backend=None) -> str:
 	"""The <deliverable> block for contribute mode, chosen from WHERE the run happens.
 
@@ -660,7 +690,7 @@ def build_contribute_deliverable(backend=None) -> str:
 
 def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scope=None, out_of_scope=None,
                       isolated=None, is_subagent: bool = False, workspace_name=None, workspace_id=None,
-                      context_includes=None) -> str:
+                      context_includes=None, subagent_permissions: str = "") -> str:
 	"""Get system prompt for mode with library reference filled in.
 
 	Args:
@@ -681,6 +711,8 @@ def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scop
 		workspace_id: current workspace id, for scoping user AI context files.
 		context_includes: names / relative paths of user AI context files to force-load (from a
 			profile's ``ai_context``), bypassing frontmatter mode/workspace scope.
+		subagent_permissions: a subagent's <subagent_permissions> block (see
+			``build_subagent_permissions``), appended after the subagent persona.
 
 	Returns:
 		Formatted system prompt string
@@ -739,6 +771,8 @@ def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scop
 		# Scan's role line delegates to that block inline; drop the clause with it.
 		result = re.sub(r'; and hand [^;.]*?\(see <vulnerability_handling>\)[^;.]*', '', result)
 		result += "\n\n" + load_prompt("constraints/subagent.md")
+		if subagent_permissions:
+			result += "\n\n" + subagent_permissions
 
 	# The query rules name get_runner / stop_runner: drop each block in a mode that does not
 	# expose its tool (e.g. read-only chat cannot stop runners).

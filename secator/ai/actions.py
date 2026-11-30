@@ -3,6 +3,7 @@
 Each built-in tool's handler is its ``run(self, action, ctx)`` method in
 its resource module under ``secator/ai/tools/`` — the same contract external tools use.
 """
+import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -76,6 +77,9 @@ class ActionContext:
 	spawned_runners: Dict = field(default_factory=dict, repr=False)
 	# Conversation ids of the subagents this ai task spawned (their runners are its own too).
 	subagent_sessions: set = field(default_factory=set, repr=False)
+	# Runtime allow rules the user approved for ONE subagent before its spawn, keyed by the
+	# run_subagent tool_call_id: given to that child only, never added to this run's engine.
+	subagent_grants: Dict = field(default_factory=dict, repr=False)
 
 	def record_runner(self, runner, *ids):
 		"""Remember a runner this ai task spawned, under each of its ids."""
@@ -98,6 +102,17 @@ class ActionContext:
 			from secator.query import QueryEngine
 			self._query_engine = QueryEngine(self.context.get("workspace_id", ""), context=dict(self.context))
 		return self._query_engine
+
+
+# Appended to a denial when an `ask` could not be put to anyone (non-interactive backend,
+# e.g. a subagent): tells it apart from a hard deny (a deny rule or the scope).
+UNANSWERED_ASK = "needs user approval, but no user can answer in this non-interactive run"
+
+# What a subagent may declare in run_subagent `commands`: plain binary names (no path, glob,
+# argument or rule syntax, so a declared name can never widen into a pattern).
+_SUBAGENT_COMMAND_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$')
+# Characters a target approved at spawn must not carry: rule syntax and glob wildcards.
+_SUBAGENT_TARGET_FORBIDDEN_RE = re.compile(r'[\s*?,()\[\]]')
 
 
 def check_guardrails_sync(action: Dict, ctx: ActionContext) -> Tuple[Optional[str], List]:
@@ -144,7 +159,89 @@ def _ask_and_check(ctx: ActionContext, is_remote: bool, question: str, permissio
 		yield ctx.backend.build_pending_prompt(**ask_kwargs)
 	response = ctx.backend.ask_user(**ask_kwargs) if ctx.backend else None
 	if not _is_approved(response):
+		if getattr(ctx.backend, "interactive", True) is False:
+			return f"{deny_message} ({UNANSWERED_ASK})"
 		return deny_message
+	return None
+
+
+def _subagent_preflight(action: Dict, ctx: ActionContext, result, is_remote: bool):
+	"""Ask the user ONCE for what a subagent declared it will use, before it is spawned.
+
+	A subagent runs non-interactively: an `ask` there can never be answered and is denied.
+	So the shell commands it declares (``commands``) and its ``targets`` that would need
+	approval are put to the user in one prompt here. Approved, they become runtime allow
+	rules for THAT child only (``ctx.subagent_grants``, read at spawn); this run's own
+	engine is unchanged. Denied, the subagent is not spawned. Deny rules and scope still
+	win: an explicitly denied command refuses the spawn, and the child re-checks every
+	action against its own engine. Nothing is asked for what the engine already allows
+	(incl. any shell command in an isolated run).
+
+	Generator (yields a remote pending prompt). Returns a denial string or None.
+	"""
+	from secator.ai.guardrails import _is_default_deny, build_target_choices
+	engine = ctx.permission_engine
+	commands = action.get("commands") or []
+	if isinstance(commands, str):
+		commands = [commands]
+	if not isinstance(commands, list):
+		return "Subagent spawn denied: `commands` must be a list of command names (e.g. [\"nmap\", \"curl\"])."
+	commands = list(dict.fromkeys(str(c).strip() for c in commands if str(c).strip()))
+	invalid = [c for c in commands if not _SUBAGENT_COMMAND_RE.match(c)]
+	if invalid:
+		return (f"Subagent spawn denied: invalid command name(s) {', '.join(invalid)}. Declare plain "
+		        f"binary names (e.g. nmap, curl): no paths, wildcards or arguments.")
+	need_commands, denied_commands = [], []
+	if not engine.isolated:  # in the sandbox any shell command is allowed: nothing to ask
+		for name in commands:
+			check = engine._check_value("shell", name)
+			if engine._match_shell_command_deny([name]) or (check.decision == "deny" and not _is_default_deny(check)):
+				denied_commands.append(name)
+			elif check.decision != "allow":
+				need_commands.append(name)
+	if denied_commands:
+		return (f"Subagent spawn denied: command(s) {', '.join(denied_commands)} are always denied by the "
+		        f"guardrails. Remove them from `commands` and plan the subagent's work without them.")
+	need_targets = list(result.targets or []) if result.decision == "ask" else []
+	bad_targets = [t for t in need_targets if _SUBAGENT_TARGET_FORBIDDEN_RE.search(str(t))]
+	if bad_targets:
+		return f"Subagent spawn denied: target(s) {', '.join(bad_targets)} can't be approved (wildcards or rule syntax)."
+	if not need_commands and not need_targets:
+		return None
+	if getattr(ctx.backend, "interactive", False) is not True:
+		# Nobody to ask. An unapproved target would be denied to the child anyway: refuse
+		# the spawn. Unapproved commands are only listed as denied in the child's prompt.
+		if need_targets:
+			return f"Subagent spawn denied: target(s) {', '.join(need_targets)} {UNANSWERED_ASK}"
+		return None
+	label = action.get("description") or str(action.get("objective") or "")[:60] or "subagent"
+	if need_commands:
+		question = f"Subagent '{label}' will run: {', '.join(need_commands)}"
+		question += f" on {', '.join(need_targets)}" if need_targets else ""
+	else:
+		question = f"Subagent '{label}' will target: {', '.join(need_targets)}"
+	question += ". Allow?"
+	asked = []
+	if need_commands:
+		asked.append(f"command(s) {', '.join(need_commands)}")
+	if need_targets:
+		asked.append(f"target(s) {', '.join(need_targets)}")
+	denial = yield from _ask_and_check(
+		ctx, is_remote,
+		question=question,
+		permission_type="subagent",
+		value="; ".join(asked),
+		deny_message=(f"Subagent not spawned: the user did not approve its {' and '.join(asked)}. "
+		              f"Do the work without them, or ask the user."),
+	)
+	if denial:
+		return denial
+	rules = [f"shell({','.join(need_commands)})"] if need_commands else []
+	for target in need_targets:
+		choices = [c for c in build_target_choices(target) if c.get("rules")]
+		rules.extend(choices[0]["rules"] if choices else [f"target({target})"])
+	if action.get("tool_call_id"):
+		ctx.subagent_grants[action["tool_call_id"]] = rules
 	return None
 
 
@@ -176,6 +273,10 @@ def check_guardrails(action: Dict, ctx: ActionContext):
 		return f"Action denied by guardrails: {result.reason}"
 
 	is_remote = isinstance(ctx.backend, RemoteBackend)
+
+	# A subagent's spawn asks once for everything it declared (see _subagent_preflight).
+	if action.get("action") == "subagent":
+		return (yield from _subagent_preflight(action, ctx, result, is_remote))
 
 	# Prompt loop: check_action returns the first unresolved "ask" layer (shell, then
 	# targets, then paths); prompt via ctx.backend.ask_user() and re-check until resolved.

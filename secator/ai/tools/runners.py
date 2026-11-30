@@ -344,7 +344,7 @@ class RunSubagent(BaseTool):
 				"(e.g. hand a confirmed vuln to an `exploit` subagent). In a user-PINNED read-only `chat` "
 				"session the subagent is forced to `chat`; do NOT set a different `mode` there.\n"
 				"Example (good): run_subagent(objective='Validate and exploit CVE-2021-41773 on "
-				"10.0.0.9, record a PoC', targets=['10.0.0.9'], "
+				"10.0.0.9, record a PoC', targets=['10.0.0.9'], commands=['curl', 'python3'], "
 				"description='Exploit the Apache path traversal', mode='exploit'). "
 				"Bad: run_subagent(objective='do stuff') — no targets, vague objective."
 			),
@@ -358,6 +358,14 @@ class RunSubagent(BaseTool):
 						               "context window and sees only what you pass here."
 					},
 					"targets": _TARGETS_SCHEMA,
+					"commands": {
+						"type": "array",
+						"items": {"type": "string"},
+						"description": "Shell commands (plain binary names, e.g. ['nmap', 'curl']) the subagent will "
+						               "run with run_shell. The subagent can't ask the user for approval: the user is "
+						               "asked ONCE, before the spawn, for the declared commands and targets that need "
+						               "it; anything not declared and not already allowed is denied to the subagent."
+					},
 					"description": _DESCRIPTION_SCHEMA,
 					"mode": {
 						"type": "string",
