@@ -33,6 +33,13 @@ is the proxy itself, so peer validation does not apply. A proxy that resolves ho
 https, socks5h, socks4a) is responsible for blocking private destinations: strict mode only
 checks IP literals locally (socks4/socks5 resolve locally, so the host is still checked).
 
+TLS: certificates are verified by default. ``trust_env=False`` also makes ``requests`` skip the
+CA env vars, so :func:`ai_web_verify` reads them explicitly: the ``SSL_VERIFY`` env knob (the
+one the AI model calls use) turns verification off ONLY when set to a false value
+(``SSL_VERIFY=False``), and ``REQUESTS_CA_BUNDLE`` points it at another CA file. A proxy that
+re-signs TLS needs one of the two, else every https fetch fails with "TLS certificate verification
+failed".
+
 Redirects are followed manually so each hop is re-validated; cookies/auth are never sent;
 the response is size-capped and only text-like content types are read. All failures are
 soft — a blocked or failed fetch returns an error string, never an exception that aborts
@@ -59,14 +66,18 @@ comes back as an empty list, never an exception that aborts the AI loop.
 When ``addons.ai.web_proxy_url`` is set, every engine goes through that proxy (the same one
 ``fetch_url`` uses). The DuckDuckGo HTML engine uses stdlib ``urllib``, which only speaks
 http(s) proxies: with a socks proxy it is skipped and the Instant-Answer fallback is used.
+Every engine verifies TLS like ``fetch_url`` (:func:`ai_web_verify`).
 
 Design mirrors Pentagi's ``web_search`` (unified query + intent ``mode``, keyless
 DuckDuckGo/Sploitus as the always-available engines), trimmed to what secator
 needs and to zero new dependencies.
 """
 import ipaddress
+import os
 import re
 import socket
+import ssl
+import urllib3
 import requests as _requests_lib
 import html
 import urllib.request
@@ -78,7 +89,7 @@ from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 from typing import Dict, Generator
 from secator.utils import debug
 from secator.output_types import Ai, Error, Info
-from secator.ai.utils import _decrypt_dict
+from secator.ai.utils import _decrypt_dict, _ssl_verify
 from secator.ai.actions import ActionContext, _get_result_context
 from secator.ai.tools.base import BaseTool
 from secator.config import CONFIG
@@ -270,6 +281,18 @@ def _ai_web_settings():
 	return strict, proxy
 
 
+def ai_web_verify():
+	"""``requests`` ``verify`` value for AI outbound web calls (never from config, never a retry).
+
+	True by default; False only when ``SSL_VERIFY`` is explicitly set to a false value (see
+	:func:`secator.ai.utils._ssl_verify`; an empty value keeps verification on); the
+	``REQUESTS_CA_BUNDLE`` path when that env var is set."""
+	if os.environ.get('SSL_VERIFY', '').strip() and not _ssl_verify():
+		urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+		return False
+	return os.environ.get('REQUESTS_CA_BUNDLE') or True
+
+
 def check_proxy_url(proxy_url):
 	"""Return None if ``proxy_url`` is usable, else an error string.
 
@@ -300,12 +323,14 @@ def _build_session(strict=True, proxy_url=''):
 
 	Ambient proxies are always ignored (``trust_env=False``): ``HTTP(S)_PROXY`` / ``NO_PROXY``
 	may be set for secator tasks and must not change how the AI reaches the web. The only
-	proxy used is the explicit ``proxy_url`` (``addons.ai.web_proxy_url``).
+	proxy used is the explicit ``proxy_url`` (``addons.ai.web_proxy_url``). TLS follows
+	:func:`ai_web_verify`.
 
 	Strict mode without a proxy mounts the address-pinning adapter (connects only to a checked
 	public address). With a proxy the socket goes to the proxy (often a private IP), so it is not pinned."""
 	session = _requests_lib.Session()
 	session.trust_env = False
+	session.verify = ai_web_verify()
 	session.proxies = {'http': proxy_url, 'https': proxy_url} if proxy_url else {}
 	adapter = _PeerValidatingHTTPAdapter() if (strict and not proxy_url) else HTTPAdapter()
 	session.mount('http://', adapter)
@@ -323,8 +348,9 @@ def _exc_chain(exc):
 			continue
 		seen.add(id(e))
 		yield e
-		stack.extend([e.__cause__, e.__context__, getattr(e, 'reason', None)])
-		stack.extend(a for a in getattr(e, 'args', ()) if isinstance(a, BaseException))
+		# urllib3 ``reason`` is usually an exception, but can be a str (ssl.SSLError.reason too)
+		stack.extend(x for x in (e.__cause__, e.__context__, getattr(e, 'reason', None), *getattr(e, 'args', ()))
+			if isinstance(x, BaseException))
 
 
 def _is_dns_failure(exc):
@@ -409,6 +435,10 @@ def fetch_url(url, max_chars=_MAX_CHARS_DEFAULT, timeout=_TIMEOUT, strict=None, 
 			if any(isinstance(x, _NonPublicAddress) for x in _exc_chain(e)):
 				host = urlparse(current).hostname
 				return None, f'refused to fetch {current!r}: host {host} resolves to a non-public address (blocked to prevent SSRF)'
+			if any(isinstance(x, ssl.SSLCertVerificationError) for x in _exc_chain(e)):
+				return None, (
+					f'failed to fetch {current!r}: TLS certificate verification failed (if a proxy re-signs TLS, '
+					'set REQUESTS_CA_BUNDLE to its CA file, or SSL_VERIFY=False)')
 			if not proxy_url and _is_dns_failure(e):
 				return None, f'failed to fetch {current!r}: could not resolve host {urlparse(current).hostname} ({_NO_DNS_HINT})'
 			return None, f'failed to fetch {current!r}: {e}'
@@ -569,13 +599,20 @@ def _proxies():
 
 
 def _urlopen(req, timeout):
-	"""``urllib`` open honoring ``addons.ai.web_proxy_url`` (http/https proxies only)."""
+	"""``urllib`` open honoring ``addons.ai.web_proxy_url`` (http/https proxies only) and
+	:func:`ai_web_verify`."""
+	verify = ai_web_verify()
+	context = ssl.create_default_context(cafile=verify if isinstance(verify, str) else None)
+	if not verify:
+		context.check_hostname = False
+		context.verify_mode = ssl.CERT_NONE
 	proxies = _proxies()
 	if not proxies:
-		return urllib.request.urlopen(req, timeout=timeout)
+		return urllib.request.urlopen(req, timeout=timeout, context=context)
 	if not urlparse(proxies['https']).scheme.startswith('http'):
 		raise ValueError('socks web_proxy_url is not supported by the urllib engine')
-	opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+	opener = urllib.request.build_opener(
+		urllib.request.ProxyHandler(proxies), urllib.request.HTTPSHandler(context=context))
 	return opener.open(req, timeout=timeout)
 
 
@@ -681,6 +718,7 @@ def ddg_instant_answer(query, max_results=5):
 			headers={'User-Agent': _UA, 'Accept': 'application/json'},
 			timeout=_TIMEOUT,
 			proxies=_proxies(),
+			verify=ai_web_verify(),
 		)
 		resp.raise_for_status()
 		data = resp.json()
@@ -734,6 +772,7 @@ def sploitus_search(query, max_results=10, sort='default', exploit_type='exploit
 			headers={'User-Agent': _UA, 'Accept': 'application/json'},
 			timeout=_TIMEOUT,
 			proxies=_proxies(),
+			verify=ai_web_verify(),
 		)
 		resp.raise_for_status()
 		data = resp.json()
@@ -773,6 +812,7 @@ def tavily_search(query, max_results=5, api_key=''):
 			headers={'User-Agent': _UA, 'Authorization': f'Bearer {api_key}'},
 			timeout=_TIMEOUT,
 			proxies=_proxies(),
+			verify=ai_web_verify(),
 		)
 		resp.raise_for_status()
 		data = resp.json()
