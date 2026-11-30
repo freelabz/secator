@@ -141,7 +141,9 @@ def update_finding(self, item):
 	"""Update finding state via API."""
 	if 'api' not in self.context.get('drivers', []):
 		self.context.setdefault('drivers', []).append('api')
-	if type(item) not in FINDING_TYPES:
+	# A run stores its findings only; a workspace migration (``StoredRunner``) also copies the
+	# execution results (targets, infos, errors...) its source stored.
+	if type(item) not in FINDING_TYPES and not getattr(self, 'copies_execution_results', False):
 		return item
 
 	start_time = time.time()

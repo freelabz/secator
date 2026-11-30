@@ -282,7 +282,7 @@ def _child_run_opts(ctx: ActionContext) -> Dict:
 def _child_preamble(
 	ctx: ActionContext, context: Dict, runner_type: str = "task"
 ) -> Tuple[Dict, Optional["Warning"]]:
-	"""Shared child-runner prelude: stamp the child's own chunk id + subagent flag,
+	"""Shared child-runner prelude: stamp the child's own runner id + subagent flag,
 	then rebuild persistence hooks (or return a denial).
 
 	Propagates driver hooks (mongodb/api): a sync sub-runner skips the pickle path
@@ -294,16 +294,15 @@ def _child_preamble(
 	"""
 	# Give the child its own fresh runner id so the driver hooks key its OWN doc.
 	# _get_result_context already stripped the parent's task_id/workflow_id/scan_id, so
-	# there's no parent id to collide with. A task legitimately CHUNKS, so a task child
-	# keeps a `task_chunk_id` (the mongo hook keys a task doc on `task_chunk_id` when
-	# present, else `task_id`). A workflow/scan child is a STANDALONE runner, not a chunk
-	# — key it on `{type}_id`, which BOTH the mongo hook (no chunk id -> `{type}_id`) and
-	# the api hook (`Runner.chunk` unset -> `{type}_id`) agree on, so the AI runner card
-	# points at the id the active driver actually persisted. (Stamping a `task_chunk_id`
-	# on a workflow/scan left it with no valid doc id -> `ObjectId(None)` minted a fresh
-	# doc on every update -> stuck PENDING; see #452.) has_parent (run_opts, see
-	# _child_run_opts) already drops these children from the root runners list.
-	id_key = "task_chunk_id" if runner_type == "task" else f"{runner_type}_id"
+	# there's no parent id to collide with. Every child (task, workflow or scan) is a
+	# STANDALONE runner, not a chunk: key it on `{type}_id`, the id every store keys a
+	# non-chunk run on and the id the run-end event names. The Task wrapper keeps a
+	# pre-set task_id and its inner command copies it, so both write the same run, as for
+	# any task; a real chunked task still gives its chunks their own `task_chunk_id`.
+	# (A `task_chunk_id` here made the mongodb store key the doc on an id that no other
+	# store, nor the run-end event, used.) has_parent (run_opts, see _child_run_opts)
+	# already drops these children from the root runners list.
+	id_key = f"{runner_type}_id"
 	context[id_key] = str(uuid.uuid4())
 	if ctx.subagent:
 		context["subagent"] = ctx.context.get("subagent", True)
@@ -550,13 +549,11 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 
 	# Emit the action Ai item now the runner exists (on_init stamped the runner id) so
 	# clients can render a RunnerCard; always emitted, even when silent. Use the id the
-	# driver keyed the child's doc on: a task child on its own `task_chunk_id`, a
-	# workflow/scan child on its `{type}_id` (see _child_preamble). Fall back through
-	# both, then `runner.id`.
-	runner_id = (context.get(f"{runner_type}_chunk_id")
-	             or context.get(f"{runner_type}_id", "") or runner.id)
-	# Record the spawn (stop_runner's ownership check): doc key + run-scope id.
-	_record_spawn(ctx, runner, runner_id, context.get(f"{runner_type}_id"),
+	# drivers keyed the child's run on: its `{type}_id` (see _child_preamble; the mongodb
+	# hook coerced it to an ObjectId in place on init), else `runner.id`.
+	runner_id = context.get(f"{runner_type}_id", "") or runner.id
+	# Record the spawn (stop_runner's ownership check) under its run id.
+	_record_spawn(ctx, runner, runner_id,
 	              subagent_session=sub_session if is_ai_subagent else None)
 	extra_data = {
 		"targets": targets,
@@ -576,14 +573,19 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 	# parent's record of the spawn, NOT internal, so it must not carry it (a nested
 	# subagent's context DOES set it — `_child_preamble` — which would otherwise drop the
 	# card from the very conversation it belongs to). The label rides on extra_data.subagent.
+	# Likewise drop the child's `parent_session_id` (= this conversation): on a card it
+	# would mark the parent conversation as a subagent of itself. A nested subagent's card
+	# keeps its own conversation's parent link.
 	card_context = context
 	if is_ai_subagent:
 		extra_data["subagent"] = subagent_label
 		extra_data["subagent_session_id"] = sub_session
 		card_context = {
-			**{k: v for k, v in context.items() if k != "subagent"},
+			**{k: v for k, v in context.items() if k not in ("subagent", "parent_session_id")},
 			"session_id": parent_session,
 		}
+		if ctx.context.get("parent_session_id"):
+			card_context["parent_session_id"] = ctx.context["parent_session_id"]
 	yield Ai(
 		content=name,
 		ai_type=runner_type,

@@ -159,6 +159,25 @@ class TestSqliteOffset(SqliteTestBase):
 		self.assertEqual(len(b.search({'_type': 'url'}, limit=0, offset=2)), 3)
 
 
+class TestSqliteNotes(SqliteTestBase):
+	def test_identical_notes_keep_their_own_uuid(self):
+		from secator.query.sqlite import SqliteBackend
+		b = SqliteBackend(workspace_id='ws1')
+		note = {'target_type': 'url', 'target_key': {'url': 'http://x'}, 'body': 'same', '_context': {'workspace_id': 'ws1'}}
+		b._execute_create_note(dict(note))
+		b._execute_create_note(dict(note))
+		uuids = {n['_uuid'] for n in b.list_notes()}
+		self.assertEqual(len(uuids), 2)
+
+	def test_no_table_lists_none_and_read_failure_returns_none(self):
+		from unittest import mock
+		from secator.query.sqlite import SqliteBackend
+		b = SqliteBackend(workspace_id='ws1')
+		self.assertEqual(b.list_notes(), [])
+		with mock.patch.object(SqliteBackend, '_get_conn', side_effect=OSError('locked')):
+			self.assertIsNone(b.list_notes())
+
+
 class TestSqliteHooks(SqliteTestBase):
 	def _make_finding(self, url):
 		from secator.output_types import Url
