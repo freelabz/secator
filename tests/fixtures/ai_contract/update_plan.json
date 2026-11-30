@@ -382,7 +382,7 @@
     }
    ]
   },
-  "status": "FAILURE",
+  "status": "SUCCESS",
   "stored_only": [],
   "stored_order": [
    "prompt",

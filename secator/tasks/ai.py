@@ -331,6 +331,12 @@ class ai(PythonRunner):
 	# yielder: flat init sequence
 	# -------------------------------------------------------------------------
 
+	@property
+	def errors(self):
+		"""Errors of the run itself: a tool's failure is the result of its call, the conversation goes on."""
+		own_call = self.context.get("tool_call_id")  # a subagent carries the id of the call that spawned it
+		return [e for e in super().errors if e._context.get("tool_call_id") in (None, own_call)]
+
 	def yielder(self) -> Generator:
 		"""Execute AI task."""
 		# Addon / setup check
