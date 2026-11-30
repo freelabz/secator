@@ -51,6 +51,8 @@ class TestInternalHostNames(unittest.TestCase):
             self.assertEqual(nmap(['dc01:445']).inputs, [])  # host:port not supported by nmap
             resolve.assert_any_call('dc01', 2, system=True)
             self.assertEqual(httpx(['dc01/app']).inputs, ['dc01/app'])
+            self.assertEqual(nxc_smb(['dc01:1', 'dc01:65535']).inputs, ['dc01:1', 'dc01:65535'])
+            self.assertEqual(nxc_smb(['dc01:0', 'dc01:65536']).inputs, [])
 
     def test_unresolved_name_skipped(self):
         packed = ['a.test,10.0.0.1', 'a.test 10.0.0.1', 'a.test;10.0.0.1', 'a.test\n10.0.0.1']
@@ -82,10 +84,12 @@ class TestHostPathTargets(unittest.TestCase):
         from secator.definitions import CIDR_RANGE, HOST_PATH, STRING
         from secator.utils import autodetect_type
         for target in ['example.com/test', 'example.com:80/test', '10.0.0.1:8080/admin', '[::1]:8080/x', '[::1]/x',
-                       '10.0.0.1/admin', '10.0.0.1/admin/login.php', '10.0.0.1/24x', 'example.com/?a=1']:
+                       '10.0.0.1/admin', '10.0.0.1/admin/login.php', '10.0.0.1/24x', 'example.com/?a=1',
+                       'example.com:1/x', 'example.com:65535/x', 'bücher.de/x', 'münchen.example:8080/x']:
             self.assertEqual(autodetect_type(target), HOST_PATH, target)
         # Packed / free text, single-label hosts (resolved where the tool runs) and version strings stay str.
         packed = ['a.com,10.0.0.1/x', 'a.com 10.0.0.1/x', 'a.com;x/y', 'a.com~x/y', './x', 'dc01/app', 'nginx/1.8']
+        packed += ['example.com:0/x', 'example.com:65536/x', 'bücher.de x/y', 'bücher.de,a.com/x']
         for target in packed:
             self.assertEqual(autodetect_type(target), STRING, target)
         self.assertNotEqual(autodetect_type('/etc/passwd'), HOST_PATH)
@@ -96,6 +100,7 @@ class TestHostPathTargets(unittest.TestCase):
         with mock.patch('secator.runners._base.resolve_host', side_effect=AssertionError('DNS called')):
             targets = ['example.com/test', '10.0.0.1:8080/admin']
             self.assertEqual(httpx(targets).inputs, sorted(targets))
+            self.assertEqual(httpx(['example.com:0/x', 'example.com:65536/x']).inputs, [])
             self.assertEqual(httpx(['a.com,10.0.0.1/x', 'a.com 10.0.0.1/x']).inputs, [])
             self.assertEqual(nmap(['example.com/test']).inputs, [])
             self.assertEqual(grype(['quay.io/org/image:1.0']).inputs, ['quay.io/org/image:1.0'])  # still a str target
@@ -106,6 +111,9 @@ class TestHostPathTargets(unittest.TestCase):
             self.assertEqual(httpx(['example.com:80/test'], in_scope=['other.com']).inputs, [])
             self.assertEqual(httpx(['10.0.0.1/x'], in_scope=['10.0.0.0/24']).inputs, ['10.0.0.1/x'])
             self.assertEqual(httpx(['10.0.0.1/x'], out_of_scope=['10.0.0.1']).inputs, [])
+            # A Unicode host is scoped by its IDNA form, like the bare host.
+            self.assertEqual(httpx(['bücher.de/x'], in_scope=['xn--bcher-kva.de']).inputs, ['bücher.de/x'])
+            self.assertEqual(httpx(['münchen.example:8080/x'], out_of_scope=['xn--mnchen-3ya.example']).inputs, [])
             # Regex metacharacters in the path, a bracketed IPv6 host or a bad port do not bypass scope.
             targets = ['evil.com/?a=1', 'evil.com/a+b', 'evil.com/a|b', '[::1]:8080/x', 'evil.com:99999/x']
             self.assertEqual(httpx(targets, in_scope=['example.com']).inputs, [])

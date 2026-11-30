@@ -1238,8 +1238,9 @@ def autodetect_type(target):
 	elif len(target) < 255 and Path(target).exists():
 		return PATH
 	elif (
-		(host_path := re.fullmatch(r'(\[[\w.]*:[\w:.]*\]|[\w.-]+)(?::\d{1,5})?/[^\s,;~]*', target, re.ASCII))
+		(host_path := re.fullmatch(r'(\[[\w.]*:[\w:.]*\]|[\w.-]+)(?::([0-9]{1,5}))?/[^\s,;~]*', target))
 		and autodetect_type(host_path[1].strip('[]')) in (HOST, IP)
+		and (not host_path[2] or 0 < int(host_path[2]) < 65536)
 	):
 		# Scheme-less 'example.com:80/admin' or '10.0.0.1/admin': a web target the tool picks the scheme for.
 		return HOST_PATH
@@ -1419,7 +1420,8 @@ def _is_ip_literal(host):
 def _target_host(canonical, ttype):
 	"""Extract the DNS-resolvable host from a canonical url / host / host:port / host_path token. Pure."""
 	if ttype in (URL, HOST_PATH):
-		return (urlparse(canonical if ttype == URL else '//' + canonical).hostname or '')
+		host = urlparse(canonical if ttype == URL else '//' + canonical).hostname or ''
+		return host if host.isascii() else _idna_encode(host)  # 'bücher.de:80/x' -> its xn-- form, like a bare host
 	if ttype == HOST_PORT:
 		return _split_host_port(canonical)[0]
 	return canonical
