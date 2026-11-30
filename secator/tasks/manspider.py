@@ -13,7 +13,7 @@ manspider
 
 
 from secator.decorators import task
-from secator.definitions import CIDR_RANGE, HOST, HOST_PORT, IP, STRING
+from secator.definitions import CIDR_RANGE, HOST, HOST_PORT, IP
 from secator.output_types import Tag, Vulnerability, Info
 from secator.serializers import JSONSerializer
 from secator.rich import console
@@ -25,7 +25,7 @@ class manspider(Command):
 	"""Spider SMB shares for files and sensitive content across a network."""
 	cmd = 'manspider'
 	json_flag = '--json'
-	input_types = [STRING, CIDR_RANGE, HOST, HOST_PORT, IP]
+	input_types = [CIDR_RANGE, HOST, HOST_PORT, IP]
 	output_types = [Tag, Vulnerability]
 	item_loaders = [JSONSerializer()]
 	opt_prefix = '--'

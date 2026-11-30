@@ -15,7 +15,7 @@ from rich.errors import MarkupError as RichMarkupError
 import humanize
 from celery.result import allow_join_result
 
-from secator.definitions import ADDONS_ENABLED, PATH, STATE_COLORS, STRING
+from secator.definitions import ADDONS_ENABLED, HOST, HOST_PORT, PATH, SLUG, STATE_COLORS, STRING
 from secator.celery_utils import CeleryData
 from secator.config import CONFIG
 from secator.output_types import (
@@ -27,7 +27,9 @@ from secator.runners._helpers import get_task_folder_id, run_extractors
 from secator.scope import as_scope_list, host_in_scope
 from secator.query import QueryEngine
 from secator.query._stream import StreamView
-from secator.utils import debug, import_dynamic, should_update, autodetect_type, get_workspace_folder_name
+from secator.utils import (
+	debug, import_dynamic, should_update, autodetect_type, get_workspace_folder_name, resolve_host, _split_host_port,
+)
 from secator.tree import build_runner_tree, prune_runner_tree
 from secator.loader import get_configs_by_type, get_hook_driver, get_hook_phase, hook_sort_key
 
@@ -1599,7 +1601,23 @@ class Runner:
 				self.add_result(Info(message=f'Target [bold blue]{_input}[/] skipped (starts with -)'))
 				continue
 			input_type = autodetect_type(_input)
-			if self.config.input_types and input_type not in self.config.input_types:
+			input_types = self.config.input_types
+			if input_types and input_type in (SLUG, STRING) and input_type not in input_types:
+				# An internal name ('dc01', 'dc01:445') may only resolve where the tool runs: keep it when
+				# dispatching, and accept it as a host in the worker (or a local run) if it resolves there.
+				host, port = _split_host_port(_input)
+				host_type = HOST_PORT if port else HOST
+				if host_type in input_types and (not port or port.isdigit()):
+					if not self.sync:
+						continue
+					if resolve_host(host, 2, search=True):
+						input_type = host_type
+						scope = self.run_opts.get('in_scope'), self.run_opts.get('out_of_scope')
+						if not host_in_scope(host, *scope, as_host=True):
+							self.inputs.remove(_input)
+							self.add_result(Warning(message=f'Target {_input} skipped (out of scope)'))
+							continue
+			if input_types and input_type not in input_types:
 				runner_name = format_runner_name(self)
 				message = f'Target [bold blue]{_input}[/] skipped ([bold]{input_type}[/] not supported by {runner_name})'
 				info = Info(message=message)

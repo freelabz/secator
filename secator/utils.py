@@ -1362,8 +1362,13 @@ def split_targets(raw):
 	return [t.strip() for t in re.split(r'[,\n]', str(raw)) if t.strip()]
 
 
-def _resolve_host(host, timeout):
+def resolve_host(host, timeout, search=False):
 	"""DNS-resolve a hostname (A then AAAA) with a short timeout. Network I/O.
+
+	Args:
+		host (str): Hostname to resolve.
+		timeout (float): Per-query DNS timeout in seconds.
+		search (bool): Also try the system resolver's search domains (e.g. a bare 'dc01').
 
 	Returns:
 		bool: True if it resolves, False on NXDOMAIN / no answer / timeout / any DNS error.
@@ -1375,7 +1380,7 @@ def _resolve_host(host, timeout):
 	resolver.lifetime = timeout
 	for rdtype in ('A', 'AAAA'):
 		try:
-			resolver.resolve(host, rdtype)
+			resolver.resolve(host, rdtype, search=search)
 			return True
 		except dns.resolver.NoAnswer:
 			continue  # no A record, try AAAA
@@ -1442,7 +1447,7 @@ def classify_target(token, *, resolve=True, timeout=2.0):
 			# BY CONSTRUCTION -- never gate its network-ness on DNS (it won't resolve as a name).
 			info.is_network = info.reachable = True
 		elif resolve:
-			ok = _resolve_host(host, timeout)
+			ok = resolve_host(host, timeout)
 			info.is_network = info.reachable = ok
 		# genuine hostname + resolve=False -> pure path: leave is_network/reachable False (unverified).
 

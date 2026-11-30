@@ -7,7 +7,7 @@ from secator.decorators import task
 from secator.definitions import (
 	DATA, DELAY, DEPTH, FILTER_CODES, FILTER_REGEX, FILTER_SIZE, FILTER_WORDS, FOLLOW_REDIRECT, HEADER, HOST, HOST_PORT,
 	IP, MATCH_CODES, MATCH_REGEX, MATCH_SIZE, MATCH_WORDS, METHOD, OPT_NOT_SUPPORTED, PROXY, RATE_LIMIT, RETRIES,
-	STRING, THREADS, TIMEOUT, URL, USER_AGENT
+	THREADS, TIMEOUT, URL, USER_AGENT
 )  # fmt: off
 from secator.output_types import Certificate, Subdomain, Technology, Url, Vulnerability, Tag
 from secator.serializers import JSONSerializer
@@ -20,7 +20,7 @@ class httpx(Http):
 	"""Fast and multi-purpose HTTP toolkit."""
 
 	cmd = 'httpx-toolkit -irh'
-	input_types = [HOST, HOST_PORT, IP, URL, STRING]
+	input_types = [HOST, HOST_PORT, IP, URL]
 	output_types = [Url, Subdomain, Technology, Vulnerability, Tag]
 	tags = ['url', 'probe']
 	file_flag = '-l'

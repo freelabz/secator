@@ -321,19 +321,22 @@ def as_scope_list(val):
 	return [str(v).strip() for v in val if str(v).strip()]
 
 
-def host_in_scope(target, in_scope=None, out_of_scope=None):
+def host_in_scope(target, in_scope=None, out_of_scope=None, as_host=False):
 	"""Allow/deny scope decision for a single target. Deny wins.
 
 	- Non-network target (email / username / path / ...) -> True (never scoped).
 	- ``out_of_scope`` match                             -> False (deny wins over allow).
 	- non-empty ``in_scope``                             -> target must match an allow entry.
 	- empty ``in_scope``                                 -> allow-all (subject to deny).
+
+	``as_host=True`` checks ``target`` as a hostname even if it is not typed as one (e.g. a bare
+	'dc01' that resolved in DNS), so it is never kept as a non-network target.
 	"""
 	in_scope = as_scope_list(in_scope)
 	out_of_scope = as_scope_list(out_of_scope)
 	if not in_scope and not out_of_scope:
 		return True
-	shape = _target_shape(target)
+	shape = _Shape(host=target.lower().rstrip('.'), canonical=target) if as_host else _target_shape(target)
 	if shape is None:
 		return True  # non-network item: scope is network-only, always kept
 	# URL carve-out: a URL (web-app) ALLOW overrides a broader host-level DENY, UNLESS

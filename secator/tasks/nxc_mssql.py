@@ -1,7 +1,7 @@
 import re
 
 from secator.decorators import task
-from secator.definitions import HOST, HOST_PORT, IP, STRING, THREADS, HEADER, DELAY, FOLLOW_REDIRECT, PROXY, RATE_LIMIT, RETRIES, TIMEOUT, USER_AGENT, OPT_NOT_SUPPORTED  # noqa: E501
+from secator.definitions import HOST, HOST_PORT, IP, THREADS, HEADER, DELAY, FOLLOW_REDIRECT, PROXY, RATE_LIMIT, RETRIES, TIMEOUT, USER_AGENT, OPT_NOT_SUPPORTED  # noqa: E501
 from secator.output_types import Vulnerability, Tag, Warning
 from secator.tasks._categories import Vuln
 from secator.utils import autodetect_type
@@ -18,7 +18,7 @@ class nxc_mssql(Vuln):
 	cmd = 'nxc mssql'
 	encoding = 'ansi'  # nxc colorizes output; strip ANSI before parsing (CI forces color)
 	input_chunk_size = 1
-	input_types = [HOST, HOST_PORT, IP, STRING]
+	input_types = [HOST, HOST_PORT, IP]
 	output_types = [Vulnerability, Tag]
 	ignore_return_code = True
 	opt_prefix = '--'
