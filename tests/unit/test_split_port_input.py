@@ -1,8 +1,7 @@
 """Command.split_port_input: tools that take the host and the port separately get 'host:port' split by shape."""
+import json
 import unittest
 from unittest import mock
-
-import json
 
 from secator.output_types import Vulnerability
 from secator.tasks import (
