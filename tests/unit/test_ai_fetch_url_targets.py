@@ -93,10 +93,11 @@ def test_redirect_to_a_denied_host_is_not_followed():
 	assert json.loads(outcome.results[0].content)['status'] == 'error'
 
 
-def test_a_target_the_engine_cannot_check_is_refused():
+@pytest.mark.parametrize('fault', [ValueError('bad'), OSError('no answer')])
+def test_a_target_the_engine_cannot_check_is_refused(fault):
 	outcome, _, requested = fetch('https://docs.test/page')
 	assert outcome.results[0].kind == 'ok'
-	with mock.patch.object(PermissionEngine, 'check_value', side_effect=ValueError('bad')):
+	with mock.patch.object(PermissionEngine, 'check_value', side_effect=fault):
 		outcome, _, requested = fetch('https://docs.test/page')
 	assert requested == [] and 'target check error (fail-closed)' in outcome.results[0].content
 

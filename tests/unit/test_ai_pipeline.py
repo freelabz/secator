@@ -11,7 +11,7 @@ from secator.definitions import ADDONS_ENABLED
 pytestmark = pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not installed')
 
 if ADDONS_ENABLED['ai']:
-	from secator.ai.guardrails import PermissionEngine
+	from secator.ai.guardrails import PermissionEngine, shell
 	from secator.ai.interactivity import AutoBackend, UserInputTimeout
 	from secator.ai.tools import base
 	from secator.ai.tools.base import ActionContext, BaseTool, Call, Denial, ToolError
@@ -339,6 +339,12 @@ class TestShellResult:
 	def test_refused_secret_read_is_a_failure(self):
 		_, outcome = run([tool_call('c1', 'run_shell', {'command': 'cat ~/.secator/config.yml'})], context(dangerous=True))
 		assert json.loads(outcome.results[0].content.split('\n')[1])['status'] == 'error'
+
+	def test_command_is_read_once_for_the_permission_check_and_the_secret_check(self):
+		ctx = context(permission_engine=engine(), backend=AutoBackend(), dry_run=True)
+		with mock.patch.object(shell, 'parse', wraps=shell.parse) as parse:
+			_, outcome = run([tool_call('c1', 'run_shell', {'command': 'echo fine'})], ctx)
+		assert parse.call_count == 1 and [call.name for call in outcome.ran] == ['run_shell']
 
 
 def test_retry_instruction_says_what_happened_to_each_call(register):
