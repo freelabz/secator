@@ -274,6 +274,10 @@ _FORBIDDEN_CHILD_OPT_KEYS = frozenset({
 	"output_path",
 	"reports_folder",
 	"cwd",
+	# scope and process env come from the parent, never from the model
+	"in_scope",
+	"out_of_scope",
+	"env",
 })
 
 # Cap a spawned subagent's iteration budget so it can't be told to loop unbounded.
