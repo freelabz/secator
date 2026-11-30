@@ -1461,8 +1461,6 @@ def download_file(url_or_path, target_folder: Path, offline_mode: bool, type: st
 		path (Path): Path to downloaded file / folder.
 	"""
 	from secator.output_types import Info, Error
-	# A cache name derived from the URL is prefixed with its hash: URLs ending alike must not share a cache entry
-	url_hash = hashlib.sha256(url_or_path.encode()).hexdigest()[:12]
 
 	if url_or_path.startswith('git+'):
 		# Clone Git repository
@@ -1470,7 +1468,7 @@ def download_file(url_or_path, target_folder: Path, offline_mode: bool, type: st
 		repo_name = git_url.split('/')[-1]
 		if repo_name.endswith('.git'):
 			repo_name = repo_name[:-4]
-		target_path = target_folder / f'{url_hash}_{repo_name}'
+		target_path = target_folder / repo_name
 		if not target_path.exists():
 			console.print(repr(Info(message=f'[bold turquoise4]Cloning git {type} [bold magenta]{repo_name}[/] ...[/] ')), highlight=False, end='')  # noqa: E501
 			if offline_mode:
@@ -1506,8 +1504,8 @@ def download_file(url_or_path, target_folder: Path, offline_mode: bool, type: st
 	elif validators.url(url_or_path):
 		# Download file from URL
 		ext = url_or_path.split('.')[-1]
-		if not name:
-			name = f"{url_hash}_{url_or_path.split('/')[-1]}"
+		if not name:  # prefixed with a hash of the URL: URLs ending alike must not share a cache file
+			name = f"{hashlib.sha256(url_or_path.encode()).hexdigest()[:12]}_{url_or_path.split('/')[-1]}"
 		filename = f'{name}.{ext}' if not name.endswith(ext) else name
 		target_path = target_folder / filename
 		try:
@@ -1518,8 +1516,9 @@ def download_file(url_or_path, target_folder: Path, offline_mode: bool, type: st
 			console.print(repr(Info(message=f'[bold turquoise4]Downloading {type} [bold magenta]{filename}[/] ...[/] ')), highlight=False, end='')  # noqa: E501
 			with fetch(url_or_path, session=get_session(), timeout=3) as resp:
 				resp.raise_for_status()
-				with open(target_path, 'wb') as f:
-					f.write(resp.content)
+				content = resp.content
+			with open(target_path, 'wb') as f:
+				f.write(content)
 			console.print('[bold green]ok.[/]')
 		except (requests.RequestException, ValueError) as e:
 			console.print(f'[bold red]failed ({str(e)}).[/]')
