@@ -3,7 +3,7 @@
 import hashlib
 import ipaddress
 import re
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 # Key names whose value is a credential in ``key=value`` / ``key: value`` pairs. The key may
 # carry a prefix (``db_password``, ``client_secret``, ``AWS_SECRET_ACCESS_KEY``, camelCase
@@ -444,3 +444,36 @@ class SensitiveDataEncryptor:
 			return self.hash_map.get(token.strip("[]").rsplit(":", 1)[-1], token)
 
 		return _DECRYPT_TOKEN_RE.sub(_restore, text)
+
+
+def _decrypt_dict(d: Dict, encryptor: Any) -> Dict:
+	"""Recursively decrypt all string values in a dict.
+
+	Args:
+		d: Dictionary to decrypt
+		encryptor: SensitiveDataEncryptor instance
+
+	Returns:
+		Decrypted dictionary
+	"""
+	# Backstop: callers should pass a dict, but a non-dict (e.g. an LLM that
+	# stringified an object arg) must not raise `.items()` here — return it
+	# unchanged rather than crash the whole action.
+	if not isinstance(d, dict):
+		return d
+	result = {}
+	for k, v in d.items():
+		if isinstance(v, str):
+			result[k] = encryptor.decrypt(v)
+		elif isinstance(v, dict):
+			result[k] = _decrypt_dict(v, encryptor)
+		elif isinstance(v, list):
+			result[k] = [
+				encryptor.decrypt(i) if isinstance(i, str)
+				else _decrypt_dict(i, encryptor) if isinstance(i, dict)
+				else i
+				for i in v
+			]
+		else:
+			result[k] = v
+	return result

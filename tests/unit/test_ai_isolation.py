@@ -279,7 +279,7 @@ class TestChildInheritsIsolated(unittest.TestCase):
 		self.assertFalse(_child_run_opts(_ctx(isolated=False))["isolated"])
 
 	def test_llm_cannot_set_isolated_on_child(self):
-		from secator.ai.utils import _sanitize_child_opts
+		from secator.ai.tools._runner import _sanitize_child_opts
 		# An LLM-supplied `isolated` is stripped before it can reach the child run_opts.
 		self.assertNotIn("isolated", _sanitize_child_opts({"isolated": False, "ports": "80"}))
 
@@ -287,7 +287,7 @@ class TestChildInheritsIsolated(unittest.TestCase):
 		# Parent is isolated; LLM tries isolated=False. After sanitize + the real merge order
 		# used in _run_runner ({**_child_run_opts(ctx), **llm_opts}), isolation stays True.
 		from secator.ai.tools._runner import _child_run_opts
-		from secator.ai.utils import _sanitize_child_opts
+		from secator.ai.tools._runner import _sanitize_child_opts
 		llm_opts = _sanitize_child_opts({"isolated": False})
 		run_opts = {**_child_run_opts(_ctx(isolated=True)), **llm_opts}
 		self.assertTrue(run_opts["isolated"])

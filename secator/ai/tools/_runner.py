@@ -14,7 +14,6 @@ from secator.output_types import Ai, Error, FINDING_TYPES, Info, Warning
 from secator.config import CONFIG
 from secator.template import TemplateLoader
 from secator.tree import build_runner_tree, get_flat_node_list
-from secator.ai.utils import _PERSIST_AI_TYPES, _is_heavy_runner, _sanitize_child_opts, build_subagent_prompt
 from secator.ai.actions import ActionContext, _get_result_context
 
 
@@ -623,7 +622,8 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 				# gets ONE clean summary — the handback below. Capture what we need first.
 				if out.ai_type == "response" and (out.content or "").strip():
 					last_response = out.content
-				elif out.ai_type in _PERSIST_AI_TYPES:
+				elif out.ai_type in (
+						"add_finding", "mark_vuln_exploited", "mark_vuln_false_positive", "mark_vuln_exploit_failed"):
 					persisted.append(out.ai_type)
 				continue
 			# Only real findings bubble up to the parent (FINDING_TYPES includes `ai`, already
@@ -665,3 +665,135 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 	if ctx.permission_engine and hasattr(runner, 'reports_folder') and runner.reports_folder:
 		reports_path = str(runner.reports_folder)
 		ctx.permission_engine.add_runtime_allow([f"read({reports_path}/*)", f"read({reports_path})"])
+
+
+def _is_heavy_runner(runner_type: str, name: str, opts: dict = None, targets: list = None) -> bool:
+	"""Whether a sub-runner must be dispatched to its own queue instead of running sync
+	in-process inside the ai worker.
+
+	Workflows/scans fan out across multiple pools, so they are always dispatched. An AI
+	subagent stays in-process. A task is dispatched when it is:
+
+	- heavy: its queue profile (dynamic profile or ``tasks.overrides.<task>.profile``) is one
+	  of ``addons.ai.dispatch_profiles``;
+	- wide: it would be split into chunks for these targets, or it has more than
+	  ``addons.ai.inline_max_targets`` targets. In-process work then never chunks, and the
+	  chunks run in parallel on the worker pools.
+	"""
+	if runner_type != 'task':
+		return True
+	if resolves_to_ai_task(name):  # `ai` and `ai/<suffix>`
+		return False
+	try:
+		cls = Task.get_task_class(name)
+	except Exception:
+		return False
+	targets = list(dict.fromkeys(targets or []))
+	if len(targets) > CONFIG.addons.ai.inline_max_targets:
+		return True
+	# Inputs the child pulls from earlier results at build time (a `targets_` extractor, or the
+	# targets tagged with a `parent_scope`) are unknown here and can make it wide: dispatch.
+	opts = opts or {}
+	if opts.get('parent_scope') or any(str(k).endswith('_') and str(k).rstrip('_') == 'targets' for k in opts):
+		return True
+	# Same rule as the task's own needs_chunking(), evaluated before the child is built. In a
+	# worker the chunk check runs with the async rule (input_chunk_size); the sync rule is checked
+	# too so the decision does not depend on where that check runs (at worst: one more dispatch).
+	would_chunk = getattr(cls, 'would_chunk', None)
+	if would_chunk and (would_chunk(targets, True, opts) or would_chunk(targets, False, opts)):
+		return True
+	from secator.runners._helpers import resolve_task_queue
+	try:
+		profile = resolve_task_queue(cls, opts)
+	except Exception:
+		return True  # can't resolve — be conservative and dispatch
+	return profile in set(CONFIG.addons.ai.dispatch_profiles or [])
+
+
+# Framework control/security keys the LLM must never set on a spawned sub-runner
+# (esp. `dangerous`, which skips the permission engine). Task/workflow scan opts
+# (nmap ports, httpx rate_limit, ...) are not control keys and pass through.
+_FORBIDDEN_CHILD_OPT_KEYS = frozenset({
+	"dangerous",
+	"interactive",
+	"hooks",
+	"sync",
+	"subagent",
+	"tty",
+	"dry_run",
+	"exporters",
+	"enable_reports",
+	# SECURITY (ISOLATION): child can't lower isolation — `isolated` is force-inherited, stripped here.
+	"isolated",
+	# where a child writes its files stays the runner's default (under the reports dir)
+	"output_path",
+	"reports_folder",
+	"cwd",
+	# scope and process env come from the parent, never from the model
+	"in_scope",
+	"out_of_scope",
+	"env",
+	# the placeholder map a subagent inherits comes from its parent only
+	"pii_map",
+})
+
+
+# Cap a spawned subagent's iteration budget so it can't be told to loop unbounded.
+_MAX_CHILD_ITERATIONS = 25
+
+
+def _sanitize_child_opts(opts: Any) -> Dict:
+	"""Drop LLM-settable control/security keys from sub-runner opts; clamp max_iterations."""
+	if not isinstance(opts, dict):
+		return {}
+	from secator.loader import discover_tasks
+	# tasks also read output_path from a `<prefix>_output_path` / `<prefix>.output_path` key
+	# and from its short flag (e.g. nmap `oX`): drop those forms too
+	shorts = {
+		conf["short"] for cls in discover_tasks() for name, conf in cls.opts.items()
+		if name == "output_path" and conf.get("short")
+	}
+	clean = {}
+	for key, value in opts.items():
+		k = str(key)
+		if k in _FORBIDDEN_CHILD_OPT_KEYS or k in shorts or k.startswith("print_"):
+			continue
+		if k.endswith((".output_path", "_output_path")):
+			continue
+		clean[key] = value
+	# Clamp the AI-subagent iteration budget (bool is an int subclass — drop it).
+	mi = clean.get("max_iterations")
+	if isinstance(mi, bool):
+		clean.pop("max_iterations", None)
+	elif isinstance(mi, (int, float)):
+		clean["max_iterations"] = max(1, min(int(mi), _MAX_CHILD_ITERATIONS))
+	elif mi is not None:
+		clean.pop("max_iterations", None)
+	return clean
+
+
+def build_subagent_prompt(objective: str, targets: list, evidence: str) -> str:
+	"""Wrap the LLM-supplied subagent objective in a structured prompt.
+
+	The `objective` is used verbatim (the parent LLM's intent). `targets` scopes
+	the work; `evidence` (auto-gathered, may be empty) is prior findings the
+	subagent should NOT re-discover.
+	"""
+	targets_str = ", ".join(str(t) for t in targets) if targets else "(inherit parent scope)"
+	evidence_block = evidence.strip() if evidence.strip() else "(none — no prior findings for this scope)"
+	return (
+		f"## Objective\n{objective.strip() or '(no explicit objective given)'}\n\n"
+		f"## Scope\nWork ONLY within these target(s): {targets_str}\n\n"
+		f"## Already known (do not re-run tools that would re-discover these)\n{evidence_block}\n\n"
+		f"## Expected output\n"
+		f"1. Do the work needed to meet the objective, within scope.\n"
+		f"2. PERSIST your result — it's REQUIRED and is the ONLY output that survives (your prose "
+		f"is NOT saved and the parent CANNOT read your transcript). On an EXISTING vulnerability "
+		f"(`_uuid` from query_workspace), call `mark_vuln_exploited` with that `_uuid` "
+		f"(working PoC), `mark_vuln_false_positive` (disproved), or `mark_vuln_exploit_failed` "
+		f"(exploit attempt failed but the vuln may still be real). For a NEW finding, "
+		f"call `add_finding`. You MUST persist before finishing if you confirmed OR disproved "
+		f"anything.\n"
+		f"3. Finish with a 2-4 line HANDBACK: what you did, the verdict "
+		f"(confirmed / false-positive / inconclusive), and the `_uuid`(s) you persisted."
+	)

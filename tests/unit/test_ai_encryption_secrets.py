@@ -340,7 +340,7 @@ class TestToolArgsDecryptToCommand(unittest.TestCase):
 	def test_placeholders_decrypted_before_execution(self):
 		from secator.ai.actions import ActionContext, dispatch_action
 		from secator.ai.tools import coerce_stringified_args, tool_call_to_action
-		from secator.ai.utils import _decrypt_dict
+		from secator.ai.encryption import _decrypt_dict
 
 		enc = SensitiveDataEncryptor(salt="test")
 		tool_output = f"found ftp://admin:S3cr.t!@10.0.0.5/ and Authorization: Bearer {JWT}"

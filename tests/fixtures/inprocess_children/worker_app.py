@@ -15,7 +15,7 @@ from secator.celery import app
 def run_inprocess_child(targets):
 	from secator.ai.actions import ActionContext
 	from secator.ai.tools import _runner
-	from secator.ai.utils import _is_heavy_runner
+	from secator.ai.tools._runner import _is_heavy_runner
 	# In a worker, a child that would chunk is dispatched to its own queue, which this test
 	# worker does not consume: the dispatched child would never run and the task would wait
 	# for it forever. Record the dispatch decision, then force the child in-process so the

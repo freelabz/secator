@@ -10,6 +10,7 @@ from time import sleep
 from typing import Any, Dict, List, Optional
 
 from secator.ai.tools import STOP_TOOL_SCHEMA, STOP_TOOL_SCHEMA_SIMPLE
+from secator.rich import console
 
 
 # Sentinel answer meaning "dismiss this follow-up/stop prompt" — the user declined
@@ -166,7 +167,6 @@ class CLIBackend(InteractivityBackend):
 
 	def _handle_end_prompt(self, choices, **context):
 		"""Delegate the end-of-turn pause to the rich interactive menu."""
-		from secator.ai.utils import prompt_user
 		history = context.get("history")
 		if not history:
 			return None
@@ -321,7 +321,6 @@ class RemoteBackend(InteractivityBackend):
 			if isinstance(e, QueryBackendError):
 				# Keep a fatal backend error (e.g. rejected credentials) visible instead of silently dropping steers.
 				from secator.output_types import Warning
-				from secator.rich import console
 				console.print(Warning(message=f'Steer poll failed: {e.message}'))
 			return []
 		if not results:
@@ -658,3 +657,138 @@ def create_backend(mode: str, timeout: int = 600, query_engine: Any = None, poll
 		return TUIBackend()
 	else:
 		return AutoBackend()
+
+
+def prompt_user(history, max_iterations=10, choices=None,
+				mode="chat", model=None):
+	"""Prompt user for follow-up input via interactive menu.
+
+	Builds a unified menu with optional LLM-provided choices, plus Continue,
+	Summarize, and Exit. Does NOT mutate history — the caller is responsible
+	for adding the returned answer to history.
+
+	Args:
+		history: ChatHistory instance (read-only, used for token counts and compaction).
+		max_iterations: Current max iterations (used for continue message).
+		choices: Optional list of choice strings from the LLM's stop action.
+		model: Optional LLM model name for token count display.
+
+	Returns:
+		dict: {"answer": str, "extra_iters": int, "switch_mode": str|None}
+		None: to exit.
+	"""
+	from secator.definitions import IN_WORKER
+	if IN_WORKER:
+		return None
+	from secator.rich import InteractiveMenu
+	from secator.ai.llm import _format_token_breakdown
+	from secator.ai.prompts import format_continue
+
+	# Build title with token recap
+	title = "What's next?"
+	if model:
+		try:
+			from secator.ai.history import get_context_window
+			by_role = history.count_tokens_by_role(model)
+			ctx_window = get_context_window(model)
+			token_str, ctx_str, role_str = _format_token_breakdown(by_role['total'], ctx_window, by_role)
+			title += f" [gray42]• {token_str}/[dim red]{ctx_str}[/] ({role_str})[/]"
+		except Exception:
+			pass
+
+	try:
+		options = []
+
+		# Insert LLM-provided choices first (selectable for multi-select via Space)
+		if choices:
+			for choice in choices:
+				options.append({
+					"label": choice,
+					"input": True,
+					"action": "choice",
+					"selectable": True,
+				})
+
+			# Add "All of the above" when 2+ choices
+			if len(choices) >= 2:
+				options.append({
+					"label": "All of the above",
+					"input": True,
+					"action": "all_choices",
+				})
+
+		# Default options (always present)
+		continue_label = f"Continue to {mode}"
+		default_options = [
+			{"label": continue_label, "input": True, "action": "continue"},
+			{"label": "Summarize", "input": True, "action": "summarize", "default": "Summarize all findings so far"},
+		]
+
+		# Add "Compact context" when context is >50% full
+		if model:
+			try:
+				from secator.ai.history import get_context_window, OUTPUT_TOKEN_RESERVATION
+				by_role = history.count_tokens_by_role(model)
+				ctx_window = get_context_window(model)
+				usable = ctx_window - OUTPUT_TOKEN_RESERVATION
+				pct_used = (by_role["total"] / usable * 100) if usable > 0 else 0
+				if pct_used >= 25:
+					default_options.append({"label": f"Compact context ({pct_used:.0f}% full)", "action": "compact"})
+			except Exception:
+				pass
+
+		default_options.append({"label": "Exit", "action": "exit"})
+		options.extend(default_options)
+
+		result = InteractiveMenu(title, options).show()
+		if result is None:
+			return None
+
+		idx_or_indices, value = result
+
+		# Multi-select: Space-toggled multiple choices
+		if isinstance(idx_or_indices, list):
+			selected_choices = [options[i]["label"] for i in idx_or_indices if options[i].get("selectable")]
+			if selected_choices:
+				numbered = [f"{i}) {c}" for i, c in enumerate(selected_choices, 1)]
+				msg = f"Do all of the following: {', '.join(numbered)}"
+				if value:
+					msg += f". Additional instructions: {value}"
+				return {"answer": msg, "extra_iters": max_iterations}
+
+		idx = idx_or_indices
+		action = options[idx].get("action")
+
+		if action == "continue":
+			msg = value if value else format_continue(0, max_iterations)
+			return {"answer": msg, "extra_iters": max_iterations}
+
+		if action == "summarize":
+			summary_msg = value if value else "Summarize all findings so far and provide a final report."
+			return {"answer": summary_msg, "extra_iters": 1, "switch_mode": "chat"}
+
+		if action == "choice":
+			choice_label = options[idx].get("label", "")
+			msg = choice_label
+			if value:
+				msg = f"{choice_label}: {value}"
+			return {"answer": msg, "extra_iters": 1}
+
+		if action == "all_choices":
+			numbered = [f"{i}) {c}" for i, c in enumerate(choices, 1)]
+			msg = f"Do all of the following: {', '.join(numbered)}"
+			if value:
+				msg += f". Additional instructions: {value}"
+			return {"answer": msg, "extra_iters": max_iterations}
+
+		if action == "compact":
+			old_tokens = history.count_tokens(model)
+			history.compact(model)
+			new_tokens = history.count_tokens(model)
+			console.print(f"[bold green]Compacted context: {old_tokens} -> {new_tokens} tokens[/]")
+			return prompt_user(history, max_iterations, choices, mode, model)
+
+		# exit
+		return None
+	except (KeyboardInterrupt, EOFError):
+		return None

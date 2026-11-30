@@ -146,7 +146,7 @@ class TestApiBackendSendsExclusion(unittest.TestCase):
 class TestModelFacingPaths(unittest.TestCase):
 
 	def test_union_live_results_drops_the_map_from_disk_and_live(self):
-		from secator.ai.utils import _union_live_results
+		from secator.ai.tools.findings import _union_live_results
 		out = _union_live_results([dict(PII), dict(PORT)], [dict(PII), dict(RESPONSE)], {}, 0)
 		self.assertEqual(sorted(r["_uuid"] for r in out), ["ai-1", "port-1"])
 

@@ -12,12 +12,12 @@ the vuln rollup) are used only by these tools.
 import copy
 import threading
 import json
-from typing import Dict, Generator, Optional
+from typing import Dict, Generator, List, Optional
 from dataclasses import fields
 from datetime import datetime, timezone
 from secator.output_types import ExploitAttempt, Ai, Error, Info, OutputType, Warning, FINDING_TYPES
-from secator.utils import debug
-from secator.ai.utils import _decrypt_dict, _union_live_results, loads_lenient, _coerce_finding_fields
+from secator.utils import debug, to_datetime
+from secator.ai.encryption import _decrypt_dict
 from secator.ai.actions import ActionContext, _get_result_context
 from secator.ai.tools.base import BaseTool, _DESCRIPTION_SCHEMA
 
@@ -1669,3 +1669,207 @@ class AddNote(BaseTool):
 			},
 			_context=context,
 		)
+
+
+def loads_lenient(s: str):
+	"""json.loads, tolerating trailing junk after a complete top-level {...}/[...].
+
+	LLMs occasionally append an extra brace or prose after an otherwise-valid JSON
+	object (observed: `{"_type":"vulnerability",...}}}` with a stray `}`). A strict
+	json.loads rejects the whole thing; here, on failure, we re-parse just the first
+	balanced top-level object/array. Raises the ORIGINAL JSONDecodeError if no such
+	balanced prefix exists, so the caller's clear error message still fires.
+	"""
+	try:
+		return json.loads(s)
+	except json.JSONDecodeError as first:
+		s2 = s.strip()
+		if not s2 or s2[0] not in "{[":
+			raise first
+		open_ch = s2[0]
+		close_ch = "}" if open_ch == "{" else "]"
+		depth = 0
+		in_str = False
+		esc = False
+		for i, ch in enumerate(s2):
+			if in_str:
+				if esc:
+					esc = False
+				elif ch == "\\":
+					esc = True
+				elif ch == '"':
+					in_str = False
+				continue
+			if ch == '"':
+				in_str = True
+			elif ch == open_ch:
+				depth += 1
+			elif ch == close_ch:
+				depth -= 1
+				if depth == 0:
+					return json.loads(s2[:i + 1])  # may raise; the balanced prefix is still invalid
+		raise first
+
+
+def _union_live_results(persisted: List[Dict], live_results: List[Dict], query_filter: Dict, limit: int) -> List[Dict]:
+	"""Union backend results with this run's in-memory findings (local driver only).
+
+	The live findings are filtered by the SAME query via an in-memory json backend,
+	then merged into the backend (disk) results and deduped by ``_uuid`` (backend wins),
+	respecting ``limit``. Makes query_workspace the single source of truth under the
+	local driver, whose JSON exporter only writes to disk at end-of-run.
+	"""
+	from secator.query._base import is_internal_doc
+	# never surface internal ai docs (the placeholder map) to the model, whatever the query
+	persisted = [r for r in persisted if not is_internal_doc(r)]
+	if not live_results:
+		return persisted
+	# Filter this run's in-memory findings by the SAME query in-process. The JsonBackend
+	# no longer reads an in-memory `results` context (it streams from disk), so we match
+	# each live dict directly with the store's own matcher, then merge into the disk-backed
+	# results and dedupe by ``_uuid`` (backend wins), respecting ``limit``.
+	from secator.query.json import match_query
+	seen = {r.get("_uuid") for r in persisted if r.get("_uuid")}
+	for r in live_results:
+		if is_internal_doc(r) or not match_query(r, query_filter):
+			continue
+		u = r.get("_uuid")
+		if u and u in seen:
+			continue
+		persisted.append(r)
+		if u:
+			seen.add(u)
+	return persisted[:limit] if limit else persisted
+
+
+def _resolve_field_type(f) -> Optional[type]:
+	"""Resolve a dataclass field's declared type to a concrete builtin type.
+
+	Mirrors ``OutputType.validate_fields``: ``f.type`` may be an actual type
+	(``bool``) or — under ``from __future__ import annotations`` — a string
+	annotation (``'bool'``). Returns the concrete type (``bool``/``int``/
+	``float``/``list``/``dict``/``str``) or ``None`` if it can't be resolved.
+	"""
+	t = f.type
+	# Actual type, e.g. bool / int / float / str
+	if isinstance(t, type):
+		return t
+	# Typing generic, e.g. List[str] -> list
+	origin = getattr(t, '__origin__', None)
+	if origin is not None:
+		return origin
+	# String annotation, e.g. 'bool', 'int', "List[str]"
+	if isinstance(t, str):
+		name = t.split('[', 1)[0].strip().lower()
+		return {
+			'bool': bool, 'int': int, 'float': float,
+			'str': str, 'list': list, 'dict': dict, 'datetime': datetime,
+		}.get(name)
+	return None
+
+
+def _coerce_finding_fields(cls, data: Dict) -> Dict:
+	"""Coerce AI-provided scalar values to a finding class's declared field types.
+
+	LLMs frequently emit wrong-typed scalars (a ``bool`` field as the string
+	``"true"``, an ``int`` as ``"3"``). This fixes *obvious* type mismatches
+	before validation so the finding isn't rejected for model type sloppiness.
+
+	Only coerces when safe; unknown keys, already-correct values, and
+	unparseable values are left untouched (validation will still surface a real
+	error rather than silently dropping data).
+	"""
+	field_types = {f.name: _resolve_field_type(f) for f in fields(cls)}
+	for key, value in list(data.items()):
+		if key.startswith('_'):
+			continue
+		expected = field_types.get(key)
+		if expected is None or value is None:
+			continue
+		# A scalar `str` field handed list-shaped data: the model packs multiple values into a
+		# single field (e.g. `matched_at` as '["http://a","http://b"]' or a real list). A str value
+		# already "matches" str and would slip past the type check below and get stored as an ugly
+		# literal; a real list would be rejected by validate_fields. Unwrap to the first element so
+		# it lands as a clean scalar. ponytail: first element is the representative location; extra
+		# ones are dropped (a scalar field holds one). Mirrors the list-field coercion below.
+		if expected is str:
+			parsed = value
+			if isinstance(value, str):
+				s = value.strip()
+				if s.startswith('[') and s.endswith(']'):
+					try:
+						loaded = json.loads(s)
+						if isinstance(loaded, list):
+							parsed = loaded
+					except (json.JSONDecodeError, TypeError):
+						parsed = value
+			if isinstance(parsed, list):
+				if not parsed:
+					data[key] = ''
+				elif isinstance(parsed[0], str):
+					data[key] = parsed[0]
+				# else: a non-string element (None, dict, ...) — leave the value unchanged so
+				# validate_fields rejects the malformed type instead of storing "None"/a dict repr.
+			continue
+		# datetime fields: the model can only send JSON, so accept ISO 8601 strings, epoch numbers
+		# and Mongo extended JSON ({'$date': ...}) and coerce to an aware UTC datetime. Unparseable
+		# values are left as-is so validate_fields rejects them with the expected format.
+		if expected is datetime:
+			parsed = to_datetime(value)
+			if parsed is not None:
+				data[key] = parsed
+			continue
+		# Already the right type (note: bool is a subclass of int, so guard it).
+		if isinstance(value, expected) and not (expected is int and isinstance(value, bool)):
+			continue
+
+		if expected is bool:
+			if isinstance(value, bool):
+				continue
+			if isinstance(value, int):
+				data[key] = bool(value)
+			elif isinstance(value, str):
+				s = value.strip().lower()
+				if s in ('true', '1', 'yes', 'on'):
+					data[key] = True
+				elif s in ('false', '0', 'no', 'off', ''):
+					data[key] = False
+		elif expected is int:
+			# Avoid coercing real bools into ints.
+			if isinstance(value, bool):
+				continue
+			if isinstance(value, float):
+				if value.is_integer():
+					data[key] = int(value)
+			elif isinstance(value, str):
+				try:
+					data[key] = int(value)
+				except ValueError:
+					try:
+						f_val = float(value)
+						if f_val.is_integer():
+							data[key] = int(f_val)
+					except ValueError:
+						pass
+		elif expected is float:
+			if isinstance(value, bool):
+				continue
+			if isinstance(value, int):
+				data[key] = float(value)
+			elif isinstance(value, str):
+				try:
+					data[key] = float(value)
+				except ValueError:
+					pass
+		elif expected is list:
+			if isinstance(value, str):
+				s = value.strip()
+				if s.startswith('['):
+					try:
+						parsed = json.loads(s)
+						if isinstance(parsed, list):
+							data[key] = parsed
+					except (json.JSONDecodeError, TypeError):
+						pass
+		# str fields: leave as-is (don't stringify); unknown types: leave untouched.
+	return data

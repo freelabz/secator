@@ -11,7 +11,6 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from secator.output_types import Ai, Error, Info, Warning, OutputType
 from secator.utils import format_token_count
-from secator.ai.utils import _build_action_display, _is_approved, _format_action_error, _get_action_label
 
 
 @dataclass
@@ -167,7 +166,8 @@ def _ask_and_check(ctx: ActionContext, is_remote: bool, question: str, permissio
 	if is_remote:
 		yield ctx.backend.build_pending_prompt(**ask_kwargs)
 	response = ctx.backend.ask_user(**ask_kwargs) if ctx.backend else None
-	if not _is_approved(response):
+	# Only an explicit "allow" approves: no answer or any other answer denies (fail closed).
+	if not response or response.get("answer") != "allow":
 		if getattr(ctx.backend, "interactive", True) is False:
 			return UnansweredDenial(f"{deny_message} ({UNANSWERED_ASK})")
 		return deny_message
@@ -448,15 +448,17 @@ def safe_dispatch_action(action: Dict, ctx: ActionContext) -> Generator:
 	``GeneratorExit`` (all ``BaseException`` subclasses) propagate so legitimate
 	control-flow and generator close are never swallowed.
 	"""
-	import traceback as _traceback
+	import traceback
 	try:
 		yield from dispatch_action(action, ctx)
 	except Exception as e:  # noqa: BLE001 - per-action resilience: feed error back to LLM, never abort the loop
-		context = _get_result_context(action, ctx)
+		# The error type and message plus the last frames, capped so a deep traceback stays small.
+		tb = traceback.format_exc()
+		detail = "\n".join([f"{type(e).__name__}: {e}" if str(e) else type(e).__name__] + tb.strip().splitlines()[-6:])
 		yield Error(
-			message=_format_action_error(e),
-			traceback=_traceback.format_exc(),
-			_context=context,
+			message=f"Action failed with error: {_truncate(detail, 400)}\nFix the issue and try again.",
+			traceback=tb,
+			_context=_get_result_context(action, ctx),
 		)
 
 
@@ -688,3 +690,55 @@ def _run_batch(actions: List[Dict], ctx: ActionContext) -> Generator:
 	for idx, result in sorted(all_results, key=lambda x: x[0]):
 		for item in result["results"]:
 			yield item
+
+
+def _build_action_display(action: Dict) -> str:
+	"""Build a display string for the action being checked.
+
+	Returns a concise description of the command/task/workflow for prompt context.
+	"""
+	action_type = action.get("action", "")
+	if action_type == "shell":
+		return action.get("command", "")
+	elif action_type in ("task", "workflow"):
+		name = action.get("name", "")
+		targets = action.get("targets", [])
+		opts = action.get("opts", {})
+		parts = [f"{action_type}: {name}"]
+		if targets:
+			parts.append(f"targets={targets}")
+		if opts:
+			parts.append(f"opts={opts}")
+		return " ".join(parts)
+	return ""
+
+
+def _truncate(text: str, max_chars: int) -> str:
+	"""Cap ``text`` to ~``max_chars``, keeping head + tail so both the start and the
+	final lines survive, with a clear marker for the dropped middle. Short text is
+	returned unchanged (no marker)."""
+	if len(text) <= max_chars:
+		return text
+	dropped = len(text) - max_chars
+	half = max_chars // 2
+	return f"{text[:half]}\n…(truncated {dropped} chars)…\n{text[-(max_chars - half):]}"
+
+
+def _get_action_label(action: Dict) -> str:
+	"""Get a display label for an action."""
+	act_type = action.get("action", "unknown")
+	if act_type in ("task", "workflow"):
+		name = action.get("name", "?")
+		opts = action.get("opts", {})
+		# Defensive: a model may stringify `opts` (coerced at the tool-call boundary,
+		# but a malformed value can survive as a str) — never crash a display label.
+		session_name = opts.get("session_name", "") if isinstance(opts, dict) else ""
+		if session_name:
+			return session_name
+		targets = action.get("targets", [])
+		target_str = targets[0] if len(targets) == 1 else f"{len(targets)} targets"
+		return f"{name} on {target_str}"
+	elif act_type == "shell":
+		cmd = action.get("command", "")[:40]
+		return f"shell: {cmd}"
+	return act_type

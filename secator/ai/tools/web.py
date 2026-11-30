@@ -89,7 +89,7 @@ from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 from typing import Dict, Generator
 from secator.utils import debug
 from secator.output_types import Ai, Error, Info
-from secator.ai.utils import _decrypt_dict
+from secator.ai.encryption import _decrypt_dict
 from secator.ai.llm import _ssl_verify
 from secator.ai.actions import ActionContext, _get_result_context
 from secator.ai.tools.base import BaseTool

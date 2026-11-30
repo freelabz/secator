@@ -743,7 +743,7 @@ class TestPromptUserAllChoices(unittest.TestCase):
     @patch('secator.definitions.IN_WORKER', False)
     def test_all_choices_not_shown_with_single_choice(self, mock_menu_class):
         """All of the above should not appear with only 1 choice."""
-        from secator.ai.utils import prompt_user
+        from secator.ai.interactivity import prompt_user
         from secator.ai.history import ChatHistory
 
         mock_menu = MagicMock()
@@ -766,7 +766,7 @@ class TestPromptUserAllChoices(unittest.TestCase):
     @patch('secator.definitions.IN_WORKER', False)
     def test_all_choices_shown_with_multiple_choices(self, mock_menu_class):
         """All of the above should appear with 2+ choices."""
-        from secator.ai.utils import prompt_user
+        from secator.ai.interactivity import prompt_user
         from secator.ai.history import ChatHistory
 
         mock_menu = MagicMock()
@@ -788,7 +788,7 @@ class TestPromptUserAllChoices(unittest.TestCase):
     @patch('secator.definitions.IN_WORKER', False)
     def test_all_choices_position_after_llm_choices(self, mock_menu_class):
         """All of the above should appear after LLM choices, before defaults."""
-        from secator.ai.utils import prompt_user
+        from secator.ai.interactivity import prompt_user
         from secator.ai.history import ChatHistory
 
         mock_menu = MagicMock()
@@ -812,7 +812,7 @@ class TestPromptUserAllChoices(unittest.TestCase):
     @patch('secator.definitions.IN_WORKER', False)
     def test_all_choices_formats_message_correctly(self, mock_menu_class):
         """Selecting All of the above should format all choices into numbered list."""
-        from secator.ai.utils import prompt_user
+        from secator.ai.interactivity import prompt_user
         from secator.ai.history import ChatHistory
 
         choices = ["Scan for ports", "Enumerate subdomains"]
@@ -834,7 +834,7 @@ class TestPromptUserAllChoices(unittest.TestCase):
     @patch('secator.definitions.IN_WORKER', False)
     def test_all_choices_with_extra_instructions(self, mock_menu_class):
         """Extra user input should be appended to the message."""
-        from secator.ai.utils import prompt_user
+        from secator.ai.interactivity import prompt_user
         from secator.ai.history import ChatHistory
 
         choices = ["Choice A", "Choice B"]
@@ -1060,7 +1060,7 @@ class TestSanitizedEnv(unittest.TestCase):
     names (openai_api_key, database_password) can't leak to AI-run shell commands."""
 
     def test_strips_secrets_regardless_of_case(self):
-        from secator.ai.utils import _sanitized_env
+        from secator.ai.tools.runners import _sanitized_env
         env = {
             "PATH": "/usr/bin",
             "openai_api_key": "sk-leak",
@@ -1069,7 +1069,7 @@ class TestSanitizedEnv(unittest.TestCase):
             "My_Token": "leak",
             "HOME": "/home/u",
         }
-        with patch("secator.ai.utils.os.environ", env):
+        with patch("os.environ", env):
             out = _sanitized_env()
         self.assertEqual(set(out), {"PATH", "HOME"})
 
@@ -1078,22 +1078,22 @@ class TestLoadsLenient(unittest.TestCase):
     """Tolerate a stray trailing brace / prose the LLM appends after valid JSON."""
 
     def test_parses_valid(self):
-        from secator.ai.utils import loads_lenient
+        from secator.ai.tools.findings import loads_lenient
         self.assertEqual(loads_lenient('{"_type": "vulnerability"}'), {"_type": "vulnerability"})
 
     def test_recovers_from_trailing_brace(self):
-        from secator.ai.utils import loads_lenient
+        from secator.ai.tools.findings import loads_lenient
         # The exact string that failed in production (one stray trailing '}').
         s = '{"_type": "vulnerability", "id": {"$regex": "CVE-2021-41773"}}}'
         self.assertEqual(loads_lenient(s), {"_type": "vulnerability", "id": {"$regex": "CVE-2021-41773"}})
 
     def test_recovers_from_trailing_prose(self):
-        from secator.ai.utils import loads_lenient
+        from secator.ai.tools.findings import loads_lenient
         self.assertEqual(loads_lenient('{"_type": "port"}  <- my query'), {"_type": "port"})
 
     def test_still_raises_on_truly_broken(self):
         import json
-        from secator.ai.utils import loads_lenient
+        from secator.ai.tools.findings import loads_lenient
         with self.assertRaises(json.JSONDecodeError):
             loads_lenient('{"_type": "vulnerability"')  # unclosed, no balanced prefix
 
@@ -1103,7 +1103,7 @@ class TestSecretGuards(unittest.TestCase):
     dangerous=True disables the permission engine)."""
 
     def test_denies_config_env_and_proc_environ_reads(self):
-        from secator.ai.utils import _denied_secret_read
+        from secator.ai.tools.runners import _denied_secret_read
         for cmd in (
             "cat /home/secator/.secator/config.yml",
             "cat ~/.secator/config.yaml",
@@ -1114,7 +1114,7 @@ class TestSecretGuards(unittest.TestCase):
             self.assertIsNotNone(_denied_secret_read(cmd), cmd)
 
     def test_allows_legit_reads(self):
-        from secator.ai.utils import _denied_secret_read
+        from secator.ai.tools.runners import _denied_secret_read
         for cmd in (
             "cat ~/.secator/reports/Test_lab/tasks/0/.outputs/CVE-2021-41773/Dockerfile",
             "curl http://target/etc/passwd",
@@ -1123,10 +1123,10 @@ class TestSecretGuards(unittest.TestCase):
             self.assertIsNone(_denied_secret_read(cmd), cmd)
 
     def test_scrubs_connection_string_and_key_values(self):
-        from secator.ai.utils import _scrub_secrets
+        from secator.ai.tools.runners import _scrub_secrets
         env = {"SECATOR_ADDONS_MONGODB_URL": "mongodb://secator:s3cr3tpw@mongo-svc:27017?authSource=admin",
                "OPENAI_API_KEY": "sk-abcdef123456"}
-        with patch("secator.ai.utils.os.environ", env):
+        with patch("os.environ", env):
             out = _scrub_secrets(
                 "url=mongodb://secator:s3cr3tpw@mongo-svc:27017?authSource=admin key=sk-abcdef123456 "
                 "broker=amqp://user:pass@rabbit:5672//")
@@ -1225,7 +1225,7 @@ class TestCoerceMatchedAt(unittest.TestCase):
 	for a real list, rejected by validate_fields. Coerce it to a clean scalar (first location)."""
 
 	def _coerce(self, **fields):
-		from secator.ai.utils import _coerce_finding_fields
+		from secator.ai.tools.findings import _coerce_finding_fields
 		from secator.output_types.vulnerability import Vulnerability
 		return _coerce_finding_fields(Vulnerability, dict(name='x', **fields))
 

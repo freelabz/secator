@@ -20,12 +20,12 @@ from secator.rich import console, maybe_status
 from secator.utils import debug, strip_ansi
 from secator.ai.actions import (
 	ActionContext, check_guardrails, safe_dispatch_action, _run_batch, USAGE_COUNTERS, UNANSWERED_ASK,
-	UnansweredDenial,
+	UnansweredDenial, _build_action_display,
 )
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import create_backend, DISMISS_ANSWER, RemoteBackend, UserInputTimeout
-from secator.ai.encryption import SensitiveDataEncryptor, find_placeholders, maybe_encrypt
-from secator.ai.history import ChatHistory, truncate_to_tokens, get_context_window, cap_message
+from secator.ai.encryption import SensitiveDataEncryptor, _decrypt_dict, find_placeholders, maybe_encrypt
+from secator.ai.history import ChatHistory, TOOL_ACK_RESULT, truncate_to_tokens, get_context_window, cap_message
 from secator.ai.prompts import (
 	load_prompt, get_system_prompt, get_mode_config, format_tool_result, format_continue, MODES, MODE_ALIASES,
 	normalize_mode, AI_MAX_RESULTS, build_subagent_permissions,
@@ -37,8 +37,6 @@ from secator.ai.setup import setup_ai
 from secator.ai.session import (
 	save_history, show_session_picker, pick_session_via_backend, replay_session, restore_history_from_db,
 	print_session_results)
-from secator.ai.utils import _decrypt_dict, _build_action_display
-from secator.ai.history import TOOL_ACK_RESULT
 from secator.ai.llm import call_llm, init_llm, format_llm_status, parse_text_tool_calls, LLMRefusalError
 
 

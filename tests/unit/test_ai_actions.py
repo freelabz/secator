@@ -19,7 +19,10 @@ if ADDONS_ENABLED['ai']:
 	)
 	from secator.ai.tools._sandbox import _sandbox_image
 	from secator.ai.tools.runners import _MAX_SHELL_OUTPUT_CHARS
-	from secator.ai.utils import _decrypt_dict, _coerce_finding_fields, _sanitize_child_opts, _truncate
+	from secator.ai.encryption import _decrypt_dict
+	from secator.ai.actions import _truncate
+	from secator.ai.tools._runner import _sanitize_child_opts
+	from secator.ai.tools.findings import _coerce_finding_fields
 	# Built-in handlers are now the tools' run() methods (secator/ai/tools/<tool>.py).
 	from secator.ai.tools.session import Stop
 	from secator.ai.tools.runners import RunShell
@@ -33,7 +36,7 @@ if ADDONS_ENABLED['ai']:
 	_handle_add_finding = AddFinding().run
 	_handle_mark_vuln_exploited = MarkVulnExploited().run
 	_handle_mark_vuln_false_positive = MarkVulnFalsePositive().run
-	from secator.ai.utils import _MAX_CHILD_ITERATIONS
+	from secator.ai.tools._runner import _MAX_CHILD_ITERATIONS
 	from secator.runners import Task
 	from secator.output_types import Ai, Error, Info, Warning, Vulnerability, Url, ExploitAttempt
 	from tests.unit.test_ai_finding_mgmt import FakeEngine
@@ -610,7 +613,7 @@ class TestHandleQuery(unittest.TestCase):
 	def test_union_live_results_dedup_and_filter(self):
 		"""_union_live_results filters live by the query, merges into backend results,
 		and dedupes by _uuid (backend wins)."""
-		from secator.ai.utils import _union_live_results
+		from secator.ai.tools.findings import _union_live_results
 		persisted = [{"_uuid": "a", "_type": "port"}]
 		live = [{"_uuid": "a", "_type": "port"},   # dup -> deduped
 				{"_uuid": "b", "_type": "port"},   # new -> included
@@ -1896,7 +1899,7 @@ class TestRunBatch(unittest.TestCase):
     def test_get_action_label_tolerates_stringified_opts(self):
         """Regression: a str `opts` (model stringified it) must not crash the
         batch label with AttributeError('str' object has no attribute 'get')."""
-        from secator.ai.utils import _get_action_label
+        from secator.ai.actions import _get_action_label
         label = _get_action_label(
             {"action": "task", "name": "nmap", "targets": ["10.0.0.1"], "opts": '{"session_name": "x"}'})
         self.assertEqual(label, "nmap on 10.0.0.1")  # falls back to name-on-target, no crash
@@ -2192,7 +2195,7 @@ class TestChildContextParenting(unittest.TestCase):
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestBuildSubagentPrompt(unittest.TestCase):
 	def test_structure_sections_and_objective(self):
-		from secator.ai.utils import build_subagent_prompt
+		from secator.ai.tools._runner import build_subagent_prompt
 		p = build_subagent_prompt("Test auth on the API", ["10.0.0.1", "app.x.com"], "- Port 443 open")
 		self.assertIn("## Objective", p)
 		self.assertIn("Test auth on the API", p)          # objective verbatim
@@ -2213,7 +2216,7 @@ class TestBuildSubagentPrompt(unittest.TestCase):
 		self.assertIn("HANDBACK", p)
 
 	def test_empty_evidence_renders_none(self):
-		from secator.ai.utils import build_subagent_prompt
+		from secator.ai.tools._runner import build_subagent_prompt
 		p = build_subagent_prompt("Do X", ["t.com"], "")
 		self.assertIn("(none", p.lower())                 # explicit "none" marker
 

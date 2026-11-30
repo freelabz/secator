@@ -7,9 +7,8 @@ from unittest import mock
 from celery import signals
 
 from secator import celery_signals
-from secator.ai import utils
 from secator.ai.tools import _runner
-from secator.ai.utils import _is_heavy_runner
+from secator.ai.tools._runner import _is_heavy_runner
 from secator.celery import app
 
 
@@ -22,7 +21,7 @@ class TestIsHeavyRunner(unittest.TestCase):
 
 	@contextmanager
 	def _cfg(self, profiles=('large', 'extra_large'), max_targets=10):
-		ai = utils.CONFIG.addons.ai
+		ai = _runner.CONFIG.addons.ai
 		prev = ai.dispatch_profiles, ai.inline_max_targets
 		ai.dispatch_profiles, ai.inline_max_targets = list(profiles), max_targets
 		try:
@@ -58,9 +57,9 @@ class TestIsHeavyRunner(unittest.TestCase):
 			self.assertTrue(_is_heavy_runner('task', 'whois', {}, ['a', 'b']))
 
 	def test_chunk_size_override_is_honored(self):
-		real = utils.CONFIG
+		real = _runner.CONFIG
 		cfg = SimpleNamespace(addons=real.addons, tasks=SimpleNamespace(overrides={'httpx': {'input_chunk_size': 2}}))
-		with self._cfg(), mock.patch.object(utils, 'CONFIG', cfg), mock.patch('secator.runners._helpers.CONFIG', cfg):
+		with self._cfg(), mock.patch.object(_runner, 'CONFIG', cfg), mock.patch('secator.runners._helpers.CONFIG', cfg):
 			self.assertFalse(_is_heavy_runner('task', 'httpx', {}, ['a', 'b']))
 			self.assertTrue(_is_heavy_runner('task', 'httpx', {}, ['a', 'b', 'c']))
 
@@ -286,7 +285,7 @@ class TestRunRunnerDispatch(unittest.TestCase):
 		patches = [
 			mock.patch.object(_runner, '_get_result_context', return_value={}),
 			mock.patch.object(_runner, '_child_preamble', return_value=({}, None)),
-			mock.patch.object(_runner, 'Task', mock.MagicMock(return_value=child)),
+			mock.patch.object(_runner, 'Task', mock.MagicMock(return_value=child, get_task_class=_runner.Task.get_task_class)),
 			mock.patch('secator.celery.IN_WORKER', in_worker),
 		]
 		for p in patches:
