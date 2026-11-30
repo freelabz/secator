@@ -133,7 +133,10 @@ def _ensure_sandbox_container(ctx: "ActionContext", context: Dict) -> str:
 	# worker + dind both mount; the dind bind resolves it into the nested container). Without this
 	# the model's worker-style paths 404 and it wastes a turn `mkdir -p`-ing them.
 	from secator.config import CONFIG
+	from secator.output_types import Info
+	from secator.rich import console, maybe_status
 	reports_dir = str(CONFIG.dirs.reports)
+	image = _sandbox_image()
 	created = False
 	# Serialize the create: shells in the SAME run share one container, so two arriving
 	# before it exists would both `rm` + `run` the same name — the loser's `docker run`
@@ -143,15 +146,20 @@ def _ensure_sandbox_container(ctx: "ActionContext", context: Dict) -> str:
 	with _SANDBOX_CREATE_LOCK:
 		if not _sandbox_is_running(name):
 			subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-			run = subprocess.run([
-				"docker", "run", "-d", "--name", name,
-				"--memory", _SANDBOX_MEMORY, "--pids-limit", _SANDBOX_PIDS,
-				*(["--network", _SANDBOX_NETWORK] if _SANDBOX_NETWORK else []),
-				"-v", f"{name}:/work", "-v", f"{reports_dir}:{reports_dir}", "-w", "/work",
-				# Override the image ENTRYPOINT: the default secator image's is `secator`, which
-				# would turn the keep-alive into `secator sleep infinity` and exit at once.
-				"--entrypoint", "sleep", _sandbox_image(), "infinity",
-			], capture_output=True, text=True)
+			# `docker run` pulls a missing image silently: say so, the first pull can take a while.
+			pulling = subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode != 0
+			status = (f"Pulling image {image} (first run, this can take a minute)…" if pulling
+			          else "Starting the isolated container…")
+			with maybe_status(f"[bold orange3]{status}[/]", spinner="dots"):
+				run = subprocess.run([
+					"docker", "run", "-d", "--name", name,
+					"--memory", _SANDBOX_MEMORY, "--pids-limit", _SANDBOX_PIDS,
+					*(["--network", _SANDBOX_NETWORK] if _SANDBOX_NETWORK else []),
+					"-v", f"{name}:/work", "-v", f"{reports_dir}:{reports_dir}", "-w", "/work",
+					# Override the image ENTRYPOINT: the default secator image's is `secator`, which
+					# would turn the keep-alive into `secator sleep infinity` and exit at once.
+					"--entrypoint", "sleep", image, "infinity",
+				], capture_output=True, text=True)
 			if run.returncode != 0:
 				# A concurrent creator (another thread on this dockerd) may have won the
 				# race — if the container is up now, use it. Otherwise surface docker's
@@ -183,7 +191,9 @@ def _ensure_sandbox_container(ctx: "ActionContext", context: Dict) -> str:
 		except Exception:
 			pass
 		if _SANDBOX_PACKAGES.strip():
-			_install_base_packages(name)
+			with maybe_status("[bold orange3]Setting up the isolated container…[/]", spinner="dots"):
+				_install_base_packages(name)
+		console.print(Info(message=f"Isolated container {name} ready ({image})"))
 	return name
 
 

@@ -6,6 +6,7 @@ Covers the two behavioral guarantees of isolated mode, without any real Docker:
 while the transcript still shows the original command.
 """
 import unittest
+from contextlib import nullcontext
 from unittest.mock import patch
 
 from secator.definitions import ADDONS_ENABLED
@@ -142,8 +143,9 @@ class TestSandboxCreateRace(unittest.TestCase):
 class TestSandboxStartAndBootstrap(unittest.TestCase):
 	"""Sandbox start overrides the image entrypoint; base packages use the image's package manager."""
 
-	def _create(self, pm="apk", install_rc=0, running_after_start=True):
+	def _create(self, pm="apk", install_rc=0, running_after_start=True, image_present=True):
 		from secator.ai.tools import _sandbox as A
+		from secator.output_types import Warning
 		calls = []
 		inspects = iter(["false", "false", "true" if running_after_start else "false"])
 
@@ -151,6 +153,8 @@ class TestSandboxStartAndBootstrap(unittest.TestCase):
 			calls.append(argv)
 			if argv[:2] == ["docker", "inspect"]:
 				return _CP(0, next(inspects))
+			if argv[:3] == ["docker", "image", "inspect"]:
+				return _CP(0 if image_present else 1)
 			if argv[:2] == ["docker", "exec"] and "command -v" in argv[-1]:
 				return _CP(0 if pm else 1, f"{pm}\n" if pm else "")
 			if argv[:2] == ["docker", "exec"] and "/etc/gai.conf" not in argv[-1]:
@@ -158,11 +162,16 @@ class TestSandboxStartAndBootstrap(unittest.TestCase):
 			return _CP(0)
 
 		pkgs = patch.object(A, "_SANDBOX_PACKAGES", "git curl python3-pip")
-		with patch("subprocess.run", side_effect=fake_run), patch("secator.rich.console.print") as printed, pkgs:
+		status = patch("secator.rich.maybe_status", side_effect=lambda *a, **kw: nullcontext())
+		printed = patch("secator.rich.console.print")
+		with patch("subprocess.run", side_effect=fake_run), printed as printed, pkgs, status as status:
 			name = A._ensure_sandbox_container(_ctx(isolated=True), {"run_id": "r-boot"})
 		installs = [c for c in calls if c[:2] == ["docker", "exec"] and "command -v" not in c[-1]
 		            and "/etc/gai.conf" not in c[-1]]
-		return name, calls, installs, printed
+		self.printed = [c[0][0] for c in printed.call_args_list]
+		self.statuses = [c[0][0] for c in status.call_args_list]
+		warnings = [i.message for i in self.printed if isinstance(i, Warning)]
+		return name, calls, installs, warnings
 
 	def test_work_dir_is_made_writable_as_root(self):
 		_, calls, _, _ = self._create()
@@ -194,11 +203,11 @@ class TestSandboxStartAndBootstrap(unittest.TestCase):
 		self.assertIn("exited right after start", str(cm.exception))
 
 	def test_alpine_uses_apk_with_mapped_names_as_root(self):
-		_, _, installs, printed = self._create(pm="apk")
+		_, _, installs, warnings = self._create(pm="apk")
 		self.assertEqual(len(installs), 1)
 		self.assertEqual(installs[0][2:4], ["-u", "0"])
 		self.assertIn("apk add --no-cache -q git curl py3-pip", installs[0][-1])
-		printed.assert_not_called()
+		self.assertEqual(warnings, [])
 
 	def test_debian_uses_apt_get(self):
 		_, _, installs, _ = self._create(pm="apt-get")
@@ -210,17 +219,38 @@ class TestSandboxStartAndBootstrap(unittest.TestCase):
 		self.assertIn("dnf install -y -q git curl python3-pip", installs[0][-1])
 
 	def test_no_package_manager_warns(self):
-		name, _, installs, printed = self._create(pm="")
+		name, _, installs, warnings = self._create(pm="")
 		self.assertTrue(name)
 		self.assertEqual(installs, [])
-		self.assertIn("no supported package manager", printed.call_args[0][0].message)
+		self.assertIn("no supported package manager", warnings[-1])
 
 	def test_failed_install_warns_but_sandbox_is_usable(self):
-		name, _, _, printed = self._create(pm="apk", install_rc=1)
+		name, _, _, warnings = self._create(pm="apk", install_rc=1)
 		self.assertTrue(name)
-		msg = printed.call_args[0][0].message
+		msg = warnings[-1]
 		self.assertIn("apk exited 1", msg)
 		self.assertIn("unable to select packages", msg)
+
+	def test_missing_image_shows_pull_status(self):
+		from secator.ai.tools._sandbox import _sandbox_image
+		self._create(image_present=False)
+		self.assertIn(f"Pulling image {_sandbox_image()} (first run, this can take a minute)", self.statuses[0])
+		self.assertIn("ready", self.printed[-1].message)
+
+	def test_present_image_shows_start_status_only(self):
+		self._create(image_present=True)
+		self.assertIn("Starting the isolated container", self.statuses[0])
+		self.assertFalse(any("Pulling image" in s for s in self.statuses))
+		self.assertIn("ready", self.printed[-1].message)
+
+	def test_running_container_is_silent(self):
+		from secator.ai.tools import _sandbox as A
+		status = patch("secator.rich.maybe_status")
+		printed = patch("secator.rich.console.print")
+		with patch("subprocess.run", return_value=_CP(0, "true")), printed as printed, status as status:
+			A._ensure_sandbox_container(_ctx(isolated=True), {"run_id": "r-up"})
+		status.assert_not_called()
+		printed.assert_not_called()
 
 
 @unittest.skipUnless(HAS_AI, "ai addon required")
