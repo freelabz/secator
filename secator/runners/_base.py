@@ -1,6 +1,7 @@
 import gc
 import json
 import logging
+import os
 import sys
 import textwrap
 import uuid
@@ -14,7 +15,7 @@ from rich.errors import MarkupError as RichMarkupError
 import humanize
 from celery.result import allow_join_result
 
-from secator.definitions import ADDONS_ENABLED, STATE_COLORS
+from secator.definitions import ADDONS_ENABLED, PATH, STATE_COLORS, STRING
 from secator.celery_utils import CeleryData
 from secator.config import CONFIG
 from secator.output_types import (
@@ -1600,6 +1601,12 @@ class Runner:
 				info = Info(message=message)
 				self.inputs.remove(_input)
 				self.add_result(info)
+			elif input_type in (PATH, STRING) and not CONFIG.security.allow_local_file_access and os.path.exists(_input):
+				reports_folder = Path(self.reports_folder).resolve()
+				if not Path(_input).resolve().is_relative_to(reports_folder):
+					message = f'Target [bold blue]{_input}[/] skipped (outside of {reports_folder} and security.allow_local_file_access is disabled)'  # noqa: E501
+					self.inputs.remove(_input)
+					self.add_result(Info(message=message))
 		return True
 
 	@staticmethod
