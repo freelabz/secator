@@ -772,6 +772,7 @@ class TestRemoteTurnPendingDocCoverage(unittest.TestCase):
 		self.assertEqual(pend[0].ai_type, "stopped")
 		self.assertEqual(pend[0].content, "Here is my summary.")
 
+	@patch.dict("secator.config.CONFIG.addons.ai", {"text_only_nudges": 0})  # turn 2 is a plain content-only end
 	@patch("secator.tasks.ai.init_llm")
 	@patch("secator.tasks.ai.call_llm")
 	def test_steer_before_stop_resumes_instead_of_pausing(self, mock_call_llm, mock_init):
