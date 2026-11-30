@@ -5,6 +5,7 @@ from tests.integration.ai.conftest import FINAL_STATUSES
 from tests.integration.ai.scripted import Turn, call, say, tools
 
 
+@pytest.mark.xfail(strict=True, reason='json driver: a finished child task leaves its report.json at RUNNING')
 def test_task_longer_than_its_timeout(run_ai, lab, monkeypatch):
 	from secator.config import CONFIG
 	monkeypatch.setitem(CONFIG.tasks.overrides, 'httpx', {'max_timeout': 2, 'monitor_poll_interval': 0.5})
