@@ -54,63 +54,54 @@ def render_markdown_for_rich(text: str, title: str = '') -> str:
 	return output
 
 
-# AI content type configurations
+def _card(label, action, **kwargs):
+	"""Table entry of a type rendered as a one-line card: ``<label><action>(<content> ...)``."""
+	return {'label': label, 'color': 'magenta', 'action': action, **kwargs}
+
+
+# ai_type -> how it renders. `action` makes it a one-line card; `finding` shows the finding's name
+# instead of the content; `style` colors the content. Unknown types render as `TYPE content`.
 AI_TYPES = {
 	'prompt': {'label': '❯', 'color': 'red'},
 	'response': {'label': '🧠', 'color': 'white'},
 	'chat_compacted': {'label': '📦', 'color': 'orange3'},
-	'task': {'label': '🟢', 'color': 'magenta'},
-	'workflow': {'label': '🟢', 'color': 'magenta'},
-	'scan': {'label': '🟢', 'color': 'magenta'},
-	'shell': {'label': '🟢', 'color': 'magenta'},
-	'add_finding': {'label': '🟢', 'color': 'magenta'},
-	'mark_vuln_exploited': {'label': '💥', 'color': 'magenta'},
-	'mark_vuln_false_positive': {'label': '🟡', 'color': 'magenta'},
-	'mark_vuln_exploit_failed': {'label': '🛡️', 'color': 'magenta'},
-	'update_finding': {'label': '✏️', 'color': 'magenta'},
-	'add_vuln_poc': {'label': '💥', 'color': 'magenta'},  # legacy: kept so old transcripts still render
+	'task': _card('🟢', 'Task', style='bold gold3'),
+	'workflow': _card('🟢', 'Workflow', style='bold dark_orange3'),
+	'scan': _card('🟢', 'Scan'),
+	'shell': _card('🟢', 'Shell'),
+	'add_finding': _card('🟢', 'Add finding'),
+	'mark_vuln_exploited': _card('💥', 'Marked exploited', finding=True),
+	'mark_vuln_false_positive': _card('🟡', 'Marked false positive', finding=True),
+	'mark_vuln_exploit_failed': _card('🛡️', 'Marked exploit-failed', finding=True),
+	'update_finding': _card('✏️', 'Updated finding', finding=True),
+	'add_vuln_poc': _card('💥', 'Add vuln poc'),  # only in older transcripts
 	'shell_output': {'label': '◀', 'color': 'dim white'},
-	'query': {'label': '🟢', 'color': 'magenta'},
-	'stopped': {'label': '🛑', 'color': 'orange3'},
-	'follow_up': {'label': '[FOLLOW UP]', 'color': 'orange3'},  # legacy: kept so old transcripts still render
+	'query': _card('🟢', 'Query'),
+	'stopped': {'label': '🛑', 'color': 'orange3', 'action': 'Done'},
+	'follow_up': {'label': '[FOLLOW UP]', 'color': 'orange3'},  # only in older transcripts
 	'steer': {'label': '[STEER]', 'color': 'cyan'},
 }
 
-ACTION_TYPES = ('task', 'workflow', 'scan', 'shell', 'add_finding', 'mark_vuln_exploited',
-                'mark_vuln_false_positive', 'mark_vuln_exploit_failed', 'update_finding',
-                'add_vuln_poc', 'query', 'stopped')
+# Types with no console rendering.
+HIDDEN_TYPES = ('token_usage', 'tool_result')
 
-# Friendly console labels for action types whose auto-derived label (capitalize + '_'->' ')
-# reads awkwardly; everything else falls back to that default.
-ACTION_LABELS = {
-	'mark_vuln_exploited': 'Marked exploited',
-	'mark_vuln_false_positive': 'Marked false positive',
-	'mark_vuln_exploit_failed': 'Marked exploit-failed',
-	'update_finding': 'Updated finding',
-}
-
-# Finding-mutation actions: show the target finding's name in the line (the stored content is a
-# full sentence that just repeats the label), falling back to content when no finding is attached.
-# Legacy add_vuln_poc is intentionally excluded — old docs keep rendering exactly as they did.
-_FINDING_NAME_ACTIONS = {
-	'mark_vuln_exploited', 'mark_vuln_false_positive', 'mark_vuln_exploit_failed', 'update_finding',
-}
+# extra_data keys shown in the header of a prompt or response, not as extra fields.
+USAGE_KEYS = ('iteration', 'max_iterations', 'tokens', 'cost', 'context_window', 'by_role')
 
 
 @dataclass
 class Ai(OutputType):
 	"""Output type for AI-generated content with markdown support."""
 	content: str
-	ai_type: str = field(default='response')  # prompt, response, summary, suggestion, attack_summary
-	mode: str = field(default='', compare=False)  # summarize, suggest, scan
+	ai_type: str = field(default='response')
+	mode: str = field(default='', compare=False)
 	model: str = field(default='', compare=False)
 	extra_data: dict = field(default_factory=dict, compare=False)
 	summary: bool = field(default=False, compare=False)
 	status: str = field(default='', compare=False)
 	answer: str = field(default='', compare=False)
 	choices: list = field(default_factory=list, compare=False)
-	# For a stopped pause: whether the user may pick SEVERAL of `choices` (multi-select)
-	# vs exactly one. Clients render checkboxes vs single-pick rows accordingly.
+	# For a stopped pause: whether the user may pick several of `choices` or exactly one.
 	multiple: bool = field(default=False, compare=False)
 	message: dict = field(default_factory=dict, compare=False)
 	_source: str = field(default='', repr=True, compare=False)
@@ -125,157 +116,95 @@ class Ai(OutputType):
 	_sort_by = ('_timestamp',)
 
 	def __repr__(self) -> str:
-		# Internal-only types (not displayed)
-		if self.ai_type in ['token_usage', 'tool_result']:
+		if self.ai_type in HIDDEN_TYPES:
 			return ' '
+		cfg = AI_TYPES.get(self.ai_type, {'label': self.ai_type.upper(), 'color': 'white'})
+		is_turn = self.ai_type in ('response', 'prompt')
+		header = self._header(cfg, is_turn)
+		if 'action' in cfg:
+			return rich_to_ansi(self._card_line(header, cfg))
+		if self.ai_type == 'shell_output':
+			return self._output_panel(header)
+		suffix = ''
+		usage = self._usage() if is_turn else ''
+		if usage:
+			suffix += f' [gray42]{usage}[/]'
+		extra = [f'[bold yellow]{_s(k)}[/]: [yellow]{_s(v)}[/]' for k, v in self.extra_data.items() if k not in USAGE_KEYS]
+		if extra:
+			suffix += f'  {", ".join(extra)}'
+		if self.ai_type == 'response' or is_markdown(self.content):
+			return '\n' + render_markdown_for_rich(self.content, title=header + suffix).rstrip()
+		body = _s(self.content.replace('\n', '\n    '))
+		line = f'[on gray19] {header} {body} [/]' if self.ai_type == 'prompt' else f'{header} {body}'
+		return '\n' + rich_to_ansi(line + suffix)
 
-		# Get type configuration
-		type_config = AI_TYPES.get(self.ai_type, {'label': self.ai_type.upper(), 'color': 'white'})
-		label = type_config['label']
-		color = type_config['color']
-
-		# For 'response' and 'prompt' types, include iteration in header
-		if self.ai_type in ('response', 'prompt'):
-			if 'iteration' in self.extra_data:
-				iteration = self.extra_data.get('iteration', '')
-				max_iter = self.extra_data.get('max_iterations', '')
-				if max_iter:
-					label = f'{label} [gray42]({iteration}/{max_iter})[/]'
-				else:
-					label = f'{label} [gray42]({iteration})[/]'
-
-		# Build header with robot icon
-		s = rf'[bold {color}]{label}[/]'
-
-		# Add session name or subagent label for prompt and response types
+	def _header(self, cfg, is_turn):
+		"""The colored label; a prompt or response adds its iteration and its session or subagent name."""
+		label = cfg['label']
+		if is_turn and 'iteration' in self.extra_data:
+			iteration, max_iter = self.extra_data['iteration'], self.extra_data.get('max_iterations', '')
+			label += f' [gray42]({iteration}/{max_iter})[/]' if max_iter else f' [gray42]({iteration})[/]'
+		header = rf'[bold {cfg["color"]}]{label}[/]'
 		subagent = self._context.get('subagent')
 		session_name = self._context.get('session_name') or self._context.get('name')
-		if self.ai_type in ('response', 'prompt') and (session_name or subagent):
-			name_label = _s(session_name or (subagent if isinstance(subagent, str) else 'subagent'))
-			s += f' [bold orange4]{name_label}[/]'
+		if is_turn and (session_name or subagent):
+			name = _s(session_name or (subagent if isinstance(subagent, str) else 'subagent'))
+			header += f' [bold orange4]{name}[/]'
+		return header
 
-		# Build usage info string (dimmed, at end) for response and prompt types
-		usage_str = ''
-		if self.ai_type in ('response', 'prompt'):
-			tokens = self.extra_data.get('tokens')
-			cost = self.extra_data.get('cost')
-			context_window = self.extra_data.get('context_window')
-			by_role = self.extra_data.get('by_role')
-			icon = 'arrow_up'
-			if self.ai_type == 'response':
-				icon = 'arrow_down'
-			if tokens or cost:
-				parts = []
-				if tokens:
-					token_part = format_token_count(tokens, icon=icon, compact=True)
-					if context_window:
-						token_part += f'/[dim red]{format_token_count(context_window, compact=True)}[/]'
-					parts.append(f' • {token_part}')
-				if by_role:
-					role_parts = []
-					for role in ('system', 'user', 'assistant', 'tool'):
-						if role in by_role:
-							role_parts.append(f'[orange4]{role}[/]:{format_token_count(by_role[role], compact=True)}')
-					if role_parts:
-						parts.append(f'({" | ".join(role_parts)})')
-				if cost:
-					parts.append(f'- ${cost:.4f}')
-				usage_str = ' '.join(parts)
+	def _usage(self):
+		"""Tokens (out of the context window, per role) and cost of a prompt or response."""
+		extra = self.extra_data
+		tokens, cost, by_role = extra.get('tokens'), extra.get('cost'), extra.get('by_role') or {}
+		if not (tokens or cost):
+			return ''
+		parts = []
+		if tokens:
+			icon = 'arrow_down' if self.ai_type == 'response' else 'arrow_up'
+			part = format_token_count(tokens, icon=icon, compact=True)
+			if extra.get('context_window'):
+				part += f'/[dim red]{format_token_count(extra["context_window"], compact=True)}[/]'
+			parts.append(f' • {part}')
+		roles = [
+			f'[orange4]{role}[/]:{format_token_count(by_role[role], compact=True)}'
+			for role in ('system', 'user', 'assistant', 'tool') if role in by_role]
+		if roles:
+			parts.append(f'({" | ".join(roles)})')
+		if cost:
+			parts.append(f'- ${cost:.4f}')
+		return ' '.join(parts)
 
-		# Action types
-		if self.ai_type in ACTION_TYPES:
-			action_label = self.ai_type
-			if self.ai_type == 'stopped':
-				action_label = 'done'
-			action_label_str = ACTION_LABELS.get(action_label, action_label.capitalize().replace('_', ' '))
-			line = f'{s}[bold blue]{action_label_str}[/]'
-			content = _s(self.content)
-			if self.ai_type in _FINDING_NAME_ACTIONS:
-				finding = self.extra_data.get('finding')
-				name = finding.get('name') if isinstance(finding, dict) else None
-				if name:
-					content = _s(name)
-			if self.ai_type in ['task', 'workflow']:
-				colors = {
-					'task': 'bold gold3',
-					'workflow': 'bold dark_orange3',
-				}
-				color = colors[self.ai_type]
-				content = f'[{color}]{content}[/]'
-			targets = self.extra_data.get('targets')
-			opts = self.extra_data.get('opts')
-			results = self.extra_data.get('results')
-			limit = self.extra_data.get('limit')
-			if targets:
-				if len(targets) == 1:
-					content += f' on [cyan]{targets[0]}[/]'
-				else:
-					content += f' on {format_object(targets, "cyan")}'
-			if opts:
-				content += f' with opts{format_object(opts, "yellow")}'
-			line += f'({content})'
-			if results is not None:
-				line += f' -> [yellow]{_s(results)} results[/]'
-			if limit is not None:
-				line += f' ([dim yellow]limit: {_s(limit)}[/])'
-			if self.ai_type == 'prompt':
-				line = f'[on gray19]{line}[/]'
-			return rich_to_ansi(line)
+	def _card_line(self, header, cfg):
+		"""One-line card of a tool call: what ran, on which targets, with which options and results."""
+		extra = self.extra_data
+		content = _s(self.content)
+		finding = extra.get('finding')
+		if cfg.get('finding') and isinstance(finding, dict) and finding.get('name'):
+			content = _s(finding['name'])
+		if 'style' in cfg:
+			content = f'[{cfg["style"]}]{content}[/]'
+		targets = extra.get('targets')
+		if targets:
+			content += f' on [cyan]{targets[0]}[/]' if len(targets) == 1 else f' on {format_object(targets, "cyan")}'
+		if extra.get('opts'):
+			content += f' with opts{format_object(extra["opts"], "yellow")}'
+		line = f'{header}[bold blue]{cfg["action"]}[/]({content})'
+		if extra.get('results') is not None:
+			line += f' -> [yellow]{_s(extra["results"])} results[/]'
+		if extra.get('limit') is not None:
+			line += f' ([dim yellow]limit: {_s(extra["limit"])}[/])'
+		return line
 
-		# Filter out internal fields from extra_data display
-		display_extra = {k: v for k, v in self.extra_data.items()
-						 if k not in ('iteration', 'max_iterations', 'tokens', 'cost', 'context_window', 'by_role')}
-
-		# Build suffix (usage + extra_data) as Rich markup
-		suffix = ''
-		if usage_str:
-			suffix += f' [gray42]{usage_str}[/]'
-		if display_extra:
-			parts = [f'[bold yellow]{_s(k)}[/]: [yellow]{_s(v)}[/]' for k, v in display_extra.items()]
-			suffix += f'  {", ".join(parts)}'
-
-		# Shell output: dim text in a panel, truncated to 3 lines and capped width
-		if self.ai_type == 'shell_output':
-			buf = StringIO()
-			terminal_width = shutil.get_terminal_size().columns
-			render_console = Console(file=buf, force_terminal=True, width=terminal_width)
-			content = self.content
-			lines = content.split('\n')
-			max_lines = 3
-			# Cap line width (account for panel borders and padding)
-			max_line_width = terminal_width - 6
-			capped_lines = []
-			for line in lines[:max_lines]:
-				if len(line) > max_line_width:
-					capped_lines.append(line[:max_line_width - 5] + '[...]')
-				else:
-					capped_lines.append(line)
-			content = '\n'.join(capped_lines)
-			if len(lines) > max_lines:
-				content += f'\n… +{len(lines) - max_lines} lines'
-			text = Text(content, style="gray42")
-			panel = Panel(text, title=f"{s}", title_align="left", border_style="gray42", padding=(0, 1))
-			render_console.print(panel)
-			return buf.getvalue().rstrip()
-
-		# Render content with markdown support
-		content = self.content
-
-		# Response type: always render in a Panel with title
-		if self.ai_type == 'response':
-			title = s + suffix
-			return '\n' + render_markdown_for_rich(content, title=title).rstrip()
-
-		if is_markdown(content):
-			# Markdown rendered inside a Rich Panel with header as title
-			title = s + suffix
-			return '\n' + render_markdown_for_rich(content, title=title).rstrip()
-
-		# Build full Rich markup string, then convert once
-		content_indented = content.replace('\n', '\n    ')
-		if self.ai_type == 'prompt':
-			s = f'[on gray19] {s} {_s(content_indented)} [/]'
-		else:
-			s += f' {_s(content_indented)}'
-		s += suffix
-		return '\n' + rich_to_ansi(s)
+	def _output_panel(self, header, max_lines=3):
+		"""Shell output as a dim panel: the first lines, each capped to the terminal width."""
+		width = shutil.get_terminal_size().columns
+		max_width = width - 6  # panel borders and padding
+		lines = self.content.split('\n')
+		shown = [line[:max_width - 5] + '[...]' if len(line) > max_width else line for line in lines[:max_lines]]
+		if len(lines) > max_lines:
+			shown.append(f'… +{len(lines) - max_lines} lines')
+		console = Console(file=StringIO(), force_terminal=True, width=width)
+		console.print(Panel(
+			Text('\n'.join(shown), style='gray42'), title=header, title_align='left', border_style='gray42',
+			padding=(0, 1)))
+		return console.file.getvalue().rstrip()
