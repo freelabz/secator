@@ -33,6 +33,8 @@ from secator.utils import get_workspace_folder_name, import_dynamic, to_datetime
 # Context keys holding a runner or chat id, relinked to the destination's ids.
 ID_KEYS = ('scan_id', 'workflow_id', 'task_id', 'task_chunk_id', 'session_id')
 RUNNER_CLASSES = {'scan': Scan, 'workflow': Workflow, 'task': Task}
+# Final states a finished run ends in, used to probe the api destination's import support.
+FINAL_STATUSES = ('SUCCESS', 'FAILURE', 'STOPPED', 'REVOKED', 'CANCELLED')
 
 
 def hooks_driver(driver):
@@ -126,6 +128,7 @@ class WorkspaceMigration:
 		self.uuids = {}  # source finding _uuid -> destination _uuid
 		self.runs = {}   # source runner id -> StoredRunner
 		self.failed = 0
+		self.import_checked = dst != 'api'  # api: whether the server stores a posted runner as finished
 		self._read_source()
 		self._read_destination()
 
@@ -285,12 +288,31 @@ class WorkspaceMigration:
 			for k in ID_KEYS:  # the ids the driver replaced on write (mongodb ObjectIds, api remote ids)
 				if src['context'].get(k) and run.context.get(k) != before.get(k):
 					self.ids[src['context'][k]] = run.context[k]
+			created = runner_key(run.context, rtype) != runner_key(before, rtype)
+			if not self.import_checked and created and doc.get('done') and run.status in FINAL_STATUSES:
+				self._check_import_support(run)
 		for key, run in self.runs.items():
 			src_ctx = self.runners[key]['context']
 			relinked = {k: self.ids[src_ctx[k]] for k in ID_KEYS if src_ctx.get(k)}
 			if any(run.context.get(k) != v for k, v in relinked.items()):
 				run.context.update(relinked)
 				self._run_hooks(run, 'on_end')
+
+	def _check_import_support(self, run):
+		"""Read back the first finished runner created on the api destination. A server without
+		import support stores a posted runner as a new run (PENDING) that nothing ever executes:
+		send that one copy its final status, then refuse the migration."""
+		rtype = run.config.type
+		stored = self.dst_engine.get_runner(runner_key(run.context, rtype), rtype)
+		if stored and stored.get('done') and stored.get('status') == run.status:
+			self.import_checked = True
+			return
+		fixed = 'that runner was sent its final status' if self._run_hooks(run, 'on_end') else 'see the warning above'
+		found = f'was stored as {stored.get("status")}' if stored else 'could not be read back'
+		raise RuntimeError(
+			f'The api server does not support runner import: the migrated runner "{run.name}" ({run.status}) '
+			f'{found}, so every migrated runner would stay unfinished. Migration stopped ({fixed}): use a server '
+			'with an import endpoint and re-run.')
 
 	def _owner(self, src_ctx):
 		"""The migrated runner a finding was stored under (its closest one), if any."""

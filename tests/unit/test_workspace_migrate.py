@@ -20,7 +20,7 @@ from click.testing import CliRunner  # noqa: E402
 from secator.config import CONFIG  # noqa: E402
 from secator.query import QueryEngine  # noqa: E402
 from secator.serializers.dataclass import DataclassEncoder  # noqa: E402
-from secator.workspace_migrate import WorkspaceMigration  # noqa: E402
+from secator.workspace_migrate import FINAL_STATUSES, WorkspaceMigration  # noqa: E402
 
 WS, COPY = 'acme', 'acme-copy'
 T0 = 1767225600.0  # 2026-01-01T00:00:00Z
@@ -113,12 +113,14 @@ def _bulk_write(collection, ops, **kwargs):
 
 class FakeApi:
 	"""The api driver's remote store over mongomock. A ``legacy`` server keeps no migration marker
-	on runners and cannot list notes."""
+	on runners and cannot list notes. A server without ``imports`` stores a posted runner as a new run
+	(PENDING), and takes the state a PUT sends."""
 
-	def __init__(self, legacy=False):
+	def __init__(self, legacy=False, imports=True):
 		self.db = mongomock.MongoClient().main
 		self.workspaces = []
 		self.legacy = legacy
+		self.imports = imports
 		self.searches = []
 
 	def __call__(self, method, endpoint, data=None):
@@ -152,6 +154,10 @@ class FakeApi:
 				data['context'][key] = str(oid)
 				if self.legacy:
 					data['context'].pop('migrated_from', None)
+				if self.imports and data.get('done') and data.get('status') in FINAL_STATUSES:
+					data['context']['imported'] = True
+				else:
+					data.update(status='PENDING', done=False)
 			else:
 				data['_uuid'] = str(oid)
 			self.db[coll].insert_one({**data, '_id': oid})
@@ -160,10 +166,17 @@ class FakeApi:
 			oid = ObjectId(path.split('/')[1])
 			coll = f'{data["config"]["type"]}s'
 			old = self.db[coll].find_one({'_id': oid})
-			for k in ('task_id', 'task_chunk_id', 'workflow_id', 'scan_id', 'migrated_from'):
+			for k in ('task_id', 'task_chunk_id', 'workflow_id', 'scan_id', 'migrated_from', 'imported'):
 				data['context'][k] = old['context'].get(k)
+			if old['context'].get('imported'):  # an imported run keeps its state
+				data.update(status=old['status'], done=old['done'])
 			self.db[coll].replace_one({'_id': oid}, data)
 			return {}
+		if path.startswith('runner/') and method == 'GET':
+			doc = self.db[f'{params["type"]}s'].find_one({'_id': ObjectId(path.split('/')[1])})
+			if not doc:
+				raise RuntimeError('HTTP 404')
+			return {**doc, '_id': str(doc['_id'])}
 		if path.startswith('finding/') and method == 'PUT':
 			self.db.findings.update_one({'_id': ObjectId(path.split('/')[1])}, {'$set': data})
 			return {}
@@ -398,6 +411,28 @@ class MigrateToApi(MigrateToSqlite):
 		self.migrate()
 		with self.assertRaisesRegex(RuntimeError, 'runners .* notes'):
 			self.migrate()
+
+	def test_runners_stored_finished(self):
+		self.migrate()
+		for doc in self.runners().values():
+			self.assertTrue(doc['done'])
+			self.assertTrue(doc['context']['imported'])
+
+	def test_server_without_import_support_refused(self):
+		self.api.legacy, self.api.imports = True, False
+		with self.assertRaisesRegex(RuntimeError, 'does not support runner import'):
+			self.migrate()
+		# stopped at the probe: one runner written, sent its final status, nothing else
+		docs = [d for c in ('scans', 'workflows', 'tasks') for d in self.api.db[c].find()]
+		self.assertEqual(len(docs), 1)
+		self.assertTrue(docs[0]['done'])
+		self.assertIn(docs[0]['status'], FINAL_STATUSES)
+		self.assertEqual(self.api.db.findings.count_documents({}), 0)
+
+	def test_unreadable_runner_refused(self):
+		with mock.patch('secator.query.api.ApiBackend.get_runner', return_value=None):
+			with self.assertRaisesRegex(RuntimeError, 'could not be read back'):
+				self.migrate()
 
 
 class MigrateCli(_MigrateCase):

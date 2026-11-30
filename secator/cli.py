@@ -1005,6 +1005,8 @@ def workspace_migrate(name, src, dst, new_name, keep_status, apply):
 
 	Dry run by default. Re-running updates the docs a previous run wrote instead of duplicating them;
 	it is refused on a driver that does not return them (an api server without migration support).
+	Migrating to an api server without import support (it would leave the copied runners unfinished)
+	is refused too.
 	"""
 	from secator.workspace_migrate import WorkspaceMigration
 	try:
