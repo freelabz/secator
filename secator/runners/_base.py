@@ -1594,6 +1594,10 @@ class Runner:
 		# supported_types = ', '.join(self.config.input_types) if self.config.input_types else 'any'
 		# iterate over a copy: we mutate self.inputs (same list) via .remove() below
 		for _input in list(inputs):
+			if _input.startswith('-'):
+				self.inputs.remove(_input)
+				self.add_result(Info(message=f'Target [bold blue]{_input}[/] skipped (starts with -)'))
+				continue
 			input_type = autodetect_type(_input)
 			if self.config.input_types and input_type not in self.config.input_types:
 				runner_name = format_runner_name(self)
