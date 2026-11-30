@@ -105,7 +105,7 @@ class zabbix_get(Command):
 
 	@staticmethod
 	def on_cmd_opts(self, opts):
-		if len(self.inputs) > 1:  # parent
+		if len(self.inputs) != 1:  # parent, or no input left after validation
 			return opts
 		self.full_target = self.inputs[0]
 		if self.inputs and autodetect_type(self.inputs[0]) == HOST_PORT:
