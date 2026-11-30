@@ -9,6 +9,7 @@ import pytest
 
 from secator.config import CONFIG
 from secator.ai import utils as u
+from secator.ai.setup import default_oauth2_token_url
 
 BASE = 'https://llm.example.com/v1'
 TOKEN_URL = 'https://auth.example.com/oauth2/token'
@@ -188,7 +189,7 @@ def test_localhost_http_api_base_allowed(oauth2):
 	('not a url', ''),
 ])
 def test_default_oauth2_token_url(api_base, expected):
-	assert u.default_oauth2_token_url(api_base) == expected
+	assert default_oauth2_token_url(api_base) == expected
 
 
 def test_empty_endpoint_skips_oauth2(oauth2):

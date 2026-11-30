@@ -7,7 +7,7 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from secator.config import CONFIG
-from secator.ai import utils as u
+from secator.ai import setup as u
 
 
 class TestNormalizeApiBase:

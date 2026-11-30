@@ -33,11 +33,12 @@ from secator.ai.prompts import (
 from secator.ai.tools import (
 	build_tool_schemas, tool_call_to_action, tool_call_rejection_reason, coerce_stringified_args, TOOL_SCHEMAS
 )
+from secator.ai.setup import setup_ai
 from secator.ai.session import (
 	save_history, show_session_picker, pick_session_via_backend, replay_session, restore_history_from_db,
 	print_session_results)
 from secator.ai.utils import (
-	call_llm, init_llm, setup_ai, format_llm_status, parse_text_tool_calls,
+	call_llm, init_llm, format_llm_status, parse_text_tool_calls,
 	_decrypt_dict, _build_action_display, TOOL_ACK_RESULT, LLMRefusalError,
 )
 
