@@ -406,17 +406,23 @@ class SensitiveDataEncryptor:
 
 		For text rebuilt from decrypted tool arguments and handed to another model: a password
 		in prose or a secret from a finding has no pattern to catch it again. Those values are
-		matched whole (not next to a letter or digit), longest first, outside placeholders.
+		masked first, whole (never inside a longer word, host or email), longest first and in
+		one pass, then the patterns run on the rest.
 		"""
-		text = self.encrypt(text)
-		for ph_type in ("secret", "password"):
-			prefix = f"[{ph_type.upper()}:"
-			values = {v for ph, v in self.pii_map.items() if ph.startswith(prefix) and len(v) >= _MIN_INLINE_SECRET_LEN}
-			if text and values:
-				alternation = "|".join(re.escape(v) for v in sorted(values, key=len, reverse=True))
-				pattern = re.compile(r"(?<![0-9A-Za-z])(?:" + alternation + r")(?![0-9A-Za-z])")
-				text = self._sub_outside_placeholders(text, pattern, ph_type)
-		return text
+		known = {}  # value -> placeholder type
+		for ph, value in list(self.pii_map.items()):  # copy: another thread may mint meanwhile
+			ph_type = ph[1:].split(":", 1)[0].lower()
+			if ph_type in ("secret", "password") and len(value) >= _MIN_INLINE_SECRET_LEN:
+				known[value] = ph_type
+		if text and known:
+			alternation = "|".join(re.escape(v) for v in sorted(known, key=len, reverse=True))
+			pattern = re.compile(
+				_MINTED_PLACEHOLDER_RE.pattern
+				+ r"|(?<![\w.@-])(?:" + alternation + r")(?![\w@-]|\.\w)")
+			text = pattern.sub(
+				lambda m: m.group() if m.group() not in known else self._hash_value(m.group(), known[m.group()]),
+				text)
+		return self.encrypt(text)
 
 	def decrypt(self, text: str) -> str:
 		"""Restore original sensitive values from placeholders.

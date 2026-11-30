@@ -199,6 +199,15 @@ class TestEncryptKnown(unittest.TestCase):
 		self.assertNotIn("dev.", out)
 		self.assertNotIn(self.pw, out)  # not a whole value
 
+	def test_known_secret_holding_a_host_is_masked_whole(self):
+		ph = self.enc._hash_value("vault.example.com/opaque-tail", "secret")
+		out = self.enc.encrypt_known("token is vault.example.com/opaque-tail here")
+		self.assertEqual(out, f"token is {ph} here")
+
+	def test_longest_known_value_wins_across_types(self):
+		self.enc._hash_value("s3cret", "secret")
+		self.assertEqual(self.enc.encrypt_known("use s3cret-synthetic now"), f"use {self.pw} now")
+
 	def test_short_values_and_empty(self):
 		self.enc._hash_value("ab", "secret")
 		self.assertEqual(self.enc.encrypt_known("ab cd"), "ab cd")
