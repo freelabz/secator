@@ -6,7 +6,7 @@ Covers the two behavioral guarantees of isolated mode, without any real Docker:
 while the transcript still shows the original command.
 """
 import unittest
-from contextlib import nullcontext
+from contextlib import contextmanager
 from unittest.mock import patch
 
 from secator.definitions import ADDONS_ENABLED
@@ -162,7 +162,14 @@ class TestSandboxStartAndBootstrap(unittest.TestCase):
 			return _CP(0)
 
 		pkgs = patch.object(A, "_SANDBOX_PACKAGES", "git curl python3-pip")
-		status = patch("secator.rich.maybe_status", side_effect=lambda *a, **kw: nullcontext())
+
+		@contextmanager
+		def record_status(msg, **kw):
+			calls.append(["status-on", msg])
+			yield
+			calls.append(["status-off"])
+
+		status = patch("secator.rich.maybe_status", side_effect=record_status)
 		printed = patch("secator.rich.console.print")
 		with patch("subprocess.run", side_effect=fake_run), printed as printed, pkgs, status as status:
 			name = A._ensure_sandbox_container(_ctx(isolated=True), {"run_id": "r-boot"})
@@ -236,6 +243,12 @@ class TestSandboxStartAndBootstrap(unittest.TestCase):
 		self._create(image_present=False)
 		self.assertIn(f"Pulling image {_sandbox_image()} (first run, this can take a minute)", self.statuses[0])
 		self.assertIn("ready", self.printed[-1].message)
+
+	def test_status_spans_the_docker_run(self):
+		_, calls, _, _ = self._create(image_present=False)
+		kinds = [c[0] if c[0].startswith("status") else " ".join(c[:2]) for c in calls]
+		i = kinds.index("docker run")
+		self.assertEqual((kinds[i - 1], kinds[i + 1]), ("status-on", "status-off"))
 
 	def test_present_image_shows_start_status_only(self):
 		self._create(image_present=True)
