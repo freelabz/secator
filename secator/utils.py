@@ -1421,10 +1421,11 @@ def _target_host(canonical, ttype):
 	"""Extract the DNS-resolvable host from a canonical url / host / host:port / host_path token. Pure."""
 	if ttype in (URL, HOST_PATH):
 		host = urlparse(canonical if ttype == URL else '//' + canonical).hostname or ''
-		return host if host.isascii() else _idna_encode(host)  # 'bücher.de:80/x' -> its xn-- form, like a bare host
-	if ttype == HOST_PORT:
-		return _split_host_port(canonical)[0]
-	return canonical
+	elif ttype == HOST_PORT:
+		host = _split_host_port(canonical)[0]
+	else:
+		host = canonical
+	return host if host.isascii() else _idna_encode(host)  # 'bücher.de:80/x' -> its xn-- form, like a bare host
 
 
 def classify_target(token, *, resolve=True, timeout=2.0):

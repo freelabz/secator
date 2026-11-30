@@ -53,6 +53,7 @@ class TestInternalHostNames(unittest.TestCase):
             self.assertEqual(httpx(['dc01/app']).inputs, ['dc01/app'])
             self.assertEqual(nxc_smb(['dc01:1', 'dc01:65535']).inputs, ['dc01:1', 'dc01:65535'])
             self.assertEqual(nxc_smb(['dc01:0', 'dc01:65536']).inputs, [])
+            self.assertEqual(nmap(['москва'], out_of_scope=['xn--80adxhks']).inputs, [])  # internal names are ASCII
 
     def test_unresolved_name_skipped(self):
         packed = ['a.test,10.0.0.1', 'a.test 10.0.0.1', 'a.test;10.0.0.1', 'a.test\n10.0.0.1']
@@ -114,6 +115,7 @@ class TestHostPathTargets(unittest.TestCase):
             # A Unicode host is scoped by its IDNA form, like the bare host.
             self.assertEqual(httpx(['bücher.de/x'], in_scope=['xn--bcher-kva.de']).inputs, ['bücher.de/x'])
             self.assertEqual(httpx(['münchen.example:8080/x'], out_of_scope=['xn--mnchen-3ya.example']).inputs, [])
+            self.assertEqual(nxc_smb(['bücher.de:445'], out_of_scope=['xn--bcher-kva.de']).inputs, [])
             # Regex metacharacters in the path, a bracketed IPv6 host or a bad port do not bypass scope.
             targets = ['evil.com/?a=1', 'evil.com/a+b', 'evil.com/a|b', '[::1]:8080/x', 'evil.com:99999/x']
             self.assertEqual(httpx(targets, in_scope=['example.com']).inputs, [])

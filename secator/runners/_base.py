@@ -1606,7 +1606,7 @@ class Runner:
 			if input_types and input_type in (SLUG, STRING) and input_type not in input_types:
 				# An internal name ('dc01', 'dc01:445', 'dc01/app') may only resolve where the tool runs: keep it
 				# when dispatching, and accept it as a host in the worker (or a local run) if it resolves there.
-				name = re.fullmatch(r'([\w-]+(?:\.[\w-]+)*\.?)(?::([0-9]{1,5}))?(/[^\s,;~]*)?', _input)
+				name = re.fullmatch(r'([\w-]+(?:\.[\w-]+)*\.?)(?::([0-9]{1,5}))?(/[^\s,;~]*)?', _input, re.ASCII)
 				host, port, path = name.groups() if name else (None, None, None)
 				host_type = HOST_PATH if path else HOST_PORT if port else HOST
 				if host and host_type in input_types and (not port or 0 < int(port) < 65536):
