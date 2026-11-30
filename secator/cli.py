@@ -1294,6 +1294,9 @@ _QUERY_EXPR_OPERATORS = ('==', '!=', '<=', '>=', '~=', '<', '>', '&&', '||')
 # 'field in [...]' list-membership operator. Require the bracket so plain English
 # "in" (e.g. "what's in my workspace?") is not mistaken for a query expression.
 _QUERY_EXPR_IN_RE = re.compile(r'\bin\s*\[')
+# A `field:value` search term (`severity:high`, `-host:dev*`, `response_headers.Server:nginx`);
+# a colon followed by a space ("note: ...") or a URL stays natural language.
+_QUERY_TERM_RE = re.compile(r'(?:^|\s)-?([A-Za-z_][\w.]*):(?!//)\S')
 
 
 def _looks_like_query_expr(value):
@@ -1302,6 +1305,7 @@ def _looks_like_query_expr(value):
 	Heuristics (any match => expression):
 	  - contains a comparison/logical operator (==, !=, <, >, <=, >=, ~=, &&, ||)
 	  - contains the 'in [' list-membership operator (e.g. tags in [x, y])
+	  - contains a `field:value` search term (e.g. severity:high nginx)
 	  - matches a bare dotted field-access path like 'word.word' (e.g. extra_data.published)
 	  - is a bare known output type name (url, vulnerability, domain, etc.)
 
@@ -1319,6 +1323,15 @@ def _looks_like_query_expr(value):
 		return True
 	from secator.output_types import OUTPUT_TYPES
 
+	# A dotted name is a nested field only under a known field: `example.com:8080` is a host.
+	fields = None
+	for name in _QUERY_TERM_RE.findall(value):
+		if '.' not in name:
+			return True
+		if fields is None:
+			fields = {f for cls in OUTPUT_TYPES for f in cls.field_types()}
+		if name.split('.')[0] in fields:
+			return True
 	return value.strip() in {cls.get_name() for cls in OUTPUT_TYPES}
 
 
@@ -1328,9 +1341,9 @@ def run_report_show(report_query, output, time_delta, query, fmt, workspace, dri
 	REPORT_QUERY: comma-separated runner paths (e.g. scans/5,tasks/3).
 	"""
 	from secator.query.utils import (
-		parse_report_paths, python_expr_to_mongo, validate_query_fields,
-		emit_query_warnings, query_has_type_constraint
+		parse_report_paths, validate_query_fields, emit_query_warnings, query_has_type_constraint
 	)
+	from secator.query.search import QuerySyntaxError, search_to_query
 
 	current = get_file_timestamp()
 	workspace_name = workspace or CONFIG.workspaces.current or 'default'
@@ -1349,7 +1362,11 @@ def run_report_show(report_query, output, time_delta, query, fmt, workspace, dri
 
 	# 2. Translate -q expression to MongoDB style
 	debug('original query expr', sub='query', obj={'raw': query or ''})
-	mongo_query = python_expr_to_mongo(query) if query else {}
+	try:
+		mongo_query = search_to_query(query) if query else {}
+	except QuerySyntaxError as e:
+		console.print(Error(message=f'Invalid query: {e}'))
+		return
 	mongo_query, query_warnings = validate_query_fields(mongo_query)
 	if query and query_warnings and not mongo_query:
 		emit_query_warnings(query_warnings)
