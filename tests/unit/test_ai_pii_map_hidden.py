@@ -151,7 +151,7 @@ class TestModelFacingPaths(unittest.TestCase):
 		self.assertEqual(sorted(r["_uuid"] for r in out), ["ai-1", "port-1"])
 
 	def test_query_workspace_tool_never_yields_the_map(self):
-		from secator.ai.actions import ActionContext
+		from secator.ai.tools._dispatch import ActionContext
 		from secator.ai.tools.findings import QueryWorkspace
 		from secator.query.json import JsonBackend
 		tmp = tempfile.mkdtemp()

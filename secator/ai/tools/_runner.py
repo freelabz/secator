@@ -15,7 +15,7 @@ from secator.config import CONFIG
 from secator.template import TemplateLoader
 from secator.tree import build_runner_tree, get_flat_node_list
 from secator.ai.utils import _PERSIST_AI_TYPES, _is_heavy_runner, _sanitize_child_opts, build_subagent_prompt
-from secator.ai.actions import ActionContext, _get_result_context
+from secator.ai.tools._dispatch import ActionContext, _get_result_context
 
 
 # Bound recursive AI-subagent fan-out so injected output can't drive an

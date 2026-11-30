@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import orjson
 
-from secator.ai.actions import ActionContext
+from secator.ai.tools._dispatch import ActionContext
 from secator.ai.tools import TOOLS_BY_NAME
 from secator.ai.utils import _coerce_finding_fields
 from secator.output_types import Certificate, Domain

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from secator.ai.actions import ActionContext
+from secator.ai.tools._dispatch import ActionContext
 from secator.ai.tools import TOOLS_BY_NAME
 from secator.query import QueryEngine
 from secator.query.json import _apply_set, match_query

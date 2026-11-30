@@ -24,9 +24,11 @@ HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
 	from secator.config import CONFIG
-	from secator.ai.actions import (
-		ActionContext, UNANSWERED_ASK, UnansweredDenial, _ask_and_check, check_guardrails_sync as check_guardrails)
-	from secator.ai.guardrails import PermissionEngine
+	from secator.ai.tools._dispatch import ActionContext
+	from secator.ai.guardrails import (
+		PermissionEngine, UNANSWERED_ASK, UnansweredDenial, _ask_and_check,
+		check_guardrails_sync as check_guardrails,
+	)
 	from secator.ai.interactivity import AutoBackend, InteractivityBackend
 	from secator.ai.prompts import build_subagent_permissions
 	from secator.ai.tools._runner import _run_runner

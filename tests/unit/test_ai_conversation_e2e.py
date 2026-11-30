@@ -183,7 +183,7 @@ def _make_task(engine, call_llm_fn, initial_cap=8, seed_user="initial prompt", r
 def _drive(task, method="_run_loop"):
 	"""Persist the initial user turn (like run()/resume does), then drive the real
 	generator with all LLM/token/context collaborators patched to the mock."""
-	import secator.ai.actions as _act
+	import secator.ai.tools._dispatch as _act
 	# For a plain run, emit the seed prompt as a persisted `prompt` doc (run() does this).
 	emitted = []
 	with patch("secator.tasks.ai.call_llm", task._call_llm_fn), \

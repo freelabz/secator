@@ -415,7 +415,7 @@ def _drive_content_only_loop(engine, initial_cap=8, llm_fn=None):
 		return {"content": "Here is my analysis. What next?", "tool_calls": [],
 				"usage": {"tokens": 50, "cost": 0.0}, "finish_reason": "stop"}
 
-	import secator.ai.actions as _act
+	import secator.ai.tools._dispatch as _act
 	with patch("secator.tasks.ai.call_llm", llm_fn or fake_call_llm), \
 			patch("secator.tasks.ai.init_llm", lambda **k: None), \
 			patch.object(_act.ActionContext, "get_query_engine", lambda self: engine), \

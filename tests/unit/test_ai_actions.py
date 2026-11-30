@@ -7,7 +7,7 @@ from unittest.mock import patch, MagicMock
 from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
-	from secator.ai.actions import ActionContext, dispatch_action
+	from secator.ai.tools._dispatch import ActionContext, dispatch_action
 	from secator.ai.tools._runner import (
 		_run_runner,
 		_build_hooks_from_context,
@@ -154,7 +154,7 @@ class TestRunBatchStreaming(unittest.TestCase):
 
 	def _run(self, actions, max_workers=4):
 		import time
-		import secator.ai.actions as A
+		import secator.ai.tools._dispatch as A
 		from secator.output_types import Port
 		from secator.rich import set_tui
 
@@ -487,7 +487,7 @@ class TestHandleQuery(unittest.TestCase):
 		self.assertEqual(len(ai_results), 1)
 		self.assertEqual(ai_results[0].ai_type, 'query')
 
-	@patch('secator.ai.actions.ActionContext.get_query_engine')
+	@patch('secator.ai.tools._dispatch.ActionContext.get_query_engine')
 	def test_query_success(self, mock_get_engine):
 		mock_engine = MagicMock()
 		mock_engine.search.return_value = [
@@ -515,7 +515,7 @@ class TestHandleQuery(unittest.TestCase):
 		for r in result_dicts:
 			self.assertTrue(r['_context'].get('ai_query_result'))
 
-	@patch('secator.ai.actions.ActionContext.get_query_engine')
+	@patch('secator.ai.tools._dispatch.ActionContext.get_query_engine')
 	def test_query_local_driver_does_not_exclude_duplicates(self, mock_get_engine):
 		"""The local (json) driver doesn't tag duplicates, so no exclusion is injected."""
 		mock_engine = MagicMock()
@@ -528,7 +528,7 @@ class TestHandleQuery(unittest.TestCase):
 
 		mock_engine.search.assert_called_once_with({'_type': 'vulnerability'}, limit=100, offset=0)
 
-	@patch('secator.ai.actions.ActionContext.get_query_engine')
+	@patch('secator.ai.tools._dispatch.ActionContext.get_query_engine')
 	def test_query_respects_explicit_context_filter(self, mock_get_engine):
 		"""An explicit _context filter from the model is left untouched (not fought)."""
 		mock_engine = MagicMock()
@@ -542,7 +542,7 @@ class TestHandleQuery(unittest.TestCase):
 
 		mock_engine.search.assert_called_once_with(q, limit=100, offset=0)
 
-	@patch('secator.ai.actions.ActionContext.get_query_engine')
+	@patch('secator.ai.tools._dispatch.ActionContext.get_query_engine')
 	def test_query_stringified_json_is_coerced(self, mock_get_engine):
 		"""A model that passes `query` as a JSON *string* (schema says object) must
 		still work — coerced to a dict, then searched. Regression for the
@@ -578,7 +578,7 @@ class TestHandleQuery(unittest.TestCase):
 		self.assertEqual(len(errors), 1)
 		self.assertIn('JSON object', errors[0].message)
 
-	@patch('secator.ai.actions.ActionContext.get_query_engine')
+	@patch('secator.ai.tools._dispatch.ActionContext.get_query_engine')
 	def test_query_failure(self, mock_get_engine):
 		mock_engine = MagicMock()
 		mock_engine.search.side_effect = Exception('DB error')
@@ -1854,7 +1854,7 @@ class TestRunBatch(unittest.TestCase):
     """Tests for _run_batch parallel execution."""
 
     def test_run_batch_executes_all_actions(self):
-        from secator.ai.actions import _run_batch, ActionContext
+        from secator.ai.tools._dispatch import _run_batch, ActionContext
 
         ctx = ActionContext(targets=["t.com"], model="m", dry_run=True, max_workers=3)
         actions = [
@@ -1870,7 +1870,7 @@ class TestRunBatch(unittest.TestCase):
         self.assertGreaterEqual(len(info_results), 3)
 
     def test_run_batch_uses_rich_progress(self):
-        from secator.ai.actions import _run_batch, ActionContext
+        from secator.ai.tools._dispatch import _run_batch, ActionContext
 
         ctx = ActionContext(targets=["t.com"], model="m", dry_run=True, max_workers=2)
         actions = [
@@ -1885,7 +1885,7 @@ class TestRunBatch(unittest.TestCase):
         self.assertGreaterEqual(len(info_results), 2)
 
     def test_run_batch_empty_actions(self):
-        from secator.ai.actions import _run_batch, ActionContext
+        from secator.ai.tools._dispatch import _run_batch, ActionContext
 
         ctx = ActionContext(targets=["t.com"], model="m")
         results = list(_run_batch([], ctx))
@@ -1907,7 +1907,7 @@ class TestCheckGuardrailsFailClosed(unittest.TestCase):
 	"""H10: prompts exhausted with the decision still 'ask' must fail CLOSED (deny)."""
 
 	def test_unresolved_after_max_rounds_denies(self):
-		from secator.ai.actions import check_guardrails_sync
+		from secator.ai.guardrails import check_guardrails_sync
 		# permission engine that never resolves: always 'ask', no shell/target/path layer
 		res = MagicMock(decision="ask", shell_command="", targets=[], paths=[], reason="needs approval")
 		engine = MagicMock()
@@ -1923,7 +1923,7 @@ class TestApprovalAllowList(unittest.TestCase):
 	"""Ask-loop approval must be an explicit allow-list: only "allow" proceeds."""
 
 	def _run(self, answer):
-		from secator.ai.actions import check_guardrails_sync
+		from secator.ai.guardrails import check_guardrails_sync
 		ask = MagicMock(decision="ask", shell_command="somecmd", targets=[], paths=[], reason="needs approval")
 		allow = MagicMock(decision="allow", shell_command="", targets=[], paths=[], reason="")
 		engine = MagicMock()
@@ -2146,7 +2146,7 @@ class TestChildContextParenting(unittest.TestCase):
 	(linked to the conversation by session_id), instead of clobbering the parent."""
 
 	def test_child_context_strips_parent_identity_keeps_session(self):
-		from secator.ai.actions import _get_result_context, ActionContext
+		from secator.ai.tools._dispatch import _get_result_context, ActionContext
 		ctx = ActionContext(
 			targets=['t.com'], model='m',
 			context={
@@ -2173,7 +2173,7 @@ class TestChildContextParenting(unittest.TestCase):
 	def test_child_context_strips_parent_usage_and_subagent_counters(self):
 		"""The parent's usage totals and subagent budget counters describe the PARENT
 		run: no child (task, workflow or subagent) may inherit them."""
-		from secator.ai.actions import _get_result_context, ActionContext
+		from secator.ai.tools._dispatch import _get_result_context, ActionContext
 		parent_context = {
 			'workspace_id': 'ws1', 'drivers': ['mongodb'],
 			'ai_tokens': 9000, 'ai_prompt_tokens': 8000, 'ai_completion_tokens': 1000, 'ai_cost': 1.5,
@@ -2221,7 +2221,7 @@ class TestBuildSubagentPrompt(unittest.TestCase):
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestGatherSubagentEvidence(unittest.TestCase):
 	def test_queries_targets_and_formats(self):
-		from secator.ai.actions import ActionContext
+		from secator.ai.tools._dispatch import ActionContext
 		from secator.ai.tools._runner import _gather_subagent_evidence
 		mock_engine = MagicMock()
 		mock_engine.search.return_value = [
@@ -2240,13 +2240,13 @@ class TestGatherSubagentEvidence(unittest.TestCase):
 		self.assertIn("url", out)
 
 	def test_no_targets_returns_empty(self):
-		from secator.ai.actions import ActionContext
+		from secator.ai.tools._dispatch import ActionContext
 		from secator.ai.tools._runner import _gather_subagent_evidence
 		ctx = ActionContext(targets=[], model='m', context={})
 		self.assertEqual(_gather_subagent_evidence(ctx, [], limit=40), "")
 
 	def test_search_error_returns_empty(self):
-		from secator.ai.actions import ActionContext
+		from secator.ai.tools._dispatch import ActionContext
 		from secator.ai.tools._runner import _gather_subagent_evidence
 		mock_engine = MagicMock()
 		mock_engine.search.side_effect = Exception("boom")

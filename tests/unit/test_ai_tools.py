@@ -406,7 +406,7 @@ class TestToolRegistry(unittest.TestCase):
 		`run(action, ctx)` method, defined in its tool file — no `handler` name indirection."""
 		import inspect
 		from unittest import mock
-		from secator.ai.actions import ActionContext, dispatch_action
+		from secator.ai.tools._dispatch import ActionContext, dispatch_action
 		from secator.ai.tools import TOOLS
 		from secator.ai.tools.base import BaseTool
 		for t in TOOLS:

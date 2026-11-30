@@ -10,7 +10,7 @@ for ``run_shell``).
 """
 from typing import Dict, Generator
 from secator.output_types import Error, Ai, Info, Warning
-from secator.ai.actions import ActionContext, _get_result_context
+from secator.ai.tools._dispatch import ActionContext, _get_result_context
 from secator.ai.tools._runner import _run_runner, resolves_to_ai_task, _child_preamble, _child_run_opts, _record_spawn
 from secator.ai.tools.base import BaseTool, _TARGETS_SCHEMA, _DESCRIPTION_SCHEMA
 from secator.runners import Task
@@ -660,7 +660,7 @@ class StopRunner(BaseTool):
 	}
 
 	def run(self, action: Dict, ctx: ActionContext) -> Generator:
-		from secator.ai.actions import _ask_and_check
+		from secator.ai.guardrails import _ask_and_check
 		from secator.ai.interactivity import RemoteBackend
 		from secator.ai.runner_history import TERMINAL_STATUSES, runner_scope, _own_ids
 		context = _get_result_context(action, ctx)

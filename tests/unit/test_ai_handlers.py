@@ -12,7 +12,7 @@ class TestActionContext(unittest.TestCase):
     """Tests for the ActionContext dataclass."""
 
     def test_action_context_has_required_fields(self):
-        from secator.ai.actions import ActionContext
+        from secator.ai.tools._dispatch import ActionContext
 
         field_names = [f.name for f in fields(ActionContext)]
 
@@ -25,7 +25,7 @@ class TestActionContext(unittest.TestCase):
         self.assertIn('results', field_names)
 
     def test_action_context_defaults(self):
-        from secator.ai.actions import ActionContext
+        from secator.ai.tools._dispatch import ActionContext
 
         ctx = ActionContext(targets=['target.com'], model='gpt-4')
 
@@ -39,7 +39,7 @@ class TestActionContext(unittest.TestCase):
         self.assertIsNone(ctx.results)
 
     def test_action_context_with_all_params(self):
-        from secator.ai.actions import ActionContext
+        from secator.ai.tools._dispatch import ActionContext
         from secator.ai.encryption import SensitiveDataEncryptor
 
         encryptor = SensitiveDataEncryptor()
@@ -68,7 +68,7 @@ class TestDispatchAction(unittest.TestCase):
     """Tests for the dispatch_action function."""
 
     def test_dispatch_unknown_action(self):
-        from secator.ai.actions import ActionContext, dispatch_action
+        from secator.ai.tools._dispatch import ActionContext, dispatch_action
 
         ctx = ActionContext(targets=['target.com'], model='gpt-4')
         action = {'action': 'unknown_action_type'}
@@ -80,7 +80,7 @@ class TestDispatchAction(unittest.TestCase):
         self.assertIn('Unknown action', results[0].message)
 
     def test_dispatch_stop_action(self):
-        from secator.ai.actions import ActionContext, dispatch_action
+        from secator.ai.tools._dispatch import ActionContext, dispatch_action
 
         ctx = ActionContext(targets=['target.com'], model='gpt-4')
         action = {'action': 'stop', 'reason': 'Test complete'}
@@ -94,7 +94,7 @@ class TestDispatchAction(unittest.TestCase):
         self.assertFalse(results[0].multiple)
 
     def test_dispatch_stop_multiple(self):
-        from secator.ai.actions import ActionContext, dispatch_action
+        from secator.ai.tools._dispatch import ActionContext, dispatch_action
 
         ctx = ActionContext(targets=['target.com'], model='gpt-4')
         action = {
@@ -110,7 +110,7 @@ class TestDispatchAction(unittest.TestCase):
         self.assertTrue(results[0].extra_data.get('multiple'))
 
     def test_dispatch_task_dry_run(self):
-        from secator.ai.actions import ActionContext, dispatch_action
+        from secator.ai.tools._dispatch import ActionContext, dispatch_action
 
         ctx = ActionContext(targets=['target.com'], model='gpt-4', dry_run=True)
         action = {'action': 'task', 'name': 'nmap', 'targets': ['192.168.1.1']}
@@ -123,7 +123,7 @@ class TestDispatchAction(unittest.TestCase):
         self.assertIn('nmap', results[0].message)
 
     def test_dispatch_workflow_dry_run(self):
-        from secator.ai.actions import ActionContext, dispatch_action
+        from secator.ai.tools._dispatch import ActionContext, dispatch_action
 
         ctx = ActionContext(targets=['target.com'], model='gpt-4', dry_run=True)
         action = {'action': 'workflow', 'name': 'host_recon', 'targets': ['example.com']}
@@ -141,7 +141,7 @@ class TestDispatchAction(unittest.TestCase):
         DotMap `{}` an un-hydrated {type,name} stub produces, which the `api` driver's
         runner schema rejects (description must be str, input_types a list)."""
         import secator.ai.tools._runner as runner_mod
-        from secator.ai.actions import ActionContext, dispatch_action
+        from secator.ai.tools._dispatch import ActionContext, dispatch_action
         from secator.runners import Task as RealTask
 
         captured = {}
@@ -170,7 +170,7 @@ class TestDispatchAction(unittest.TestCase):
         self.assertNotIsInstance(config['description'], dict)
 
     def test_dispatch_shell_dry_run(self):
-        from secator.ai.actions import ActionContext, dispatch_action
+        from secator.ai.tools._dispatch import ActionContext, dispatch_action
 
         ctx = ActionContext(targets=['target.com'], model='gpt-4', dry_run=True)
         action = {'action': 'shell', 'command': 'curl http://example.com'}
@@ -183,7 +183,7 @@ class TestDispatchAction(unittest.TestCase):
         self.assertIn('curl', results[0].message)
 
     def test_dispatch_query_basic(self):
-        from secator.ai.actions import ActionContext, dispatch_action
+        from secator.ai.tools._dispatch import ActionContext, dispatch_action
 
         ctx = ActionContext(targets=['target.com'], model='gpt-4')
         action = {'action': 'query', 'query': {'_type': 'vulnerability'}, 'limit': 10}
@@ -230,7 +230,7 @@ class TestChangeModeHandler(unittest.TestCase):
         return list(ChangeMode().run(action, ctx))
 
     def _ctx(self, mode, mode_is_auto):
-        from secator.ai.actions import ActionContext
+        from secator.ai.tools._dispatch import ActionContext
         return ActionContext(targets=[], model='m', mode=mode, mode_is_auto=mode_is_auto)
 
     def test_auto_escalation_signals_mode_changed(self):

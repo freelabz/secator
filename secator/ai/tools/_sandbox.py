@@ -7,7 +7,7 @@ import os
 import re
 import threading
 from typing import Dict
-from secator.ai.actions import ActionContext
+from secator.ai.tools._dispatch import ActionContext
 
 
 # Serializes isolation-container creation within a process: shells in the same run

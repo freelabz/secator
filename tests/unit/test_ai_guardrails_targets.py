@@ -8,7 +8,8 @@ from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
 	from secator.config import CONFIG
-	from secator.ai.actions import ActionContext, check_guardrails_sync
+	from secator.ai.tools._dispatch import ActionContext
+	from secator.ai.guardrails import check_guardrails_sync
 	from secator.ai.guardrails import (
 		PermissionEngine, build_target_choices, detect_paths, extract_command_targets, normalize_target,
 	)

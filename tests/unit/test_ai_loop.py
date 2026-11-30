@@ -13,9 +13,8 @@ from secator.definitions import ADDONS_ENABLED
 HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
-	from secator.ai.actions import (
-		ActionContext, check_guardrails_sync as check_guardrails, dispatch_action
-	)
+	from secator.ai.tools._dispatch import ActionContext, dispatch_action
+	from secator.ai.guardrails import check_guardrails_sync as check_guardrails
 	from secator.ai.guardrails import PermissionEngine
 	from secator.ai.interactivity import CLIBackend, RemoteBackend, AutoBackend, create_backend
 	from secator.ai.tools import build_tool_schemas, tool_call_to_action
@@ -1080,7 +1079,7 @@ class TestLoopResilientToActionErrors(unittest.TestCase):
 	def test_safe_dispatch_catches_exception_and_feeds_back(self):
 		"""safe_dispatch_action converts a raised Exception into an Error item
 		carrying the action's tool_call_id, instead of propagating."""
-		from secator.ai.actions import safe_dispatch_action
+		from secator.ai.tools._dispatch import safe_dispatch_action
 		from secator.output_types import Error
 
 		ctx = _make_ctx(interactive="auto")
@@ -1113,7 +1112,7 @@ class TestLoopResilientToActionErrors(unittest.TestCase):
 
 	def test_does_not_catch_keyboardinterrupt(self):
 		"""Control-flow exceptions (BaseException) must propagate, not be swallowed."""
-		from secator.ai.actions import safe_dispatch_action
+		from secator.ai.tools._dispatch import safe_dispatch_action
 
 		ctx = _make_ctx(interactive="auto")
 		action = {"action": "shell", "command": "x", "tool_call_id": "tc", "tool_call_name": "run_shell"}
@@ -1360,7 +1359,7 @@ class TestModeAutoVsPinned(unittest.TestCase):
     def test_run_subagent_pinned_chat_forces_chat(self):
         """A user-PINNED read-only chat (mode_is_auto=False) forces the subagent to chat
         and REJECTS a request for a different mode."""
-        from secator.ai import actions as A
+        from secator.ai.tools import _dispatch as A
         ctx = A.ActionContext(targets=["x"], model="m", mode="chat", mode_is_auto=False)
         # no requested mode -> forced chat
         act, errs = self._run_subagent(ctx, {"objective": "look", "targets": ["x"], "description": "d"})
@@ -1375,7 +1374,7 @@ class TestModeAutoVsPinned(unittest.TestCase):
     def test_run_subagent_auto_and_attack_allow_mode(self):
         """An auto session (even if currently chat) or a scan session may set the
         subagent's mode."""
-        from secator.ai import actions as A
+        from secator.ai.tools import _dispatch as A
         auto = A.ActionContext(targets=["x"], model="m", mode="chat", mode_is_auto=True)
         act, errs = self._run_subagent(auto, {"objective": "o", "targets": ["x"], "description": "d", "mode": "exploit"})
         self.assertFalse(errs)
@@ -1386,7 +1385,7 @@ class TestModeAutoVsPinned(unittest.TestCase):
 
     def test_run_task_name_ai_is_rejected(self):
         """run_task(name="ai") is refused — spawning goes through run_subagent."""
-        from secator.ai import actions as A
+        from secator.ai.tools import _dispatch as A
         from secator.output_types import Error
         import secator.ai.tools.runners as run_task_mod
         from secator.ai.tools.runners import RunTask

@@ -13,7 +13,8 @@ from secator.definitions import ADDONS_ENABLED
 HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
-	from secator.ai.actions import ActionContext, check_guardrails_sync as check_guardrails, dispatch_action
+	from secator.ai.tools._dispatch import ActionContext, dispatch_action
+	from secator.ai.guardrails import check_guardrails_sync as check_guardrails
 	from secator.ai.tools._sandbox import _wrap_docker_exec
 	from secator.ai.guardrails import PermissionEngine
 	from secator.ai.interactivity import create_backend
@@ -297,7 +298,7 @@ class TestChildInheritsIsolated(unittest.TestCase):
 		# operator enabled extends to the exploit work it delegates — otherwise the subagent
 		# is Blocked on the very actions the operator opted into). dangerous is user-only
 		# (agent-readonly + stripped from LLM child opts), so the LLM still can't escalate.
-		from secator.ai.actions import ActionContext
+		from secator.ai.tools._dispatch import ActionContext
 		from secator.ai.tools._runner import _child_dangerous
 		self.assertTrue(_child_dangerous(ActionContext(targets=["x"], model="m", dangerous=True),
 		                                 is_ai_subagent=True))
@@ -307,7 +308,7 @@ class TestChildInheritsIsolated(unittest.TestCase):
 	def test_non_ai_child_never_dangerous(self):
 		# A task/workflow/shell child stays non-dangerous even under a dangerous parent —
 		# dangerous is an ai-task concept, meaningless for them.
-		from secator.ai.actions import ActionContext
+		from secator.ai.tools._dispatch import ActionContext
 		from secator.ai.tools._runner import _child_dangerous
 		self.assertFalse(_child_dangerous(ActionContext(targets=["x"], model="m", dangerous=True),
 		                                  is_ai_subagent=False))

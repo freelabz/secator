@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
-	from secator.ai.actions import ActionContext
+	from secator.ai.tools._dispatch import ActionContext
 	from secator.ai.interactivity import AutoBackend
 	from secator.ai.tools.runners import GetRunner, StopRunner
 	from secator.output_types import Error, Warning

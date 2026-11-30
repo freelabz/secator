@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from secator.output_types import ExploitAttempt, Ai, Error, Info, OutputType, Warning, FINDING_TYPES
 from secator.utils import debug
 from secator.ai.utils import _decrypt_dict, _union_live_results, loads_lenient, _coerce_finding_fields
-from secator.ai.actions import ActionContext, _get_result_context
+from secator.ai.tools._dispatch import ActionContext, _get_result_context
 from secator.ai.tools.base import BaseTool, _DESCRIPTION_SCHEMA
 
 

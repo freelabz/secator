@@ -18,10 +18,8 @@ from secator.output_types import (
 from secator.runners import PythonRunner
 from secator.rich import console, maybe_status
 from secator.utils import debug
-from secator.ai.actions import (
-	ActionContext, check_guardrails, safe_dispatch_action, _run_batch, USAGE_COUNTERS, UNANSWERED_ASK,
-	UnansweredDenial,
-)
+from secator.ai.tools._dispatch import ActionContext, safe_dispatch_action, _run_batch, USAGE_COUNTERS
+from secator.ai.guardrails import check_guardrails, UNANSWERED_ASK, UnansweredDenial
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import create_backend, DISMISS_ANSWER, RemoteBackend, UserInputTimeout
 from secator.ai.encryption import SensitiveDataEncryptor, find_placeholders, maybe_encrypt

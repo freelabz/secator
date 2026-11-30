@@ -1,6 +1,6 @@
 import unittest
 
-from secator.ai.actions import ActionContext
+from secator.ai.tools._dispatch import ActionContext
 from secator.ai.tools.findings import QueryWorkspace
 
 _handle_query = QueryWorkspace().run  # the query tool's handler

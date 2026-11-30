@@ -32,6 +32,7 @@ from secator.ai.prompts import (
 	MODES, normalize_mode, mode_tool_patterns, tool_matches_mode, mode_excludes_tool,
 )
 from secator.ai.tools.base import BaseTool  # noqa: F401 (re-exported)
+from secator.ai.tools._dispatch import ActionContext, run_task_from_tool  # noqa: F401 (re-exported)
 
 from secator.ai.tools.runners import RunTask, RunSubagent, RunWorkflow, RunShell, ListRunners, GetRunner, StopRunner
 from secator.ai.tools.findings import (

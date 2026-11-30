@@ -338,7 +338,7 @@ class TestToolArgsDecryptToCommand(unittest.TestCase):
 	"""A credential the model only saw as a placeholder is restored in the shell command it runs."""
 
 	def test_placeholders_decrypted_before_execution(self):
-		from secator.ai.actions import ActionContext, dispatch_action
+		from secator.ai.tools._dispatch import ActionContext, dispatch_action
 		from secator.ai.tools import coerce_stringified_args, tool_call_to_action
 		from secator.ai.utils import _decrypt_dict
 

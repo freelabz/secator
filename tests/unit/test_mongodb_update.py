@@ -78,7 +78,7 @@ class TestAiToolsRepeatOnMongo(unittest.TestCase):
 		return str(oid)
 
 	def _run(self, name, args):
-		from secator.ai.actions import ActionContext
+		from secator.ai.tools._dispatch import ActionContext
 		from secator.ai.tools import TOOLS_BY_NAME
 		ctx = ActionContext(targets=[], model='m', context={'drivers': ['mongodb'], 'workspace_id': WS})
 		tool = TOOLS_BY_NAME[name]

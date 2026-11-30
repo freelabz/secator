@@ -109,7 +109,7 @@ class TestMongoDBDriver(unittest.TestCase):
 
 		# Updates through the AI tools persist and read back. Each update runs twice: the second
 		# run changes nothing but still matches the finding, so it must succeed too.
-		from secator.ai.actions import ActionContext
+		from secator.ai.tools._dispatch import ActionContext
 		from secator.ai.tools import TOOLS_BY_NAME
 		ctx = ActionContext(targets=[], model='m', context=self._context())
 		for name, args in (
@@ -136,7 +136,7 @@ class TestMongoDBDriver(unittest.TestCase):
 		self.assertEqual(self.db.findings.find_one({'_id': ObjectId(uuid)})[field], expected, field)
 
 	def test_datetime_fields_tools_driver_and_queries(self):
-		from secator.ai.actions import ActionContext
+		from secator.ai.tools._dispatch import ActionContext
 		from secator.ai.tools import TOOLS_BY_NAME
 		from secator.hooks.mongodb import update_finding as driver_update_finding
 		utc = timezone.utc

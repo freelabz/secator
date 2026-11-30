@@ -18,7 +18,8 @@ from secator.definitions import ADDONS_ENABLED
 HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
-	from secator.ai.actions import ActionContext, check_guardrails_sync, check_guardrails
+	from secator.ai.tools._dispatch import ActionContext
+	from secator.ai.guardrails import check_guardrails_sync, check_guardrails
 	from secator.ai.guardrails import PermissionEngine
 	from secator.ai.interactivity import CLIBackend, AutoBackend, RemoteBackend, UserInputTimeout
 	from secator.output_types import Ai

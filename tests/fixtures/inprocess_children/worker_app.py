@@ -13,7 +13,7 @@ from secator.celery import app
 
 @app.task(name='tests.run_inprocess_child')
 def run_inprocess_child(targets):
-	from secator.ai.actions import ActionContext
+	from secator.ai.tools._dispatch import ActionContext
 	from secator.ai.tools import _runner
 	from secator.ai.utils import _is_heavy_runner
 	# In a worker, a child that would chunk is dispatched to its own queue, which this test

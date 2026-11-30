@@ -8,7 +8,7 @@ from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
 	from secator.ai import runner_history as rh
-	from secator.ai.actions import ActionContext, dispatch_action
+	from secator.ai.tools._dispatch import ActionContext, dispatch_action
 	from secator.ai.tools import build_tool_schemas, tool_call_to_action
 	from secator.ai.guardrails import PermissionEngine
 	from secator.output_types import Ai, Info

@@ -533,7 +533,7 @@ class TestCustomToolReusesExtensions(unittest.TestCase):
 		self._write("export_report.py", textwrap.dedent('''
 			from secator.ai.tools.base import BaseTool
 			from secator.loader import get_task_class, get_driver_hooks
-			from secator.ai.actions import run_task_from_tool
+			from secator.ai.tools._dispatch import run_task_from_tool
 			from secator.output_types import Info
 
 			class ExportReport(BaseTool):
@@ -555,7 +555,7 @@ class TestCustomToolReusesExtensions(unittest.TestCase):
 		from secator.config import CONFIG as CFG
 		from secator.ai.tools import build_tool_schemas, TOOLS_BY_NAME
 		from secator.loader import get_task_class, get_driver_hooks
-		import secator.ai.actions as actions
+		import secator.ai.tools._dispatch as actions
 
 		# Activation ONLY via extra_tools (here the config default).
 		with mock.patch.object(CFG.addons.ai, "extra_tools", ["export_report"]):
@@ -608,7 +608,7 @@ class TestRunTaskFromToolGuardrails(unittest.TestCase):
 	approval, same prompt. Being called from an auto-allowed tool grants nothing."""
 
 	def _ctx(self, engine, backend=None, dangerous=False):
-		from secator.ai.actions import ActionContext
+		from secator.ai.tools._dispatch import ActionContext
 		return ActionContext(targets=["example.com"], model="m", permission_engine=engine,
 		                     backend=backend, dangerous=dangerous)
 
@@ -618,7 +618,7 @@ class TestRunTaskFromToolGuardrails(unittest.TestCase):
 
 	def test_checks_the_same_action_as_builtin_run_task(self):
 		from unittest import mock
-		import secator.ai.actions as actions
+		import secator.ai.tools._dispatch as actions
 		seen = []
 
 		def _check(action, ctx):
@@ -636,7 +636,7 @@ class TestRunTaskFromToolGuardrails(unittest.TestCase):
 
 	def test_deny_rule_blocks_tool_launched_task_like_run_task(self):
 		from unittest import mock
-		import secator.ai.actions as actions
+		import secator.ai.tools._dispatch as actions
 		from secator.ai.guardrails import PermissionEngine
 		engine = PermissionEngine(config=dict(allow=["task(*)", "target(*)"], deny=["task(cockpit)"]),
 		                          targets=["example.com"])
@@ -653,7 +653,7 @@ class TestRunTaskFromToolGuardrails(unittest.TestCase):
 
 	def test_target_needing_approval_prompts_like_run_task(self):
 		from unittest import mock
-		import secator.ai.actions as actions
+		import secator.ai.tools._dispatch as actions
 		from secator.ai.guardrails import PermissionEngine
 		# task allowed, but no rule covers the target -> the engine asks.
 		engine = PermissionEngine(config=dict(allow=["task(*)"]), targets=[])
@@ -673,7 +673,7 @@ class TestRunTaskFromToolGuardrails(unittest.TestCase):
 
 	def test_dangerous_skips_check_like_the_loop(self):
 		from unittest import mock
-		import secator.ai.actions as actions
+		import secator.ai.tools._dispatch as actions
 		called = []
 
 		def _check(action, ctx):
@@ -734,7 +734,7 @@ class TestToolCallStamping(unittest.TestCase):
 		return fake.history.tool_results
 
 	def test_unstamped_result_reaches_the_model(self):
-		from secator.ai.actions import ActionContext
+		from secator.ai.tools._dispatch import ActionContext
 		from secator.output_types import Error
 		self._tool("plain_error", lambda self, a, c: iter([Error(message="bad input")]))
 		results = self._collect("plain_error", ActionContext(targets=[], model="m"))
@@ -743,7 +743,7 @@ class TestToolCallStamping(unittest.TestCase):
 		self.assertIn("bad input", results[0][2])
 
 	def test_run_task_from_tool_denial_reaches_the_model(self):
-		from secator.ai.actions import ActionContext, run_task_from_tool
+		from secator.ai.tools._dispatch import ActionContext, run_task_from_tool
 		from secator.ai.guardrails import PermissionEngine
 		self._tool("runs_task", lambda self, a, c: run_task_from_tool(c, "httpx", targets=["example.com"]))
 		engine = PermissionEngine(config=dict(allow=["target(*)"], deny=["task(httpx)"]), targets=["example.com"])

@@ -5,9 +5,13 @@ import os
 import re
 import shlex
 import socket
+import uuid
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
+
+if TYPE_CHECKING:
+	from secator.ai.tools._dispatch import ActionContext
 
 from secator.ai.encryption import PII_PATTERNS
 from secator.scope import host_in_scope, as_scope_list
@@ -2060,3 +2064,278 @@ class PermissionEngine:
 
 		idx, _ = result
 		return idx
+
+
+# Appended to a denial when an `ask` could not be put to anyone (non-interactive backend,
+# e.g. a subagent), for the model to read.
+UNANSWERED_ASK = "needs user approval, but no user can answer in this non-interactive run"
+
+
+class UnansweredDenial(str):
+	"""A denial only because an `ask` could not be put to anyone: told apart from a hard deny
+	(a deny rule or the scope) by its type, never by its text (which can carry model input)."""
+
+
+# What a subagent may declare in run_subagent `commands`: plain binary names (no path, glob,
+# argument or rule syntax, so a declared name can never widen into a pattern).
+_SUBAGENT_COMMAND_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$')
+# Characters a target approved at spawn must not carry: rule syntax and glob wildcards.
+_SUBAGENT_TARGET_FORBIDDEN_RE = re.compile(r'[\s*?,(){}\[\]]')
+# ... except the brackets of an IPv6 authority (`[::1]:445`).
+_BRACKETED_IPV6_RE = re.compile(r'^\[[0-9A-Fa-f:.]+\](:\d+)?$')
+
+
+def check_guardrails_sync(action: Dict, ctx: "ActionContext") -> Tuple[Optional[str], List]:
+	"""Non-generator wrapper for check_guardrails.
+
+	Collects yielded items (warnings, pending prompts) and returns (denial, items).
+	Use from non-generator callers (tests, simple scripts).
+	"""
+	gen = check_guardrails(action, ctx)
+	items = []
+	try:
+		while True:
+			items.append(next(gen))
+	except StopIteration as e:
+		return e.value, items
+
+
+def _ask_and_check(ctx: "ActionContext", is_remote: bool, question: str, permission_type: str,
+					value: str, deny_message: str, command: Optional[str] = None,
+					reason: Optional[str] = None):
+	"""Ask the user/backend to approve one "ask" guardrail layer (shell/target/path).
+
+	Builds the common ask_kwargs, emits the remote pending-prompt (if any), then
+	calls ``ctx.backend.ask_user()`` and checks approval. This is a generator so a
+	remote backend's pending prompt can be yielded up through the caller's
+	``yield from``. Returns ``None`` if approved, else ``deny_message``.
+	"""
+	from secator.ai.utils import _is_approved
+
+	ask_kwargs = dict(
+		question=question,
+		choices=["allow", "allow_all", "deny"],
+		session_id=ctx.session_id,
+		prompt_type="permission",
+		permission_type=permission_type,
+		value=value,
+		engine=ctx.permission_engine,
+		# unique id per prompt so its remote poll matches only its own answer
+		prompt_uuid=str(uuid.uuid4()),
+	)
+	if command is not None:
+		ask_kwargs["command"] = command
+	if reason is not None:
+		ask_kwargs["reason"] = reason
+	if is_remote:
+		yield ctx.backend.build_pending_prompt(**ask_kwargs)
+	response = ctx.backend.ask_user(**ask_kwargs) if ctx.backend else None
+	if not _is_approved(response):
+		if getattr(ctx.backend, "interactive", True) is False:
+			return UnansweredDenial(f"{deny_message} ({UNANSWERED_ASK})")
+		return deny_message
+	return None
+
+
+def _subagent_preflight(action: Dict, ctx: "ActionContext", result, is_remote: bool):
+	"""Ask the user ONCE for what a subagent declared it will use, before it is spawned.
+
+	A subagent runs non-interactively: an `ask` there can never be answered and is denied.
+	So the shell commands it declares (``commands``) and its ``targets`` that would need
+	approval are put to the user in one prompt here. Approved, they become runtime allow
+	rules for THAT child only (``ctx.subagent_grants``, read at spawn); this run's own
+	engine is unchanged. Denied, the subagent is not spawned. Deny rules and scope still
+	win: an explicitly denied command refuses the spawn, and the child re-checks every
+	action against its own engine. Nothing is asked for what the engine already allows
+	(incl. any shell command in an isolated run).
+
+	Generator (yields a remote pending prompt). Returns a denial string or None.
+	"""
+	from urllib.parse import urlparse
+	engine = ctx.permission_engine
+	# Only an approval made in THIS check may reach this child: drop anything left under its id.
+	tool_call_id = action.get("tool_call_id")
+	ctx.subagent_grants.pop(tool_call_id, None)
+	commands = action.get("commands") or []
+	if isinstance(commands, str):
+		commands = [commands]
+	if not isinstance(commands, list):
+		return "Subagent spawn denied: `commands` must be a list of command names (e.g. [\"nmap\", \"curl\"])."
+	commands = list(dict.fromkeys(str(c).strip() for c in commands if str(c).strip()))
+	invalid = [c for c in commands if not _SUBAGENT_COMMAND_RE.match(c)]
+	if invalid:
+		return (f"Subagent spawn denied: invalid command name(s) {', '.join(invalid)}. Declare plain "
+		        f"binary names (e.g. nmap, curl): no paths, wildcards or arguments.")
+	need_commands, denied_commands = [], []
+	if not engine.isolated:  # in the sandbox any shell command is allowed: nothing to ask
+		for name in commands:
+			check = engine._check_value("shell", name)
+			if engine._match_shell_command_deny([name]) or (check.decision == "deny" and not _is_default_deny(check)):
+				denied_commands.append(name)
+			elif check.decision != "allow":
+				need_commands.append(name)
+	if denied_commands:
+		return (f"Subagent spawn denied: command(s) {', '.join(denied_commands)} are always denied by the "
+		        f"guardrails. Remove them from `commands` and plan the subagent's work without them.")
+	# A URL is approved as its host (what its checks also match), shown as such in the prompt:
+	# an exact rule, never a prefix glob that would also match `<host>.attacker.net`.
+	need_targets = []
+	for target in (result.targets or []) if result.decision == "ask" else []:
+		target = normalize_target(str(target))
+		if target.startswith(("http://", "https://")):
+			try:
+				target = urlparse(target).hostname or target
+			except ValueError:
+				pass
+		if target not in need_targets:
+			need_targets.append(target)
+	bad_targets = [t for t in need_targets
+	               if _SUBAGENT_TARGET_FORBIDDEN_RE.search(t) and not _BRACKETED_IPV6_RE.match(t)]
+	if bad_targets:
+		return f"Subagent spawn denied: target(s) {', '.join(bad_targets)} can't be approved (wildcards or rule syntax)."
+	if not need_commands and not need_targets:
+		return None
+	if getattr(ctx.backend, "interactive", False) is not True:
+		# Nobody to ask. An unapproved target would be denied to the child anyway: refuse
+		# the spawn. Unapproved commands are only listed as denied in the child's prompt.
+		if need_targets:
+			return UnansweredDenial(f"Subagent spawn denied: target(s) {', '.join(need_targets)} {UNANSWERED_ASK}")
+		return None
+	if not tool_call_id:  # nowhere to keep the approval for this child
+		return "Subagent spawn denied: this call has no id to attach the user's approval to."
+	label = action.get("description") or str(action.get("objective") or "")[:60] or "subagent"
+	if need_commands:
+		question = f"Subagent '{label}' will run: {', '.join(need_commands)}"
+		question += f" on {', '.join(need_targets)}" if need_targets else ""
+	else:
+		question = f"Subagent '{label}' will target: {', '.join(need_targets)}"
+	question += ". Allow?"
+	asked = []
+	if need_commands:
+		asked.append(f"command(s) {', '.join(need_commands)}")
+	if need_targets:
+		asked.append(f"target(s) {', '.join(need_targets)}")
+	denial = yield from _ask_and_check(
+		ctx, is_remote,
+		question=question,
+		permission_type="subagent",
+		value="; ".join(asked),
+		deny_message=(f"Subagent not spawned: the user did not approve its {' and '.join(asked)}. "
+		              f"Do the work without them, or ask the user."),
+	)
+	if denial:
+		return denial
+	rules = [f"shell({','.join(need_commands)})"] if need_commands else []
+	rules += [f"target({target})" for target in need_targets]
+	ctx.subagent_grants[tool_call_id] = rules
+	return None
+
+
+def check_guardrails(action: Dict, ctx: "ActionContext"):
+	"""Check action against guardrails before dispatching.
+
+	Generator that yields Warning and pending Ai items (for remote backends).
+	Returns denial_reason (str or None) via generator return.
+
+	Use from generators: denial = yield from check_guardrails(action, ctx)
+	Use from regular code: denial, items = check_guardrails_sync(action, ctx)
+	"""
+	from secator.ai.interactivity import RemoteBackend
+	from secator.ai.utils import _build_action_display
+
+	if ctx.permission_engine is None:
+		return None
+
+	# The engine is THE decision point: it returns the final verdict already accounting
+	# for isolation and any checker fault (see PermissionEngine.check_action). We only act
+	# on allow/deny/ask here — no post-processing of the verdict.
+	result = ctx.permission_engine.check_action(action)
+	if result.decision == "deny":
+		# Out-of-scope denials carry the target + a machine-readable reason so clients/CLI
+		# can render a clear "Target X is not in the allowed scope" message (and the model
+		# can retry an in-scope target) rather than a bare reason code.
+		if result.reason == "out_of_scope" and result.targets:
+			return f"Target {result.targets[0]} is not in the allowed scope (reason: out_of_scope)"
+		return f"Action denied by guardrails: {result.reason}"
+
+	is_remote = isinstance(ctx.backend, RemoteBackend)
+
+	# A subagent's spawn asks once for everything it declared (see _subagent_preflight).
+	if action.get("action") == "subagent":
+		return (yield from _subagent_preflight(action, ctx, result, is_remote))
+
+	# Prompt loop: check_action returns the first unresolved "ask" layer (shell, then
+	# targets, then paths); prompt via ctx.backend.ask_user() and re-check until resolved.
+	max_rounds = 5
+	rounds = 0
+	while result.decision == "ask" and rounds < max_rounds:
+		rounds += 1
+		cmd_display = _build_action_display(action)
+
+		# Handle shell command prompts (unknown commands or parse failures). Isolation is
+		# already resolved by the engine (isolated shell never reaches here as an ask), so
+		# this is purely the interactive/remote approval path.
+		if result.shell_command:
+			parse_failed = "Could not parse" in (result.reason or "")
+			denial = yield from _ask_and_check(
+				ctx, is_remote,
+				question=result.reason or "Shell command requires approval",
+				permission_type="shell",
+				value=result.shell_command,
+				deny_message="Action denied: shell command not approved",
+				command=result.shell_command,
+				reason=result.reason,
+			)
+			if denial:
+				return denial
+			# Approved: mark the WHOLE command approved for this run so the re-check
+			# below doesn't re-parse its sub-commands and re-prompt (one prompt, not
+			# max_rounds). Hard-deny checks still apply on the next check_action.
+			ctx.permission_engine.approved_shell_commands.add(result.shell_command.strip())
+			if parse_failed:
+				return None
+
+		# Handle target prompts
+		for target in result.targets:
+			recheck = ctx.permission_engine._check_value("target", target)
+			if recheck.decision == "allow":
+				continue
+			denial = yield from _ask_and_check(
+				ctx, is_remote,
+				question=f"Target {target} requires approval",
+				permission_type="target",
+				value=target,
+				deny_message=f"Action denied: target {target} not approved",
+				command=cmd_display,
+			)
+			if denial:
+				return denial
+
+		# Handle path prompts. Isolation is resolved by the engine (isolated path asks never
+		# reach here), so this is purely the interactive/remote approval path.
+		if result.paths:
+			cmd = action.get("command", "")
+			path_access_map = {p: a for p, a in detect_paths_with_access(cmd)}
+			for path in result.paths:
+				access_type = path_access_map.get(path, "read")
+				denial = yield from _ask_and_check(
+					ctx, is_remote,
+					question=f"{access_type.capitalize()} access to {path} requires approval",
+					permission_type=access_type,
+					value=path,
+					deny_message=f"Action denied: {access_type} access to {path} not approved",
+					command=cmd_display,
+				)
+				if denial:
+					return denial
+
+		# Re-check to see if more layers need prompting
+		result = ctx.permission_engine.check_action(action)
+		if result.decision == "deny":
+			return f"Action denied after prompt: {result.reason}"
+
+	# fail closed: prompts exhausted with the decision still unresolved -> block
+	if result.decision == "ask":
+		return f"Action denied: guardrail check unresolved after {max_rounds} prompts"
+
+	return None

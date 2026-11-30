@@ -6,7 +6,8 @@ from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
 	from secator.config import CONFIG
-	from secator.ai.actions import check_guardrails_sync as check_guardrails, dispatch_action, ActionContext
+	from secator.ai.tools._dispatch import dispatch_action, ActionContext
+	from secator.ai.guardrails import check_guardrails_sync as check_guardrails
 	from secator.ai.guardrails import (
 		parse_rule, match_rule, extract_command_targets, detect_paths, detect_paths_with_access,
 		detect_sensitive_env_vars, classify_command, build_target_choices, PermissionEngine,

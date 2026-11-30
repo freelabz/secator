@@ -26,7 +26,7 @@ that uses both::
 
 	from secator.ai.tools.base import BaseTool
 	from secator.loader import get_task_class, get_driver_hooks
-	from secator.ai.actions import run_task_from_tool
+	from secator.ai.tools._dispatch import run_task_from_tool
 	from secator.output_types import Info
 
 	class ExportReport(BaseTool):
@@ -156,7 +156,7 @@ class BaseTool:
 		so without this its call left no trace in a live chat. An external tool therefore must not
 		yield its own ``Ai`` item of that type.
 		"""
-		from secator.ai.actions import _get_result_context
+		from secator.ai.tools._dispatch import _get_result_context
 		from secator.output_types import Ai
 		args = {k: v for k, v in action.items() if k not in ("action", "tool_call_id", "tool_call_name")}
 		if args.get("description") == "unknown":  # tool_call_to_action's placeholder

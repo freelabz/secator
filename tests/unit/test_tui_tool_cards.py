@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("textual")
 
-from secator.ai.actions import ActionContext, dispatch_action  # noqa: E402
+from secator.ai.tools._dispatch import ActionContext, dispatch_action  # noqa: E402
 from secator.output_types import Ai  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
 from secator.tui.widgets import ToolCallPanel  # noqa: E402

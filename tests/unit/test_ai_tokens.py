@@ -48,7 +48,7 @@ def _make_task():
 def _make_subagent(parent, leaked_context=None):
 	"""Build a subagent `ai` task whose context derives from `parent`'s, the way a spawn
 	does. `leaked_context` simulates a context that still carries inherited counters."""
-	from secator.ai.actions import ActionContext, _get_result_context
+	from secator.ai.tools._dispatch import ActionContext, _get_result_context
 	ctx = ActionContext(targets=["t"], model="m", context=parent.context)
 	sub = ai.__new__(ai)
 	sub.context = dict(leaked_context) if leaked_context is not None else _get_result_context({"name": "ai"}, ctx)
