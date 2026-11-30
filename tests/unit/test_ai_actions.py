@@ -1004,6 +1004,30 @@ class TestRunRunner(unittest.TestCase):
 		# The card is the PARENT's record of the spawn, NOT subagent-internal, so it must
 		# NOT carry the `_context.subagent` marker (else restore/UI filters would drop it).
 		self.assertNotIn('subagent', card._context)
+		# Nor the child's parent link: the parent conversation is not a subagent of itself.
+		self.assertNotIn('parent_session_id', card._context)
+
+	@patch('secator.ai.tools._runner.TemplateLoader')
+	@patch('secator.ai.tools._runner.Task')
+	@patch('secator.ai.tools._runner._build_hooks_from_context')
+	def test_nested_subagent_card_keeps_own_parent_link(self, mock_build_hooks, mock_task_cls, _tpl):
+		"""A subagent spawning a subagent: its card and handback carry the spawning
+		conversation's OWN parent link, not the link to itself."""
+		mock_build_hooks.return_value = {}
+		mock_runner = MagicMock(); mock_runner.id = 'r1'; mock_runner.reports_folder = None  # noqa: E702
+		mock_runner.__iter__.return_value = iter([]); mock_task_cls.return_value = mock_runner  # noqa: E702
+		ctx = ActionContext(targets=['t'], model='m', session_id='sub-sess',
+							context={'workspace_id': 'ws1', 'session_id': 'sub-sess',
+									 'parent_session_id': 'root-sess', 'subagent': 'X'})
+		with patch('secator.ai.tools._runner._gather_subagent_evidence', return_value=""):
+			results = list(_run_runner({'action': 'task', 'name': 'ai', 'targets': ['t'],
+										'opts': {'prompt': 'obj'}, 'tool_call_id': 'tc-1'}, ctx, 'task'))
+		self.assertEqual(mock_task_cls.call_args[1]['context'].get('parent_session_id'), 'sub-sess')
+		docs = [r for r in results if isinstance(r, Ai) and r.ai_type in ('task', 'response')]
+		self.assertEqual(len(docs), 2)
+		for doc in docs:
+			self.assertEqual(doc._context.get('session_id'), 'sub-sess')
+			self.assertEqual(doc._context.get('parent_session_id'), 'root-sess')
 
 	@patch('secator.ai.tools._runner.TemplateLoader')
 	@patch('secator.ai.tools._runner.Task')
