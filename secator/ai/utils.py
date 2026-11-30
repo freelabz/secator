@@ -990,6 +990,13 @@ def _uses_oauth2(api_base, api_key):
 	return bool(cfg.oauth2_endpoint and base and not api_key and (api_base or '').rstrip('/') == base)
 
 
+# Provider errors for a prompt over the served context window that LiteLLM may not map to
+# ContextWindowExceededError, e.g. a gateway answering 5xx for the negative `max_tokens` it
+# computed as window - prompt.
+_CONTEXT_OVERFLOW_RE = re.compile(
+	r'max[_ ]?tokens must be (positive|greater)|context[_ ](length|window)|maximum context|prompt is too long', re.I)
+
+
 def call_llm(
 	messages: List[Dict],
 	model: str,
@@ -1082,8 +1089,13 @@ def call_llm(
 						message=f"Repaired {repaired} orphan tool_use block(s); retrying LLM call."))
 					continue
 			console.print(Error(message=f"LLM call failed with non-retryable 400: {e}"))
+			if not isinstance(e, litellm.ContextWindowExceededError) and _CONTEXT_OVERFLOW_RE.search(err_str):
+				raise litellm.ContextWindowExceededError(message=err_str, model=model, llm_provider='') from e
 			raise
 		except retryable as e:
+			# A prompt over the window fails the same way on every retry: let the caller trim it.
+			if _CONTEXT_OVERFLOW_RE.search(str(e)):
+				raise litellm.ContextWindowExceededError(message=str(e), model=model, llm_provider='') from e
 			if attempt < max_retries:
 				wait = 2 ** attempt
 				console.print(Warning(

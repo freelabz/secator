@@ -449,6 +449,28 @@ class TestCallLLM(unittest.TestCase):
         for expected in ("resp-1", "refusal", "upstream rejected the request", "'prompt_tokens': 5"):
             self.assertIn(expected, str(ctx.exception))
 
+    @patch('time.sleep')
+    @patch('litellm.completion')
+    def test_call_llm_context_overflow_fails_fast(self, mock_completion, mock_sleep):
+        """A gateway reporting a prompt over the window as a 5xx (negative computed
+        max_tokens) is raised as ContextWindowExceededError at once, not retried."""
+        import litellm
+        from secator.ai.utils import call_llm
+        mock_completion.side_effect = litellm.InternalServerError(
+            message="PROVIDER_BAD_REQUEST body.max_tokens: max tokens must be positive, input: -32017",
+            llm_provider="openai", model="gemma")
+        with self.assertRaises(litellm.ContextWindowExceededError):
+            call_llm([{"role": "user", "content": "hi"}], "openai/gemma", api_key="x")
+        self.assertEqual(mock_completion.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    def test_context_window_per_model_override(self):
+        from secator.ai.history import get_context_window
+        from secator.config import CONFIG
+        with patch.dict(CONFIG.addons.ai.context_windows, {"openai/gemma": 65536}):
+            self.assertEqual(get_context_window("openai/gemma"), 65536)
+        self.assertEqual(get_context_window("openai/gemma"), CONFIG.addons.ai.context_window)
+
     def _real_litellm_completion(self):
         """Patch litellm.completion with the real one (mock_response, no network), so
         litellm's own per-model param validation runs; record each call's kwargs."""

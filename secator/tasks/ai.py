@@ -1143,6 +1143,7 @@ class ai(PythonRunner):
 		query_extensions = 0
 		empty_streak = 0
 		rate_limit_streak = 0
+		overflow_retries = 0
 		self._context_warnings_shown = set()
 
 		# Normalize the "uncapped" sentinel at the one place every path converges. A
@@ -1469,6 +1470,16 @@ class ai(PythonRunner):
 				return
 
 			except Exception as e:
+				if isinstance(e, litellm.ContextWindowExceededError) and overflow_retries < 3:
+					# The served window is smaller than the one the history is trimmed to (a model
+					# LiteLLM does not know, or a gateway serving it with less): trim to 3/4 and retry.
+					overflow_retries += 1
+					sent = min(self.history.count_tokens(self.model), self.history._trim_budget(self.max_tokens_total))
+					self.max_tokens_total = int(sent * 0.75)
+					yield Warning(message=(
+						f"Prompt over the context window of '{self.model}': retrying with history trimmed to "
+						f"{self.max_tokens_total} tokens. Set addons.ai.context_windows to its real window."))
+					continue
 				if isinstance(e, litellm.RateLimitError):
 					# call_llm already backed off (~2/4/8s); don't re-sleep. Bound consecutive
 					# 429s so a persistent rate limit can't spin forever; let iteration advance.
