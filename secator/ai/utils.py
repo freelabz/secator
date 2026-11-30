@@ -1046,8 +1046,9 @@ def _openai_api_route(model):
 	"""``openai/<id>`` -> ``openai/responses/<id>`` when ``addons.ai.openai_api`` is ``responses``.
 
 	LiteLLM then bridges the Chat Completions call to the Responses API (``<api_base>/responses``):
-	messages, tools and tool results are converted both ways, so the loop is unchanged. Per call
-	rather than litellm's process-wide ``route_all_chat_openai_to_responses``, so config changes apply.
+	messages, tools and tool results are converted both ways, so the loop is unchanged. call_llm also
+	sets litellm's ``route_all_chat_openai_to_responses`` from the setting, as the prefix alone does
+	not route an id LiteLLM knows as a chat model.
 	"""
 	responses = CONFIG.addons.ai.openai_api == 'responses'
 	if responses and model.startswith('openai/') and not model.startswith('openai/responses/'):
