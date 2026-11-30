@@ -990,6 +990,17 @@ def _uses_oauth2(api_base, api_key):
 	return bool(cfg.oauth2_endpoint and base and not api_key and (api_base or '').rstrip('/') == base)
 
 
+# Overflow messages LiteLLM's own check misses, e.g. an endpoint answering 5xx for a negative
+# `max_tokens` it computed as window - prompt, or Anthropic's "prompt is too long".
+_CONTEXT_OVERFLOW_RE = re.compile(r'max[_ ]?tokens must be (positive|at least 1)|prompt is too long', re.I)
+
+
+def _is_context_overflow(error):
+	from litellm.litellm_core_utils.exception_mapping_utils import ExceptionCheckers
+	text = str(error)
+	return bool(ExceptionCheckers.is_error_str_context_window_exceeded(text) or _CONTEXT_OVERFLOW_RE.search(text))
+
+
 def call_llm(
 	messages: List[Dict],
 	model: str,
@@ -1001,6 +1012,7 @@ def call_llm(
 	"""Call litellm completion and return response with usage."""
 	import time
 	import litellm
+	from secator.ai.history import OUTPUT_TOKEN_RESERVATION
 
 	max_retries = 3
 
@@ -1028,6 +1040,8 @@ def call_llm(
 		# temperature other than 1 while reasoning / thinking is active.
 		drop_params=True,
 		api_base=api_base,
+		# Always set: without it, some OpenAI-compatible endpoints compute it as window - prompt.
+		max_tokens=_model_info(model).get('max_output_tokens') or OUTPUT_TOKEN_RESERVATION,
 	)
 	# OAuth2: (re)checked on every call so a long run never sends an expired token.
 	use_oauth2 = _uses_oauth2(api_base, api_key)
@@ -1082,8 +1096,15 @@ def call_llm(
 						message=f"Repaired {repaired} orphan tool_use block(s); retrying LLM call."))
 					continue
 			console.print(Error(message=f"LLM call failed with non-retryable 400: {e}"))
+			if not isinstance(e, litellm.ContextWindowExceededError) and _is_context_overflow(e):
+				raise litellm.ContextWindowExceededError(
+					message=err_str, model=model, llm_provider=getattr(e, 'llm_provider', '')) from e
 			raise
 		except retryable as e:
+			# A prompt over the window fails the same way on every retry: let the caller trim it.
+			if _is_context_overflow(e):
+				raise litellm.ContextWindowExceededError(
+					message=str(e), model=model, llm_provider=getattr(e, 'llm_provider', '')) from e
 			if attempt < max_retries:
 				wait = 2 ** attempt
 				console.print(Warning(

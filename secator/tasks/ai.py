@@ -1211,8 +1211,23 @@ class ai(PythonRunner):
 				self._report_tui_meta(token_count, ctx_window)
 
 				msg = format_llm_status(token_count, ctx_window, by_role)
-				with maybe_status(msg, spinner="dots"):
-					result = call_llm(messages, self.model, self.temp, self.api_base, self.api_key, tools=self.tool_schemas)
+				for overflow_retry in range(4):
+					try:
+						with maybe_status(msg, spinner="dots"):
+							result = call_llm(
+								messages, self.model, self.temp, self.api_base, self.api_key, tools=self.tool_schemas)
+						break
+					except litellm.ContextWindowExceededError:
+						if overflow_retry == 3:
+							raise
+						# The endpoint serves a smaller window than the one the history is trimmed to
+						# (e.g. a model LiteLLM does not know): trim to 3/4 of what was sent and retry.
+						sent = min(self.history.count_tokens(self.model), self.history._trim_budget(self.max_tokens_total))
+						self.max_tokens_total = int(sent * 0.75)
+						yield Warning(message=(
+							f"Prompt over the context window of '{self.model}': retrying with history trimmed to "
+							f"{self.max_tokens_total} tokens."))
+						messages = self.history.to_messages(max_tokens_total=self.max_tokens_total)
 
 				# reset rate-limit guard on success
 				rate_limit_streak = 0
