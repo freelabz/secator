@@ -1113,7 +1113,7 @@ class ai(PythonRunner):
 			model=self.model,
 			api_key=self.api_key,
 			api_base=self.api_base,
-			fallback_model=self.fallback_model,
+			fallback_model=getattr(self, "fallback_model", ""),
 			encryptor=self.encryptor,
 			dry_run=self.dry_run,
 			verbose=self.verbose,
@@ -1280,7 +1280,13 @@ class ai(PythonRunner):
 					# a new worker. Instead WAIT for the user to steer (refine the request / switch
 					# model) in THIS worker. (If the user takes too long the wait exits cleanly via
 					# UserInputTimeout and their next message respawns and continues.)
-					if finish_reason == "refusal":
+					if finish_reason in ("content_filter", "refusal"):
+						if finish_reason == "content_filter":  # a filter block call_llm did not raise
+							yield Warning(message=(
+								"The model provider's content filter blocked this response "
+								"(finish_reason=content_filter) — intermittent, route-dependent moderation, "
+								"not a secator or tool-calling issue. Refine your request (or switch model) "
+								"and I'll continue."))
 						self._save_history()   # end of turn: persist before waiting on the user
 						result = self._prompt_and_redetect([])
 						if result is None:
@@ -2025,7 +2031,7 @@ class ai(PythonRunner):
 		Returns the call result. A declined turn comes back empty with finish_reason="refusal",
 		which ends the turn and waits for the user, as a content-filter block does.
 		"""
-		fallback = self.fallback_model
+		fallback = getattr(self, "fallback_model", "")
 		# A `reasoning_extraction` refusal is about how the request is worded, not the model.
 		if fallback and fallback != self.model and refusal.category != 'reasoning_extraction':
 			yield Warning(message=(
