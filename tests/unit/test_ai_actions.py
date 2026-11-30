@@ -1163,6 +1163,21 @@ class TestSanitizeChildOpts(unittest.TestCase):
 		clean = _sanitize_child_opts({'ports': '80,443', 'rate_limit': 100, 'mode': 'scan'})
 		self.assertEqual(clean, {'ports': '80,443', 'rate_limit': 100, 'mode': 'scan'})
 
+	def test_strips_output_location_opts(self):
+		opts = {
+			'output_path': '/tmp/out.xml', 'nmap_output_path': '/tmp/out.xml', 'nmap.output_path': '/tmp/out.xml',
+			'oX': '/tmp/out.xml', 'oJ': '/tmp/out.json', 'reports_folder': '/tmp/reports', 'cwd': '/tmp',
+			'ports': '80',
+		}
+		self.assertEqual(_sanitize_child_opts(opts), {'ports': '80'})
+
+	def test_output_path_still_set_on_direct_runs(self):
+		import shlex
+		from secator.tasks.nmap import nmap
+		task = nmap('192.0.2.1', output_path='/tmp/out.xml', sync=True)
+		args = shlex.split(task.cmd)
+		self.assertEqual(args[args.index('-oX') + 1], '/tmp/out.xml')
+
 	def test_clamps_max_iterations(self):
 		clean = _sanitize_child_opts({'max_iterations': 9999})
 		self.assertEqual(clean['max_iterations'], _MAX_CHILD_ITERATIONS)
