@@ -190,7 +190,7 @@ def run_extractors(results, opts, inputs=None, ctx=None, dry_run=False):
 	out_of_scope = as_scope_list(opts.get('out_of_scope'))
 	if inputs and (in_scope or out_of_scope):
 		def hosts(t):  # a plain-text target can list several hosts ('a.com,10.0.0.1') that tools split
-			parts = re.split(r'[\s,;]+', t) if autodetect_type(t) == STRING else []
+			parts = re.split(r'[\s,;~]+', t) if autodetect_type(t) == STRING else []
 			return [t] + [p for p in parts if not p.isdigit()]  # a bare number would read as an IPv4
 		kept = [t for t in inputs if all(host_in_scope(h, in_scope, out_of_scope) for h in hosts(t))]
 		dropped = [t for t in inputs if t not in kept]

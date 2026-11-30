@@ -359,8 +359,8 @@ class TestExtractorFunctions(unittest.TestCase):
     def test_run_extractors_scope_checks_each_host_of_a_target(self):
         """A target listing several hosts is dropped if any of them is out of scope."""
         packed = ['a.test,10.0.0.1', 'a.test 10.0.0.1', 'a.test;10.0.0.1', 'a.test\n10.0.0.1']
-        packed += ['a.test,evil.test/x', 'a.test 10.0.0.1/admin', 'a.test,[::1]']
-        harmless = ['a.test,a.test', 'apache 2.4.49', 'nginx 1', 'http://a.test/?x=1,2']
+        packed += ['a.test,evil.test/x', 'a.test 10.0.0.1/admin', 'a.test,[::1]', 'a.test,10.0.0.1~Apache 2.4.50']
+        harmless = ['a.test,a.test~nginx 1', 'apache 2.4.49', 'nginx 1', 'http://a.test/?x=1,2']
         for opts in ({'in_scope': ['a.test']}, {'out_of_scope': ['10.0.0.1', 'evil.test', '::1']}):
             kept, _opts, _messages = run_extractors([], opts, inputs=packed + harmless)
             self.assertEqual(kept, harmless, opts)
