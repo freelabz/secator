@@ -16,8 +16,7 @@ Shell isolation is OFF for this run: run_shell executes directly on THIS host, n
   local lab (e.g. an official vulnerable image bound to 127.0.0.1). Docker commands are not
   inspected for targets, so use them only for such local labs, never to run a command or reach a
   target that would otherwise be checked or denied.
-- Loopback (127.0.0.1, ::1, localhost) is this host's: it is scoped like any other target, and an
-  in-scope local lab or service on it is tested and exploited like any other target.
+- Loopback (127.0.0.1, ::1, localhost) is this host's: it is scoped like any other target.
 
 The permission engine gates every network target, and the host-safety rules in <guardrails>
 always apply (never touch host secrets/env/protected paths).
