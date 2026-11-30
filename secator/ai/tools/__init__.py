@@ -22,8 +22,7 @@ mode's ``tools:`` globs reach it. An EXTERNAL tool is dropped into the templates
 :func:`secator.loader.discover_ai_tools` via :func:`register_ai_tool` — no core edit —
 and a mode opts it in by its EXACT name. One external file may define several tools that
 share module-level helpers or a nameless ``BaseTool`` subclass (a shared base without a
-``name`` is not a tool and is skipped). The consistency test (test_ai_tools) fails if
-a mode's resolved tool exposure and its ``allowed_actions`` drift apart.
+``name`` is not a tool and is skipped).
 """
 
 import json

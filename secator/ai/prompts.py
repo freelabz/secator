@@ -1,21 +1,18 @@
-"""Compact prompt templates for AI task.
+"""System prompt assembly and the mode registry.
 
-Prompt files are Markdown (``*.md``) with an optional YAML frontmatter header that
-describes the prompt (``name``/``type``/``description``/``modes``). The frontmatter is
-metadata only — it is stripped before the body is rendered, so the rendered prompt is
-exactly the body after the closing ``---``. This reuses the frontmatter convention of
-the user-provided AI context files (``secator/ai/context.py``) and extends it to the
-system prompts.
+Prompt files are Markdown with a YAML frontmatter header, stripped before rendering:
 
-Frontmatter schema (see :data:`PROMPT_TYPES`):
+* ``name``: the file stem.
+* ``type``: ``mode`` (a system prompt), ``partial`` (pulled in by a ``${name}`` include),
+  ``injected`` (appended at build time, e.g. ``stop``) or ``utility`` (standalone).
+* ``description``: one line; for a mode, what the mode does (shown in its banner).
 
-* ``name`` (str, required) — must equal the file stem.
-* ``type`` (str, required) — one of ``mode`` (a full per-mode system prompt),
-  ``partial`` (a fragment pulled into a mode prompt via a ``${name}`` include),
-  ``injected`` (a fragment appended programmatically at build time, e.g. ``stop``),
-  or ``utility`` (a standalone prompt, e.g. the mode ``_selection`` classifier).
-* ``description`` (str, required) — one-line human description.
-* ``modes`` (list[str], ``type: mode`` only) — the mode(s) this system prompt serves.
+``type: mode`` files also define the mode itself:
+
+* ``modes``: the mode(s) the prompt serves.
+* ``tools``: fnmatch globs over built-in tool names (``!pat`` excludes); default all.
+* ``max_iterations``: optional floor for the iteration budget.
+* ``order``: position of the mode in listings.
 """
 # flake8: noqa: E501
 import fnmatch
@@ -107,106 +104,26 @@ def load_prompt(path: str) -> str:
 	return re.sub(r'\$\{(\w+)\}', _resolve, content)
 
 
-# Load prompts from files
-COMMON_RULES = load_prompt("constraints/common.md")
-QUERIES = load_prompt("constraints/queries.md")
-
-SYSTEM_SCAN = Template(load_prompt("modes/scan.md"))
-SYSTEM_CHAT = Template(load_prompt("modes/chat.md"))
-SYSTEM_EXPLOIT = Template(load_prompt("modes/exploit.md"))
-SYSTEM_CONTRIBUTE = Template(load_prompt("modes/contribute.md"))
-SYSTEM_MONITOR = Template(load_prompt("modes/monitor.md"))
-SYSTEM_RESEARCH = Template(load_prompt("modes/research.md"))
-
-# Mode configurations: system prompt, allowed actions, and iteration limits
-MODES = {
-	"scan": {
-		"system_prompt": SYSTEM_SCAN,
-		"description": "actively scan, run tools / shell, exploit, and write or curate findings",
-		"allowed_actions": ["task", "workflow", "shell", "query", "fetch_url", "update_plan", "web_search", "list_runners", "get_runner", "stop_runner", "add_finding", "mark_vuln_exploited", "mark_vuln_false_positive", "mark_vuln_exploit_failed", "mark_vuln_fixed", "update_finding", "add_note", "subagent", "change_mode", "stop"],
-		"max_iterations": 5,
-	},
-	"chat": {
-		"system_prompt": SYSTEM_CHAT,
-		# Chat is strictly READ-ONLY / informational. It can read workspace data (`query`),
-		# fetch a known page (`fetch_url`), search the web (`web_search`, a read-only external
-		# lookup), look up run history (`list_runners`, read-only), maintain a plan
-		# (`update_plan`), delegate a same-mode helper (`subagent`), and end its turn / suggest
-		# next steps (`stop`). NO `shell` (attack surface), NO `task`/`workflow` (escalation),
-		# and NO finding writes (`add_finding`/`mark_vuln_*`/`update_finding`) — recording or
-		# changing findings is an active action that belongs in scan/exploit.
-		"description": "read-only — read and explain workspace data; you cannot scan, attack or write findings",
-		"allowed_actions": ["query", "fetch_url", "update_plan", "web_search", "list_runners", "get_runner", "subagent", "change_mode", "stop"],
-		"max_iterations": 5,
-	},
-	"exploit": {
-		"system_prompt": SYSTEM_EXPLOIT,
-		"description": "verify a single vulnerability by actually exploiting it and record a PoC",
-		# "query" is required so the model can pull the workspace's existing exploit
-		# intel (the CVE's `_type:"exploit"` objects / PoC references) before trying
-		# to exploit — without it query_workspace isn't even built for this mode.
-		# "stop" lets exploit mode end-and-ask (e.g. confirm before a state-changing
-		# action, or hand back after a PoC) instead of only running to its iteration cap.
-		"allowed_actions": ["task", "workflow", "shell", "query", "fetch_url", "update_plan", "web_search", "list_runners", "get_runner", "stop_runner", "add_finding", "mark_vuln_exploited", "mark_vuln_false_positive", "mark_vuln_exploit_failed", "mark_vuln_fixed", "update_finding", "add_note", "subagent", "change_mode", "stop"],
-		"max_iterations": 5,
-	},
-	"contribute": {
-		"system_prompt": SYSTEM_CONTRIBUTE,
-		"description": "author new secator tasks / workflows / scans (or framework code) and prove them with real, reproducible tests",
-		# A code-authoring mode, NOT a findings mode: it RUNS runners (task/workflow/shell) to
-		# exercise the code it writes, reads/searches for conventions, and delegates to subagents
-		# — but it does NOT write findings (no add_finding / mark_vuln_* / update_finding) and
-		# does NOT change_mode (deliberate, directly-selected terminal mode). It needs HOST
-		# filesystem access (run it WITHOUT --isolated); writes outside the workspace prompt for
-		# approval. On builds that expose read_file/write_file, those are added for this mode too.
-		"allowed_actions": ["task", "workflow", "shell", "query", "fetch_url", "update_plan", "web_search", "list_runners", "get_runner", "stop_runner", "subagent", "stop"],
-		# Authoring + running the full test matrix (dry-run, single/multi target, sync + worker,
-		# fixtures, lint) is long, so a higher iteration floor than the one-shot modes.
-		"max_iterations": 20,
-	},
-	"monitor": {
-		"system_prompt": SYSTEM_MONITOR,
-		"description": "re-verify the EXISTING finding set against its targets and record what changed; you cannot scan for or add new findings",  # noqa: E501
-		# Attack-surface monitoring: a recurring re-verification of the EXISTING finding set.
-		# It reads (query), re-probes a finding against its OWN target with `shell`, and records
-		# the outcome: an unchanged finding gets an `add_note`; a changed one `update_finding` +
-		# `add_note` (the delta); a finding that no longer reproduces is retired with
-		# `mark_vuln_false_positive` (reversible) + a note; a previously-exploited vuln that is now
-		# gone is closed with `mark_vuln_fixed` + a note. It deliberately CANNOT run
-		# tasks/workflows (those re-ingest findings through the normal pipeline and would re-add
-		# the very surface it is auditing), add findings, exploit, spawn subagents, or
-		# self-escalate — no add_finding, no mark_vuln_exploited/exploit_failed, no subagent, no
-		# change_mode. No iteration override/cap: like the other modes it relies on the default
-		# budget and the model calling `stop` when the surface has been walked.
-		"allowed_actions": ["query", "shell", "mark_vuln_false_positive", "mark_vuln_fixed", "update_finding", "add_note", "stop"],  # noqa: E501
-	},
-	"research": {
-		"system_prompt": SYSTEM_RESEARCH,
-		"description": "research a vulnerability (CVE/0-day): find or craft a working PoC in a sandbox lab, with adversarial subagents, and record it",
-		# Full active toolset (same as exploit) MINUS change_mode: research is a deliberate,
-		# directly-selected terminal mode — it already has the most capable surface, so there
-		# is nothing to escalate to and it must not de-escalate out. It leans on `subagent`
-		# (adversarial fan-out), `shell` (stand up a sandbox lab), `web_search` (find PoCs) and
-		# `add_finding` (record the validated Exploit, linked by `cves`).
-		"allowed_actions": ["task", "workflow", "shell", "query", "fetch_url", "update_plan", "web_search", "list_runners", "get_runner", "stop_runner", "add_finding", "mark_vuln_exploited", "mark_vuln_false_positive", "mark_vuln_exploit_failed", "mark_vuln_fixed", "update_finding", "add_note", "subagent", "stop"],
-		# Research is long-running (stand up labs, fan out subagents, iterate on PoCs), so it
-		# gets a higher iteration floor than scan/exploit.
-		"max_iterations": 12,
-	},
-}
+def _load_modes() -> Dict[str, dict]:
+	"""The mode registry: one entry per ``modes/*.md`` prompt whose frontmatter says ``type: mode``."""
+	modes = []
+	for path in (PROMPTS_DIR / "modes").glob("*.md"):
+		rel = f"modes/{path.name}"
+		meta = load_prompt_meta(rel)
+		if meta.get("type") != "mode":
+			continue
+		cfg = {
+			"system_prompt": Template(load_prompt(rel)),
+			"description": meta["description"],
+			"tools": list(meta.get("tools") or ["*"]),
+		}
+		if "max_iterations" in meta:
+			cfg["max_iterations"] = meta["max_iterations"]
+		modes.append((meta["order"], meta["name"], cfg))
+	return {name: cfg for _, name, cfg in sorted(modes)}
 
 
-# Per-mode tool exposure is declared in each mode prompt's frontmatter `tools:` key — a
-# list of fnmatch globs over tool NAMES (e.g. "run_*", "*", "!change_mode"). This is the
-# single source of truth for a mode's BASELINE tools, and it resolves against CORE
-# (built-in) tools only. External/bundle tools are NEVER matched by these globs; they are
-# added on top per-invocation as `extra_tools` (a generic option on the `ai` task), so a
-# caller grants a non-core tool (e.g. `add_suggestion`) to a mode only when needed. The
-# patterns are loaded into MODES here so MODES stays the one mode registry, and resolved
-# by tool_matches_mode(). (Phase 2 makes this the operative driver of build_tool_schemas,
-# wires `extra_tools`, and drops the per-tool `modes` list.)
-for _mode, _cfg in MODES.items():
-	_cfg["tools"] = list(load_prompt_meta(f"modes/{_mode}.md").get("tools") or ["*"])
+MODES = _load_modes()
 
 
 def mode_tool_patterns(mode: str) -> List[str]:
@@ -260,14 +177,7 @@ def build_mode_banner(mode: str, mode_config: dict = None) -> str:
 	desc = cfg.get("description")
 	line = f"You are operating in {mode.upper()} mode"
 	line += f": {desc}." if desc else "."
-	# change_mode availability is derived from the mode's `tools:` patterns (the single
-	# source of truth). Fall back to allowed_actions only for a synthetic mode_config
-	# passed without a `tools` key (e.g. in tests).
-	if "tools" in cfg:
-		can_change_mode = tool_matches_mode("change_mode", cfg["tools"])
-	else:
-		can_change_mode = "change_mode" in cfg.get("allowed_actions", [])
-	if can_change_mode:
+	if tool_matches_mode("change_mode", cfg.get("tools", [])):
 		line += (" You are ALREADY in this mode — do NOT call change_mode to re-enter it; "
 		         "change_mode only moves UP to a more capable mode and cannot de-escalate.")
 	return f"<current_mode>\n{line}\n</current_mode>"
@@ -285,14 +195,7 @@ def normalize_mode(mode):
 
 
 def get_mode_config(mode: str) -> dict:
-	"""Get full config for a mode.
-
-	Args:
-		mode: The mode name (scan, chat, exploit)
-
-	Returns:
-		Mode configuration dict with system_prompt, allowed_actions, max_iterations
-	"""
+	"""The registry entry of a mode (aliases resolved), or chat's for an unknown one."""
 	return MODES.get(normalize_mode(mode), MODES["chat"])
 
 
@@ -776,9 +679,8 @@ def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scop
 
 	# The query rules name get_runner / stop_runner: drop each block in a mode that does not
 	# expose its tool (e.g. read-only chat cannot stop runners).
-	allowed = set(mode_config.get("allowed_actions") or [])
 	for tag, needed in (("query_running_runner", "get_runner"), ("stop_runner_rule", "stop_runner")):
-		if needed not in allowed:
+		if not tool_matches_mode(needed, mode_config["tools"]):
 			result = re.sub(rf'\n*^<{tag}>$.*?^</{tag}>$\n*', '\n', result, flags=re.DOTALL | re.MULTILINE)
 
 	# Inject the end-of-turn `stop` rules. `stop` is the single end-of-turn signal in

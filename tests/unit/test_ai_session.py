@@ -801,8 +801,8 @@ class TestFastDetectMode(unittest.TestCase):
 
 	def test_exploit_mode_can_stop(self):
 		"""exploit mode must be able to end-and-ask (stop), not only run to its cap."""
-		from secator.ai.prompts import get_mode_config
-		self.assertIn("stop", get_mode_config("exploit")["allowed_actions"])
+		from secator.ai.prompts import get_mode_config, tool_matches_mode
+		self.assertTrue(tool_matches_mode("stop", get_mode_config("exploit")["tools"]))
 
 	def _make_task(self, prompt, mode=""):
 		from secator.tasks.ai import ai

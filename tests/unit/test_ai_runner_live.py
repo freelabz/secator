@@ -362,12 +362,12 @@ class TestRunnerRulesPrompt(unittest.TestCase):
 		self.assertNotIn("stop_runner", monitor)
 
 	def test_tools_exposed_per_mode(self):
-		from secator.ai.prompts import MODES
+		from secator.ai.prompts import MODES, tool_matches_mode
 		for mode in ("scan", "exploit", "research", "contribute", "chat"):
-			self.assertIn("get_runner", MODES[mode]["allowed_actions"], mode)
+			self.assertTrue(tool_matches_mode("get_runner", MODES[mode]["tools"]), mode)
 		for mode in ("scan", "exploit", "research", "contribute"):
-			self.assertIn("stop_runner", MODES[mode]["allowed_actions"], mode)
-		self.assertNotIn("stop_runner", MODES["chat"]["allowed_actions"])
+			self.assertTrue(tool_matches_mode("stop_runner", MODES[mode]["tools"]), mode)
+		self.assertFalse(tool_matches_mode("stop_runner", MODES["chat"]["tools"]))
 
 
 if __name__ == '__main__':

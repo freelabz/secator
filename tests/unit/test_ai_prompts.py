@@ -6,17 +6,25 @@ from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
 	from secator.ai.prompts import (
-		SYSTEM_SCAN,
-		SYSTEM_CHAT,
-		SYSTEM_EXPLOIT,
-		SYSTEM_MONITOR,
 		MODES,
 		get_system_prompt,
 		get_mode_config,
 		format_tool_result,
 		format_continue,
 		build_scope_section,
+		load_prompt,
+		tool_matches_mode,
 	)
+	from secator.ai.tools import TOOLS
+
+	SYSTEM_SCAN, SYSTEM_CHAT, SYSTEM_EXPLOIT, SYSTEM_MONITOR = (
+		MODES[m]["system_prompt"] for m in ("scan", "chat", "exploit", "monitor"))
+	COMMON_RULES = load_prompt("constraints/common.md")
+
+
+def mode_actions(mode):
+	"""The actions of the built-in tools a mode exposes."""
+	return {t.action for t in TOOLS if tool_matches_mode(t.name, MODES[mode]["tools"], external=t.external)}
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -316,7 +324,7 @@ class TestPrompts(unittest.TestCase):
 		outcome with add_note, corrects a changed finding (update_finding), retires a gone one
 		(mark_vuln_false_positive) or closes a remediated exploited vuln (mark_vuln_fixed) — but it
 		never runs tasks/workflows, adds findings, exploits, or self-escalates."""
-		actions = MODES["monitor"]["allowed_actions"]
+		actions = mode_actions("monitor")
 		self.assertEqual(
 			set(actions),
 			{"query", "shell", "mark_vuln_false_positive", "mark_vuln_fixed",
@@ -340,12 +348,11 @@ class TestPrompts(unittest.TestCase):
 		self.assertIn("monitor", MODES)
 
 	def test_exploit_mode_config_has_correct_allowed_actions(self):
-		exploit_config = MODES["exploit"]
 		# "query" is included so the model can pull existing exploit intel before
 		# exploiting; `stop` ends the turn / asks (confirm before a state-changing
 		# action / hand back after a PoC). Subset check (not an
 		# exact list) so adding tools doesn't break this.
-		actions = exploit_config["allowed_actions"]
+		actions = mode_actions("exploit")
 		for a in ["task", "workflow", "shell", "query", "add_finding",
 		          "mark_vuln_exploited", "mark_vuln_false_positive", "mark_vuln_exploit_failed",
 		          "update_finding", "stop"]:
@@ -357,15 +364,13 @@ class TestPrompts(unittest.TestCase):
 		self.assertEqual(exploit_config["max_iterations"], 5)
 
 	def test_scan_mode_config_has_correct_allowed_actions(self):
-		scan_config = MODES["scan"]
-		actions = scan_config["allowed_actions"]
+		actions = mode_actions("scan")
 		for a in ["task", "workflow", "shell", "query", "add_finding",
 		          "mark_vuln_exploited", "mark_vuln_false_positive", "stop"]:
 			self.assertIn(a, actions)
 
 	def test_chat_mode_config_has_correct_allowed_actions(self):
-		chat_config = MODES["chat"]
-		actions = chat_config["allowed_actions"]
+		actions = mode_actions("chat")
 		# Chat is strictly read-only: read (query), gather read-only context (fetch_url,
 		# web_search, list_runners), plan (update_plan), delegate a same-mode helper
 		# (subagent), stop. `change_mode` lets an AUTO-resolved chat turn self-escalate — it
@@ -413,7 +418,6 @@ class TestPrompts(unittest.TestCase):
 	def test_common_rules_has_xml_tags(self):
 		"""COMMON_RULES holds the UNIVERSAL blocks (safe for read-only chat too).
 		The run_*/shell-specific blocks live in runners.txt now (scan/exploit only)."""
-		from secator.ai.prompts import COMMON_RULES, load_prompt
 		self.assertIn("<tool_calling>", COMMON_RULES)
 		self.assertIn("<response_style>", COMMON_RULES)
 		self.assertIn("<encrypted_data>", COMMON_RULES)
@@ -475,7 +479,6 @@ class TestPrompts(unittest.TestCase):
 
 	def test_common_rules_has_no_shouting(self):
 		"""COMMON_RULES should not have excessive ALL CAPS directives."""
-		from secator.ai.prompts import COMMON_RULES
 		# Aggressive NEVER/ALWAYS at start of sentences should be toned down
 		self.assertNotIn("NEVER INVENT", COMMON_RULES)
 		self.assertNotIn("ALWAYS provide", COMMON_RULES)
@@ -683,7 +686,7 @@ class TestScopeInPrompt(unittest.TestCase):
 			self.assertIn(f"operating in {m.upper()} mode", prompt)
 		# programmatic: a mode name not in MODES still yields a correct banner.
 		banner = build_mode_banner("monitor", {"description": "re-verify the attack surface",
-		                                        "allowed_actions": ["query", "stop"]})
+		                                        "tools": ["query_workspace", "stop"]})
 		self.assertIn("operating in MONITOR mode", banner)
 		self.assertIn("re-verify the attack surface", banner)
 		# no change_mode in that mode -> no change_mode hint
@@ -1053,19 +1056,6 @@ class TestModeToolPatterns(unittest.TestCase):
 		self.assertTrue(ex("run_shell", ["*", "!run_*"]))
 		self.assertFalse(ex("run_task", ["*"]))
 		self.assertFalse(ex("query_workspace", ["*", "!change_mode"]))
-
-	def test_patterns_match_allowed_actions(self):
-		"""The declared `tools:` globs resolve (over the real tool registry) to exactly each
-		mode's allowed_actions — the consistency guard that keeps the single source of truth
-		(frontmatter `tools:`) and the authz mirror (allowed_actions) from drifting apart."""
-		from secator.ai.tools import TOOLS
-		from secator.ai.prompts import MODES, tool_matches_mode
-		name2action = {t.name: t.action for t in TOOLS}
-		names = [t.name for t in TOOLS]
-		for mode, cfg in MODES.items():
-			exposed = {n for n in names if tool_matches_mode(n, cfg["tools"], external=False)}
-			actions = {name2action[n] for n in exposed}
-			self.assertEqual(actions, set(cfg["allowed_actions"]), f"{mode}: tools globs != allowed_actions")
 
 	def test_every_include_pattern_matches_a_known_tool(self):
 		"""Validation: a mode include pattern that matches no known tool is a bug."""
