@@ -16,14 +16,14 @@ from time import time
 import psutil
 from fp.fp import FreeProxy
 
-from secator.definitions import OPT_NOT_SUPPORTED, OPT_PIPE_INPUT, OPT_SPACE_SEPARATED
+from secator.definitions import IP, OPT_NOT_SUPPORTED, OPT_PIPE_INPUT, OPT_SPACE_SEPARATED
 from secator.config import CONFIG
 from secator.output_types import Info, Warning, Error, Stat
 from secator.runners import Runner
 from secator.runners._base import REDACTED_OPT_VALUE
 from secator.runners._helpers import apply_task_overrides, chunking_needed, get_task_overrides
 from secator.template import TemplateLoader
-from secator.utils import debug, rich_escape as _s, signal_to_name
+from secator.utils import autodetect_type, debug, rich_escape as _s, signal_to_name, split_host_port
 
 
 logger = logging.getLogger(__name__)
@@ -1237,6 +1237,22 @@ class Command(Runner):
 			debug('final', obj={'name': original_opt_name, 'value': opt_val}, sub='init.options', obj_after=False, verbose=True)  # noqa: E501
 
 		return opts_dict
+
+	def split_port_input(self, opts, port_opt):
+		"""Pass the port of a single 'host:port' input ('dc01:445', '[::1]:445') through `port_opt` instead.
+
+		For tools that take the host and the port separately. Sets `self.full_target` to the input as given.
+		No-op on a parent runner (several inputs) or when no input is left.
+		"""
+		if len(self.inputs) != 1:
+			return opts
+		self.full_target = self.inputs[0]
+		host, port = split_host_port(self.inputs[0])
+		if port.isdigit() and 0 < int(port) < 65536 and autodetect_type(self.inputs[0]) != IP:  # not a bare IPv6
+			self.cmd = self.cmd.replace(self.inputs[0], host)
+			self.inputs[0] = host
+			opts[port_opt]['value'] = int(port)
+		return opts
 
 	@staticmethod
 	def _validate_chunked_input(self, inputs):

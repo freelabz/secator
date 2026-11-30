@@ -47,7 +47,7 @@ class TestInternalHostNames(unittest.TestCase):
     def test_resolved_name_accepted_as_host(self):
         with mock.patch('secator.runners._base.resolve_host', return_value=True) as resolve:
             self.assertEqual(nmap(['dc01', 'my_host', 'example.com.']).inputs, ['dc01', 'example.com.', 'my_host'])
-            self.assertEqual(nxc_smb(['dc01:445']).inputs, ['dc01:445'])
+            self.assertEqual(nxc_smb(['dc01:445']).full_target, 'dc01:445')
             self.assertEqual(nmap(['dc01:445']).inputs, [])  # host:port not supported by nmap
             resolve.assert_any_call('dc01', 2, system=True)
             self.assertEqual(httpx(['dc01/app']).inputs, ['dc01/app'])
@@ -75,7 +75,7 @@ class TestInternalHostNames(unittest.TestCase):
             self.assertEqual(nmap(['dc01'], in_scope=['corp.local']).inputs, [])
             self.assertEqual(nmap(['dc01'], in_scope=['dc01']).inputs, ['dc01'])
             self.assertEqual(nmap(['dc01'], out_of_scope=['dc01']).inputs, [])
-            self.assertEqual(nxc_smb(['DC01:445'], in_scope=['dc01']).inputs, ['DC01:445'])
+            self.assertEqual(nxc_smb(['DC01:445'], in_scope=['dc01']).full_target, 'DC01:445')
 
 
 class TestHostPathTargets(unittest.TestCase):

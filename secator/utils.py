@@ -1170,7 +1170,7 @@ def is_host_port(target):
 	Returns:
 		bool: True if the target is a host:port, False otherwise.
 	"""
-	host, port = _split_host_port(target)
+	host, port = split_host_port(target)
 	if not port:
 		return False
 	# rfc_2782=True permits underscores (cloud reverse-DNS hosts) — mirrors autodetect_type.
@@ -1185,7 +1185,7 @@ def is_host_port(target):
 	return True
 
 
-def _split_host_port(target):
+def split_host_port(target):
 	"""Split a host:port token into (host, port_str), unwrapping a bracketed IPv6 host.
 
 	[2001:db8::1]:443 -> ('2001:db8::1', '443') -- the brackets, not the last colon, delimit the
@@ -1422,7 +1422,7 @@ def _target_host(canonical, ttype):
 	if ttype in (URL, HOST_PATH):
 		host = urlparse(canonical if ttype == URL else '//' + canonical).hostname or ''
 	elif ttype == HOST_PORT:
-		host = _split_host_port(canonical)[0]
+		host = split_host_port(canonical)[0]
 	else:
 		host = canonical
 	return host if host.isascii() else _idna_encode(host)  # 'bücher.de:80/x' -> its xn-- form, like a bare host

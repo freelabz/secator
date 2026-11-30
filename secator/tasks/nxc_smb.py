@@ -7,7 +7,6 @@ from secator.definitions import (
 )
 from secator.output_types import Vulnerability, Tag, Technology, Warning
 from secator.tasks._categories import Vuln
-from secator.utils import autodetect_type
 
 
 @task()
@@ -89,17 +88,8 @@ class nxc_smb(Vuln):
 
 	@staticmethod
 	def on_cmd_opts(self, opts):
-		if len(self.inputs) > 1:  # parent
-			return opts
-		if self.inputs:
-			self.full_target = self.inputs[0]
-		if self.inputs and autodetect_type(self.inputs[0]) == HOST_PORT:
-			host, port = tuple(self.inputs[0].split(':'))
-			self.cmd = self.cmd.replace(self.inputs[0], host)
-			self.inputs[0] = host
-			opts['smb_port']['value'] = int(port)
 		self.login = False
-		return opts
+		return self.split_port_input(opts, 'smb_port')
 
 	@staticmethod
 	def on_line(self, line):
