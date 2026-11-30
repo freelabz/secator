@@ -477,7 +477,8 @@ class AiAddon(StrictModel):
 	# OpenAI API used for `openai/<id>` models: `chat` (Chat Completions) or `responses`, which sends
 	# every LLM call of an AI run (agent loop, intent, compaction, setup check) to `<api_base>/responses`
 	# through LiteLLM's Responses bridge. Some OpenAI reasoning models only call tools on the Responses
-	# API. An `openai/responses/<id>` model id takes that route whatever this is set to.
+	# API. Only ids starting with `openai/` are routed (not a bare `gpt-x`), with `store: false`. An
+	# `openai/responses/<id>` model id takes that route whatever this is set to.
 	# Env: SECATOR_ADDONS_AI_OPENAI_API.
 	openai_api: Literal['chat', 'responses'] = 'chat'
 	# Extra (non-core) AI tools ALWAYS added on top of a mode's baseline for every AI run,

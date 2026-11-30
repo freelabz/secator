@@ -53,6 +53,8 @@ class FakeOpenAI:
 					return self._send({'access_token': 'oauth-tok', 'expires_in': 300})
 				body = json.loads(raw)
 				fake.requests.append((self.path, dict(self.headers), body))
+				if self.path.endswith('/responses') and not fake.outputs:
+					return self._send({'error': {'message': 'fake server: no scripted output left'}}, status=400)
 				if self.path.endswith('/chat/completions'):
 					return self._send({
 						'id': 'c1', 'object': 'chat.completion', 'created': 0, 'model': body['model'],
@@ -65,9 +67,9 @@ class FakeOpenAI:
 					'usage': {'input_tokens': 10, 'output_tokens': 5, 'total_tokens': 15},
 					'parallel_tool_calls': True, 'tool_choice': 'auto', 'tools': []})
 
-			def _send(self, payload):
+			def _send(self, payload, status=200):
 				data = json.dumps(payload).encode()
-				self.send_response(200)
+				self.send_response(status)
 				self.send_header('Content-Type', 'application/json')
 				self.send_header('Content-Length', str(len(data)))
 				self.end_headers()
@@ -90,9 +92,10 @@ class FakeOpenAI:
 def fake():
 	server = FakeOpenAI()
 	cfg = {'openai_api': 'responses', 'api_base': '', 'api_key': '', 'oauth2_endpoint': ''}
-	with patch.dict(CONFIG.addons.ai, cfg), patch('time.sleep', lambda s: None):
+	with patch.dict(CONFIG.addons.ai, cfg):
 		yield server
 	server.server.shutdown()
+	server.server.server_close()
 
 
 def _call(fake, messages, model='openai/gpt-5', **kw):
@@ -107,6 +110,7 @@ def test_plain_text_reply(fake):
 	assert path == '/v1/responses'
 	assert body['model'] == 'gpt-5'
 	assert body['instructions'] == 'sys'
+	assert body['store'] is False
 	assert body['input'] == [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'hi'}]}]
 	assert headers['Authorization'] == 'Bearer sk-test'
 	assert res['content'] == 'Hello.'
@@ -188,6 +192,7 @@ def test_chat_default_keeps_chat_completions(fake):
 		res = _call(fake, [{'role': 'user', 'content': 'hi'}])
 	path, _, body = fake.last
 	assert path == '/v1/chat/completions' and body['model'] == 'gpt-5'
+	assert 'store' not in body
 	assert res['content'] == 'chat reply'
 
 

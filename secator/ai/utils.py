@@ -852,9 +852,7 @@ def init_llm(api_key: Optional[str] = None):
 				return
 			from secator.rich import CustomMarkdown as Markdown
 			from rich.panel import Panel
-			message = response_obj.choices[0].message
-			content = message.content or ""
-			tool_calls = getattr(message, 'tool_calls', None) or []
+			content, tool_calls, _ = _merge_choices(response_obj.choices)
 			parts = []
 			if content:
 				parts.append(content)
@@ -1048,7 +1046,8 @@ def _openai_api_route(model):
 	"""``openai/<id>`` -> ``openai/responses/<id>`` when ``addons.ai.openai_api`` is ``responses``.
 
 	LiteLLM then bridges the Chat Completions call to the Responses API (``<api_base>/responses``):
-	messages, tools and tool results are converted both ways, so the loop is unchanged.
+	messages, tools and tool results are converted both ways, so the loop is unchanged. Per call
+	rather than litellm's process-wide ``route_all_chat_openai_to_responses``, so config changes apply.
 	"""
 	responses = CONFIG.addons.ai.openai_api == 'responses'
 	if responses and model.startswith('openai/') and not model.startswith('openai/responses/'):
@@ -1100,8 +1099,9 @@ def call_llm(
 		for m in messages
 	]
 
+	routed_model = _openai_api_route(model)
 	kwargs = dict(
-		model=_openai_api_route(model),
+		model=routed_model,
 		messages=llm_messages,
 		temperature=temperature,
 		# Let litellm drop params the model rejects instead of raising, e.g. a
@@ -1126,6 +1126,9 @@ def call_llm(
 		# (reasoning models) accept only temperature=1.
 		if 'temperature' not in sent:
 			kwargs['temperature'] = 1
+	if routed_model.startswith('openai/responses/'):
+		# The Responses API stores responses server-side by default; the loop never reads them back.
+		kwargs["store"] = False
 	# OAuth2: (re)checked on every call so a long run never sends an expired token.
 	use_oauth2 = _uses_oauth2(api_base, api_key)
 	oauth2_retried = False
