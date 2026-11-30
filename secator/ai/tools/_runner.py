@@ -13,6 +13,7 @@ from secator.runners.task import TaskNotFoundError
 from secator.output_types import Ai, Error, FINDING_TYPES, Info, Warning
 from secator.config import CONFIG
 from secator.template import TemplateLoader
+from secator.tree import build_runner_tree, get_flat_node_list
 from secator.ai.utils import _PERSIST_AI_TYPES, _is_heavy_runner, _sanitize_child_opts, build_subagent_prompt
 from secator.ai.actions import ActionContext, _get_result_context
 
@@ -27,6 +28,27 @@ _MAX_SUBAGENTS_PER_TURN = 5
 
 
 _SUBAGENT_TURN_LOCK = threading.Lock()
+
+# Tasks running free-form shell / console commands: the ai task uses run_shell for these.
+_SHELL_COMMAND_TASKS = frozenset({"command", "msfconsole"})
+
+
+def _workflow_task_classes(tpl) -> Optional[list]:
+	"""Task classes a workflow template runs, or None if its task tree cannot be built."""
+	try:
+		tree = build_runner_tree(tpl)
+	except Exception:  # malformed template (e.g. a task entry that is not a mapping)
+		return None
+	if isinstance(tree, str):
+		return None
+	classes = []
+	for node in get_flat_node_list(tree):
+		if node.type == "task":
+			try:
+				classes.append(Task.get_task_class(node.name))
+			except TaskNotFoundError:
+				pass
+	return classes
 
 
 def _build_hooks_from_context(context: Dict) -> Dict:
@@ -417,7 +439,7 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 			task_cls = Task.get_task_class(name)
 		except TaskNotFoundError:
 			from secator.loader import discover_tasks, find_templates
-			available = sorted(t.__name__ for t in discover_tasks())
+			available = sorted(t.__name__ for t in discover_tasks() if t.__name__ not in _SHELL_COMMAND_TASKS)
 			# The most common miss is a real WORKFLOW name called via run_task (the
 			# model confuses the two tools — e.g. `url_crawl`, `code_scan`). Point it
 			# at the right tool instead of only listing tasks.
@@ -453,6 +475,16 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 			), _context=context)
 			return
 		runner_cls = Workflow
+
+	# Tasks that run free-form shell / console commands (and tasks built on them) are not run
+	# from here: the model uses run_shell for those, which goes through the shell guardrails.
+	task_classes = [task_cls] if runner_type == "task" else _workflow_task_classes(tpl)
+	shell_classes = tuple(Task.get_task_class(n) for n in sorted(_SHELL_COMMAND_TASKS))
+	if task_classes is None or any(isinstance(cls, type) and issubclass(cls, shell_classes) for cls in task_classes):
+		yield Error(message=(
+			f"'{name}' cannot run via run_{runner_type}: use run_shell to run shell or msfconsole commands."
+		), _context=context)
+		return
 
 	# Decrypt targets
 	if ctx.encryptor:

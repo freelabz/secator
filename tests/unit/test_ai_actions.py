@@ -681,6 +681,61 @@ class TestHandleQuery(unittest.TestCase):
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestShellCommandTasks(unittest.TestCase):
+	"""Tasks that run free-form commands are refused from run_task / run_workflow (run_shell is used)."""
+
+	def _errors(self, action, runner_type):
+		ctx = ActionContext(targets=['192.0.2.1'], model='m', dry_run=True)
+		results = list(_run_runner(action, ctx, runner_type))
+		return [r for r in results if isinstance(r, Error)], results
+
+	def test_run_task_refused(self):
+		for name in ('command', 'command/list', 'msfconsole'):
+			with self.subTest(name=name):
+				errors, results = self._errors({'action': 'task', 'name': name, 'targets': ['echo hello']}, 'task')
+				self.assertEqual(len(results), 1)
+				self.assertIn('run_shell', errors[0].message)
+
+	def _workflow_errors(self, tasks):
+		from secator.template import TemplateLoader as RealLoader
+		config = {'type': 'workflow', 'name': 'custom', 'tasks': tasks}
+		with patch('secator.ai.tools._runner.TemplateLoader', side_effect=lambda **kw: RealLoader(input=config)):
+			return self._errors({'action': 'workflow', 'name': 'custom', 'targets': ['192.0.2.1']}, 'workflow')
+
+	def test_workflow_with_shell_command_step_refused(self):
+		for tasks in ({'httpx': {}, '_group/g': {'command': {}}}, {'command/list': {}}, {'msfconsole': {}}, {'httpx': 'x'}):
+			with self.subTest(tasks=tasks):
+				errors, results = self._workflow_errors(tasks)
+				self.assertEqual(len(results), 1)
+				self.assertIn('run_shell', errors[0].message)
+
+	def test_task_built_on_command_refused(self):
+		from secator.tasks.command import command
+
+		class shell_alias(command):
+			pass
+		real = Task.get_task_class
+		with patch.object(Task, 'get_task_class', side_effect=lambda n: shell_alias if n == 'shell_alias' else real(n)):
+			errors, _ = self._errors({'action': 'task', 'name': 'shell_alias', 'targets': ['echo hello']}, 'task')
+		self.assertIn('run_shell', errors[0].message)
+
+	def test_other_tasks_and_workflows_unaffected(self):
+		cases = (({'action': 'task', 'name': 'nmap'}, 'task'), ({'action': 'workflow', 'name': 'host_recon'}, 'workflow'))
+		for action, runner_type in cases:
+			with self.subTest(name=action['name']):
+				errors, results = self._errors(action, runner_type)
+				self.assertEqual(errors, [])
+				self.assertIn('DRY RUN', results[0].message)
+		errors, results = self._workflow_errors({'httpx': {}})
+		self.assertEqual(errors, [])
+
+	def test_command_task_builds_outside_the_ai_task(self):
+		from secator.tasks.command import command
+		task = command('echo hello', sync=True)
+		self.assertEqual(task.cmd, 'echo hello')
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestRunRunner(unittest.TestCase):
 	"""Tests for the _run_runner function."""
 
