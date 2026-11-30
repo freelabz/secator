@@ -12,6 +12,7 @@ from secator.config import CONFIG
 from secator.definitions import VERSION
 from secator.output_types import Ai, Info, Warning
 from secator.rich import console, maybe_status
+from secator.utils import strip_ansi
 
 _MAX_OUTPUT_CHARS = 4000
 _SHELL_TIMEOUT = 30
@@ -243,7 +244,7 @@ class RunShell(BaseTool):
 			raise ToolError(f"Shell command failed: {e}")
 		# Secrets are removed before the cut: one in the dropped middle would otherwise survive.
 		call.failed = runner.return_code != 0 or runner.timed_out
-		output = clip(_scrub_secrets(runner.output or "(no output)"), _MAX_OUTPUT_CHARS)
+		output = clip(_scrub_secrets(strip_ansi(runner.output) or "(no output)"), _MAX_OUTPUT_CHARS)
 		if runner.timed_out:
 			ceiling = CONFIG.celery.task_max_timeout
 			cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""

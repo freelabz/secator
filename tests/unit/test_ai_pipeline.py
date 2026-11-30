@@ -325,6 +325,11 @@ class TestShellResult:
 		body = json.loads(outcome.results[0].content.split('\n')[1])
 		assert body['status'] == status and body['results'][0]['ai_type'] == 'shell_output'
 
+	def test_stored_output_has_no_terminal_escape_codes(self):
+		items, _ = run([tool_call('c1', 'run_shell', {'command': 'echo boom; exit 3'})], context(dangerous=True))
+		output = next(i for i in items if isinstance(i, Ai) and i.ai_type == 'shell_output')
+		assert 'Command failed with return code 3' in output.content and '\x1b' not in output.content
+
 	def test_refused_secret_read_is_a_failure(self):
 		_, outcome = run([tool_call('c1', 'run_shell', {'command': 'cat ~/.secator/config.yml'})], context(dangerous=True))
 		assert json.loads(outcome.results[0].content.split('\n')[1])['status'] == 'error'
