@@ -450,16 +450,6 @@ class TestCallLLM(unittest.TestCase):
         for expected in ("resp-1", "end_turn", "upstream rejected the request", "gateway note", "'prompt_tokens': 5"):
             self.assertIn(expected, str(ctx.exception))
 
-    def test_call_llm_drops_temperature_for_models_without_sampling_params(self):
-        """claude-opus-5-5 rejects any temperature, 1 included, on every route."""
-        from secator.ai.utils import call_llm
-        for model in ("claude-opus-5-5", "openai/claude-opus-5-5"):
-            with self.subTest(model=model):
-                patcher, calls = self._real_litellm_completion()
-                with patcher:
-                    call_llm([{"role": "user", "content": "hi"}], model, 1, api_base="https://gw.example.com/v1", api_key="x")
-                self.assertNotIn("temperature", calls[0])
-
     @patch('litellm.completion')
     def test_call_llm_empty_choices_names_the_call(self, mock_completion):
         import litellm
@@ -566,6 +556,56 @@ class TestCallLLM(unittest.TestCase):
                     call_llm([{"role": "user", "content": "hi"}], "openai/m",
                              api_base=f"https://gw-{next(iter(extra.values()))}.example.com/v1", api_key="x")
 
+    def test_call_llm_refusal_with_stop_details(self):
+        from secator.ai.utils import LLMRefusalError, call_llm
+        body = {"id": "x", "object": "chat.completion", "created": 1, "model": "m", "choices": [],
+                "stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber", "explanation": "nope"},
+                "usage": {"prompt_tokens": 9, "completion_tokens": 0, "total_tokens": 9}}
+        with self._completion_from_body(body), self.assertRaises(LLMRefusalError) as ctx:
+            call_llm([{"role": "user", "content": "hi"}], "openai/claude-opus-5-5",
+                     api_base="https://gw5.example.com/v1", api_key="x")
+        self.assertEqual(ctx.exception.category, "cyber")
+        self.assertIn("declined the main call (cyber, nope)", str(ctx.exception))
+        self.assertEqual(ctx.exception.usage["prompt_tokens"], 9)
+
+    def test_call_llm_empty_choices_on_claude_is_a_probable_refusal(self):
+        """An endpoint that drops the stop reason: empty choices, 0 output tokens."""
+        from secator.ai.utils import LLMRefusalError, call_llm
+        for i, model in enumerate(("openai/claude-opus-5-5", "openai/claude-sonnet-5-5")):
+            with self.subTest(model=model):
+                body = {"id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "m", "choices": [],
+                        "content": "secret text", "gateway_trace": "t-1",
+                        "usage": {"prompt_tokens": 57420, "completion_tokens": 0, "total_tokens": 57420}}
+                with self._completion_from_body(body), self.assertRaises(LLMRefusalError) as ctx:
+                    call_llm([{"role": "user", "content": "hi"}], model,
+                             api_base=f"https://gw-claude{i}.example.com/v1", api_key="x")
+                msg = str(ctx.exception)
+                self.assertIn("0 output tokens, 57420 prompt tokens", msg)
+                self.assertIn("most likely a safety refusal", msg)
+                self.assertIn("anthropic/<id>", msg)
+                self.assertIn("'gateway_trace': 't-1'", msg)  # non-standard scalar fields are shown
+                self.assertIn("chatcmpl-1", msg)
+                self.assertNotIn("secret text", msg)  # never content
+
+    def test_call_llm_empty_choices_on_other_model_keeps_generic_error(self):
+        from secator.ai.utils import LLMRefusalError, call_llm
+        body = {"id": "x", "object": "chat.completion", "created": 1, "model": "m", "choices": [],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5}}
+        with self._completion_from_body(body), self.assertRaises(ValueError) as ctx:
+            call_llm([{"role": "user", "content": "hi"}], "openai/qwen3", api_base="https://gw6.example.com/v1", api_key="x")
+        self.assertNotIsInstance(ctx.exception, LLMRefusalError)
+        self.assertIn("no choices", str(ctx.exception))
+
+    def test_call_llm_content_filter_choice_is_a_refusal(self):
+        """The anthropic route maps stop_reason=refusal to an empty choice with
+        finish_reason=content_filter."""
+        from secator.ai.utils import LLMRefusalError, call_llm
+        body = {"id": "x", "object": "chat.completion", "created": 1, "model": "m",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": None}, "finish_reason": "content_filter"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5}}
+        with self._completion_from_body(body), self.assertRaisesRegex(LLMRefusalError, "content_filter"):
+            call_llm([{"role": "user", "content": "hi"}], "openai/m", api_base="https://gw7.example.com/v1", api_key="x")
+
     def _real_litellm_completion(self):
         """Patch litellm.completion with the real one (mock_response, no network), so
         litellm's own per-model param validation runs; record each call's kwargs."""
@@ -590,18 +630,19 @@ class TestCallLLM(unittest.TestCase):
                 self.assertEqual(len(calls), 1)
                 self.assertTrue(calls[0]["drop_params"])
 
-    def test_call_llm_drops_temperature_for_known_model_behind_openai_base(self):
+    def test_call_llm_forces_temperature_1_for_known_model_behind_openai_base(self):
         """`openai/<id>` through a custom base: litellm has no entry for it on the openai
-        route, so the temperature is checked against the id's own provider entry."""
+        route, so the temperature is checked against the id's own provider entry, and set
+        to 1 (the only value such models accept) when that entry rejects it."""
         from secator.ai.utils import call_llm
-        for model, sent in (("openai/claude-opus-5-5", False), ("openai/anthropic/claude-opus-5-5", False),
-                            ("openai/my-local-model", True)):
+        for model, sent in (("openai/claude-opus-5-5", 1), ("openai/anthropic/claude-opus-5-5", 1),
+                            ("openai/my-local-model", 0.7)):
             with self.subTest(model=model):
                 patcher, calls = self._real_litellm_completion()
                 with patcher:
                     call_llm([{"role": "user", "content": "hi"}], model, 0.7,
                              api_base="https://gw.example.com/v1", api_key="x")
-                self.assertEqual("temperature" in calls[0], sent)
+                self.assertEqual(calls[0]["temperature"], sent)
 
     def test_call_llm_with_tools_on_unknown_reasoning_model(self):
         """A model litellm only knows by family under the `openai/` prefix: litellm

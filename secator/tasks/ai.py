@@ -347,6 +347,9 @@ class ai(PythonRunner):
 		"temperature": {"type": float, "default": CONFIG.addons.ai.temperature, "help": "LLM temperature"},
 		"dry_run": {"is_flag": True, "default": False, "help": "Show without executing"},
 		"intent_model": {"type": str, "default": CONFIG.addons.ai.intent_model, "help": "Model for intent detection"},
+		"fallback_model": {
+			"type": str, "default": CONFIG.addons.ai.fallback_model,
+			"help": "Model a declined (safety-refused) turn is retried on once"},
 		# Extra (non-core) tools to add on top of the mode's baseline for this run, by name or
 		# fnmatch glob (e.g. add_suggestion, sysreptor_*). Merged with CONFIG.addons.ai.extra_tools;
 		# every exact name must resolve to a loaded tool; a glob expands to the matching external
@@ -1217,6 +1220,9 @@ class ai(PythonRunner):
 							result = call_llm(
 								messages, self.model, self.temp, self.api_base, self.api_key, tools=self.tool_schemas)
 						break
+					except LLMRefusalError as e:
+						result = yield from self._after_refusal(e, messages, msg)
+						break
 					except litellm.ContextWindowExceededError:
 						if overflow_retry == 3:
 							raise
@@ -1274,12 +1280,13 @@ class ai(PythonRunner):
 					# request / switch model) in THIS worker — no retry spam, no kill+reboot.
 					# (If the user takes too long the wait exits cleanly via UserInputTimeout
 					# and their next message respawns and continues — same graceful path.)
-					if finish_reason == "content_filter":
-						yield Warning(message=(
-							"The model provider's content filter blocked this response "
-							"(finish_reason=content_filter) — intermittent, route-dependent moderation, "
-							"not a secator or tool-calling issue. Refine your request (or switch model) "
-							"and I'll continue."))
+					if finish_reason in ("content_filter", "refusal"):
+						if finish_reason == "content_filter":
+							yield Warning(message=(
+								"The model provider's content filter blocked this response "
+								"(finish_reason=content_filter) — intermittent, route-dependent moderation, "
+								"not a secator or tool-calling issue. Refine your request (or switch model) "
+								"and I'll continue."))
 						self._save_history()   # end of turn: persist before waiting on the user
 						result = self._prompt_and_redetect([])
 						if result is None:
@@ -1598,6 +1605,7 @@ class ai(PythonRunner):
 		self.max_workers = self.get_opt_value("max_workers")
 		self.max_iterations = self.get_opt_value("max_iterations")
 		self.temp = self.get_opt_value("temperature")
+		self.fallback_model = self.get_opt_value("fallback_model")
 		self.dry_run = self.run_opts.get("dry_run", False)
 		self.verbose = self.run_opts.get("verbose", False)
 		self.context_warnings = self.get_opt_value("context_warnings")
@@ -2020,6 +2028,26 @@ class ai(PythonRunner):
 	# -------------------------------------------------------------------------
 	# Summarization / compaction
 	# -------------------------------------------------------------------------
+
+	def _after_refusal(self, refusal, messages, status_msg):
+		"""A turn the model declined: retry it once on the fallback model, else say why once.
+
+		Returns the call result. A declined turn comes back empty with finish_reason="refusal",
+		which ends the turn and waits for the user, as a content-filter block does.
+		"""
+		fallback = self.fallback_model
+		# A `reasoning_extraction` refusal is about how the request is worded, not the model.
+		if fallback and fallback != self.model and refusal.category != 'reasoning_extraction':
+			yield Warning(message=(
+				f"'{self.model}' declined this turn ({refusal.category or 'refusal'}); retrying it on '{fallback}'."))
+			self._account_usage(refusal.usage)  # the declined call's prompt is billed too
+			try:
+				with maybe_status(status_msg, spinner="dots"):
+					return call_llm(messages, fallback, self.temp, self.api_base, self.api_key, tools=self.tool_schemas)
+			except LLMRefusalError as e:
+				refusal = e
+		yield Warning(message=str(refusal))
+		return {"content": "", "tool_calls": [], "usage": refusal.usage, "finish_reason": "refusal"}
 
 	def _summarize_auto(self):
 		"""Auto-compact history when context exceeds 85% threshold."""

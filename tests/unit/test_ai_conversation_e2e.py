@@ -125,6 +125,7 @@ def _make_task(engine, call_llm_fn, initial_cap=8, seed_user="initial prompt", r
 	t.encryptor = None
 	t.dry_run = t.verbose = False
 	t.temp = 0.0
+	t.fallback_model = ""
 	t.context = {"session_id": SID, "celery_id": str(uuid.uuid4())}
 	t.scope = None
 	t.max_workers = 1
@@ -479,6 +480,54 @@ class TestConversationE2E(unittest.TestCase):
 		self.assertEqual(len(calls), 4)
 		warnings = [w for w in t.emitted if isinstance(w, WarningOut) and "context window" in w.message]
 		self.assertEqual(len(warnings), 3)
+
+	# Scenario 10: a declined turn (safety refusal) is retried once on the fallback model.
+	def _refusing_llm(self, category=None, fallback_refuses=False):
+		from secator.ai.utils import LLMRefusalError
+		calls = []
+
+		def fn(messages, model, temp, api_base, api_key, tools=None):
+			calls.append(model)
+			if model == "gpt-4o" or fallback_refuses:
+				raise LLMRefusalError(f"Model {model} declined the main call", category=category,
+									  usage={"tokens": 10, "prompt_tokens": 10, "completion_tokens": 0})
+			return content_only_llm()(messages, model, temp, api_base, api_key, tools)
+		return fn, calls
+
+	def test_refusal_retried_once_on_fallback_model(self):
+		fn, calls = self._refusing_llm(category="cyber")
+		t = _make_task(ChannelEngine(answers=[]), fn, seed_user="initial prompt")
+		t.fallback_model = "other-model"
+		_drive(t, "_run_loop")
+		self.assertEqual(calls[:2], ["gpt-4o", "other-model"])
+		notices = [w.message for w in t.emitted if isinstance(w, WarningOut) and "retrying it on 'other-model'" in w.message]
+		self.assertEqual(len(notices), 1)
+		self.assertTrue(any(isinstance(e_, AiOut) and e_.ai_type == "response" for e_ in t.emitted))
+
+	def test_refusal_without_fallback_is_shown_once_and_ends_turn(self):
+		fn, calls = self._refusing_llm(category="cyber")
+		t = _make_task(ChannelEngine(answers=[]), fn, seed_user="initial prompt")
+		t.fallback_model = ""
+		_drive(t, "_run_loop")
+		self.assertEqual(calls, ["gpt-4o"])  # never retried
+		shown = [w.message for w in t.emitted if isinstance(w, WarningOut) and "declined" in w.message]
+		self.assertEqual(len(shown), 1)
+
+	def test_reasoning_extraction_refusal_does_not_fall_back(self):
+		fn, calls = self._refusing_llm(category="reasoning_extraction")
+		t = _make_task(ChannelEngine(answers=[]), fn, seed_user="initial prompt")
+		t.fallback_model = "other-model"
+		_drive(t, "_run_loop")
+		self.assertEqual(calls, ["gpt-4o"])
+
+	def test_fallback_refusing_too_is_shown_once(self):
+		fn, calls = self._refusing_llm(category="cyber", fallback_refuses=True)
+		t = _make_task(ChannelEngine(answers=[]), fn, seed_user="initial prompt")
+		t.fallback_model = "other-model"
+		_drive(t, "_run_loop")
+		self.assertEqual(calls, ["gpt-4o", "other-model"])
+		shown = [w.message for w in t.emitted if isinstance(w, WarningOut) and "declined the main call" in w.message]
+		self.assertEqual(len(shown), 1)
 
 
 if __name__ == "__main__":

@@ -485,6 +485,9 @@ class AiAddon(StrictModel):
 	# (a comma-separated value sets several). Env: SECATOR_ADDONS_AI_EXTRA_TOOLS.
 	extra_tools: List[str] = []
 	temperature: float = 0.7
+	# Model a turn the main model declines (safety refusal) is retried on once, with a notice.
+	# Empty: no fallback. Uses the same api_base / credentials as the main model.
+	fallback_model: str = ''
 	max_tokens_total: int = 100000
 	# Max agent loop iterations for an AI run. Env-overridable via
 	# SECATOR_ADDONS_AI_MAX_ITERATIONS (autonomous exploitation needs many steps —

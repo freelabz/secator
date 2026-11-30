@@ -998,6 +998,35 @@ _CONTEXT_OVERFLOW_RE = re.compile(r'max[_ ]?tokens must be (positive|at least 1)
 class LLMRefusalError(ValueError):
 	"""The model (or the endpoint's moderation) declined the request and generated nothing."""
 
+	def __init__(self, message, category=None, usage=None):
+		super().__init__(message)
+		self.category = category
+		self.usage = usage or {}
+
+
+_REFUSAL_ADVICE = ('Retrying sends the same request. Use another model, or set a fallback model '
+                   '(`--fallback-model` / addons.ai.fallback_model) to retry declined turns on it.')
+
+
+def _response_diagnostics(raw):
+	"""A response's non-content fields: key names, stop reasons, usage, ids and scalar extras."""
+	skip = ('choices', 'content', 'original_response', 'created', 'object')
+	kept = ('usage', 'stop_details', 'error', 'provider_specific_fields')
+	diag = {'keys': sorted(k for k in raw if k != 'original_response')}
+	diag.update({
+		k: v for k, v in raw.items()
+		if k not in skip and v not in (None, '', [], {}) and (k in kept or isinstance(v, (str, int, float, bool)))})
+	for choice in raw.get('choices') or []:
+		message = choice.get('message') or {}
+		diag['choice_keys'] = sorted(choice)
+		diag['message_keys'] = sorted(message)
+		diag.update({k: v for k, v in {
+			'finish_reason': choice.get('finish_reason'),
+			'refusal': message.get('refusal'),
+			'message_provider_fields': message.get('provider_specific_fields'),
+		}.items() if v})
+	return diag
+
 
 def _response_shape_hint(text):
 	"""Why a response (its raw keys or body, as text) is not an OpenAI chat completion, or ''."""
@@ -1057,13 +1086,10 @@ def call_llm(
 		# Always set: without it, some OpenAI-compatible endpoints compute it as window - prompt.
 		max_tokens=_model_info(model).get('max_output_tokens') or OUTPUT_TOKEN_RESERVATION,
 	)
-	# A model without sampling params (e.g. claude-opus-5-5) rejects any temperature, even 1.
 	# drop_params knows only the route's own models: through an OpenAI-compatible base
-	# (`openai/<id>`), also ask LiteLLM about the id under its own provider.
+	# (`openai/<id>`), ask LiteLLM about the id under its own provider instead.
 	info = _model_info(model)
-	if info.get('supports_sampling_params') is False:
-		kwargs.pop('temperature')
-	elif model.startswith('openai/') and info.get('litellm_provider') not in (None, 'openai'):
+	if model.startswith('openai/') and info.get('litellm_provider') not in (None, 'openai'):
 		try:
 			sent = litellm.utils.get_optional_params(
 				model=model.split('/')[-1], custom_llm_provider=info['litellm_provider'], temperature=temperature)
@@ -1071,9 +1097,10 @@ def call_llm(
 			sent = {}
 		except Exception:  # noqa: BLE001 - unknown to LiteLLM: send the temperature as asked
 			sent = {'temperature': temperature}
-		# Raised, or dropped quietly when LITELLM_DROP_PARAMS is set.
+		# Rejected (raised, or dropped quietly when LITELLM_DROP_PARAMS is set): such models
+		# (reasoning models) accept only temperature=1.
 		if 'temperature' not in sent:
-			kwargs.pop('temperature')
+			kwargs['temperature'] = 1
 	# OAuth2: (re)checked on every call so a long run never sends an expired token.
 	use_oauth2 = _uses_oauth2(api_base, api_key)
 	oauth2_retried = False
@@ -1160,23 +1187,41 @@ def call_llm(
 
 	# An empty `choices` list comes back without an exception: raise one that carries
 	# the response fields saying why (stop reason, provider error, usage).
+	raw = response.model_dump() if hasattr(response, 'model_dump') else {}
+	usage_raw = raw.get('usage') or {}
+	refusal_usage = {
+		'tokens': usage_raw.get('total_tokens') or 0, 'prompt_tokens': usage_raw.get('prompt_tokens'),
+		'completion_tokens': usage_raw.get('completion_tokens'), 'cost': None}
+	first = (raw.get('choices') or [{}])[0]
+	stop_details = raw.get('stop_details') if isinstance(raw.get('stop_details'), dict) else {}
+	reason = raw.get('stop_reason') or raw.get('finish_reason') or first.get('finish_reason')
+	empty = not ((first.get('message') or {}).get('content') or (first.get('message') or {}).get('tool_calls'))
+	diag = str(_response_diagnostics(raw))[:1500]
+	# A declined request (Anthropic: HTTP 200, stop_reason=refusal, no output; LiteLLM's anthropic
+	# route maps it to finish_reason=content_filter) is answered the same way on every retry.
+	if empty and (reason in ('refusal', 'content_filter') or stop_details):
+		category = stop_details.get('category')
+		why = ', '.join(str(x) for x in (category or reason, stop_details.get('explanation')) if x)
+		raise LLMRefusalError(
+			f"Model {model} declined the {purpose} call ({why}): nothing was generated. {_REFUSAL_ADVICE} "
+			f"Response: {diag}", category=category, usage=refusal_usage)
 	if not response.choices:
-		# Every field the provider sent, including non-standard ones (e.g. a gateway's `detail`).
-		raw = response.model_dump()
-		raw['original_response'] = getattr(response, '_hidden_params', {}).get('original_response')
-		details = {k: v for k, v in raw.items() if v and k not in ('choices', 'created', 'object')}
-		reason = raw.get('stop_reason') or raw.get('finish_reason')
-		if reason in ('refusal', 'content_filter') or raw.get('refusal'):
+		# Claude models answer a safety refusal with no output; an OpenAI-compatible endpoint
+		# that drops the stop reason turns it into an empty `choices` list.
+		if usage_raw.get('completion_tokens') == 0 and 'claude' in model:
 			raise LLMRefusalError(
-				f"Model {model} declined the {purpose} call ({reason or 'refusal'}): nothing was generated. "
-				f"Rephrase the request, use another model, or check the endpoint's moderation. Fields: {str(details)[:1000]}")
+				f"Model {model} returned nothing for the {purpose} call (0 output tokens, "
+				f"{usage_raw.get('prompt_tokens')} prompt tokens): most likely a safety refusal (e.g. Anthropic's "
+				f"cyber classifier) whose stop reason the endpoint did not pass on. {_REFUSAL_ADVICE} If the endpoint "
+				"also serves the Anthropic Messages API, routing the model as anthropic/<id> with the same api_base "
+				f"keeps the refusal category. Response: {diag}", usage=refusal_usage)
 		hint = _response_shape_hint(str(sorted(raw)))
-		if not hint and (raw.get('usage') or {}).get('completion_tokens') == 0:
-			hint = ('the model generated nothing (completion_tokens=0): a refusal or an upstream error the endpoint '
+		if not hint and usage_raw.get('completion_tokens') == 0:
+			hint = ('the model generated nothing (0 output tokens): a refusal or an upstream error the endpoint '
 			        'did not pass on. Set LITELLM_LOG=DEBUG to see the raw response')
 		raise ValueError(
 			f"LLM returned no choices for model {model} ({purpose} call)" + (f": {hint}" if hint else '')
-			+ f". Response keys: {sorted(k for k in raw if k != 'original_response')}. Fields: {str(details)[:2000]}")
+			+ f". Response: {diag}")
 	message = response.choices[0].message
 	content = message.content or ""
 	usage = None
