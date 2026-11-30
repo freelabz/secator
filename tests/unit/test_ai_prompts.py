@@ -825,6 +825,7 @@ class TestOperatingRulesRecap(unittest.TestCase):
 		self.assertIn("description", recap)         # description-echo failure
 		self.assertIn("Persist", recap)             # early-yield failure
 		self.assertIn("Never send tool calls with no text", recap)  # silent tool-call chains
+		self.assertIn("in the SAME response", recap)  # announce-then-end-turn failure
 
 	def test_stop_rules_ask_open_questions_without_choices(self):
 		# Interactive stop guidance: info only the user has (e.g. a target) is asked in
