@@ -250,6 +250,11 @@ class TestPinnedAddress(unittest.TestCase):
 		self.assertIs(pm.connection_from_url('https://example.com/').ConnectionCls, fu._PinnedHTTPSConnection)
 		self.assertIs(pm.connection_from_url('http://example.com/').ConnectionCls, fu._PinnedHTTPConnection)
 
+	def test_addresses_tried_in_resolver_order(self):
+		infos = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (a, 0)) for a in ('198.51.100.9', '192.0.2.1', '198.51.100.9')]
+		with mock.patch('socket.getaddrinfo', return_value=infos):
+			self.assertEqual(fu._resolve('example.com'), ['198.51.100.9', '192.0.2.1'])
+
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestWebProxy(unittest.TestCase):

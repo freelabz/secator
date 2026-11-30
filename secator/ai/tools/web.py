@@ -111,12 +111,12 @@ def _parse_ip_literal(host):
 
 
 def _resolve(host):
-	"""Resolve ``host`` locally. Returns the set of address strings, or None if it doesn't resolve."""
+	"""Resolve ``host`` locally. Returns its address strings in resolver order, or None if it doesn't resolve."""
 	try:
 		infos = socket.getaddrinfo(host, None)
 	except (socket.gaierror, UnicodeError, OSError):
 		return None
-	return {info[4][0] for info in infos} or None
+	return list(dict.fromkeys(info[4][0] for info in infos)) or None
 
 
 def _host_is_public(host):
@@ -221,7 +221,7 @@ class _PinnedAddressMixin:
 			if not public:
 				raise _NonPublicAddress(self, f'host {host} resolves to a non-public address')
 		error = None
-		for addr in sorted(addrs):
+		for addr in addrs:
 			self._dns_host = addr
 			try:
 				return super()._new_conn()
