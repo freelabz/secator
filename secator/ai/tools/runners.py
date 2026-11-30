@@ -30,6 +30,7 @@ class RunTask(BaseTool):
 		"function": {
 			"name": "run_task",
 			"description": "Run a secator security task (e.g. nmap, httpx, nuclei) against targets. To spawn an AI subagent use run_subagent (NOT name='ai'). "  # noqa: E501
+			               "Shell and Metasploit console commands go through run_shell (the command and msfconsole tasks are refused here). "  # noqa: E501
 			               "Example (good): run_task(name='nmap', targets=['10.0.0.1'], opts={'ports':'1-1000'}, description='Scan common ports'). "  # noqa: E501
 			               "Bad: run_task(name='nmap') — no targets; run_task() — no args.",
 			"parameters": {

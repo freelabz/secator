@@ -1614,27 +1614,7 @@ class PermissionEngine:
 			return most_restrictive or PermissionResult(decision="deny", reason="Empty command")
 		elif action_type in ("task", "workflow"):
 			name = action.get("name", "")
-			result = self._check_value(action_type, name)
-			# The `command` task runs its targets as raw shell lines on the host, outside
-			# run_shell (and its sandbox when isolated), so `task(*)` must not allow it
-			# silently: ask like an unknown shell command (denied when nobody can answer).
-			if action_type == "task" and name.split("/")[0] == "command" and result.decision != "deny":
-				lines = [str(t) for t in action.get("targets") or []]
-				# each line runs as its own command: apply shell deny rules (and the
-				# empty-command deny) to every line, as for run_shell
-				for line in lines or [""]:
-					shell_result = self._check_action_type("shell", {"command": line})
-					if shell_result.decision == "deny" and not _is_default_deny(shell_result):
-						return shell_result
-				command = "\n".join(lines)
-				if command.strip() in self.approved_shell_commands:
-					return PermissionResult(decision="allow", reason="shell command approved this run")
-				return PermissionResult(
-					decision="ask",
-					reason="The command task runs a raw shell command",
-					shell_command=command,
-				)
-			return result
+			return self._check_value(action_type, name)
 		# Auto-allow is sourced from the tool registry (`tool.auto_allow`), the single
 		# source of truth — not a hand-synced tuple here (that drift is what rotted the
 		# add_vuln_poc rename). Auto-allowed actions are control/meta (`subagent`/`stop`/
@@ -1838,11 +1818,7 @@ class PermissionEngine:
 			# task/workflow/subagent all carry a `targets` list — scope-check them (a
 			# subagent's targets are enforced at spawn, in addition to its child actions
 			# being guardrail-checked inside its own run). Filter out file paths / non-network.
-			targets = action.get("targets", [])
-			if action_type == "task" and action.get("name", "").split("/")[0] == "command":
-				# command task targets are shell lines: scope-check the hosts they reach, as for shell
-				return [t for line in targets for t in extract_command_targets(str(line))]
-			return [t for t in targets if _is_network_target(t) and not _is_file_path(t)]
+			return [t for t in action.get("targets", []) if _is_network_target(t) and not _is_file_path(t)]
 		return []
 
 	def add_runtime_allow(self, rules: List[str]) -> None:

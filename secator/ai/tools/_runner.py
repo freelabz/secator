@@ -13,6 +13,7 @@ from secator.runners.task import TaskNotFoundError
 from secator.output_types import Ai, Error, FINDING_TYPES, Info, Warning
 from secator.config import CONFIG
 from secator.template import TemplateLoader
+from secator.tree import build_runner_tree, get_flat_node_list
 from secator.ai.utils import _PERSIST_AI_TYPES, _is_heavy_runner, _sanitize_child_opts, build_subagent_prompt
 from secator.ai.actions import ActionContext, _get_result_context
 
@@ -27,6 +28,9 @@ _MAX_SUBAGENTS_PER_TURN = 5
 
 
 _SUBAGENT_TURN_LOCK = threading.Lock()
+
+# Tasks running free-form shell / console commands: the ai task uses run_shell for these.
+_SHELL_COMMAND_TASKS = frozenset({"command", "msfconsole"})
 
 
 def _build_hooks_from_context(context: Dict) -> Dict:
@@ -453,6 +457,21 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 			), _context=context)
 			return
 		runner_cls = Workflow
+
+	# Tasks that run free-form shell / console commands are not run from here: the model uses
+	# run_shell for those, which goes through the shell guardrails.
+	if runner_type == "task":
+		task_names = [name]
+	else:
+		tree = build_runner_tree(tpl)
+		task_names = [] if isinstance(tree, str) else [n.name for n in get_flat_node_list(tree) if n.type == "task"]
+	shell_tasks = sorted({str(n).split("/")[0] for n in task_names} & _SHELL_COMMAND_TASKS)
+	if shell_tasks:
+		yield Error(message=(
+			f"The {', '.join(shell_tasks)} task cannot be run through run_{runner_type}: use run_shell "
+			"to run the command instead."
+		), _context=context)
+		return
 
 	# Decrypt targets
 	if ctx.encryptor:
