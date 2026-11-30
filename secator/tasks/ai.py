@@ -394,6 +394,13 @@ class ai(PythonRunner):
 			"internal": True,
 			"help": "Platform-set deny-list of targets the AI must never touch (mandate deny scope; deny wins over in_scope)"  # noqa: E501
 		},
+		"pii_map": {
+			"type": dict,
+			"default": None,
+			"internal": True,
+			"sensitive": True,
+			"help": "Placeholder map handed down by the parent of a subagent, so it resolves the parent's placeholders"  # noqa: E501
+		},
 		"subagent": {
 			"is_flag": True,
 			"default": False,
@@ -769,7 +776,8 @@ class ai(PythonRunner):
 		"""Add ``prompt`` to history (encrypted once) and return the user-prompt Ai event to yield."""
 		encrypted = maybe_encrypt(prompt, self.encryptor)
 		self.history.add_user(encrypted)
-		return Ai(content=prompt, ai_type="prompt", message={"role": "user", "content": encrypted})
+		display = self.encryptor.decrypt(prompt) if self.encryptor else prompt
+		return Ai(content=display, ai_type="prompt", message={"role": "user", "content": encrypted})
 
 	def _user_turn_plaintext(self, msg):
 		"""Decrypt (when an encryptor is set) and return a user message's plaintext.
@@ -1685,6 +1693,11 @@ class ai(PythonRunner):
 		self._sync = False if self.async_tasks else self.sync
 		self.history = ChatHistory()
 		self.encryptor = SensitiveDataEncryptor() if self.sensitive else None
+		# A subagent's prompt keeps its parent's placeholders: seed the parent's map to resolve them.
+		inherited_map = self.get_opt_value("pii_map")
+		if self.encryptor and isinstance(inherited_map, dict):
+			self.encryptor.pii_map.update(inherited_map.get("pii_map") or {})
+			self.encryptor.hash_map.update(inherited_map.get("hash_map") or {})
 		if self.interactive == "tui":
 			# the TUI's /model-view renders this history read-only (display only)
 			tui = get_tui()

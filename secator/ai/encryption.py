@@ -401,6 +401,20 @@ class SensitiveDataEncryptor:
 		out["value"] = placeholder
 		return out
 
+	def mask_known(self, text: str) -> str:
+		"""Replace every value this encryptor already masked with its placeholder.
+
+		For text rebuilt from decrypted tool arguments and handed to another model: values the
+		patterns alone would not catch (a secret from a finding, a password in prose) stay
+		masked. Whole values only (not next to a letter or digit), longest first, in one pass.
+		"""
+		values = {v: ph for ph, v in self.pii_map.items() if len(v) >= _MIN_INLINE_SECRET_LEN}
+		if not text or not values:
+			return text
+		alternation = "|".join(re.escape(v) for v in sorted(values, key=len, reverse=True))
+		pattern = re.compile(r"(?<![0-9A-Za-z])(?:" + alternation + r")(?![0-9A-Za-z])")
+		return pattern.sub(lambda m: values[m.group()], text)
+
 	def decrypt(self, text: str) -> str:
 		"""Restore original sensitive values from placeholders.
 

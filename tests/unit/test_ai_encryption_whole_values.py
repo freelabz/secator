@@ -179,5 +179,29 @@ class TestDecryptWholeTokens(unittest.TestCase):
 		self.assertEqual(SensitiveDataEncryptor().decrypt("[HOST:abc]"), "[HOST:abc]")
 
 
+class TestMaskKnown(unittest.TestCase):
+	"""mask_known re-masks values the encryptor already masked, as whole values only."""
+
+	def setUp(self):
+		self.enc = SensitiveDataEncryptor(salt="test")
+		self.ip = self.enc._hash_value("203.0.113.1", "ipv4")
+		self.pw = self.enc._hash_value("s3cret-synthetic", "password")
+
+	def test_masks_known_values_and_round_trips(self):
+		text = "log in to 203.0.113.1 with s3cret-synthetic"
+		out = self.enc.mask_known(text)
+		self.assertEqual(out, f"log in to {self.ip} with {self.pw}")
+		self.assertEqual(self.enc.decrypt(out), text)
+
+	def test_whole_values_only(self):
+		self.assertEqual(self.enc.mask_known("203.0.113.12 and x203.0.113.1"), "203.0.113.12 and x203.0.113.1")
+
+	def test_short_values_and_empty(self):
+		self.enc._hash_value("ab", "secret")
+		self.assertEqual(self.enc.mask_known("ab cd"), "ab cd")
+		self.assertEqual(self.enc.mask_known(""), "")
+		self.assertEqual(SensitiveDataEncryptor().mask_known("203.0.113.1"), "203.0.113.1")
+
+
 if __name__ == "__main__":
 	unittest.main()

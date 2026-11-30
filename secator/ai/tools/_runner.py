@@ -401,6 +401,13 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		# scope so it doesn't re-run work already done.
 		_objective = opts.get("prompt", "")
 		opts["prompt"] = build_subagent_prompt(_objective, targets, _gather_subagent_evidence(ctx, targets))
+		# The objective was decrypted on its way in: mask it again with the parent's map and
+		# hand the child that map (a sensitive opt: redacted from stored runner docs), so the
+		# child's model sees the parent's placeholders and the child resolves them.
+		if ctx.encryptor:
+			opts["prompt"] = ctx.encryptor.mask_known(opts["prompt"])
+			opts["sensitive"] = True
+			opts["pii_map"] = {"pii_map": dict(ctx.encryptor.pii_map), "hash_map": dict(ctx.encryptor.hash_map)}
 		# Give the subagent its OWN conversation id: its transcript (prompt/responses/tool
 		# calls) and its own child runners persist under this id, keeping the parent
 		# conversation clean. The parent link is preserved for correlation, and the card
@@ -558,7 +565,7 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 	extra_data = {
 		"targets": targets,
 		# Never persist transport credentials into the (DB-stored, client-rendered) action item.
-		"opts": {k: v for k, v in opts.items() if k not in ("api_key", "api_base")},
+		"opts": {k: v for k, v in opts.items() if k not in ("api_key", "api_base", "pii_map")},
 		"runner_id": runner_id,
 		"runner_type": runner_type,
 		# LLM-supplied human-readable description, rendered in the AI chat row.
