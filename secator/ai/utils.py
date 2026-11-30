@@ -278,6 +278,8 @@ _FORBIDDEN_CHILD_OPT_KEYS = frozenset({
 	"in_scope",
 	"out_of_scope",
 	"env",
+	# the placeholder map a subagent inherits comes from its parent only
+	"pii_map",
 })
 
 # Cap a spawned subagent's iteration budget so it can't be told to loop unbounded.

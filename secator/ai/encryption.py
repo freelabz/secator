@@ -401,6 +401,29 @@ class SensitiveDataEncryptor:
 		out["value"] = placeholder
 		return out
 
+	def encrypt_known(self, text: str) -> str:
+		"""Encrypt ``text``, also masking the known secret and password values the patterns miss.
+
+		For text rebuilt from decrypted tool arguments and handed to another model: a password
+		in prose or a secret from a finding has no pattern to catch it again. Those values are
+		masked first, whole (never inside a longer word, host or email), longest first and in
+		one pass, then the patterns run on the rest.
+		"""
+		known = {}  # value -> placeholder type
+		for ph, value in list(self.pii_map.items()):  # copy: another thread may mint meanwhile
+			ph_type = ph[1:].split(":", 1)[0].lower()
+			if ph_type in ("secret", "password") and len(value) >= _MIN_INLINE_SECRET_LEN:
+				known[value] = ph_type
+		if text and known:
+			alternation = "|".join(re.escape(v) for v in sorted(known, key=len, reverse=True))
+			pattern = re.compile(
+				_MINTED_PLACEHOLDER_RE.pattern
+				+ r"|(?<![\w.@-])(?:" + alternation + r")(?![\w@-]|\.\w)")
+			text = pattern.sub(
+				lambda m: m.group() if m.group() not in known else self._hash_value(m.group(), known[m.group()]),
+				text)
+		return self.encrypt(text)
+
 	def decrypt(self, text: str) -> str:
 		"""Restore original sensitive values from placeholders.
 

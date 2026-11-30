@@ -179,5 +179,40 @@ class TestDecryptWholeTokens(unittest.TestCase):
 		self.assertEqual(SensitiveDataEncryptor().decrypt("[HOST:abc]"), "[HOST:abc]")
 
 
+class TestEncryptKnown(unittest.TestCase):
+	"""encrypt_known also masks the known secret / password values that no pattern catches."""
+
+	def setUp(self):
+		self.enc = SensitiveDataEncryptor(salt="test")
+		self.enc.encrypt("app.example.com 203.0.113.1")
+		self.pw = self.enc._hash_value("s3cret-synthetic", "password")
+
+	def test_masks_known_password_in_prose_and_round_trips(self):
+		text = "log in to 203.0.113.1 with s3cret-synthetic"
+		out = self.enc.encrypt_known(text)
+		self.assertEqual(out, f"log in to {self.enc._hash_value('203.0.113.1', 'ipv4')} with {self.pw}")
+		self.assertEqual(self.enc.decrypt(out), text)
+
+	def test_known_host_never_masked_inside_a_longer_value(self):
+		out = self.enc.encrypt_known("mail bob@app.example.com, see dev.app.example.com and s3cret-synthetics")
+		self.assertNotIn("bob@", out)
+		self.assertNotIn("dev.", out)
+		self.assertNotIn(self.pw, out)  # not a whole value
+
+	def test_known_secret_holding_a_host_is_masked_whole(self):
+		ph = self.enc._hash_value("vault.example.com/opaque-tail", "secret")
+		out = self.enc.encrypt_known("token is vault.example.com/opaque-tail here")
+		self.assertEqual(out, f"token is {ph} here")
+
+	def test_longest_known_value_wins_across_types(self):
+		self.enc._hash_value("s3cret", "secret")
+		self.assertEqual(self.enc.encrypt_known("use s3cret-synthetic now"), f"use {self.pw} now")
+
+	def test_short_values_and_empty(self):
+		self.enc._hash_value("ab", "secret")
+		self.assertEqual(self.enc.encrypt_known("ab cd"), "ab cd")
+		self.assertEqual(self.enc.encrypt_known(""), "")
+
+
 if __name__ == "__main__":
 	unittest.main()
