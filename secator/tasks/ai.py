@@ -1142,7 +1142,7 @@ class ai(PythonRunner):
 		iteration = 0
 		query_extensions = 0
 		empty_streak = 0
-		# Text-only replies nudged back to work this turn (reset when the model calls a tool).
+		# Text-only replies nudged back to work this turn (reset on a tool call or a user reply).
 		announce_nudges = 0
 		max_announce_nudges = CONFIG.addons.ai.text_only_nudges
 		rate_limit_streak = 0
@@ -1405,9 +1405,11 @@ class ai(PythonRunner):
 				# timeout, resumed later), auto ends immediately.
 				# Some models announce work in text ("I'll now scan the ports") and end the
 				# turn without calling a tool. Nudge them once instead of ending the turn on
-				# that announcement (chat mode answers in text by design, so it is exempt).
-				if (stop_reason is None and not tool_calls and content and announce_nudges < max_announce_nudges
-						and iteration < self.max_iterations and self.mode != "chat"):
+				# that announcement. Chat mode answers in text by design, and a subagent's
+				# text-only reply is its handback to the parent, so both are exempt.
+				if (stop_reason is None and not tool_calls and content and content.strip()
+						and announce_nudges < max_announce_nudges and iteration < self.max_iterations
+						and self.mode != "chat" and not self.is_subagent):
 					announce_nudges += 1
 					self.history.add_user(maybe_encrypt(
 						"Continue: make the tool calls you announced now, or call `stop` if you are done "
@@ -1479,6 +1481,7 @@ class ai(PythonRunner):
 					if result is None:
 						self._save_history()
 						return
+					announce_nudges = 0  # the user replied: a new turn starts
 					yield from result
 					continue
 
