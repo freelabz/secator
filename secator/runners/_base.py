@@ -1601,20 +1601,22 @@ class Runner:
 				continue
 			input_type = autodetect_type(_input)
 			input_types = self.config.input_types
-			# An internal name ('dc01', 'dc01:445') may only resolve where the tool runs: keep it when
-			# dispatching, and accept it as a host in the worker (or a local run) if it resolves there.
-			name = re.fullmatch(r'([\w-]+(?:\.[\w-]+)*\.?)(?::(\d{1,5}))?', _input, re.ASCII)
-			host_type = name and (HOST_PORT if name[2] else HOST)
-			if input_types and input_type in (SLUG, STRING) and input_type not in input_types and host_type in input_types:
-				if not self.sync:
-					continue
-				if resolve_host(name[1], 2, search=True):
-					input_type = host_type
-					scope = self.run_opts.get('in_scope'), self.run_opts.get('out_of_scope')
-					if not host_in_scope(name[1], *scope, as_host=True):
-						self.inputs.remove(_input)
-						self.add_result(Info(message=f'Target [bold blue]{_input}[/] skipped (out of scope)'))
+			if input_types and input_type in (SLUG, STRING) and input_type not in input_types:
+				# An internal name ('dc01', 'dc01:445') may only resolve where the tool runs: keep it when
+				# dispatching, and accept it as a host in the worker (or a local run) if it resolves there.
+				name = re.fullmatch(r'([\w-]+(?:\.[\w-]+)*\.?)(?::(\d{1,5}))?', _input, re.ASCII)
+				host, port = name.groups() if name else (None, None)
+				host_type = HOST_PORT if port else HOST
+				if host and host_type in input_types:
+					if not self.sync:
 						continue
+					if resolve_host(host, 2, search=True):
+						input_type = host_type
+						scope = self.run_opts.get('in_scope'), self.run_opts.get('out_of_scope')
+						if not host_in_scope(host, *scope, as_host=True):
+							self.inputs.remove(_input)
+							self.add_result(Info(message=f'Target [bold blue]{_input}[/] skipped (out of scope)'))
+							continue
 			if input_types and input_type not in input_types:
 				runner_name = format_runner_name(self)
 				message = f'Target [bold blue]{_input}[/] skipped ([bold]{input_type}[/] not supported by {runner_name})'
