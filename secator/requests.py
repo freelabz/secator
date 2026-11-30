@@ -1,3 +1,5 @@
+from urllib.parse import urljoin
+
 import requests as requests_lib
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -95,6 +97,36 @@ def get_api_session(retries=3, backoff=1):
 		raise_on_status=False,
 		respect_retry_after=False,
 	)
+
+
+def fetch(url, session=None, check=None, max_redirects=requests_lib.models.DEFAULT_REDIRECT_LIMIT, **kwargs):
+	"""GET ``url`` as a streamed response, following redirects one hop at a time.
+
+	Used for every download of remote content. A plain call behaves like ``requests.get``;
+	risky callers pass a stricter ``session`` (e.g. one connecting to public addresses only)
+	and a ``check(url)`` run before every hop, returning a reason to refuse it or None.
+	``session`` must be a throwaway one: it is set to never follow redirects itself, so a
+	redirect body is never read. The caller closes the response and caps its read.
+
+	Raises:
+		ValueError: A refused hop, a redirect without Location, or too many redirects.
+	"""
+	session = session or requests_lib.Session()
+	# With allow_redirects=False, requests still reads a whole redirect body to fill
+	# Response.next, unless it finds no redirect target.
+	session.get_redirect_target = lambda resp: None
+	for _ in range(max_redirects + 1):
+		reason = check(url) if check else None
+		if reason:
+			raise ValueError(f'refused to fetch {url!r}: {reason}')
+		resp = session.get(url, allow_redirects=False, stream=True, **kwargs)
+		if resp.status_code not in (301, 302, 303, 307, 308):
+			return resp
+		resp.close()
+		if not resp.headers.get('Location'):
+			raise ValueError(f'redirect from {url!r} with no Location')
+		url = urljoin(url, resp.headers['Location'])
+	raise ValueError(f'too many redirects (>{max_redirects})')
 
 
 requests = get_session()

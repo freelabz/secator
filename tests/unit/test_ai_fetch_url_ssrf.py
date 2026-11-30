@@ -18,6 +18,7 @@ class _Resp:
 	"""Minimal streamed response stand-in for session.get()."""
 	status_code = 200
 	is_redirect = False
+	url = 'https://example.com/'
 	encoding = 'utf-8'
 
 	def __init__(self, body=b'<html><title>T</title><body>hello</body></html>'):
