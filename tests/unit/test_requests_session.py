@@ -10,7 +10,7 @@ from urllib3.util.retry import Retry
 
 from secator.hooks import api
 from secator.query.api import ApiBackend
-from secator.requests import DEFAULT_STATUS_FORCELIST, get_api_session, get_session
+from secator.requests import DEFAULT_STATUS_FORCELIST, fetch, get_api_session, get_session
 
 
 class TestDefaultSession(unittest.TestCase):
@@ -210,6 +210,53 @@ class TestApiQueryBackendRetries(_ServerTestCase):
 		with self.assertRaises(requests.HTTPError):
 			self._call('GET', [503] * 5)
 		self.assertEqual(len(self.server.calls), 4)  # 1 attempt + 3 retries
+
+
+class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+	"""/r<n> redirects to /r<n-1>, /r0 answers 200."""
+
+	def do_GET(self):
+		n = int(self.path[2:])
+		body = b'moved' if n else b'ok'
+		self.send_response(302 if n else 200)
+		if n:
+			self.send_header('Location', f'/r{n - 1}')
+		self.send_header('Content-Length', str(len(body)))
+		self.end_headers()
+		self.wfile.write(body)
+
+	def log_message(self, *args):
+		pass
+
+
+class TestFetch(unittest.TestCase):
+
+	def setUp(self):
+		server = http.server.HTTPServer(('127.0.0.1', 0), _RedirectHandler)
+		threading.Thread(target=server.serve_forever, daemon=True).start()
+		self.addCleanup(server.server_close)
+		self.addCleanup(server.shutdown)
+		self.url = f'http://127.0.0.1:{server.server_port}'
+
+	def test_follows_redirects_without_reading_their_body(self):
+		responses, get = [], requests.Session.get
+
+		def spy(session, *args, **kwargs):
+			responses.append(get(session, *args, **kwargs))
+			return responses[-1]
+
+		with patch.object(requests.Session, 'get', spy), fetch(f'{self.url}/r2', timeout=5) as resp:
+			self.assertEqual((resp.url, resp.content), (f'{self.url}/r0', b'ok'))
+		self.assertEqual([r.status_code for r in responses], [302, 302, 200])
+		self.assertFalse(any(r._content_consumed for r in responses[:2]))
+
+	def test_check_runs_on_every_hop(self):
+		with self.assertRaisesRegex(ValueError, 'refused to fetch .*/r0.*: blocked'):
+			fetch(f'{self.url}/r1', check=lambda url: 'blocked' if url.endswith('/r0') else None, timeout=5)
+
+	def test_too_many_redirects(self):
+		with self.assertRaisesRegex(ValueError, 'too many redirects'):
+			fetch(f'{self.url}/r3', max_redirects=2, timeout=5)
 
 
 if __name__ == '__main__':

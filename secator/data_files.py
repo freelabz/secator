@@ -23,13 +23,13 @@ def download_bytes(url, timeout=30, retries=3):
 	Raises:
 		Exception: The last download error, once every attempt failed.
 	"""
-	import requests
+	from secator.requests import fetch
 	error = None
 	for _ in range(max(retries, 1)):
 		try:
-			resp = requests.get(url, timeout=timeout)
-			resp.raise_for_status()
-			return resp.content
+			with fetch(url, timeout=timeout) as resp:
+				resp.raise_for_status()
+				return resp.content
 		except Exception as e:
 			error = e
 	raise error

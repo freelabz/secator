@@ -1,5 +1,6 @@
 import os
 import shutil
+import tempfile
 import unittest
 import yaml
 
@@ -506,3 +507,18 @@ class TestConfigMigration(unittest.TestCase):
 			self.assertEqual(saved['workspaces']['current'], 'from-file')
 		finally:
 			tmp_path.unlink(missing_ok=True)
+
+
+class TestDownloadFileCache(unittest.TestCase):
+
+	def test_urls_ending_alike_get_distinct_cache_files(self):
+		from secator.config import download_file
+		resp = mock.MagicMock(content=b'admin\n')
+		resp.__enter__.return_value = resp
+		urls = ('https://a.example/x/common.txt', 'https://b.example/y/common.txt', 'https://a.example/x/common.txt')
+		with tempfile.TemporaryDirectory() as tmp, mock.patch('secator.config.fetch', return_value=resp) as fetch:
+			paths = [download_file(url, Path(tmp), False, 'wordlist') for url in urls]
+			self.assertEqual(fetch.call_count, 2)  # the third URL is served from the cache
+		self.assertNotEqual(paths[0], paths[1])
+		self.assertEqual(paths[0], paths[2])
+		self.assertTrue(paths[0].name.endswith('_common.txt'))

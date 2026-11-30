@@ -18,6 +18,7 @@ class _Resp:
 	"""Minimal streamed response stand-in for session.get()."""
 	status_code = 200
 	is_redirect = False
+	url = 'https://example.com/'
 	encoding = 'utf-8'
 
 	def __init__(self, body=b'<html><title>T</title><body>hello</body></html>'):
@@ -146,6 +147,16 @@ class TestStrictOn(unittest.TestCase):
 				result, err = fetch_url(url, strict=True, proxy_url='http://10.0.0.1:3128')
 				self.assertIn('blocked to prevent SSRF', err)
 		get.assert_not_called()
+
+	def test_redirect_to_private_address_blocked(self):
+		redirect = _Resp()
+		redirect.status_code, redirect.headers, redirect.close = 302, {'location': 'http://127.0.0.1/'}, mock.Mock()
+		redirect.is_redirect = True
+		with mock.patch('requests.Session.get', return_value=redirect) as get:
+			result, err = fetch_url('http://140.82.112.3/', strict=True, proxy_url='http://10.0.0.1:3128')
+		self.assertIn("refused to fetch 'http://127.0.0.1/'", err)
+		self.assertEqual(get.call_count, 1)
+		redirect.close.assert_called_once()
 
 	def test_local_resolving_socks_proxy_still_checked(self):
 		with mock.patch.object(fu, 'check_proxy_url', return_value=None), \

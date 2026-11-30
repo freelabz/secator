@@ -81,7 +81,7 @@ import urllib3
 import requests as _requests_lib
 import html
 import urllib.request
-from urllib.parse import urlparse, urljoin, parse_qs, urlencode
+from urllib.parse import urlparse, parse_qs, urlencode
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
@@ -93,7 +93,7 @@ from secator.ai.utils import _decrypt_dict, _ssl_verify
 from secator.ai.actions import ActionContext, _get_result_context
 from secator.ai.tools.base import BaseTool
 from secator.config import CONFIG
-from secator.requests import requests
+from secator.requests import fetch, requests
 
 
 # ---------- fetch_url ----------
@@ -415,70 +415,59 @@ def fetch_url(url, max_chars=_MAX_CHARS_DEFAULT, timeout=_TIMEOUT, strict=None, 
 	session = _build_session(strict=strict, proxy_url=proxy_url)
 	# socks4:// and socks5:// resolve hostnames locally, so the host is still checked locally
 	proxied = bool(proxy_url) and not proxy_url.lower().startswith(('socks4://', 'socks5://'))
-	for _hop in range(_MAX_REDIRECTS + 1):
-		ok, reason = is_safe_public_url(current, strict=strict, proxied=proxied)
-		if not ok:
-			return None, f'refused to fetch {current!r}: {reason}'
-		try:
-			# allow_redirects=False so we re-validate every hop against the SSRF guard;
-			# in strict mode the adapter also connects only to a checked public address;
-			# ambient proxies are ignored, and no cookies/auth are attached.
-			resp = session.get(
-				current,
-				headers={'User-Agent': _UA, 'Accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8'},
-				timeout=timeout,
-				allow_redirects=False,
-				stream=True,
-			)
-		except Exception as e:  # noqa: BLE001 - network error is data for the model
-			debug(f'fetch_url error for {current}: {e}', sub='ai.fetch_url')
-			if any(isinstance(x, _NonPublicAddress) for x in _exc_chain(e)):
-				host = urlparse(current).hostname
-				return None, f'refused to fetch {current!r}: host {host} resolves to a non-public address (blocked to prevent SSRF)'
-			if any(isinstance(x, ssl.SSLCertVerificationError) for x in _exc_chain(e)):
-				return None, (
-					f'failed to fetch {current!r}: TLS certificate verification failed (if a proxy re-signs TLS, '
-					'set REQUESTS_CA_BUNDLE to its CA file, or SSL_VERIFY=False)')
-			if not proxy_url and _is_dns_failure(e):
-				return None, f'failed to fetch {current!r}: could not resolve host {urlparse(current).hostname} ({_NO_DNS_HINT})'
-			return None, f'failed to fetch {current!r}: {e}'
+	try:
+		# every redirect hop is re-checked; in strict mode the adapter also connects only to a
+		# checked public address; ambient proxies are ignored, and no cookies/auth are attached.
+		resp = fetch(
+			current,
+			session=session,
+			check=lambda hop: is_safe_public_url(hop, strict=strict, proxied=proxied)[1],  # reason, '' when ok
+			max_redirects=_MAX_REDIRECTS,
+			headers={'User-Agent': _UA, 'Accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8'},
+			timeout=timeout,
+		)
+	except Exception as e:  # noqa: BLE001 - network error is data for the model
+		if type(e) is ValueError:  # refused hop or bad redirect
+			return None, str(e)
+		current = getattr(getattr(e, 'request', None), 'url', None) or current
+		debug(f'fetch_url error for {current}: {e}', sub='ai.fetch_url')
+		if any(isinstance(x, _NonPublicAddress) for x in _exc_chain(e)):
+			host = urlparse(current).hostname
+			return None, f'refused to fetch {current!r}: host {host} resolves to a non-public address (blocked to prevent SSRF)'
+		if any(isinstance(x, ssl.SSLCertVerificationError) for x in _exc_chain(e)):
+			return None, (
+				f'failed to fetch {current!r}: TLS certificate verification failed (if a proxy re-signs TLS, '
+				'set REQUESTS_CA_BUNDLE to its CA file, or SSL_VERIFY=False)')
+		if not proxy_url and _is_dns_failure(e):
+			return None, f'failed to fetch {current!r}: could not resolve host {urlparse(current).hostname} ({_NO_DNS_HINT})'
+		return None, f'failed to fetch {current!r}: {e}'
+	current = resp.url
 
-		if resp.is_redirect or resp.status_code in (301, 302, 303, 307, 308):
-			loc = resp.headers.get('Location', '')
-			resp.close()
-			if not loc:
-				return None, f'redirect from {current!r} with no Location'
-			current = urljoin(current, loc)
-			continue
+	content_type = (resp.headers.get('Content-Type') or '').lower()
+	if not any(t in content_type for t in _TEXT_CT):
+		resp.close()
+		return None, f'content-type {content_type or "(unknown)"!r} is not text; not fetching binary content'
 
-		content_type = (resp.headers.get('Content-Type') or '').lower()
-		if not any(t in content_type for t in _TEXT_CT):
-			resp.close()
-			return None, f'content-type {content_type or "(unknown)"!r} is not text; not fetching binary content'
+	try:
+		raw = resp.raw.read(_MAX_BYTES + 1, decode_content=True)
+	except Exception as e:  # noqa: BLE001
+		return None, f'failed reading body of {current!r}: {e}'
+	finally:
+		resp.close()
+	body = raw[:_MAX_BYTES].decode(resp.encoding or 'utf-8', 'replace')
 
-		try:
-			raw = resp.raw.read(_MAX_BYTES + 1, decode_content=True)
-		except Exception as e:  # noqa: BLE001
-			resp.close()
-			return None, f'failed reading body of {current!r}: {e}'
-		finally:
-			resp.close()
-		body = raw[:_MAX_BYTES].decode(resp.encoding or 'utf-8', 'replace')
-
-		title, text = _extract_text(body, content_type)
-		truncated = len(text) > max_chars
-		if truncated:
-			text = text[:max_chars] + '\n... [truncated]'
-		return {
-			'url': current,
-			'status': resp.status_code,
-			'content_type': content_type,
-			'title': title,
-			'text': text,
-			'truncated': truncated,
-		}, None
-
-	return None, f'too many redirects (>{_MAX_REDIRECTS})'
+	title, text = _extract_text(body, content_type)
+	truncated = len(text) > max_chars
+	if truncated:
+		text = text[:max_chars] + '\n... [truncated]'
+	return {
+		'url': current,
+		'status': resp.status_code,
+		'content_type': content_type,
+		'title': title,
+		'text': text,
+		'truncated': truncated,
+	}, None
 
 
 class FetchUrl(BaseTool):
