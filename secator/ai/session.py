@@ -449,7 +449,7 @@ def restore_history_from_db(session_id, query_engine, model=None, encryptor=None
 	"""
 	from secator.ai.history import ChatHistory
 	from secator.ai.encryption import maybe_encrypt
-	from secator.ai.utils import _repair_orphan_tool_uses, _strip_leading_orphan_tools
+	from secator.ai.history import _repair_orphan_tool_uses
 
 	history = ChatHistory(model=model)
 	if system_prompt is not None:
@@ -528,6 +528,5 @@ def restore_history_from_db(session_id, query_engine, model=None, encryptor=None
 
 	# Guard against a partially-persisted turn producing an orphan tool result.
 	_repair_orphan_tool_uses(history.messages)
-	_strip_leading_orphan_tools(history.messages)
 
 	return history

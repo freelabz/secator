@@ -867,7 +867,7 @@ class TestRepairOrphanToolUses(unittest.TestCase):
         }
 
     def test_no_op_when_all_tool_results_present(self):
-        from secator.ai.utils import _repair_orphan_tool_uses
+        from secator.ai.history import _repair_orphan_tool_uses
         messages = [
             self._assistant_with_tool_calls("toolu_1"),
             {"role": "tool", "tool_call_id": "toolu_1", "name": "stop", "content": "ok"},
@@ -879,7 +879,7 @@ class TestRepairOrphanToolUses(unittest.TestCase):
         self.assertEqual(messages, before)
 
     def test_inserts_synthetic_result_for_orphan(self):
-        from secator.ai.utils import _repair_orphan_tool_uses
+        from secator.ai.history import _repair_orphan_tool_uses
         messages = [
             self._assistant_with_tool_calls("toolu_orphan"),
             {"role": "user", "content": "Continue to chat"},
@@ -891,7 +891,7 @@ class TestRepairOrphanToolUses(unittest.TestCase):
         self.assertEqual(messages[2]["content"], "Continue to chat")
 
     def test_inserts_only_missing_when_partial(self):
-        from secator.ai.utils import _repair_orphan_tool_uses
+        from secator.ai.history import _repair_orphan_tool_uses
         messages = [
             self._assistant_with_tool_calls("toolu_a", "toolu_b"),
             {"role": "tool", "tool_call_id": "toolu_a", "name": "stop", "content": "ok"},
@@ -904,7 +904,7 @@ class TestRepairOrphanToolUses(unittest.TestCase):
         self.assertIn("toolu_b", tool_ids)
 
     def test_idempotent(self):
-        from secator.ai.utils import _repair_orphan_tool_uses
+        from secator.ai.history import _repair_orphan_tool_uses
         messages = [
             self._assistant_with_tool_calls("toolu_orphan"),
             {"role": "user", "content": "Continue"},
@@ -920,7 +920,7 @@ class TestRepairOrphanToolUses(unittest.TestCase):
         without a result was interrupted before it returned: it must read "not run", never
         "acknowledged" (which the model takes as "ran, no output")."""
         import json
-        from secator.ai.utils import _repair_orphan_tool_uses, TOOL_ACK_RESULT, TOOL_NOT_RUN_RESULT
+        from secator.ai.history import _repair_orphan_tool_uses, TOOL_ACK_RESULT, TOOL_NOT_RUN_RESULT
 
         def _call(tc_id, name):
             return {"id": tc_id, "type": "function", "function": {"name": name, "arguments": "{}"}}
@@ -1002,7 +1002,7 @@ class TestDedupeToolResults(unittest.TestCase):
     out of order or history trim/compaction; drop the extras, keep the first."""
 
     def test_drops_consecutive_duplicate_same_id(self):
-        from secator.ai.utils import _dedupe_tool_results
+        from secator.ai.history import _dedupe_tool_results
         messages = [
             {"role": "assistant", "content": None,
              "tool_calls": [{"id": "x", "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
@@ -1019,7 +1019,7 @@ class TestDedupeToolResults(unittest.TestCase):
         self.assertEqual(next(m for m in messages if m.get("tool_call_id") == "x")["content"], "first")
 
     def test_no_op_when_unique(self):
-        from secator.ai.utils import _dedupe_tool_results
+        from secator.ai.history import _dedupe_tool_results
         messages = [
             {"role": "tool", "tool_call_id": "a", "content": "1"},
             {"role": "tool", "tool_call_id": "b", "content": "2"},
@@ -1030,7 +1030,7 @@ class TestDedupeToolResults(unittest.TestCase):
 
     def test_dedupe_scoped_per_consecutive_run(self):
         """The same id in two SEPARATE tool runs (own assistant each) is not a dup."""
-        from secator.ai.utils import _dedupe_tool_results
+        from secator.ai.history import _dedupe_tool_results
         messages = [
             {"role": "tool", "tool_call_id": "x", "content": "r1"},
             {"role": "assistant", "content": "thinking"},
@@ -1040,7 +1040,7 @@ class TestDedupeToolResults(unittest.TestCase):
 
     def test_repair_dedupes_duplicate_tool_results(self):
         """_repair_orphan_tool_uses now removes duplicates as part of its pass."""
-        from secator.ai.utils import _repair_orphan_tool_uses
+        from secator.ai.history import _repair_orphan_tool_uses
         messages = [
             {"role": "assistant", "content": None,
              "tool_calls": [{"id": "x", "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
@@ -1265,7 +1265,7 @@ class TestOrphanToolBlockRepair(unittest.TestCase):
         return [x["role"] for x in m]
 
     def test_tool_after_user_is_dropped(self):
-        from secator.ai.utils import _repair_orphan_tool_uses
+        from secator.ai.history import _repair_orphan_tool_uses
         m = [
             {"role": "system", "content": "S"},
             {"role": "user", "content": "hi"},
@@ -1278,7 +1278,7 @@ class TestOrphanToolBlockRepair(unittest.TestCase):
         self.assertEqual(self._roles(m), ["system", "user", "user"])
 
     def test_valid_tool_pairing_preserved(self):
-        from secator.ai.utils import _repair_orphan_tool_uses
+        from secator.ai.history import _repair_orphan_tool_uses
         m = [
             {"role": "system", "content": "S"},
             {"role": "user", "content": "hi"},
@@ -1292,7 +1292,7 @@ class TestOrphanToolBlockRepair(unittest.TestCase):
     def test_tool_result_for_another_call_is_dropped(self):
         """A result whose id is not one of its parent's calls is dropped (the parent's own
         call then gets a synthetic result)."""
-        from secator.ai.utils import _repair_orphan_tool_uses
+        from secator.ai.history import _repair_orphan_tool_uses
         m = [
             {"role": "user", "content": "hi"},
             {"role": "assistant", "tool_calls": [

@@ -37,7 +37,8 @@ from secator.ai.setup import setup_ai
 from secator.ai.session import (
 	save_history, show_session_picker, pick_session_via_backend, replay_session, restore_history_from_db,
 	print_session_results)
-from secator.ai.utils import _decrypt_dict, _build_action_display, TOOL_ACK_RESULT
+from secator.ai.utils import _decrypt_dict, _build_action_display
+from secator.ai.history import TOOL_ACK_RESULT
 from secator.ai.llm import call_llm, init_llm, format_llm_status, parse_text_tool_calls, LLMRefusalError
 
 

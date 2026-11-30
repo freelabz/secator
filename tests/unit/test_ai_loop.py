@@ -1470,7 +1470,7 @@ class TestSubagentOwnToolResults(unittest.TestCase):
 	def test_child_subagent_output_not_fed_to_parent(self):
 		# result session_id != self.session_id -> a dispatched child -> kept out; the call
 		# still gets a plain acknowledged result (every dispatched call has a result)
-		from secator.ai.utils import TOOL_ACK_RESULT
+		from secator.ai.history import TOOL_ACK_RESULT
 		results = self._run(result_session_id="other-child-sess")
 		self.assertEqual([(r[1], r[2]) for r in results], [("tc1", TOOL_ACK_RESULT)])
 
@@ -1483,7 +1483,7 @@ class TestEveryDispatchedCallGetsAResult(unittest.TestCase):
 	gets none (the turn ends on it)."""
 
 	def test_batch_records_a_result_per_call(self):
-		from secator.ai.utils import TOOL_ACK_RESULT
+		from secator.ai.history import TOOL_ACK_RESULT
 		from secator.tasks.ai import ai as AiTask
 
 		history = ChatHistory()
@@ -1536,7 +1536,7 @@ class TestQueryWithNoMatchGetsAnEmptyResult(unittest.TestCase):
 
 	def test_query_no_match(self):
 		from secator.tasks.ai import _ack_resultless_calls
-		from secator.ai.utils import TOOL_ACK_RESULT
+		from secator.ai.history import TOOL_ACK_RESULT
 		runner = MagicMock()
 		runner.encryptor = None
 		runner.context = {}

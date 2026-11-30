@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from rich.markup import escape
 
-from secator.ai.utils import _repair_orphan_tool_uses, _tool_call_fields
+from secator.ai.history import _repair_orphan_tool_uses, _tool_call_fields
 from secator.config import CONFIG
 from secator.definitions import LLM_SPINNER_MESSAGES
 from secator.output_types import Error, Warning

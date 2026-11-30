@@ -161,7 +161,7 @@ class TestRestoreHistoryFromDB(unittest.TestCase):
 		on a permission answer) persisted the assistant tool calls but no tool results. On
 		resume those calls must read as not run, not as acknowledged with no output."""
 		from secator.ai.session import restore_history_from_db
-		from secator.ai.utils import TOOL_NOT_RUN_RESULT
+		from secator.ai.history import TOOL_NOT_RUN_RESULT
 
 		def _call(x):
 			return {"id": f"tc_{x}", "type": "function",

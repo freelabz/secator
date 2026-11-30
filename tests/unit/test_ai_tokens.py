@@ -494,20 +494,20 @@ class TestAiToolPairTrim(unittest.TestCase):
 	Anthropic/OpenAI reject. The fix strips those leading orphans.
 	"""
 
-	def test_strip_leading_orphan_tools_keeps_system(self):
-		from secator.ai.utils import _strip_leading_orphan_tools
+	def test_strip_orphan_tool_blocks_drops_leading_keeps_system(self):
+		from secator.ai.history import _strip_orphan_tool_blocks
 		msgs = [
 			{"role": "system", "content": "s"},
 			{"role": "tool", "tool_call_id": "t1", "content": "{}"},
 			{"role": "tool", "tool_call_id": "t2", "content": "{}"},
 			{"role": "user", "content": "u"},
 		]
-		removed = _strip_leading_orphan_tools(msgs)
+		removed = _strip_orphan_tool_blocks(msgs)
 		self.assertEqual(removed, 2)
 		self.assertEqual([m["role"] for m in msgs], ["system", "user"])
 
 	def test_repair_handles_leading_orphan_tool(self):
-		from secator.ai.utils import _repair_orphan_tool_uses
+		from secator.ai.history import _repair_orphan_tool_uses
 		msgs = [
 			{"role": "tool", "tool_call_id": "t1", "content": "{}"},
 			{"role": "user", "content": "u"},
