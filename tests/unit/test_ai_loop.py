@@ -5,6 +5,7 @@ Covers three primary scenarios:
 - Mode 'remote': DB-polling for permission and follow-up confirmations
 - Mode 'auto': Non-interactive, permissions blocked, stop tool exits loop
 """
+from secator.ai.encryption import NullEncryptor
 import json
 import unittest
 from unittest.mock import MagicMock, patch
@@ -1147,7 +1148,7 @@ class TestLoopResilientToActionErrors(unittest.TestCase):
 		fake_self.session_id = "sess-err"
 		fake_self.model = "test-model"
 		fake_self.reports_folder = None
-		fake_self.encryptor = None
+		fake_self.encryptor = NullEncryptor()
 		fake_self.history = _FakeHistory()
 		fake_self.add_result = lambda item, **kw: persisted.append(item)
 
@@ -1201,7 +1202,7 @@ class TestYieldToolResultsRunnerScoping(unittest.TestCase):
 
 		runner = MagicMock()
 		runner.model = "test-model"
-		runner.encryptor = None
+		runner.encryptor = NullEncryptor()
 		runner.history = _FakeHistory()
 		runner.context = {"session_id": "s1"}
 		outs = list(_yield_tool_results(runner, collected))
@@ -1437,7 +1438,7 @@ class TestSubagentOwnToolResults(unittest.TestCase):
 		fake_self.session_id = "sub-sess"  # this runner IS a subagent
 		fake_self.model = "test-model"
 		fake_self.reports_folder = None
-		fake_self.encryptor = None
+		fake_self.encryptor = NullEncryptor()
 		fake_self.context = {"session_id": "sub-sess"}
 		fake_self.history = _FakeHistory()
 		fake_self.add_result = lambda item, **kw: None
@@ -1491,7 +1492,7 @@ class TestEveryDispatchedCallGetsAResult(unittest.TestCase):
 		fake_self.backend = CLIBackend()
 		fake_self.session_id = "s"
 		fake_self.model = "test-model"
-		fake_self.encryptor = None
+		fake_self.encryptor = NullEncryptor()
 		fake_self.context = {"session_id": "s"}
 		fake_self.history = history
 		fake_self.add_result = lambda item, **kw: None
@@ -1538,7 +1539,7 @@ class TestQueryWithNoMatchGetsAnEmptyResult(unittest.TestCase):
 		from secator.tasks.ai import _ack_resultless_calls
 		from secator.ai.history import TOOL_ACK_RESULT
 		runner = MagicMock()
-		runner.encryptor = None
+		runner.encryptor = NullEncryptor()
 		runner.context = {}
 		stored = {}
 		runner.history.add_tool_result = lambda name, tc_id, content: stored.__setitem__(tc_id, content)
@@ -1579,7 +1580,7 @@ class TestDrainSteers(unittest.TestCase):
 		task = object.__new__(ai)
 		task.backend = backend
 		task.session_id = "steer-sess"
-		task.encryptor = None
+		task.encryptor = NullEncryptor()
 		task.history = history or ChatHistory()
 		task.debug = lambda *a, **k: None
 		return task
@@ -1659,7 +1660,7 @@ class TestRemoteModeSwitch(unittest.TestCase):
 		task = object.__new__(ai)
 		task.backend = backend
 		task.session_id = "mode-sess"
-		task.encryptor = None
+		task.encryptor = NullEncryptor()
 		task.history = ChatHistory()
 		task.debug = lambda *a, **k: None
 		task.is_subagent = False
@@ -1764,7 +1765,7 @@ class TestYieldToolResultsUuid(unittest.TestCase):
 		runner.reports_folder = None
 		runner.model = "gpt-x"
 		runner.context = {}
-		runner.encryptor = None
+		runner.encryptor = NullEncryptor()
 		collected = [{
 			"_type": "vulnerability", "id": "CVE-2021-41773", "name": "Apache PT",
 			"_uuid": "abc-123", "_context": {"tool_call_id": "t1", "tool_call_name": tool_name},
@@ -1777,8 +1778,7 @@ class TestYieldToolResultsUuid(unittest.TestCase):
 			return json.dumps(results)
 
 		with patch.object(ai_mod, "format_tool_result", _spy), \
-			patch.object(ai_mod, "truncate_to_tokens", lambda s, *a, **k: s), \
-			patch.object(ai_mod, "maybe_encrypt", lambda s, *a, **k: s):
+			patch.object(ai_mod, "truncate_to_tokens", lambda s, *a, **k: s):
 			list(ai_mod._yield_tool_results(runner, collected))
 		return captured["results"][0]
 
@@ -1808,14 +1808,13 @@ class TestUntrustedDataFencing(unittest.TestCase):
         runner = MagicMock()
         runner.history.get_action_budget.return_value = 10_000_000
         runner.model = "gpt-4o"
-        runner.encryptor = None
+        runner.encryptor = NullEncryptor()
         runner.context = {}
         collected = [{
             "_type": "vulnerability", "name": name, "_uuid": "u1",
             "_context": {"tool_call_id": "t1", "tool_call_name": tool_name},
         }]
-        with patch.object(ai_mod, "truncate_to_tokens", lambda s, *a, **k: s), \
-             patch.object(ai_mod, "maybe_encrypt", lambda s, *a, **k: s):
+        with patch.object(ai_mod, "truncate_to_tokens", lambda s, *a, **k: s):
             list(ai_mod._yield_tool_results(runner, collected))
         return runner.history.add_tool_result.call_args[0][2]
 
@@ -1848,7 +1847,7 @@ class TestDismissFollowUp(unittest.TestCase):
 		fake = MagicMock()
 		fake.backend = backend
 		fake.session_id = "sess-dismiss"
-		fake.encryptor = None
+		fake.encryptor = NullEncryptor()
 		fake.history = MagicMock()
 		fake.mode = "chat"
 		fake.model = None

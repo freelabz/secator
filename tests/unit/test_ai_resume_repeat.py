@@ -20,6 +20,7 @@ Scenario -> result matrix (asserted below):
 Scenarios 1/4/5/6 reproduced the repeat pre-fix; with the RC1 guard
 (`_prompt_already_tail`) + the RC2 extension ceiling applied, all pass.
 """
+from secator.ai.encryption import NullEncryptor
 import copy
 import json
 import unittest
@@ -97,7 +98,7 @@ def _make_resume_task(engine, prompt, celery_id="celery-1"):
 	t.session_id = SID
 	t.session_name = "sess"
 	t.model = "test-model"
-	t.encryptor = None
+	t.encryptor = NullEncryptor()
 	t.mode = "chat"
 	t.is_subagent = False
 	t.run_opts = {"prompt": prompt}
@@ -359,7 +360,7 @@ def _drive_content_only_loop(engine, initial_cap=8, llm_fn=None):
 	t.model = "gpt-4o"
 	t.intent_model = "gpt-4o"
 	t.api_key = t.api_base = None
-	t.encryptor = None
+	t.encryptor = NullEncryptor()
 	t.dry_run = t.verbose = False
 	t.temp = 0.0
 	t.context = {"session_id": SID, "celery_id": "27a13627"}

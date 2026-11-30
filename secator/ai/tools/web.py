@@ -507,7 +507,7 @@ class FetchUrl(BaseTool):
 		"""
 		context = _get_result_context(action, ctx)
 		url = action.get("url", "")
-		if ctx.encryptor and isinstance(url, str):
+		if isinstance(url, str):
 			url = _decrypt_dict({"url": url}, ctx.encryptor).get("url", url)
 		url = str(url or "").strip()
 		if not url:
@@ -918,7 +918,7 @@ class WebSearch(BaseTool):
 		context = _get_result_context(action, ctx)
 
 		query = action.get("query", "")
-		if ctx.encryptor and isinstance(query, str):
+		if isinstance(query, str):
 			query = _decrypt_dict({"query": query}, ctx.encryptor).get("query", query)
 		query = str(query or "").strip()
 		if not query:

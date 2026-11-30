@@ -180,10 +180,6 @@ class TestEncryptSecrets(unittest.TestCase):
 		text = "Access-Control-Allow-Headers: Authorization, Content-Type"
 		self.assertEqual(self.enc.encrypt(text), text)
 
-	def test_custom_pattern_named_group_encrypts_whole_match(self):
-		enc = SensitiveDataEncryptor(salt="test", custom_patterns=[r"id-(?P<v>\d+)"])
-		self.assertEqual(enc.encrypt("id-42"), enc._hash_value("id-42", "custom_0"))
-
 	def test_auth_headers(self):
 		for text, value in (
 			("Authorization: Bearer abcdef123456", "abcdef123456"),

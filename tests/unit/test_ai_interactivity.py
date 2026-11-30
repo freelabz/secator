@@ -1,4 +1,5 @@
 """Tests for secator.ai.interactivity module."""
+from secator.ai.encryption import NullEncryptor
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -697,7 +698,7 @@ class TestRemoteTurnPendingDocCoverage(unittest.TestCase):
 		fake_self.session_id = "sess-chat"
 		fake_self.model = "gpt-4o"
 		fake_self.mode = "chat"
-		fake_self.encryptor = None
+		fake_self.encryptor = NullEncryptor()
 		fake_self.max_iterations = 10
 		fake_self.history = self._FakeHistory()
 		fake_self.add_result = lambda item, **kw: persisted.append(item)
@@ -733,7 +734,7 @@ class TestRemoteTurnPendingDocCoverage(unittest.TestCase):
 		fake_self.session_id = "sess-local"
 		fake_self.model = "gpt-4o"
 		fake_self.mode = "chat"
-		fake_self.encryptor = None
+		fake_self.encryptor = NullEncryptor()
 		fake_self.max_iterations = 10
 		fake_self.history = self._FakeHistory()
 		fake_self.add_result = lambda item, **kw: persisted.append(item)
@@ -760,7 +761,7 @@ class TestRemoteTurnPendingDocCoverage(unittest.TestCase):
 		fake_self.session_id = "sess-co"
 		fake_self.model = "gpt-4o"
 		fake_self.mode = "chat"
-		fake_self.encryptor = None
+		fake_self.encryptor = NullEncryptor()
 		fake_self.max_iterations = 10
 		fake_self.history = self._FakeHistory()
 		fake_self.add_result = lambda item, **kw: persisted.append(item)
@@ -806,7 +807,7 @@ class TestRemoteTurnPendingDocCoverage(unittest.TestCase):
 		fake_self.scope = "workspace"
 		fake_self.results = []
 		fake_self.max_workers = 3
-		fake_self.encryptor = None
+		fake_self.encryptor = NullEncryptor()
 		fake_self.dry_run = False
 		fake_self.verbose = False
 		fake_self._sync = False
@@ -898,7 +899,7 @@ class TestRemoteTurnPendingDocCoverage(unittest.TestCase):
 		fake_self.scope = "workspace"
 		fake_self.results = []
 		fake_self.max_workers = 3
-		fake_self.encryptor = None
+		fake_self.encryptor = NullEncryptor()
 		fake_self.dry_run = False
 		fake_self.verbose = False
 		fake_self._sync = False

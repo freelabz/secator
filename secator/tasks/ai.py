@@ -24,7 +24,7 @@ from secator.ai.actions import (
 )
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import create_backend, DISMISS_ANSWER, RemoteBackend, UserInputTimeout
-from secator.ai.encryption import SensitiveDataEncryptor, _decrypt_dict, find_placeholders, maybe_encrypt
+from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor, _decrypt_dict, find_placeholders
 from secator.ai.history import ChatHistory, TOOL_ACK_RESULT, truncate_to_tokens, get_context_window, cap_message
 from secator.ai.prompts import (
 	load_prompt, get_system_prompt, get_mode_config, format_tool_result, format_continue, MODES, MODE_ALIASES,
@@ -142,7 +142,7 @@ def _reject_tool_call(runner, tool_name, tool_call_id, error_msg, reason, blocke
 	panel via ``display_denial`` — the flag lets the display skip the redundant
 	"tool call failed" line so a block isn't shown twice.
 	"""
-	_error_content = maybe_encrypt(error_msg, runner.encryptor)
+	_error_content = runner.encryptor.encrypt(error_msg)
 	runner.history.add_tool_result(tool_name, tool_call_id, _error_content)
 	return Ai(content=f"[{tool_name}] {reason}",
 	          ai_type="tool_result",
@@ -203,8 +203,7 @@ def _yield_tool_results(runner, collected):
 		]
 		# Secret findings (secret scanners) often hold secrets with no recognizable format the
 		# text patterns would catch; encrypt their value structurally, before serialization.
-		if runner.encryptor:
-			serialized = [runner.encryptor.encrypt_finding(r) for r in serialized]
+		serialized = [runner.encryptor.encrypt_finding(r) for r in serialized]
 		# Uniform runner-scope contract: a runner's findings are ALWAYS scoped by
 		# `_context.<type>_id` == runner.id (the minted {type}_id) — for task/workflow/scan
 		# alike. That single handle is what the model re-reads by (and what every store keys
@@ -275,7 +274,7 @@ def _yield_tool_results(runner, collected):
 				'limit the range, or target a single item).')
 		tool_result_str = truncate_to_tokens(
 			tool_result_str, budget, runner.model, hint=trunc_hint)
-		tool_result_str = maybe_encrypt(tool_result_str, runner.encryptor)
+		tool_result_str = runner.encryptor.encrypt(tool_result_str)
 		# Tag store-backed runner results with their runner id/type so compaction can STUB
 		# them to a recoverable workspace pointer instead of LLM-summarizing them.
 		runner.history.add_tool_result(
@@ -321,7 +320,7 @@ def _ack_resultless_calls(runner, actions, collected):
 		if not tc_id or tc_id in answered or tc_name == "stop":
 			continue
 		answered.add(tc_id)
-		content = maybe_encrypt(_empty_tool_result(tc_name, action), runner.encryptor)
+		content = runner.encryptor.encrypt(_empty_tool_result(tc_name, action))
 		runner.history.add_tool_result(tc_name, tc_id, content)
 		yield Ai(content=f"[{tc_name}] done",
 		         ai_type="tool_result",
@@ -672,7 +671,7 @@ class ai(PythonRunner):
 				tui = get_tui()
 				if tui is not None:
 					tui.tui_replay_history(
-						self.history.messages, decrypt=self.encryptor.decrypt if self.encryptor else None)
+						self.history.messages, decrypt=self.encryptor.decrypt)
 			self.history.model = self.model
 			result = self._prompt_and_redetect([])
 			if result is None:
@@ -703,8 +702,7 @@ class ai(PythonRunner):
 		# Setup session metadata
 		if not self.session_name:
 			self.session_name = _truncate_label(self.prompt, self.mode)
-		if self.encryptor:
-			self.session_name = self.encryptor.decrypt(self.session_name)
+		self.session_name = self.encryptor.decrypt(self.session_name)
 		self.context["session_name"] = self.session_name
 		if self.is_subagent:
 			self.context["subagent"] = self.session_name
@@ -714,7 +712,7 @@ class ai(PythonRunner):
 
 		# Build system prompt + start history
 		self.system_prompt = self._system_prompt_for(self.mode)
-		self.history.set_system(maybe_encrypt(self.system_prompt, self.encryptor))
+		self.history.set_system(self.encryptor.encrypt(self.system_prompt))
 		yield self._emit_user_prompt(self.prompt)
 		yield Info(message=f"Using model: {self.model}, mode: {self.mode}")
 
@@ -803,9 +801,9 @@ class ai(PythonRunner):
 
 	def _emit_user_prompt(self, prompt):
 		"""Add ``prompt`` to history (encrypted once) and return the user-prompt Ai event to yield."""
-		encrypted = maybe_encrypt(prompt, self.encryptor)
+		encrypted = self.encryptor.encrypt(prompt)
 		self.history.add_user(encrypted)
-		display = self.encryptor.decrypt(prompt) if self.encryptor else prompt
+		display = self.encryptor.decrypt(prompt)
 		return Ai(content=display, ai_type="prompt", message={"role": "user", "content": encrypted})
 
 	def _user_turn_plaintext(self, msg):
@@ -815,11 +813,10 @@ class ai(PythonRunner):
 		(emit) rather than over-suppress a genuinely-new turn.
 		"""
 		content = msg.get("content") or ""
-		if self.encryptor:
-			try:
-				content = self.encryptor.decrypt(content)
-			except Exception:  # noqa: BLE001 - a decrypt miss must not suppress a real prompt
-				return None
+		try:
+			content = self.encryptor.decrypt(content)
+		except Exception:  # noqa: BLE001 - a decrypt miss must not suppress a real prompt
+			return None
 		return content.strip()
 
 	def _prompt_already_tail(self, prompt):
@@ -1016,7 +1013,7 @@ class ai(PythonRunner):
 			self.debug(f'resume: keeping restored mode {restored_mode!r} over stale-prompt mode {self.mode!r}', sub='llm')
 			self.mode = restored_mode
 			self._rebuild_prompt_and_tools()
-			self.history.set_system(maybe_encrypt(self.system_prompt, self.encryptor))
+			self.history.set_system(self.encryptor.encrypt(self.system_prompt))
 
 		yield Info(message=f"Resumed session from DB ({len(self.history.messages)} messages), model: {self.model}, mode: {self.mode}")  # noqa: E501
 		try:
@@ -1096,7 +1093,7 @@ class ai(PythonRunner):
 		enters the LLM transcript, and clients hide it. The plaintext values already
 		live in the workspace findings, so this adds no LLM-provider exposure.
 		"""
-		if not self.encryptor or not self.encryptor.pii_map:
+		if not self.encryptor.pii_map:
 			return
 		# A subagent starts from its parent's map (the `pii_map` option) and never persists its
 		# own: its placeholders reach the parent through the handback text, which the parent
@@ -1135,7 +1132,7 @@ class ai(PythonRunner):
 		could return a stale first version.
 		"""
 		session_id = session_id or self.session_id
-		if not self.encryptor or not (session_id or any_session):
+		if not self.encryptor.enabled or not (session_id or any_session):
 			return
 		query = {"_type": "ai", "ai_type": "pii_map"}
 		if not any_session:
@@ -1376,7 +1373,7 @@ class ai(PythonRunner):
 				assistant_msg = self._add_assistant_to_history(content, tool_calls)
 
 				# Persist the assistant turn (even tool-call-only turns carry tool_calls)
-				display_content = (self.encryptor.decrypt(content) if (self.encryptor and content) else (content or ''))
+				display_content = self.encryptor.decrypt(content) or ''
 				yield Ai(
 					content=display_content,
 					ai_type="response",
@@ -1425,7 +1422,7 @@ class ai(PythonRunner):
 						# All denied or failed → retry
 						retry_msg = format_continue(iteration, self.max_iterations,
 							"Some actions were denied by guardrails. Try alternative approaches that stay within allowed permissions.")
-						self.history.add_user(maybe_encrypt(retry_msg, self.encryptor))
+						self.history.add_user(self.encryptor.encrypt(retry_msg))
 						continue
 
 					# Dispatch actions, collect results, add to history
@@ -1455,7 +1452,7 @@ class ai(PythonRunner):
 						# not the stale pre-switch one.
 						ctx.mode = new_mode
 						self._rebuild_prompt_and_tools()
-						self.history.set_system(maybe_encrypt(self.system_prompt, self.encryptor))
+						self.history.set_system(self.encryptor.encrypt(self.system_prompt))
 						# The switch is already recorded by the persisted `mode_changed` doc
 						# (clients render it as a "Switched to <mode> mode" notice, ordered by
 						# its own timestamp). Do NOT also yield a transient Info — it surfaced as
@@ -1486,9 +1483,9 @@ class ai(PythonRunner):
 						and announce_nudges < max_announce_nudges and iteration < self.max_iterations
 						and self.mode != "chat" and not self.is_subagent):
 					announce_nudges += 1
-					self.history.add_user(maybe_encrypt(
+					self.history.add_user(self.encryptor.encrypt(
 						"Continue: make the tool calls you announced now, or call `stop` if you are done "
-						"or need the user's input.", self.encryptor))
+						"or need the user's input."))
 					continue
 
 				if stop_reason is not None or not tool_calls or iteration >= self.max_iterations:
@@ -1520,8 +1517,7 @@ class ai(PythonRunner):
 					# Decrypt it like the `response` display so a remote pending prompt shows
 					# the text, not ciphertext.
 					if stop_reason is None and not tool_calls:
-						stop_reason = (self.encryptor.decrypt(content) if (self.encryptor and content)
-						               else (content or ""))
+						stop_reason = self.encryptor.decrypt(content) or ""
 
 					# An explicit `stop` with NO choices ends the TURN but does NOT raise an
 					# approve/deny prompt — the terminal `stopped` summary was already persisted
@@ -1563,7 +1559,7 @@ class ai(PythonRunner):
 				# Continue prompt (tool results analysed, keep going)
 				stop_or_continue = load_prompt("constraints/tool_result_analysis.md")
 				continue_msg = format_continue(iteration, self.max_iterations, stop_or_continue)
-				self.history.add_user(maybe_encrypt(continue_msg, self.encryptor))
+				self.history.add_user(self.encryptor.encrypt(continue_msg))
 
 			except UserInputTimeout as e:
 				# A remote prompt went unanswered past the timeout. It is NOT denied:
@@ -1739,10 +1735,10 @@ class ai(PythonRunner):
 		# Derived state
 		self._sync = False if self.async_tasks else self.sync
 		self.history = ChatHistory()
-		self.encryptor = SensitiveDataEncryptor() if self.sensitive else None
+		self.encryptor = SensitiveDataEncryptor() if self.sensitive else NullEncryptor()
 		# A subagent's prompt keeps its parent's placeholders: seed the parent's map to resolve them.
 		inherited_map = self.get_opt_value("pii_map")
-		if self.is_subagent and self.encryptor and isinstance(inherited_map, dict):
+		if self.is_subagent and self.encryptor.enabled and isinstance(inherited_map, dict):
 			self.encryptor.pii_map.update(inherited_map)
 			self.encryptor.hash_map.update({ph.strip("[]").rsplit(":", 1)[-1]: v for ph, v in inherited_map.items()})
 		if self.interactive == "tui":
@@ -1888,9 +1884,7 @@ class ai(PythonRunner):
 			try:
 				selection_prompt = load_prompt("modes/_selection.md")
 				# The intent model is a model call like any other: send the prompt encrypted.
-				# getattr: a missing encryptor must not raise here (the except below would
-				# silently turn intent detection into "chat").
-				prompt = maybe_encrypt(self.prompt, getattr(self, "encryptor", None))
+				prompt = self.encryptor.encrypt(self.prompt)
 				messages = [{"role": "user", "content": f"{selection_prompt}\n{prompt}"}]
 				with maybe_status("[bold orange3]Detecting intent...[/]", spinner="dots"):
 					result = call_llm(
@@ -1957,7 +1951,7 @@ class ai(PythonRunner):
 		only: the loop keeps mutating the live history on its own thread.
 		"""
 		msgs = [dict(m) for m in list(self.history.messages) if isinstance(m, dict)]
-		return {"messages": msgs, "encrypted": self.encryptor is not None}
+		return {"messages": msgs, "encrypted": self.encryptor.enabled}
 
 	def _report_tui_meta(self, token_count=None, ctx_window=None):
 		"""Report the live guardrail/mode/context/model state to the TUI meta bar (local only).
@@ -2043,7 +2037,7 @@ class ai(PythonRunner):
 				self.mode_is_auto = False
 				self.context["ai_mode_is_auto"] = False
 				self._rebuild_prompt_and_tools()
-			self.history.set_system(maybe_encrypt(self.system_prompt, self.encryptor))
+			self.history.set_system(self.encryptor.encrypt(self.system_prompt))
 			# keep the live action context in sync so actions dispatched after the switch
 			# (notably a spawned subagent's mode policy) use the new mode, not the pre-switch one.
 			ictx = getattr(self, "_isolation_ctx", None)
@@ -2093,7 +2087,7 @@ class ai(PythonRunner):
 			return False
 		for content in steers:
 			self.debug(f'steer: injecting user interjection: {content[:120]}', sub='llm')
-			self.history.add_user(maybe_encrypt(f"[User interjected]: {content}", self.encryptor))
+			self.history.add_user(self.encryptor.encrypt(f"[User interjected]: {content}"))
 		return bool(steers)
 		yield  # noqa: unreachable - keeps this a generator for `yield from`
 
@@ -2118,7 +2112,7 @@ class ai(PythonRunner):
 				steers = []
 			if steers:
 				for content in steers:
-					self.history.add_user(maybe_encrypt(content, self.encryptor))
+					self.history.add_user(self.encryptor.encrypt(content))
 				return True
 			time.sleep(poll_interval)
 			elapsed += poll_interval
@@ -2240,8 +2234,7 @@ class ai(PythonRunner):
 			self.debug(f'[tool_call] {name} id={tc_id} args={args}', sub='llm')
 
 			# Decrypt args
-			if self.encryptor:
-				args = _decrypt_dict(args, self.encryptor)
+			args = _decrypt_dict(args, self.encryptor)
 
 			# A placeholder that survived decryption can't be resolved (unknown / garbled
 			# token, or minted under a map this run doesn't have). Never run it as-is: the
@@ -2370,7 +2363,7 @@ class ai(PythonRunner):
 			"To go on: get the user's approval for the blocked commands/targets/paths, then re-run the subagent "
 			"declaring them (run_subagent `commands` / `targets`), or do that work yourself.")
 		content = "\n".join(parts)
-		self.history.add_assistant(maybe_encrypt(content, self.encryptor))
+		self.history.add_assistant(self.encryptor.encrypt(content))
 		return Ai(content=content, ai_type="response", mode=self.mode, model=self.model, summary=True,
 		          extra_data={"blocked_unapproved": list(self._blocked["unapproved"]),
 		                      "blocked_denied": list(self._blocked["denied"])})
@@ -2566,13 +2559,13 @@ class ai(PythonRunner):
 					else json.dumps(tc.function.arguments)),
 				},
 			} for tc in tool_calls]
-			enc = maybe_encrypt(content, self.encryptor) if content else None
+			enc = self.encryptor.encrypt(content) or None
 			msg = {"role": "assistant", "tool_calls": litellm_tool_calls}
 			if enc is not None:
 				msg["content"] = enc
 			self.history.messages.append(msg)
 			return msg
-		enc = maybe_encrypt(content, self.encryptor)
+		enc = self.encryptor.encrypt(content)
 		msg = {"role": "assistant", "content": enc}
 		self.history.messages.append(msg)
 		return msg
@@ -2646,7 +2639,7 @@ class ai(PythonRunner):
 		# than waiting on the extension backstop. A DIFFERENT answer OR new work done
 		# since the last identical answer resets the counter, so answering "yes" to a
 		# series of distinct AI proposals (each of which does real work) never trips.
-		norm = self.encryptor.decrypt(answer) if self.encryptor else answer
+		norm = self.encryptor.decrypt(answer)
 		norm = (norm or "").strip().casefold()
 		progress = getattr(self, "_progress_actions", 0)
 		same_answer = bool(norm) and norm == getattr(self, "_last_followup_answer", None)
@@ -2668,7 +2661,7 @@ class ai(PythonRunner):
 		items = []
 
 		# Add to history
-		self.history.add_user(maybe_encrypt(answer, self.encryptor))
+		self.history.add_user(self.encryptor.encrypt(answer))
 
 		# Handle explicit mode switch (e.g. summarize → chat)
 		# Extend the iteration budget for this answer — but BOUND the total number of
@@ -2693,14 +2686,14 @@ class ai(PythonRunner):
 			self.mode_is_auto = False
 			self.context["ai_mode_is_auto"] = False
 			self._rebuild_prompt_and_tools()
-			self.history.set_system(maybe_encrypt(self.system_prompt, self.encryptor))
+			self.history.set_system(self.encryptor.encrypt(self.system_prompt))
 			mode_switched_to = self.mode
 		else:
 			# Re-detect mode (user may switch from chat to scan, etc.)
 			previous_mode = self.mode
 			self._detect_mode(force=True)
 			if self.mode != previous_mode:
-				self.history.set_system(maybe_encrypt(self.system_prompt, self.encryptor))
+				self.history.set_system(self.encryptor.encrypt(self.system_prompt))
 				mode_switched_to = self.mode
 
 		# Token breakdown for prompt display
@@ -2708,7 +2701,7 @@ class ai(PythonRunner):
 		extra_data = {"tokens": by_role["total"], "context_window": get_context_window(self.model), "by_role": by_role}
 		items.append(Ai(
 			content=answer, ai_type="prompt", extra_data=extra_data,
-			message={"role": "user", "content": maybe_encrypt(answer, self.encryptor)},
+			message={"role": "user", "content": self.encryptor.encrypt(answer)},
 		))
 		# Record the switch AFTER the prompt doc so it renders as a "Switched to
 		# <mode> mode" notice BELOW the user's message (not before it), same

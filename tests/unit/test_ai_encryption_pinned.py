@@ -40,3 +40,21 @@ class TestPinnedPlaceholders(unittest.TestCase):
 		self.assertEqual(enc.decrypt("ticket [CUSTOM_0:286e358a9dfb] / CUSTOM_0:286e358a9dfb"), "ticket ACME-42 / ACME-42")
 		# an already minted custom placeholder is never matched into
 		self.assertEqual(enc.encrypt("see [CUSTOM_0:286e358a9dfb]"), "see [CUSTOM_0:286e358a9dfb]")
+
+
+class TestNullEncryptor(unittest.TestCase):
+
+	def test_same_interface_as_the_real_one(self):
+		from secator.ai.encryption import NullEncryptor
+		public = {n for n in vars(SensitiveDataEncryptor) if not n.startswith("_")}
+		self.assertEqual(public - set(dir(NullEncryptor)), set())
+
+	def test_text_passes_through_and_nothing_is_stored(self):
+		from secator.ai.encryption import NullEncryptor
+		enc = NullEncryptor()
+		finding = {"_type": "tag", "category": "secret", "value": "hunter2"}
+		self.assertEqual(enc.encrypt("admin@example.com"), "admin@example.com")
+		self.assertEqual(enc.encrypt_known("password=hunter2"), "password=hunter2")
+		self.assertEqual(enc.decrypt("[HOST:37df2fd8b504]"), "[HOST:37df2fd8b504]")
+		self.assertIs(enc.encrypt_finding(finding), finding)
+		self.assertEqual((enc.pii_map, enc.hash_map, enc.enabled), ({}, {}, False))

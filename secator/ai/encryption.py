@@ -3,7 +3,7 @@
 import hashlib
 import ipaddress
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 # Key names whose value is a credential in ``key=value`` / ``key: value`` pairs. The key may
 # carry a prefix (``db_password``, ``client_secret``, ``AWS_SECRET_ACCESS_KEY``, camelCase
@@ -172,7 +172,7 @@ def _is_hash_filename(hostname: str) -> bool:
 	return False
 
 
-# Placeholder types minted by SensitiveDataEncryptor (built-in PII_TYPES + custom patterns).
+# Placeholder types: the ones minted today, plus the custom types found in maps of older sessions.
 _PH_TYPES = r"(?:EMAIL|IPV4|IPV6|HOST|SECRET|PASSWORD|CUSTOM_\d+)"
 
 
@@ -246,51 +246,15 @@ def find_placeholders(value) -> list:
 	return list(dict.fromkeys(found))
 
 
-def maybe_encrypt(text, encryptor):
-	"""Encrypt text if encryptor is available, otherwise return as-is."""
-	return encryptor.encrypt(text) if encryptor else text
-
-
 class SensitiveDataEncryptor:
-	"""Encrypt sensitive data using SHA-256 hashing with salt.
+	"""Replace sensitive values in text with ``[TYPE:hash]`` placeholders, and restore them."""
 
-	This class provides reversible encryption of sensitive data (PII) in text
-	by replacing matches with hashed placeholders. The original values can be
-	restored using the decrypt method.
+	enabled = True
 
-	Attributes:
-		salt: Salt string used for hashing to ensure unique placeholders.
-		pii_map: Mapping of placeholders to original values.
-		hash_map: Mapping of bare hashes to original values.
-		custom_patterns: List of compiled regex patterns for custom PII types.
-	"""
-
-	def __init__(
-		self,
-		salt: str = "secator_pii_salt",
-		custom_patterns: Optional[List[str]] = None
-	) -> None:
-		"""Initialize the encryptor with optional salt and custom patterns.
-
-		Args:
-			salt: Salt string used for hashing. Defaults to "secator_pii_salt".
-			custom_patterns: Optional list of regex patterns or literal strings
-				to match as custom PII types. Lines starting with '#' are ignored.
-		"""
+	def __init__(self, salt: str = "secator_pii_salt") -> None:
 		self.salt = salt
 		self.pii_map: Dict[str, str] = {}  # placeholder -> original
 		self.hash_map: Dict[str, str] = {}  # bare hash -> original
-		self.custom_patterns: List[re.Pattern] = []
-
-		if custom_patterns:
-			for pattern in custom_patterns:
-				pattern = pattern.strip()
-				if not pattern or pattern.startswith("#"):
-					continue
-				try:
-					self.custom_patterns.append(re.compile(pattern))
-				except re.error:
-					self.custom_patterns.append(re.compile(re.escape(pattern)))
 
 	def _hash_value(self, value: str, pii_type: str) -> str:
 		"""Hash a sensitive value and return a placeholder."""
@@ -308,8 +272,7 @@ class SensitiveDataEncryptor:
 		replaced where it matched in full: ``10.10.0.1`` never rewrites part of ``10.10.0.12``.
 		Placeholders already in ``text`` are left untouched and never matched into.
 		"""
-		value_groups = [] if pii_type not in PII_PATTERNS else [
-			g for g in pattern.groupindex if g == "v" or (g[:1] == "v" and g[1:].isdigit())]
+		value_groups = [g for g in pattern.groupindex if g == "v" or (g[:1] == "v" and g[1:].isdigit())]
 
 		def _repl(match):
 			original = text[match.start():match.end()]
@@ -357,15 +320,9 @@ class SensitiveDataEncryptor:
 		if not text:
 			return text
 
-		result = text
-
-		# Custom patterns first, then built-ins; later passes skip earlier placeholders.
-		for i, pattern in enumerate(self.custom_patterns):
-			result = self._sub_outside_placeholders(result, pattern, f"custom_{i}")
 		for pii_type, pattern in PII_PATTERNS.items():
-			result = self._sub_outside_placeholders(result, pattern, pii_type)
-
-		return result
+			text = self._sub_outside_placeholders(text, pattern, pii_type)
+		return text
 
 	def encrypt_finding(self, item):
 		"""Encrypt the secret value of a secret finding, whatever its format; return a new item.
@@ -444,6 +401,21 @@ class SensitiveDataEncryptor:
 			return self.hash_map.get(token.strip("[]").rsplit(":", 1)[-1], token)
 
 		return _DECRYPT_TOKEN_RE.sub(_restore, text)
+
+
+class NullEncryptor:
+	"""The encryptor of a run with ``sensitive`` off: same interface, text passes through, the maps stay empty."""
+
+	enabled = False
+
+	def __init__(self) -> None:
+		self.pii_map: Dict[str, str] = {}
+		self.hash_map: Dict[str, str] = {}
+
+	def encrypt(self, text):
+		return text
+
+	encrypt_known = encrypt_finding = decrypt = encrypt
 
 
 def _decrypt_dict(d: Dict, encryptor: Any) -> Dict:

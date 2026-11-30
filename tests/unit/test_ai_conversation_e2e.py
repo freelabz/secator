@@ -13,6 +13,7 @@ No network / no real LLM: `call_llm` is scripted, token counting + context-windo
 isolation are stubbed; the loop, `_prompt_and_redetect`, `_maybe_resume_remote`,
 restore and RemoteBackend polling all run REAL.
 """
+from secator.ai.encryption import NullEncryptor
 import unittest
 import uuid
 from unittest.mock import patch
@@ -122,7 +123,7 @@ def _make_task(engine, call_llm_fn, initial_cap=8, seed_user="initial prompt", r
 	t.model = "gpt-4o"
 	t.intent_model = "gpt-4o"
 	t.api_key = t.api_base = None
-	t.encryptor = None
+	t.encryptor = NullEncryptor()
 	t.dry_run = t.verbose = False
 	t.temp = 0.0
 	t.fallback_model = ""

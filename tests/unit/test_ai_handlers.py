@@ -31,7 +31,7 @@ class TestActionContext(unittest.TestCase):
 
         self.assertEqual(ctx.targets, ['target.com'])
         self.assertEqual(ctx.model, 'gpt-4')
-        self.assertIsNone(ctx.encryptor)
+        self.assertFalse(ctx.encryptor.enabled)
         self.assertFalse(ctx.dry_run)
         self.assertFalse(ctx.verbose)
         self.assertEqual(ctx.context, {})

@@ -10,6 +10,7 @@ import sys
 import textwrap
 import unittest
 
+from secator.ai.encryption import NullEncryptor
 from secator.config import CONFIG
 from secator.definitions import ADDONS_ENABLED
 
@@ -725,7 +726,8 @@ class TestToolCallStamping(unittest.TestCase):
 		from secator.tasks.ai import ai as AiTask
 		fake = MagicMock()
 		fake.backend = CLIBackend()
-		fake.session_id, fake.model, fake.reports_folder, fake.encryptor, fake.context = "s", "m", None, None, {}
+		fake.session_id, fake.model, fake.reports_folder, fake.context = "s", "m", None, {}
+		fake.encryptor = NullEncryptor()
 		fake.history = _FakeHistory()
 		fake.add_result = lambda item, **kw: None
 		ctx.results = []

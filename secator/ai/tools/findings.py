@@ -235,8 +235,7 @@ def _build_exploit_attempt(ctx: ActionContext, context: Dict, vuln: Dict, verdic
 		"payload": action.get("payload") or "",
 		"evidence": action.get("evidence") or "",
 	}
-	if ctx.encryptor:
-		fields_in = _decrypt_dict(fields_in, ctx.encryptor)
+	fields_in = _decrypt_dict(fields_in, ctx.encryptor)
 	name = str(action.get("name") or vuln.get("name") or "exploit attempt").strip()
 	return ExploitAttempt(
 		name=name,
@@ -473,8 +472,7 @@ class QueryWorkspace(BaseTool):
 			return
 
 		# Decrypt query values
-		if ctx.encryptor:
-			query_filter = _decrypt_dict(query_filter, ctx.encryptor)
+		query_filter = _decrypt_dict(query_filter, ctx.encryptor)
 
 		# Reject server-side-JS / expression operators and over-long regex before the
 		# query reaches the DB (workspace scope bounds WHICH docs, not per-doc code cost).
@@ -670,8 +668,7 @@ class AddFinding(BaseTool):
 		finding_data["_context"] = context
 
 		# Decrypt field values
-		if ctx.encryptor:
-			finding_data = _decrypt_dict(finding_data, ctx.encryptor)
+		finding_data = _decrypt_dict(finding_data, ctx.encryptor)
 
 		# Resolve _type string to OutputType class
 		type_map = {cls.get_name(): cls for cls in FINDING_TYPES}
@@ -836,9 +833,8 @@ class UpdateFinding(BaseTool):
 		if not isinstance(fields, dict) or not isinstance(extra_data, dict):
 			yield Error(message="update_finding `fields` and `extra_data` must be JSON objects.", _context=context)
 			return
-		if ctx.encryptor:
-			fields = _decrypt_dict(fields, ctx.encryptor)
-			extra_data = _decrypt_dict(extra_data, ctx.encryptor)
+		fields = _decrypt_dict(fields, ctx.encryptor)
+		extra_data = _decrypt_dict(extra_data, ctx.encryptor)
 
 		existing = _lookup_finding(ctx, uuid)
 		if not existing:
@@ -1074,11 +1070,10 @@ class MarkVulnExploited(BaseTool):
 		poc = action.get("poc") or ""
 		remediation = action.get("remediation") or ""
 		impact = action.get("impact") or ""
-		if ctx.encryptor:
-			dec = _decrypt_dict({"poc": poc, "remediation": remediation, "impact": impact}, ctx.encryptor)
-			poc = dec.get("poc", poc)
-			remediation = dec.get("remediation", remediation)
-			impact = dec.get("impact", impact)
+		dec = _decrypt_dict({"poc": poc, "remediation": remediation, "impact": impact}, ctx.encryptor)
+		poc = dec.get("poc", poc)
+		remediation = dec.get("remediation", remediation)
+		impact = dec.get("impact", impact)
 
 		if not uuid:
 			yield Error(message="mark_vuln_exploited requires the vulnerability `_uuid` (from query_workspace results).", _context=context)  # noqa: E501
@@ -1233,11 +1228,10 @@ class MarkVulnExploitFailed(BaseTool):
 		reason = str(action.get("reason") or "").strip()
 		remediation = action.get("remediation") or ""
 		impact = action.get("impact") or ""
-		if ctx.encryptor:
-			dec = _decrypt_dict({"reason": reason, "remediation": remediation, "impact": impact}, ctx.encryptor)
-			reason = dec.get("reason", reason)
-			remediation = dec.get("remediation", remediation)
-			impact = dec.get("impact", impact)
+		dec = _decrypt_dict({"reason": reason, "remediation": remediation, "impact": impact}, ctx.encryptor)
+		reason = dec.get("reason", reason)
+		remediation = dec.get("remediation", remediation)
+		impact = dec.get("impact", impact)
 
 		# verdict: 'failed' (default) or 'partial' (made progress, not a full compromise).
 		verdict = str(action.get("verdict") or "failed").strip().lower()
@@ -1345,7 +1339,7 @@ class MarkVulnFalsePositive(BaseTool):
 			yield Error(message="mark_vuln_false_positive requires the vulnerability `_uuid` (from query_workspace results).", _context=context)  # noqa: E501
 			return
 		reason = str(action.get("reason") or "").strip()
-		if ctx.encryptor and reason:
+		if reason:
 			reason = _decrypt_dict({"reason": reason}, ctx.encryptor).get("reason", reason)
 
 		vuln = _lookup_finding(ctx, uuid)
@@ -1450,7 +1444,7 @@ class MarkVulnFixed(BaseTool):
 			yield Error(message="mark_vuln_fixed requires the vulnerability `_uuid` (from query_workspace results).", _context=context)  # noqa: E501
 			return
 		reason = str(action.get("reason") or "").strip()
-		if ctx.encryptor and reason:
+		if reason:
 			reason = _decrypt_dict({"reason": reason}, ctx.encryptor).get("reason", reason)
 
 		vuln = _lookup_finding(ctx, uuid)

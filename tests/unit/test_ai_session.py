@@ -1,4 +1,5 @@
 """Tests for secator.ai.session restore_history_from_db + remote resume branch."""
+from secator.ai.encryption import NullEncryptor
 import contextlib
 import os
 import shutil
@@ -509,7 +510,7 @@ class TestRemoteResumeBranch(unittest.TestCase):
 		task.session_name = ""
 		task.mode = "chat"
 		task.model = "gpt-4o"
-		task.encryptor = None
+		task.encryptor = NullEncryptor()
 		task.context = {"workspace_id": "ws1", "drivers": ["mongodb"]}
 		task.run_opts = {"prompt": "Tell me about this workspace"}
 		# An existing dir short-circuits the reports_folder property (no dir creation)
@@ -675,7 +676,7 @@ class TestTurnIdempotency(unittest.TestCase):
 		task.session_name = ""
 		task.mode = "chat"
 		task.model = "gpt-4o"
-		task.encryptor = None
+		task.encryptor = NullEncryptor()
 		task.context = {"workspace_id": "ws1", "drivers": ["mongodb"], "celery_id": celery_id}
 		task.context["ai_tokens"] = 0
 		task.run_opts = {"prompt": "continue"}
@@ -820,6 +821,7 @@ class TestFastDetectMode(unittest.TestCase):
 		task.backend = MagicMock()
 		task._reports_folder = tempfile.mkdtemp(prefix="secator-test-")
 		task._account_usage = MagicMock()
+		task.encryptor = NullEncryptor()
 		return task
 
 	def _patches(self):
@@ -1301,7 +1303,7 @@ class TestAddAssistantToHistory(unittest.TestCase):
 	those turns; Task 2 fixes that by always emitting on this returned message).
 	"""
 
-	def _make_task(self, encryptor=None):
+	def _make_task(self, encryptor=NullEncryptor()):
 		from secator.tasks.ai import ai
 		from secator.ai.history import ChatHistory
 
@@ -1370,7 +1372,7 @@ class TestDispatchAndCollectPersistsToolResult(unittest.TestCase):
 		fake_self.session_id = "sess-tool-result"
 		fake_self.model = "test-model"
 		fake_self.reports_folder = None
-		fake_self.encryptor = None
+		fake_self.encryptor = NullEncryptor()
 		fake_self.context = context if context is not None else {}
 		fake_self.history = _FakeHistory()
 		persisted = []
@@ -1473,7 +1475,7 @@ class TestDispatchAndCollectPersistsToolResult(unittest.TestCase):
 				self.tool_results.append((name, tc_id, content))
 
 		fake_self = MagicMock()
-		fake_self.encryptor = None
+		fake_self.encryptor = NullEncryptor()
 		fake_self.context = {}
 		fake_self.history = _FakeHistory()
 		fake_self.debug = MagicMock()
@@ -1514,7 +1516,7 @@ class TestDispatchAndCollectPersistsToolResult(unittest.TestCase):
 				self.tool_results.append((name, tc_id, content))
 
 		fake_self = MagicMock()
-		fake_self.encryptor = None
+		fake_self.encryptor = NullEncryptor()
 		fake_self.context = {}
 		fake_self.history = _FakeHistory()
 		fake_self.debug = MagicMock()

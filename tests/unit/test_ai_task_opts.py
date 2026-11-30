@@ -1,4 +1,5 @@
 """Tests for AI task subagent opts."""
+from secator.ai.encryption import NullEncryptor
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -52,7 +53,7 @@ class TestDetectMode(unittest.TestCase):
         t.backend = MagicMock()
         t.is_subagent = False
         t.max_iterations = 10
-        t.encryptor = None
+        t.encryptor = NullEncryptor()
         t._account_usage = MagicMock()
         return t
 

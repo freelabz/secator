@@ -7,6 +7,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+from secator.ai.encryption import NullEncryptor
 from secator.config import CONFIG
 from secator.output_types import Error, Warning
 from secator.rich import console
@@ -398,7 +399,7 @@ def replay_session(session):
 		return None
 
 
-def restore_history_from_db(session_id, query_engine, model=None, encryptor=None, system_prompt=None):
+def restore_history_from_db(session_id, query_engine, model=None, encryptor=NullEncryptor(), system_prompt=None):
 	"""Rebuild an in-memory ChatHistory from the workspace's `_type:"ai"` Mongo docs.
 
 	Headless equivalent of ``replay_session`` for the remote (web) path: a
@@ -448,12 +449,11 @@ def restore_history_from_db(session_id, query_engine, model=None, encryptor=None
 		no prior docs exist).
 	"""
 	from secator.ai.history import ChatHistory
-	from secator.ai.encryption import maybe_encrypt
 	from secator.ai.history import _repair_orphan_tool_uses
 
 	history = ChatHistory(model=model)
 	if system_prompt is not None:
-		history.set_system(maybe_encrypt(system_prompt, encryptor))
+		history.set_system(encryptor.encrypt(system_prompt))
 
 	try:
 		docs = query_engine.search({'_type': 'ai', '_context.session_id': session_id})
@@ -489,13 +489,13 @@ def restore_history_from_db(session_id, query_engine, model=None, encryptor=None
 		if not content:
 			continue
 		if ai_type == 'prompt':
-			history.add_user(maybe_encrypt(content, encryptor))
+			history.add_user(encryptor.encrypt(content))
 		elif ai_type == 'response':
-			history.add_assistant(maybe_encrypt(content, encryptor))
+			history.add_assistant(encryptor.encrypt(content))
 		elif ai_type == 'steer':
 			# A mid-flight steer is a real user turn: preserve it as a user message on
 			# respawn (mirroring the live-loop framing) so the redirect survives a restore.
-			history.add_user(maybe_encrypt(f'[User interjected]: {content}', encryptor))
+			history.add_user(encryptor.encrypt(f'[User interjected]: {content}'))
 		# All other ai_types (action displays, stopped/permission prompts,
 		# shell_output, summaries) are channel/UX artifacts, not conversation
 		# turns — intentionally skipped for a valid litellm transcript.
@@ -524,7 +524,7 @@ def restore_history_from_db(session_id, query_engine, model=None, encryptor=None
 			and d.get('_timestamp', 0) > fu_ts
 			for d in docs)
 		if not has_later_turn:
-			history.add_user(maybe_encrypt(latest['answer'], encryptor))
+			history.add_user(encryptor.encrypt(latest['answer']))
 
 	# Guard against a partially-persisted turn producing an orphan tool result.
 	_repair_orphan_tool_uses(history.messages)

@@ -5,6 +5,7 @@ parallel-batch case, where a task's output/findings/errors arrive (via the displ
 hooks) BEFORE its card renders, so they must be buffered by _source and flushed into
 the right panel instead of leaking to the top level or cross-wiring to a stale panel.
 """
+from secator.ai.encryption import NullEncryptor
 import asyncio
 import threading
 
@@ -605,7 +606,7 @@ async def _choice_escape_resumes_body():
 	from secator.tasks.ai import ai as AiTask
 	fake = MagicMock()
 	fake.backend = TUIBackend()
-	fake.encryptor = None
+	fake.encryptor = NullEncryptor()
 	fake.max_iterations = 10
 	fake._progress_actions = 0
 	fake._prompt_and_redetect = lambda *a, **kw: AiTask._prompt_and_redetect(fake, *a, **kw)

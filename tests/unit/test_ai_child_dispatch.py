@@ -1,4 +1,5 @@
 """Where an AI run's child runners execute when the AI task runs inside a worker."""
+from secator.ai.encryption import NullEncryptor
 import unittest
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -278,7 +279,7 @@ class TestRunRunnerDispatch(unittest.TestCase):
 			yield 'y'
 		child.__iter__.side_effect = lambda: items()
 		ctx = SimpleNamespace(
-			targets=targets, encryptor=None, dry_run=False, silent=True, subagent=False, sync=True,
+			targets=targets, encryptor=NullEncryptor(), dry_run=False, silent=True, subagent=False, sync=True,
 			verbose=False, isolated=False, dangerous=False, in_scope=None, out_of_scope=None,
 			permission_engine=None)
 		action = {'name': 'nmap', 'targets': targets}

@@ -19,6 +19,7 @@ Two layers:
   2. TestMalformedArgFuzzer — random malformed tool-call arguments across all
      tools; seeded so any failure reproduces.
 """
+from secator.ai.encryption import NullEncryptor
 import contextlib
 import json
 import random
@@ -81,7 +82,7 @@ def _make_loop_task():
 	task._view = lambda *a, **kw: []  # results property reads _view()
 	task.in_scope = []
 	task.out_of_scope = []
-	task.encryptor = None
+	task.encryptor = NullEncryptor()
 	task.tool_schemas = []
 	task.permission_engine = None
 	task.dangerous = True

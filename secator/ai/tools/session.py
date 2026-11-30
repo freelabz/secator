@@ -84,8 +84,7 @@ class UpdatePlan(BaseTool):
 			text = str(raw.get("text") or "").strip()
 			if not text:
 				continue
-			if ctx.encryptor:
-				text = _decrypt_dict({"text": text}, ctx.encryptor).get("text", text)
+			text = _decrypt_dict({"text": text}, ctx.encryptor).get("text", text)
 			status = str(raw.get("status") or "pending").strip().lower()
 			if status not in _PLAN_STATUSES:
 				status = "pending"

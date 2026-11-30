@@ -403,7 +403,7 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		# The objective was decrypted on its way in: mask it again with the parent's map and
 		# hand the child that map (a sensitive opt: redacted from stored runner docs), so the
 		# child's model sees the parent's placeholders and the child resolves them.
-		if ctx.encryptor:
+		if ctx.encryptor.enabled:
 			opts["prompt"] = ctx.encryptor.encrypt_known(opts["prompt"])
 			opts["sensitive"] = True
 			opts["pii_map"] = dict(ctx.encryptor.pii_map)
@@ -501,8 +501,7 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		), _context=context)
 		return
 
-	# Decrypt targets
-	if ctx.encryptor:
+	if ctx.encryptor.enabled:
 		targets = [ctx.encryptor.decrypt(str(t)) for t in targets]
 
 	if ctx.dry_run:

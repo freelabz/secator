@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("textual")
 
-from secator.ai.encryption import SensitiveDataEncryptor, maybe_encrypt  # noqa: E402
+from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor  # noqa: E402
 from secator.ai.history import ChatHistory  # noqa: E402
 from secator.ai.prompts import format_continue  # noqa: E402
 from secator.tasks.ai import ai as AiTask  # noqa: E402
@@ -33,13 +33,13 @@ EMAIL = "admin@example.com"
 def _history(enc):
 	"""A short session built like the loop builds it: every message through the encryptor."""
 	h = ChatHistory()
-	h.set_system(maybe_encrypt(f"You test {HOST} only.", enc))
-	h.add_user(maybe_encrypt(f"scan {HOST} and {IP}, report to {EMAIL}", enc))
-	h.add_assistant_with_tool_calls(maybe_encrypt("Probing it.", enc), [{
+	h.set_system(enc.encrypt(f"You test {HOST} only."))
+	h.add_user(enc.encrypt(f"scan {HOST} and {IP}, report to {EMAIL}"))
+	h.add_assistant_with_tool_calls(enc.encrypt("Probing it."), [{
 		"id": "c1", "type": "function",
 		"function": {"name": "run_task", "arguments": json.dumps({"name": "httpx", "targets": [enc.encrypt(HOST)]})}}])
-	h.add_tool_result("run_task", "c1", maybe_encrypt(f"{HOST} [200] title=Login on {IP}", enc))
-	h.add_user(maybe_encrypt(format_continue(1, 10, "continue"), enc))
+	h.add_tool_result("run_task", "c1", enc.encrypt(f"{HOST} [200] title=Login on {IP}"))
+	h.add_user(enc.encrypt(format_continue(1, 10, "continue")))
 	return h
 
 
@@ -185,7 +185,7 @@ async def _toggle_body():
 		assert app.tui_poll_steers() == []
 
 		# new history is followed (incremental append)
-		h.add_assistant(maybe_encrypt(f"{HOST} looks live.", enc))
+		h.add_assistant(enc.encrypt(f"{HOST} looks live."))
 		guard.take()
 		await app._refresh_model_view()
 		await app._tick_model_view()

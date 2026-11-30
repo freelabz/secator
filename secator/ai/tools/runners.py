@@ -193,8 +193,7 @@ class RunShell(BaseTool):
 		command = action.get("command", "")
 		context = _get_result_context(action, ctx)
 
-		if ctx.encryptor:
-			command = ctx.encryptor.decrypt(command)
+		command = ctx.encryptor.decrypt(command)
 
 		# Unconditional secret-source deny (holds even when dangerous=True disables the
 		# permission engine): never let the AI read secator's config/.env or /proc environ.

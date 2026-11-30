@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
+from secator.ai.encryption import NullEncryptor
 from secator.output_types import Ai, Error, Info, Warning, OutputType
 from secator.utils import format_token_count
 
@@ -29,7 +30,7 @@ class ActionContext:
 	api_key: str = ""
 	api_base: str = ""
 	fallback_model: str = ""
-	encryptor: Any = None
+	encryptor: Any = field(default_factory=NullEncryptor)
 	dry_run: bool = False
 	verbose: bool = False
 	context: Dict = field(default_factory=dict)

@@ -46,39 +46,6 @@ class TestEncryptWholeValues(unittest.TestCase):
 		self.assertEqual(out, f"{ph}, {ph} and again {ph}")
 		self.assertEqual(len(self.enc.pii_map), 1)
 
-	def test_custom_pattern_overlapping_builtin(self):
-		# The custom ip:port pattern runs first and claims its whole span; the built-in ipv4
-		# pass must not re-match inside it, but still encrypts the standalone IP on its own.
-		enc = SensitiveDataEncryptor(salt="test", custom_patterns=[r"\d+\.\d+\.\d+\.\d+:\d+"])
-		text = "10.0.0.1:8080 and 10.0.0.1"
-		out = enc.encrypt(text)
-		ph_custom = enc._hash_value("10.0.0.1:8080", "custom_0")
-		ph_ip = enc._hash_value("10.0.0.1", "ipv4")
-		self.assertEqual(out, f"{ph_custom} and {ph_ip}")
-		self.assertEqual(enc.decrypt(out), text)
-
-	def test_custom_pattern_value_prefix_of_another(self):
-		enc = SensitiveDataEncryptor(salt="test", custom_patterns=[r"ACME-\d+"])
-		out = enc.encrypt("ACME-4 and ACME-42")
-		ph_short = enc._hash_value("ACME-4", "custom_0")
-		ph_long = enc._hash_value("ACME-42", "custom_0")
-		self.assertEqual(out, f"{ph_short} and {ph_long}")
-
-	def test_builtin_never_matches_inside_custom_placeholder(self):
-		enc = SensitiveDataEncryptor(salt="test", custom_patterns=["ACME-[0-9]+"])
-		text = "ticket ACME-42 on 10.0.0.1"
-		out = enc.encrypt(text)
-		self.assertEqual(len(PH_RE.findall(out)), 2)
-		self.assertEqual(len(enc.pii_map), 2)
-		self.assertEqual(enc.decrypt(out), text)
-
-	def test_anchored_custom_pattern_not_matched_after_placeholder(self):
-		enc = SensitiveDataEncryptor(salt="test", custom_patterns=[r"^secret"])
-		out = enc.encrypt("x 10.0.0.1 secret")
-		self.assertTrue(out.endswith(" secret"))
-		out = enc.encrypt("secret on 10.0.0.1")
-		self.assertTrue(out.startswith("[CUSTOM_0:"))
-
 	def test_existing_placeholder_not_reencrypted(self):
 		once = self.enc.encrypt("target 10.0.0.1")
 		self.assertEqual(self.enc.encrypt(once), once)

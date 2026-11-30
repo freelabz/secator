@@ -9,6 +9,7 @@ These tests verify:
 - Missing/None usage counts as 0 and never crashes the run.
 - History summarization usage is rolled in exactly once.
 """
+from secator.ai.encryption import NullEncryptor
 import contextlib
 import types
 import unittest
@@ -320,7 +321,7 @@ class TestAiTokenAccountingEndToEnd(unittest.TestCase):
 		task.mode = "chat"
 		task.scope = "workspace"
 		task._view = lambda *a, **kw: []  # results property reads _view()
-		task.encryptor = None
+		task.encryptor = NullEncryptor()
 		task.tool_schemas = []
 		task.permission_engine = None
 		task.dangerous = True
@@ -448,7 +449,7 @@ class TestAiRateLimitTermination(unittest.TestCase):
 		task.mode = "chat"
 		task.scope = "workspace"
 		task._view = lambda *a, **kw: []  # results property reads _view()
-		task.encryptor = None
+		task.encryptor = NullEncryptor()
 		task.tool_schemas = []
 		task.permission_engine = None
 		task.dangerous = True
