@@ -860,6 +860,17 @@ class LevelLine(Static):
 	def action_toggle(self) -> None:
 		self.toggle()
 
+	def on_mount(self) -> None:
+		# consecutive conversation level lines stay grouped: no gap between them, one gap
+		# around the group (lines inside a runner panel have no margin to group)
+		if self.has_class("out-line"):
+			return
+		siblings = self.parent.children
+		i = siblings.index(self)
+		if i and isinstance(siblings[i - 1], LevelLine) and not siblings[i - 1].has_class("out-line"):
+			siblings[i - 1].add_class("level-grouped-below")
+			self.add_class("level-grouped-above")
+
 	def focus_on_click(self) -> bool:
 		return False   # a click toggles but leaves focus in the prompt; Tab + Enter still work
 

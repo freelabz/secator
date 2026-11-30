@@ -76,6 +76,12 @@ class TUIApp(App):
 	.out-line { color: #cdd6e4; }
 	.out-raw { color: #9aa3b8; }
 	.level-line:focus { background: #20262f; }   /* an error line with a folded traceback */
+	/* a conversation-level info/warning/error gets a blank line above and below; a run of them
+	   stays grouped (one gap around the group). Lines inside a runner panel stay compact. */
+	.level-line.ai, .level-line.err { margin: 1 0; }
+	.level-line.level-grouped-above { margin: 0 0 1 0; }   /* full margins: margin-top alone zeroes the rest */
+	.level-line.level-grouped-below { margin: 1 0 0 0; }
+	.level-line.level-grouped-above.level-grouped-below { margin: 0; }
 
 	/* follow-up / permission suggestion list */
 	.choice { height: auto; margin: 1 0; }
