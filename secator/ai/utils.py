@@ -990,6 +990,60 @@ def _uses_oauth2(api_base, api_key):
 	return bool(cfg.oauth2_endpoint and base and not api_key and (api_base or '').rstrip('/') == base)
 
 
+# Overflow messages LiteLLM's own check misses, e.g. an endpoint answering 5xx for a negative
+# `max_tokens` it computed as window - prompt, or Anthropic's "prompt is too long".
+_CONTEXT_OVERFLOW_RE = re.compile(r'max[_ ]?tokens must be (positive|at least 1)|prompt is too long', re.I)
+
+
+class LLMRefusalError(ValueError):
+	"""The model (or the endpoint's moderation) declined the request and generated nothing."""
+
+	def __init__(self, message, category=None, usage=None):
+		super().__init__(message)
+		self.category = category
+		self.usage = usage or {}
+
+
+_REFUSAL_ADVICE = ('Retrying sends the same request. Use another model, or set a fallback model '
+                   '(`--fallback-model` / addons.ai.fallback_model) to retry declined turns on it.')
+
+
+# Response fields that can carry model output: only their key names are ever reported.
+_OUTPUT_KEY_RE = re.compile(r'content|text|message|refusal|thinking|reasoning|output|choices', re.I)
+
+
+def _response_diagnostics(raw):
+	"""A response's non-content fields: key names, stop reasons, usage, ids and short scalar extras."""
+	kept = ('usage', 'stop_details', 'error')
+	diag = {'keys': sorted(k for k in raw if k != 'original_response')}
+	diag.update({
+		k: v for k, v in raw.items()
+		if v not in (None, '', [], {}) and not _OUTPUT_KEY_RE.search(k) and (
+			k in kept or isinstance(v, (int, float, bool)) or (isinstance(v, str) and len(v) <= 100))})
+	for choice in raw.get('choices') or []:
+		message = choice.get('message') or {}
+		diag.update({
+			'choice_keys': sorted(choice), 'message_keys': sorted(message),
+			'finish_reason': choice.get('finish_reason'),
+			'provider_specific_field_keys': sorted(message.get('provider_specific_fields') or {})})
+	return diag
+
+
+def _response_shape_hint(text):
+	"""Why a response (its raw keys or body, as text) is not an OpenAI chat completion, or ''."""
+	if "'stop_reason'" in text and "'content'" in text:
+		return 'it looks like the Anthropic Messages format: route the model as anthropic/<id> with the same api_base'
+	if 'data: {' in text:
+		return 'the endpoint answered this non-streaming request with a stream (SSE)'
+	return ''
+
+
+def _is_context_overflow(error):
+	from litellm.litellm_core_utils.exception_mapping_utils import ExceptionCheckers
+	text = str(error)
+	return bool(ExceptionCheckers.is_error_str_context_window_exceeded(text) or _CONTEXT_OVERFLOW_RE.search(text))
+
+
 def call_llm(
 	messages: List[Dict],
 	model: str,
@@ -997,10 +1051,12 @@ def call_llm(
 	api_base: Optional[str] = None,
 	api_key: Optional[str] = None,
 	tools: Optional[List[Dict]] = None,
+	purpose: str = 'main',
 ) -> Dict:
-	"""Call litellm completion and return response with usage."""
+	"""Call litellm completion and return response with usage. ``purpose`` names the call in errors."""
 	import time
 	import litellm
+	from secator.ai.history import OUTPUT_TOKEN_RESERVATION
 
 	max_retries = 3
 
@@ -1028,7 +1084,24 @@ def call_llm(
 		# temperature other than 1 while reasoning / thinking is active.
 		drop_params=True,
 		api_base=api_base,
+		# Always set: without it, some OpenAI-compatible endpoints compute it as window - prompt.
+		max_tokens=_model_info(model).get('max_output_tokens') or OUTPUT_TOKEN_RESERVATION,
 	)
+	# drop_params knows only the route's own models: through an OpenAI-compatible base
+	# (`openai/<id>`), ask LiteLLM about the id under its own provider instead.
+	info = _model_info(model)
+	if model.startswith('openai/') and info.get('litellm_provider') not in (None, 'openai'):
+		try:
+			sent = litellm.utils.get_optional_params(
+				model=model.split('/')[-1], custom_llm_provider=info['litellm_provider'], temperature=temperature)
+		except litellm.UnsupportedParamsError:
+			sent = {}
+		except Exception:  # noqa: BLE001 - unknown to LiteLLM: send the temperature as asked
+			sent = {'temperature': temperature}
+		# Rejected (raised, or dropped quietly when LITELLM_DROP_PARAMS is set): such models
+		# (reasoning models) accept only temperature=1.
+		if 'temperature' not in sent:
+			kwargs['temperature'] = 1
 	# OAuth2: (re)checked on every call so a long run never sends an expired token.
 	use_oauth2 = _uses_oauth2(api_base, api_key)
 	oauth2_retried = False
@@ -1082,8 +1155,18 @@ def call_llm(
 						message=f"Repaired {repaired} orphan tool_use block(s); retrying LLM call."))
 					continue
 			console.print(Error(message=f"LLM call failed with non-retryable 400: {e}"))
+			if not isinstance(e, litellm.ContextWindowExceededError) and _is_context_overflow(e):
+				raise litellm.ContextWindowExceededError(
+					message=err_str, model=model, llm_provider=getattr(e, 'llm_provider', '')) from e
 			raise
 		except retryable as e:
+			hint = _response_shape_hint(str(e))
+			if hint:  # retrying gets the same body
+				raise ValueError(f"LLM response for model {model} ({purpose} call) is not an OpenAI chat completion: {hint}") from e
+			# A prompt over the window fails the same way on every retry: let the caller trim it.
+			if _is_context_overflow(e):
+				raise litellm.ContextWindowExceededError(
+					message=str(e), model=model, llm_provider=getattr(e, 'llm_provider', '')) from e
 			if attempt < max_retries:
 				wait = 2 ** attempt
 				console.print(Warning(
@@ -1105,12 +1188,42 @@ def call_llm(
 
 	# An empty `choices` list comes back without an exception: raise one that carries
 	# the response fields saying why (stop reason, provider error, usage).
+	first_message = getattr(response.choices[0], 'message', None) if response.choices else None
+	empty = not (getattr(first_message, 'content', None) or getattr(first_message, 'tool_calls', None))
+	raw = response.model_dump() if empty and hasattr(response, 'model_dump') else {}
+	usage_raw = raw.get('usage') or {}
+	refusal_usage = {
+		'tokens': usage_raw.get('total_tokens') or 0, 'prompt_tokens': usage_raw.get('prompt_tokens'),
+		'completion_tokens': usage_raw.get('completion_tokens'), 'cost': None}
+	stop_details = raw.get('stop_details') if isinstance(raw.get('stop_details'), dict) else {}
+	reason = (raw.get('choices') or [{}])[0].get('finish_reason') or raw.get('stop_reason') or raw.get('finish_reason')
+	diag = str(_response_diagnostics(raw))[:1500]
+	# A declined request (Anthropic: HTTP 200, stop_reason=refusal, no answer; LiteLLM's anthropic
+	# route maps it to finish_reason=content_filter) is answered the same way on every retry.
+	if empty and (reason in ('refusal', 'content_filter') or stop_details.get('type') == 'refusal'):
+		category = stop_details.get('category')
+		why = ', '.join(str(x) for x in (category or reason, stop_details.get('explanation')) if x)
+		note = ' A router\'s content filter can be intermittent and route-dependent.' if reason == 'content_filter' else ''
+		raise LLMRefusalError(
+			f"Model {model} declined the {purpose} call ({why}): no answer was generated.{note} {_REFUSAL_ADVICE} "
+			f"Response: {diag}", category=category, usage=refusal_usage)
 	if not response.choices:
-		raw = response.model_dump()
-		raw['original_response'] = getattr(response, '_hidden_params', {}).get('original_response')
-		keys = ('id', 'model', 'finish_reason', 'stop_reason', 'error', 'usage', 'original_response')
-		details = {k: raw[k] for k in keys if raw.get(k)}
-		raise ValueError(f"LLM returned no choices for model {model}: {str(details)[:2000]}")
+		# Claude models answer a safety refusal with no output; an OpenAI-compatible endpoint
+		# that drops the stop reason turns it into an empty `choices` list.
+		if usage_raw.get('completion_tokens') == 0 and 'claude' in model:
+			raise LLMRefusalError(
+				f"Model {model} returned nothing for the {purpose} call (0 output tokens, "
+				f"{usage_raw.get('prompt_tokens')} prompt tokens): most likely a safety refusal (e.g. Anthropic's "
+				f"cyber classifier) whose stop reason the endpoint did not pass on. {_REFUSAL_ADVICE} If the endpoint "
+				"also serves the Anthropic Messages API, routing the model as anthropic/<id> with the same api_base "
+				f"keeps the refusal category. Response: {diag}", usage=refusal_usage)
+		hint = _response_shape_hint(str(sorted(raw)))
+		if not hint and usage_raw.get('completion_tokens') == 0:
+			hint = ('the model generated nothing (0 output tokens): a refusal or an upstream error the endpoint '
+			        'did not pass on. Set LITELLM_LOG=DEBUG to see the raw response')
+		raise ValueError(
+			f"LLM returned no choices for model {model} ({purpose} call)" + (f": {hint}" if hint else '')
+			+ f". Response: {diag}")
 	message = response.choices[0].message
 	content = message.content or ""
 	usage = None
@@ -1240,12 +1353,13 @@ def _format_token_breakdown(token_count, ctx_window, by_role):
 	return token_str, ctx_str, role_str
 
 
-def format_llm_status(token_count, ctx_window, by_role):
-	"""Format a rich status message for LLM calls with token counts and a spinner message."""
+def format_llm_status(token_count, ctx_window, by_role, model=None):
+	"""Format a rich status message for LLM calls with model, token counts and a spinner message."""
 	token_str, ctx_str, role_str = _format_token_breakdown(token_count, ctx_window, by_role)
+	model_str = f"{escape(model.rsplit('/', 1)[-1] or model)} • " if model else ""
 	return (
 		f"[bold orange3]{random.choice(LLM_SPINNER_MESSAGES)}[/]"
-		f" [gray42] • {token_str}/[dim red]{ctx_str}[/] ({role_str})[/]"
+		f" [gray42] • {model_str}{token_str}/[dim red]{ctx_str}[/] ({role_str})[/]"
 	)
 
 
@@ -1960,7 +2074,7 @@ def _step_save(state, saved):
 		try:
 			with console.capture():  # call_llm's own retry / auth logs would bury the result
 				call_llm([{"role": "user", "content": "Reply with only: OK"}], m, temperature=0,
-				         api_base=state['base'], api_key=token)
+				         api_base=state['base'], api_key=token, purpose='setup check')
 			console.print(f"  [green]✓ {escape(m)} replied.[/]")
 		except Exception as e:  # noqa: BLE001 - explained to the user, who decides
 			failed.append(m)

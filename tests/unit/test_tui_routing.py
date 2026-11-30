@@ -809,6 +809,20 @@ async def _meta_bar_body():
 		assert "42% context" in str(app.query_one("#meta-right").render())
 		assert "bypass guardrails" in str(app.query_one("#meta-left").render())
 
+		# the main-loop model shows (provider prefix dropped) just BEFORE the context indicator,
+		# full id in the tooltip; a later turn on another model updates it
+		app._set_meta(None, None, None, None, False, None, model="openai/claude-opus-5-5")
+		await pilot.pause(0.02)
+		right = str(app.query_one("#meta-right").render())
+		assert "openai/" not in right
+		assert 0 <= right.index("claude-opus-5-5") < right.index("42% context")
+		assert str(app.query_one("#meta-right").tooltip) == "openai/claude-opus-5-5"
+		app._set_meta(None, None, None, None, False, None, model="anthropic/" + "x" * 60)
+		await pilot.pause(0.02)
+		right = str(app.query_one("#meta-right").render())
+		assert "x" * 31 + "…" in right and "x" * 32 not in right
+		assert right.index("…") < right.index("42% context")
+
 		# Shift+Tab toggles the guardrail setting; a control change is queued for the runner
 		app.on_prompt_input_cycle_dangerous(None)
 		assert app._meta["dangerous"] is False
@@ -827,6 +841,8 @@ async def _meta_bar_body():
 		assert "shift+tab" not in left and "ctrl+t" not in left
 		assert "guardrails enforced" in left
 		assert "7% context" in str(app.query_one("#meta-right").render())
+		assert "xxx" not in str(app.query_one("#meta-right").render())   # main-loop model only
+		assert app.query_one("#meta-right").tooltip is None
 
 
 def test_meta_bar_reports_cycles_and_subagent_readonly():

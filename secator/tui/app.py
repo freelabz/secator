@@ -269,6 +269,7 @@ class TUIApp(App):
 			"dangerous": bool(initial_dangerous),
 			"mode": initial_mode or "auto",
 			"ctx_pct": None,
+			"model": None,
 		}
 		# Pending user-requested control changes (Shift+Tab / Ctrl+T), drained by the
 		# runner via tui_poll_control at its loop boundary and applied to the live run.
@@ -324,7 +325,7 @@ class TUIApp(App):
 		)
 		# meta bar: left = guardrail setting + current mode (cyclable via Shift+Tab /
 		# Ctrl+T on the main conversation; read-only in a subagent drill-in);
-		# right = % of the model context window used.
+		# right = main-loop model + % of its context window used.
 		yield Horizontal(
 			Static("", id="meta-left"),
 			Static("", id="meta-right"),
@@ -905,6 +906,16 @@ class TUIApp(App):
 		color = "#6b7187" if pct < 50 else ("#d7a93b" if pct < 85 else "#ff6b6b")
 		return f"[{color}]{pct}% context[/]"
 
+	@staticmethod
+	def _model_text(model, max_len=32) -> str:
+		"""Short model label for the meta bar: provider prefix dropped, long ids truncated."""
+		if not model:
+			return ""
+		name = model.rsplit("/", 1)[-1] or model
+		if len(name) > max_len:
+			name = name[:max_len - 1] + "…"
+		return f"[#6b7187]{escape(name)}[/]   [#3a4150]·[/]   "
+
 	def _render_meta(self) -> None:
 		"""Redraw the meta bar. Interactive (cyclable) on the main conversation; read-only
 		while drilled into a subagent view (its mode/guardrails can't be changed)."""
@@ -923,6 +934,7 @@ class TUIApp(App):
 			mode_seg = f"[#6b7187]mode:[/] [#7fd1e0]{escape(mode)}[/]"
 			left.update(Text.from_markup(f"{danger}   [#3a4150]·[/]   {mode_seg}"))
 			right.update(Text.from_markup(self._pct_text(sm.get("ctx_pct"))))
+			right.tooltip = None
 			return
 		m = self._meta
 		if m.get("dangerous"):
@@ -934,18 +946,19 @@ class TUIApp(App):
 		extra = self._meta_extra()
 		extra = f"   [#3a4150]·[/]   {extra}" if extra else ""
 		left.update(Text.from_markup(f"{danger}   [#3a4150]·[/]   {mode_seg}{extra}"))
-		right.update(Text.from_markup(self._pct_text(m.get("ctx_pct"))))
+		right.update(Text.from_markup(self._model_text(m.get("model")) + self._pct_text(m.get("ctx_pct"))))
+		right.tooltip = Text(m["model"]) if m.get("model") else None
 
 	def _meta_extra(self) -> str:
 		"""Extra markup appended to the main meta bar (frontend-specific indicators)."""
 		return ""
 
 	def tui_set_meta(self, dangerous=None, mode=None, mode_is_auto=None, ctx_pct=None,
-	                 is_subagent=False, sid=None) -> None:
-		"""Thread-safe: the runner reports its live guardrail/mode/context state each turn."""
-		self.call_from_thread(self._set_meta, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid)
+	                 is_subagent=False, sid=None, model=None) -> None:
+		"""Thread-safe: the runner reports its live guardrail/mode/context/model state each turn."""
+		self.call_from_thread(self._set_meta, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model)
 
-	def _set_meta(self, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid) -> None:
+	def _set_meta(self, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model=None) -> None:
 		if is_subagent and sid:
 			sm = self._subagent_meta.setdefault(sid, {})
 			if mode is not None:
@@ -964,6 +977,8 @@ class TUIApp(App):
 				self._meta["mode"] = "auto" if mode_is_auto else (mode or "auto")
 			if ctx_pct is not None:
 				self._meta["ctx_pct"] = ctx_pct
+			if model:
+				self._meta["model"] = model
 		self._render_meta()
 
 	def tui_poll_control(self) -> dict:

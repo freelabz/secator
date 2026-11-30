@@ -71618,6 +71618,7 @@ CVE-2015-20128	FooSun DotNetCMS 1.0 / 2.0 SQL Injection via City_ajax.aspx
 CVE-2015-20129	CrushFTP before 7.3.0 Cross-Site Request Forgery via /WebInterface/function/	
 CVE-2015-2013	IBM WebSphere MQ denial of service	
 CVE-2015-20130	Netsweeper < 4.0.11 / 4.1.5 Reflected XSS via view_server_log.php	
+CVE-2015-20131	D-Link DIR-820L rev A before 1.06B02 and rev B before 2.03B01 Missing Authentication via tftpd_ready	
 CVE-2015-2014	IBM Domino - Open Redirect	
 CVE-2015-2015	pubnames.ntf - Cross-Site Scripting	
 CVE-2015-2016	IBM QRadar SIEM - Command Injection	
@@ -95296,6 +95297,7 @@ CVE-2017-20288	QCubed 3.1.1 Reflected XSS via installer step_2.php
 CVE-2017-20289	Broadstreet Ad Widget WordPress Plugin < 2.12.0 Local File Inclusion via step parameter	
 CVE-2017-20290	Discourse < 1.9.0.beta13 Reflected XSS via /email/unsubscribed	
 CVE-2017-20291	Broadcom SiteMinder Secure Proxy Server (Access Gateway) Federation Web Services XXE Injection	
+CVE-2017-20292	Cerio DT-300N CenOS 3.0 firmware through 1.1.12 Default Operator Credentials	
 CVE-2017-2090	CubeCart - Path Traversal	
 CVE-2017-2091	Cybozu Garoon - Authentication Bypass	
 CVE-2017-2092	Cybozu Garoon - Cross-Site Scripting	
@@ -306727,6 +306729,8 @@ CVE-2025-71471	GPAC before 26.02.0 Uninitialized Memory Use in stbl_AddCTS
 CVE-2025-71472	littlefs 2.8.0 through 2.11.3 Divide by Zero in lfs_mount_	
 CVE-2025-71473	lwext4 through 1.0.0 Heap Buffer Overflow via ext4_fs_init_inode_bitmap	
 CVE-2025-71474	lwext4 through 1.0.0 Out-of-Bounds Write via ext4_fs_init_block_bitmap	
+CVE-2025-71475	FFmpeg 7.1 before 7.1.2 NULL Pointer Dereference via AAC USAC Decoder Initialization	
+CVE-2025-71476	FFmpeg 7.1 before 8.1 NULL Pointer Dereference via HEVC Slice Segment State	
 CVE-2025-7148	CodeAstro Simple Hospital Management System POST Parameter patient.html cross site scripting	
 CVE-2025-7149	Campcodes Advanced Online Voting System candidates_delete.php sql injection	
 CVE-2025-7150	Campcodes Advanced Online Voting System voters_delete.php sql injection	
@@ -315991,6 +315995,7 @@ CVE-2026-107942	HCL BigFix MCM is vulnerable in Content Security Policy
 CVE-2026-107949	SQL injection vulnerability affects HCL Commerce	
 CVE-2026-10795	UpdraftPlus: WP Backup & Migration Plugin <= 1.26.4 - Unauthenticated Authentication Bypass	
 CVE-2026-107950	XML External Entity (XXE) vulnerability affects HCL Commerce	
+CVE-2026-107951	An improper Content Security Policy configuration	
 CVE-2026-10796	nvm executes commands from a malicious Node.js mirror's version strings	
 CVE-2026-107967	HCL Verse for Android is affected by use of a weak cryptographic algorithm	
 CVE-2026-1080	Authorization Bypass Through User-Controlled Key in GitLab	
@@ -335102,10 +335107,42 @@ CVE-2026-138078	0x2E fusion Fever API fever.go hard-coded credentials
 CVE-2026-138079	TencentCloud Octop Workspace File API workspace.py _workspace_io_path path traversal	
 CVE-2026-13808	Chrome - Information Disclosure	
 CVE-2026-138080	TencentCloud Octop Setup Wizard setup.py _enforce_wizard_token_phase missing authentication	
+CVE-2026-138081	alexta69 MeTube State-Changing HTTP Endpoint add _read_json_request cross-site request forgery	
+CVE-2026-138082	Tenda AC10U ATE Service httpd ate_ifconfig_set os command injection	
+CVE-2026-138083	2227324689 gpmall JwtTokenUtils.java freeJwt hard-coded key	
+CVE-2026-138084	DefaultFuction Sales and Inventory Management System Project In PHP emp_edit.php sql injection	
+CVE-2026-138085	ThingsBoard Report Service DashboardReportController.java downloadTestReport authorization	
+CVE-2026-138086	wonderunit storyboarder app.js MobileServer missing authentication	
+CVE-2026-138087	linhaojun857 aurora JWT Token Service application-prod.yml generalKey hard-coded key	
+CVE-2026-138088	exhentai-manga-manager has a missing authentication	
+CVE-2026-138089	Youzan ZanProxy Forwarding Rule Redirect rule.ts processRedirect path traversal	
 CVE-2026-13809	Google Chrome - Information Disclosure	
+CVE-2026-138090	Tenda AC10U ATE Service httpd ate_ifconfig_set os command injection	
+CVE-2026-138091	Tenda AC10U Web UI telnet TendaTelnet missing authentication	
+CVE-2026-138092	ggml-org llama.cpp Ggml Tensor Library Roll Operation ggml.c ggml_roll integer overflow	
+CVE-2026-138093	alexander-torosh yona-cms Admin Login Endpoint IndexController.php loginAction sql injection	
+CVE-2026-138094	ggml-org llama.cpp ggml ggml.c ggml_acc_impl numeric truncation error	
+CVE-2026-138096	weison-tech yii2-cms Admin Auto-Login Identity Cookie web.php improper authentication	
+CVE-2026-138097	weison-tech yii2-cms RBAC Admin AccessControl.php isActive authorization	
+CVE-2026-138098	weison-tech yii2-cms RBAC Authorization common.php improper authorization	
+CVE-2026-138099	Tenda AC10U ATE Service readUsb out-of-bounds write	
 CVE-2026-1381	Order Minimum/Maximum Amount Limits for WooCommerce - Authenticated (Shop Manager+) Stored Cross-Site Script	
 CVE-2026-13810	Google Chrome - Information Disclosure	
+CVE-2026-138100	MassGen _filesystem_manager.py __init__ protection mechanism	
+CVE-2026-138101	MassGen Subagent Delegation System manager.py _generate_subagent_yaml_config improper authorization	
+CVE-2026-138102	D-Link DIR-620S Diagnostic anweb os command injection	
+CVE-2026-138103	ssssssss-team magic-api magic-api-core resource save API MagicResourceController.java saveFile code injection	
+CVE-2026-138104	ssssssss-team magic-api Workbench Push MagicWorkbenchController.java push server-side request forgery	
+CVE-2026-138105	ssssssss-team magic-api Datasource JDBC Test Endpoint test code injection	
+CVE-2026-138106	Sipeed PicoClaw Process Approval Hook agent.go ReloadProviderAndConfig improper authorization	
+CVE-2026-138107	nextlevelbuilder GoClaw Gateway Sandbox gateway_setup.go setupToolRegistry failing open	
+CVE-2026-138108	plexand-ai plandex Server settings_helpers.go GetPlanSettings failing open	
+CVE-2026-138109	davenardella snap7 S7 Server WriteVar Request s7_server.cpp PerformFunctionWrite stack-based overflow	
 CVE-2026-13811	Google Chromium Use-After-Free	
+CVE-2026-138110	VXControl PentAGI Docker API sandbox.go parseSandboxReport failing open	
+CVE-2026-138111	Armur-Ai Pentest-Swarm-AI Exploit Executor executor.go executeWithVars improper authorization	
+CVE-2026-138112	metadist synaplan Legacy API Endpoint LegacyApiController.php createApiKey authorization	
+CVE-2026-138113	synaplan: missing authentication in the getUserIdFromRequest	
 CVE-2026-138117	HyperSpy before 2.6.0 Code Execution via sympy.sympify in HSPY/ZSPY Files	
 CVE-2026-138118	HyperSpy 1.4.0 before 2.6.0 Insecure Deserialization RCE via Stored Model Restoration	
 CVE-2026-138119	Kestra before 1.3.36 Reflected XSS via Executions Page Sort Parameter	
@@ -335131,13 +335168,47 @@ CVE-2026-138161	Gammu before 1.45.2 Buffer Overflow via LoadBackup MD5 Checksum
 CVE-2026-138162	Gammu before 1.45.2 Stack-Based Buffer Overflow via ALCATEL_EncodeString	
 CVE-2026-138163	Gammu before 1.45.2 Heap Buffer Overflow via ReadWAPSettingsEntry	
 CVE-2026-138164	Gammu before 1.45.2 Stack-Based Buffer Overflow via SaveBackupText	
+CVE-2026-138165	D-Link R15 Upload nodered os command injection	
+CVE-2026-138166	wxiaoqi Spring-Cloud-Platform JWT Authentication application.yml RsaKeyHelper.generateKey hard-coded key	
+CVE-2026-138167	OpenHands software-agent-sdk agent_server store.py FileSettingsStore.load authorization	
+CVE-2026-138168	itsourcecode Insurance Management System updateClient.php sql injection	
+CVE-2026-138169	itsourcecode Insurance Management System updateNominee.php sql injection	
 CVE-2026-13817	Google Chromium Glic Insufficient Validation	
+CVE-2026-138170	itsourcecode Event Management System view_event.php sql injection	
 CVE-2026-13818	Google Chromium Passwords Bypass	
 CVE-2026-13819	Google Chrome - Out-of-bounds Read	
+CVE-2026-138199	D-Link DIR-629 DHCP Server dhcpserver.php dhcps4start os command injection	
 CVE-2026-1382	fresh Podcaster <= 1.0.7 - Authenticated (Contributor+) Stored Cross-Site Scripting	
 CVE-2026-13820	Google Chrome - Out-of-bounds Read	
+CVE-2026-138200	D-Link DIR-629 Router Firmware hedwig.cgi hedwigcgi_main code injection	
+CVE-2026-138201	D-Link DIR-629 NTP Time Service DEVICE.TIME.php os command injection	
+CVE-2026-138202	Marmotedu iam iam-apiserver iam-apiserver.yaml newJWTAuth hard-coded key	
+CVE-2026-138203	itsourcecode Event Management System Registration Endpoint registration.php cross site scripting	
+CVE-2026-138205	shareAI-lab Kode-CLI Permission Settings Loader files.ts readSettingsFile improper authorization	
+CVE-2026-138206	Neovateai neovate-code Subagent Tool Approval Callback task.ts createTaskTool improper authorization	
+CVE-2026-138207	letta-ai letta-code Permission Loader loader.ts loadPermissions incorrect control flow scoping	
+CVE-2026-138208	MediaArea MediaInfoLib MPEG-4 File_Mpeg4_Elements.cpp moov_trak_mdia_minf_stbl_stts out-of-bounds write	
+CVE-2026-138209	BBC bmx mxf2raw MXFFileReader.cpp GetReferencedPackage recursion	
 CVE-2026-13821	Google Chromium Use-After-Free	
+CVE-2026-138210	BBC bmx libMXF mxf_header_metadata.c mxf_get_ul out-of-bounds	
+CVE-2026-138211	CCExtractor MP4 AVC track parser mp4.c process_avc_sample out-of-bounds	
+CVE-2026-138212	CCExtractor lib_ccx avc_functions.c sei_message null pointer dereference	
+CVE-2026-138213	KhronosGroup KTX-Software info.c validateDFD out-of-bounds	
+CVE-2026-138214	OSGeo libgeotiff Copy Loop geotifcp.c cpStripToTile buffer overflow	
+CVE-2026-138215	OSGeo libgeotiff listgeo geotiff_proj4.c GTIFProj4ToLatLong out-of-bounds write	
+CVE-2026-138216	kyz libmspack CHM File chminfo.c print_dir out-of-bounds	
+CVE-2026-138217	itsourcecode Insurance Management System Payment Update updatePayment.php sql injection	
+CVE-2026-138218	itsourcecode Stock Management System orders.php sql injection	
+CVE-2026-138219	itsourcecode Stock Management System Login Form index.php sql injection	
 CVE-2026-13822	Google Chrome Extensions Bypass	
+CVE-2026-138220	itsourcecode Stock Management System changeUsername.php sql injection	
+CVE-2026-138221	itsourcecode Stock Management System changePassword.php sql injection	
+CVE-2026-138222	itsourcecode Stock Management System createBrand.php sql injection	
+CVE-2026-138223	David-Crty Databasement Toast Notification Helper Toast.php toast special elements in template engine	
+CVE-2026-138224	David-Crty Databasement SafeDumpFlags.php violation argument injection	
+CVE-2026-138225	D-Link R95 DHMAPI SOAP ssi SetQoSHostInfo os command injection	
+CVE-2026-138226	D-Link R95 DHMAPI SOAP interface ssi SetSecureDNSSettings os command injection	
+CVE-2026-138227	D-Link R95 DHMAPI ssi SetTimeSettings os command injection	
 CVE-2026-13823	Google Chromium Glic Use-After-Free	
 CVE-2026-13824	Google Chromium Extensions Privilege Escalation	
 CVE-2026-13825	Google Chromium Use of Uninitialized Use	
@@ -335147,25 +335218,73 @@ CVE-2026-13826	Google Chrome - Inappropriate Implementation
 CVE-2026-138261	Listmonk 2.3.0 through 7.0.0-beta.2 Unpublished Campaign Disclosure via Public Archive	
 CVE-2026-138262	WinFsp before 2.2.26323 Kernel Pool Out-of-Bounds Write via FspEaBufferFromFileSystemValidate	
 CVE-2026-13827	Google Chrome - Use-After-Free	
+CVE-2026-138274	Tenda W12 Web Management httpd loginCheck improper authentication	
+CVE-2026-138275	itsourcecode Sales and Inventory Management System Project In PHP emp_searchfrm.php sql injection	
+CVE-2026-138276	ThingsBoard Admin Settings AdminController.java getAdminSettings improper authorization	
+CVE-2026-138278	D-Link DIR-X1860Z routerd liblubus.so hexString2bin stack-based overflow	
+CVE-2026-138279	D-Link DIR-X1860Z telnet os command injection	
 CVE-2026-13828	Google Chromium Information Disclosure	
+CVE-2026-138280	Tenda FH1201 login.asp authSecurityHandler improper authentication	
+CVE-2026-138281	Tenda FH1201 Web UI ate authSecurityHandler missing authentication	
+CVE-2026-138282	Tenda FH1201 ate TendaAte stack-based overflow	
+CVE-2026-138283	Tenda FH1201 httpd UploadCfg data authenticity	
+CVE-2026-138284	Tenda FH1201 Login Authentication httpd authSecurityHandler stack-based overflow	
+CVE-2026-138285	Tenda FH1201 Httpd Service UploadCfg webCgiGetUploadFile stack-based overflow	
+CVE-2026-138286	ComputerUseAgent AutoCua Telegram Remote-Control Service service.py _is_owner_chat improper authentication	
+CVE-2026-138287	D-Link DSL-2640B Endpoint portmapcfg.cmd cgiPortMapQrySwitch os command injection	
+CVE-2026-138288	D-Link DSL-2640B wancfg.cmd cgiWanCfg os command injection	
+CVE-2026-138289	D-Link DSL-2640B DMZ Host setDmzHost os command injection	
 CVE-2026-13829	Google Chrome - Insufficient Validation	
+CVE-2026-138290	D-Link DSL-2640B IP Filter scinflt os command injection	
+CVE-2026-138291	Droidrun Mobilerun FastAgent Coordinate-Action Guard fast_agent.py handle_llm_input failing open	
+CVE-2026-138292	Droidrun Mobilerun loader.py load insecure default initialization of resource	
 CVE-2026-138293	emailjs 3.2.0 before 5.0.4 Recipient Injection via addressparser Tokenizer	
 CVE-2026-138294	GPAC before 26.07.0 Path Traversal via httpout Server Filter	
 CVE-2026-138295	Net-SNMP snmpd through 5.9.5.2 and 5.10.pre1 before 5.10.pre3 Heap Out-of-Bounds Write via view_parse_oid	
+CVE-2026-138297	MayDay-wpf snow-cli Subagent Tool Approval subAgentToolApproval.ts checkAndApproveTools improper authorization	
+CVE-2026-138298	MayDay-wpf snow-cli Team Mode teamExecutor.ts executeTeammate improper authorization	
 CVE-2026-138299	CherryTree through 1.7.3 Local File Read via LaTeX Filter Bypass	
 CVE-2026-13830	Google Chrome - Use-After-Free	
 CVE-2026-138300	CherryTree through 1.7.3 Denial of Service via Malformed XML Attributes	
 CVE-2026-138301	Assimp through 6.0.6 Integer Overflow via OgreBinarySerializer::ReadGeometryVertexBuffer	
+CVE-2026-138304	Espruino RegExp jswrap_regexp.c matchhere out-of-bounds write	
+CVE-2026-138305	Espruino Storage jsflash.c jsfReadFile integer overflow	
+CVE-2026-138306	Youzan ZanProxy Plugin Installation plugin.ts add missing authentication	
+CVE-2026-138307	itsourcecode Stock Management System createProduct.php sql injection	
+CVE-2026-138308	Ylianst MeshCentral meshuser.js serverCommandAddDeviceUser privileges management	
 CVE-2026-13831	Google Chromium Out-of-Bounds Read and Write	
 CVE-2026-13832	Google Chromium Headless Use-After-Free	
 CVE-2026-13833	Google Chrome - Cross-Site Scripting	
 CVE-2026-13834	Google Chromium ANGLE Insufficient Validation	
+CVE-2026-138340	KDE Smb4K mishandles '.' as the name of a share	
+CVE-2026-138341	KDE Smb4K - Authenticated SMB Protocol Injection	
+CVE-2026-138345	Y Soft SAFEQ Cloud PC Client for Windows Local Data File Read and Write	
+CVE-2026-138346	Y Soft SAFEQ Cloud PC Client - Local File Inclusion	
 CVE-2026-13835	Google Chromium XML Inappropriate implementation	
 CVE-2026-13836	Google Chromium CSS Inappropriate implementation	
+CVE-2026-138368	lwext4 through 1.0.0 Out-of-Bounds Read via ext4_dir_dx_checksum	
+CVE-2026-138369	lwext4 through 1.0.0 Out-of-Bounds Write in ext4_fs_init_block_bitmap	
 CVE-2026-13837	Google Chromium CSS Spoofing	
+CVE-2026-138370	lwext4 through 1.0.0 Out-of-Bounds Write via ext4_fs_mark_bitmap_end	
+CVE-2026-138371	lwext4 through 1.0.0 Divide-by-Zero via ext4_fs_init_inode_table	
+CVE-2026-138372	Embed Lottie Player before 1.4.0 Stored XSS via Block Link Attribute	
+CVE-2026-138373	Starlink AST before 9.6.0 Heap Buffer Overflow via astLoadFrame Axis Permutation	
+CVE-2026-138374	AsyncSSH 2.7.0 before 2.24.2 Argument Injection via ProxyCommand Token Substitution	
+CVE-2026-138375	AsyncSSH 2.20.0 before 2.24.2 Environment Variable Disclosure via Config Token Expansion	
+CVE-2026-138376	AsyncSSH 1.13.1 before 2.24.2 Improper Authentication via Host-Based Auth Key Carry-Over	
+CVE-2026-138377	AsyncSSH 1.13.1 before 2.24.2 Improper Certificate Validation via known_client_hosts	
+CVE-2026-138378	react-native-pure-jwt before 3.1.1 JWT Signature Verification Bypass via alg none	
+CVE-2026-138379	flare-redact before 1.13.1 Redaction Bypass via Non-String Sensitive Values	
 CVE-2026-13838	Google Chromium CSS Inappropriate implementation	
+CVE-2026-138380	MediaInfoLib before 26.10 Heap-Based Buffer Over-Read via File_Ogg::Data_Parse	
+CVE-2026-138381	GNU LibreDWG 0.14 before 0.15 Use-After-Free via OLE2FRAME DXF Import	
+CVE-2026-138382	Assimp 5.3.0 through 6.0.6 Use-After-Free and Double Free via IRR Importer	
+CVE-2026-138383	Gokapi 2.2.4 File Request MaxSize Limit Bypass via apiChunkUploadRequestComplete	
 CVE-2026-13839	Google Chromium CSS Inappropriate implementation	
 CVE-2026-13840	Google Chromium Cross-origin Data Disclosure	
+CVE-2026-138404	Unix-like: Logs can be accessed by a shared directory	
+CVE-2026-138406	Another local user's pgenlist.dll runs in the application	
+CVE-2026-138408	Forgejo Authentication Bypass via Email_verified	
 CVE-2026-13841	Google Chromium - Integer Overflow	
 CVE-2026-13842	Chrome - Inappropriate Implementation	
 CVE-2026-13843	Chrome - Insufficient Validation	

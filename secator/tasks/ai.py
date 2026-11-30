@@ -35,7 +35,7 @@ from secator.ai.session import (
 	print_session_results)
 from secator.ai.utils import (
 	call_llm, init_llm, setup_ai, format_llm_status, parse_text_tool_calls,
-	_decrypt_dict, _build_action_display, TOOL_ACK_RESULT,
+	_decrypt_dict, _build_action_display, TOOL_ACK_RESULT, LLMRefusalError,
 )
 
 
@@ -347,6 +347,9 @@ class ai(PythonRunner):
 		"temperature": {"type": float, "default": CONFIG.addons.ai.temperature, "help": "LLM temperature"},
 		"dry_run": {"is_flag": True, "default": False, "help": "Show without executing"},
 		"intent_model": {"type": str, "default": CONFIG.addons.ai.intent_model, "help": "Model for intent detection"},
+		"fallback_model": {
+			"type": str, "default": CONFIG.addons.ai.fallback_model,
+			"help": "Model a declined (safety-refused) turn is retried on once"},
 		# Extra (non-core) tools to add on top of the mode's baseline for this run, by name or
 		# fnmatch glob (e.g. add_suggestion, sysreptor_*). Merged with CONFIG.addons.ai.extra_tools;
 		# every exact name must resolve to a loaded tool; a glob expands to the matching external
@@ -1110,6 +1113,7 @@ class ai(PythonRunner):
 			model=self.model,
 			api_key=self.api_key,
 			api_base=self.api_base,
+			fallback_model=getattr(self, "fallback_model", ""),
 			encryptor=self.encryptor,
 			dry_run=self.dry_run,
 			verbose=self.verbose,
@@ -1210,9 +1214,27 @@ class ai(PythonRunner):
 				# Feed the TUI meta bar with this turn's guardrail/mode/context state.
 				self._report_tui_meta(token_count, ctx_window)
 
-				msg = format_llm_status(token_count, ctx_window, by_role)
-				with maybe_status(msg, spinner="dots"):
-					result = call_llm(messages, self.model, self.temp, self.api_base, self.api_key, tools=self.tool_schemas)
+				msg = format_llm_status(token_count, ctx_window, by_role, model=self.model)
+				for overflow_retry in range(4):
+					try:
+						with maybe_status(msg, spinner="dots"):
+							result = call_llm(
+								messages, self.model, self.temp, self.api_base, self.api_key, tools=self.tool_schemas)
+						break
+					except LLMRefusalError as e:
+						result = yield from self._after_refusal(e, messages, msg)
+						break
+					except litellm.ContextWindowExceededError:
+						if overflow_retry == 3:
+							raise
+						# The endpoint serves a smaller window than the one the history is trimmed to
+						# (e.g. a model LiteLLM does not know): trim to 3/4 of what was sent and retry.
+						sent = min(self.history.count_tokens(self.model), self.history._trim_budget(self.max_tokens_total))
+						self.max_tokens_total = int(sent * 0.75)
+						yield Warning(message=(
+							f"Prompt over the context window of '{self.model}': retrying with history trimmed to "
+							f"{self.max_tokens_total} tokens."))
+						messages = self.history.to_messages(max_tokens_total=self.max_tokens_total)
 
 				# reset rate-limit guard on success
 				rate_limit_streak = 0
@@ -1252,19 +1274,19 @@ class ai(PythonRunner):
 				# giving up with an accurate, actionable message.
 				MAX_EMPTY_RETRIES = 5  # a bit generous so OpenRouter route-roulette can recover
 				if not content and not tool_calls:
-					# A provider CONTENT FILTER block is different from a transient empty
-					# body: retrying rarely helps (the same content re-triggers moderation)
-					# and killing the task forces the user to re-send, which reboots a new
-					# worker. Instead warn ONCE and WAIT for the user to steer (refine the
-					# request / switch model) in THIS worker — no retry spam, no kill+reboot.
-					# (If the user takes too long the wait exits cleanly via UserInputTimeout
-					# and their next message respawns and continues — same graceful path.)
-					if finish_reason == "content_filter":
-						yield Warning(message=(
-							"The model provider's content filter blocked this response "
-							"(finish_reason=content_filter) — intermittent, route-dependent moderation, "
-							"not a secator or tool-calling issue. Refine your request (or switch model) "
-							"and I'll continue."))
+					# A declined turn (safety refusal / content filter, already shown once by
+					# _after_refusal) is different from a transient empty body: retrying gets the
+					# same answer, and killing the task forces the user to re-send, which reboots
+					# a new worker. Instead WAIT for the user to steer (refine the request / switch
+					# model) in THIS worker. (If the user takes too long the wait exits cleanly via
+					# UserInputTimeout and their next message respawns and continues.)
+					if finish_reason in ("content_filter", "refusal"):
+						if finish_reason == "content_filter":  # a filter block call_llm did not raise
+							yield Warning(message=(
+								"The model provider's content filter blocked this response "
+								"(finish_reason=content_filter) — intermittent, route-dependent moderation, "
+								"not a secator or tool-calling issue. Refine your request (or switch model) "
+								"and I'll continue."))
 						self._save_history()   # end of turn: persist before waiting on the user
 						result = self._prompt_and_redetect([])
 						if result is None:
@@ -1494,6 +1516,10 @@ class ai(PythonRunner):
 					yield Error(message='Check api_base and connectivity: `secator config set addons.ai.api_base <URL>`')
 					self._save_history()
 					return
+				elif isinstance(e, LLMRefusalError):  # a retry is declined the same way: say so once
+					yield Error(message=str(e))
+					self._save_history()
+					return
 				yield Error.from_exception(e)
 				self._save_history()
 				return
@@ -1579,6 +1605,7 @@ class ai(PythonRunner):
 		self.max_workers = self.get_opt_value("max_workers")
 		self.max_iterations = self.get_opt_value("max_iterations")
 		self.temp = self.get_opt_value("temperature")
+		self.fallback_model = self.get_opt_value("fallback_model")
 		self.dry_run = self.run_opts.get("dry_run", False)
 		self.verbose = self.run_opts.get("verbose", False)
 		self.context_warnings = self.get_opt_value("context_warnings")
@@ -1768,7 +1795,9 @@ class ai(PythonRunner):
 				prompt = maybe_encrypt(self.prompt, getattr(self, "encryptor", None))
 				messages = [{"role": "user", "content": f"{selection_prompt}\n{prompt}"}]
 				with maybe_status("[bold orange3]Detecting intent...[/]", spinner="dots"):
-					result = call_llm(messages, self.intent_model, temperature=0.3, api_base=self.api_base, api_key=self.api_key)  # noqa: E501
+					result = call_llm(
+						messages, self.intent_model, temperature=0.3, api_base=self.api_base, api_key=self.api_key,
+						purpose='intent detection')
 				self._account_usage(result.get("usage"))
 				mode = normalize_mode(result["content"])
 				if mode in MODES:  # honor any real mode (incl. exploit), don't discard it
@@ -1833,7 +1862,7 @@ class ai(PythonRunner):
 		return {"messages": msgs, "encrypted": self.encryptor is not None}
 
 	def _report_tui_meta(self, token_count=None, ctx_window=None):
-		"""Report the live guardrail/mode/context state to the TUI meta bar (local only).
+		"""Report the live guardrail/mode/context/model state to the TUI meta bar (local only).
 
 		Best-effort: a missing TUI, a worker run, or any error must never affect the run.
 		Subagents report via their own ``token_usage`` items (handled in the TUI), so this
@@ -1861,7 +1890,8 @@ class ai(PythonRunner):
 				dangerous=bool(self.dangerous),
 				mode=normalize_mode(self.mode) or "auto",
 				mode_is_auto=getattr(self, "mode_is_auto", True),
-				ctx_pct=pct)
+				ctx_pct=pct,
+				model=self.model)
 			# keep the top-delimiter conversation label in sync with the resolved/renamed name
 			name = getattr(self, "session_name", "") or ""
 			if name and hasattr(tui, "tui_set_session_name"):
@@ -1995,6 +2025,26 @@ class ai(PythonRunner):
 			time.sleep(poll_interval)
 			elapsed += poll_interval
 		return False
+
+	def _after_refusal(self, refusal, messages, status_msg):
+		"""A turn the model declined: retry it once on the fallback model, else say why once.
+
+		Returns the call result. A declined turn comes back empty with finish_reason="refusal",
+		which ends the turn and waits for the user, as a content-filter block does.
+		"""
+		fallback = getattr(self, "fallback_model", "")
+		# A `reasoning_extraction` refusal is about how the request is worded, not the model.
+		if fallback and fallback != self.model and refusal.category != 'reasoning_extraction':
+			yield Warning(message=(
+				f"'{self.model}' declined this turn ({refusal.category or 'refusal'}); retrying it on '{fallback}'."))
+			self._account_usage(refusal.usage)  # the declined call's prompt is billed too
+			try:
+				with maybe_status(status_msg, spinner="dots"):
+					return call_llm(messages, fallback, self.temp, self.api_base, self.api_key, tools=self.tool_schemas)
+			except LLMRefusalError as e:
+				refusal = e
+		yield Warning(message=str(refusal))
+		return {"content": "", "tool_calls": [], "usage": refusal.usage, "finish_reason": "refusal"}
 
 	# -------------------------------------------------------------------------
 	# Summarization / compaction

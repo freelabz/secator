@@ -45,6 +45,16 @@ def _col_expr(field: str) -> str:
 	return f"json_extract(data, '$.{field}')"
 
 
+def _regex_clause(field: str, expr: str) -> str:
+	"""`field REGEXP ?`, matching a list field element by element like Mongo does. Any other
+	value (scalar, object as JSON text, missing as NULL) is matched whole, as before."""
+	if field in MIRRORED_COLUMNS:
+		return f'{expr} REGEXP ?'
+	path = f"'$.{field}'"
+	values = f"CASE json_type(data, {path}) WHEN 'array' THEN {expr} ELSE json_array({expr}) END"
+	return f'EXISTS (SELECT 1 FROM json_each({values}) WHERE value REGEXP ?)'
+
+
 def _build_where(query: dict):
 	"""Translate a MongoDB-style query dict into a parameterized SQL WHERE fragment.
 
@@ -110,11 +120,11 @@ def _build_where(query: dict):
 					clauses.append(f'{expr} REGEXP ?')
 					params.append('(?i)' + re.escape(str(val)))
 				elif op == '$regex':
-					clauses.append(f'{expr} REGEXP ?')
+					clauses.append(_regex_clause(key, expr))
 					params.append(str(val))
 				elif op == '$not' and isinstance(val, dict) and '$regex' in val:
 					# Negated regex from '!~='.
-					clauses.append(f'{expr} NOT REGEXP ?')
+					clauses.append('NOT ' + _regex_clause(key, expr))
 					params.append(str(val['$regex']))
 				# unknown operators are ignored, matching the json backend
 		else:
