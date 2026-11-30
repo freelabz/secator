@@ -124,16 +124,18 @@ def _target_shape(target):
 	re-implemented here. `resolve=False` keeps this pure (no DNS).
 	"""
 	info = classify_target(target, resolve=False)
-	is_url = info.type == URL
-	if info.type not in NETWORK_TYPES or info.type == HOST_PATH:
-		# A scheme-less `host/path` (typed host_path, or str for a single-label host) is a
-		# URL grant with an implicit https scheme -- re-parse it as one (wildcards/regexes/
-		# paths excluded). Non-promotable -> genuinely non-network.
+	is_url = info.type in (URL, HOST_PATH)
+	if info.type not in NETWORK_TYPES:
+		# A scheme-less `host/path` is typed `str` by the classifier; it's a URL grant
+		# with an implicit https scheme -- re-parse it as one (wildcards/regexes/paths
+		# excluded). Non-promotable -> genuinely non-network.
 		promoted = _as_schemeless_url(target)
 		if promoted is None:
 			return None
 		target, info, is_url = promoted, classify_target(promoted, resolve=False), True
 	canonical = canonicalize_target(target)
+	if info.type == HOST_PATH:  # scheme-less web target: match it as the https URL, like a URL grant
+		canonical = 'https://' + canonical
 	# A target the classifier typed as IP/CIDR but that ipaddress can't actually
 	# parse (a malformed / not-really-an-IP string, e.g. a leaked `HOST:...` token)
 	# must not raise out of the scope check — treat it as an unparseable target
@@ -146,8 +148,8 @@ def _target_shape(target):
 		# URL / HOST / HOST_PORT (and `localhost`, typed IP but not a real IP literal):
 		# pull the host out (strips scheme / port / path). Only URL targets carry a
 		# path; keep it so path-scoped scope entries can match it.
-		host = _target_host(canonical, info.type)
-		path = urlparse(canonical).path if info.type == URL else ''
+		host = _target_host(canonical, URL if is_url else info.type)
+		path = urlparse(canonical).path if is_url else ''
 		if _is_ip_literal(host):
 			# IP literal hiding in a url / host:port (8.8.8.8:443, http://8.8.8.8/) --
 			# match it by network containment, never as a hostname string.

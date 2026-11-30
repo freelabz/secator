@@ -89,6 +89,7 @@ class TestHostPathTargets(unittest.TestCase):
         for target in packed:
             self.assertEqual(autodetect_type(target), STRING, target)
         self.assertNotEqual(autodetect_type('/etc/passwd'), HOST_PATH)
+        self.assertNotEqual(autodetect_type('[10.0.0.1]/x'), HOST_PATH)  # only IPv6 goes in brackets
         self.assertEqual(autodetect_type('10.0.0.1/24'), CIDR_RANGE)
 
     def test_task_inputs(self):
@@ -105,8 +106,14 @@ class TestHostPathTargets(unittest.TestCase):
             self.assertEqual(httpx(['example.com:80/test'], in_scope=['other.com']).inputs, [])
             self.assertEqual(httpx(['10.0.0.1/x'], in_scope=['10.0.0.0/24']).inputs, ['10.0.0.1/x'])
             self.assertEqual(httpx(['10.0.0.1/x'], out_of_scope=['10.0.0.1']).inputs, [])
+            # Regex metacharacters in the path, a bracketed IPv6 host or a bad port do not bypass scope.
+            targets = ['evil.com/?a=1', 'evil.com/a+b', 'evil.com/a|b', '[::1]:8080/x', 'evil.com:99999/x']
+            self.assertEqual(httpx(targets, in_scope=['example.com']).inputs, [])
+            self.assertEqual(httpx(targets, out_of_scope=['evil.com', '::1']).inputs, [])
         with mock.patch('secator.runners._base.resolve_host', return_value=True):
             self.assertEqual(httpx(['dc01/app'], in_scope=['corp.local']).inputs, [])
+            self.assertEqual(httpx(['dc01/app'], in_scope=['dc01'], out_of_scope=['https://dc01/app']).inputs, [])
+            self.assertEqual(httpx(['dc01/app'], in_scope=['dc01']).inputs, ['dc01/app'])
 
 
 if __name__ == '__main__':

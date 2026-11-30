@@ -1238,7 +1238,7 @@ def autodetect_type(target):
 	elif len(target) < 255 and Path(target).exists():
 		return PATH
 	elif (
-		(host_path := re.fullmatch(r'(\[[\w:.]+\]|[\w.-]+)(?::\d{1,5})?/[^\s,;~]*', target, re.ASCII))
+		(host_path := re.fullmatch(r'(\[[\w.]*:[\w:.]*\]|[\w.-]+)(?::\d{1,5})?/[^\s,;~]*', target, re.ASCII))
 		and autodetect_type(host_path[1].strip('[]')) in (HOST, IP)
 	):
 		# Scheme-less 'example.com:80/admin' or '10.0.0.1/admin': a web target the tool picks the scheme for.

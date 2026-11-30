@@ -1602,7 +1602,7 @@ class Runner:
 			input_type = autodetect_type(_input)
 			input_types = self.config.input_types
 			if input_types and input_type == HOST_PATH and STRING in input_types and HOST_PATH not in input_types:
-				input_type = STRING  # typed str before host_path existed (e.g. 'quay.io/org/image' for grype)
+				input_type = STRING  # a host_path is also a valid str (e.g. image 'quay.io/org/image' for grype)
 			if input_types and input_type in (SLUG, STRING) and input_type not in input_types:
 				# An internal name ('dc01', 'dc01:445', 'dc01/app') may only resolve where the tool runs: keep it
 				# when dispatching, and accept it as a host in the worker (or a local run) if it resolves there.
@@ -1615,7 +1615,7 @@ class Runner:
 					if resolve_host(host, 2, system=True):
 						input_type = host_type
 						scope = self.run_opts.get('in_scope'), self.run_opts.get('out_of_scope')
-						if not host_in_scope(host, *scope, as_host=True):
+						if not host_in_scope(f'https://{_input}' if path else host, *scope, as_host=not path):
 							self.inputs.remove(_input)
 							self.add_result(Info(message=f'Target [bold blue]{_input}[/] skipped (out of scope)'))
 							continue
