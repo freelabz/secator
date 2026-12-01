@@ -455,8 +455,8 @@ def test_response_that_is_no_answer_becomes_a_reply(name):
 		assert text in reply.error
 	for text in forbidden:
 		assert text not in reply.error
-	if stop == "refusal":
-		assert reply.usage["prompt_tokens"] == body["usage"]["prompt_tokens"]  # a declined call is metered
+	if isinstance(body, dict) and body.get("usage") and stop == "refusal" or name == "nothing_generated":
+		assert reply.usage["prompt_tokens"] == body["usage"]["prompt_tokens"]  # a call that was billed is metered
 
 
 def test_no_choices_reports_the_response_fields(completion):
@@ -465,7 +465,7 @@ def test_no_choices_reports_the_response_fields(completion):
 		id="resp-1", choices=[], stop_reason="end_turn", error={"message": "upstream rejected the request"},
 		detail="gateway note", usage={"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5})
 	reply, _ = _call(purpose="compaction")
-	assert reply.stop == "error"
+	assert reply.stop == "error" and reply.usage["tokens"] == 5   # billed by the provider: accounted
 	for expected in ("no choices for model test-model (compaction call)", "resp-1", "end_turn",
 	                 "upstream rejected the request", "gateway note", "'prompt_tokens': 5"):
 		assert expected in reply.error

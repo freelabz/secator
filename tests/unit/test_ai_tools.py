@@ -1,10 +1,14 @@
 """Tests for secator.ai.tools module."""
+import pytest
 import json
 import types
 import unittest
 from unittest import mock
 
 from secator.definitions import ADDONS_ENABLED
+
+if ADDONS_ENABLED['ai']:
+	from secator.ai.interactivity import Frontend
 
 
 def _tool_call(name, arguments, call_id="call_1"):
@@ -143,14 +147,14 @@ class TestBuildToolSchemas(unittest.TestCase):
 
 	def test_scan_mode_returns_all_tools(self):
 		from secator.ai.tools import build_tool_schemas, TOOL_SCHEMAS
-		schemas = build_tool_schemas("scan")
-		self.assertEqual(len(schemas), len(TOOL_SCHEMAS))
+		schemas = build_tool_schemas("scan", backend=Frontend())
+		self.assertEqual(len(schemas), len(TOOL_SCHEMAS) + 1)
 		names = {s["function"]["name"] for s in schemas}
-		self.assertEqual(names, set(TOOL_SCHEMAS.keys()))
+		self.assertEqual(names, set(TOOL_SCHEMAS.keys()) | {"stop"})  # `stop` comes from the front end
 
 	def test_chat_mode_excludes_task_and_workflow(self):
 		from secator.ai.tools import build_tool_schemas
-		schemas = build_tool_schemas("chat")
+		schemas = build_tool_schemas("chat", backend=Frontend())
 		names = {s["function"]["name"] for s in schemas}
 		# chat is strictly read-only (#1469): no escalation (run_task/run_workflow),
 		# no shell, no finding writes — it keeps query + the same-mode run_subagent helper.
@@ -163,7 +167,7 @@ class TestBuildToolSchemas(unittest.TestCase):
 
 	def test_exploit_mode_includes_query(self):
 		from secator.ai.tools import build_tool_schemas
-		schemas = build_tool_schemas("exploit")
+		schemas = build_tool_schemas("exploit", backend=Frontend())
 		names = {s["function"]["name"] for s in schemas}
 		self.assertIn("query_workspace", names)
 		self.assertIn("run_task", names)
@@ -182,7 +186,7 @@ class TestBuildToolSchemas(unittest.TestCase):
 		subagents — but it writes NO findings (add_finding/mark_vuln_*) and cannot
 		change_mode (terminal, host-side mode)."""
 		from secator.ai.tools import build_tool_schemas
-		names = {s["function"]["name"] for s in build_tool_schemas("contribute")}
+		names = {s["function"]["name"] for s in build_tool_schemas("contribute", backend=Frontend())}
 		for t in ("run_task", "run_workflow", "run_shell", "run_subagent",
 		          "web_search", "fetch_url", "update_plan"):
 			self.assertIn(t, names, t)
@@ -211,7 +215,7 @@ class TestBuildToolSchemas(unittest.TestCase):
 		adversarial fan-out, add_finding to record the Exploit) but NOT change_mode — it
 		already has the top surface and must not escalate/de-escalate."""
 		from secator.ai.tools import build_tool_schemas
-		names = {s["function"]["name"] for s in build_tool_schemas("research")}
+		names = {s["function"]["name"] for s in build_tool_schemas("research", backend=Frontend())}
 		for t in ("run_shell", "web_search", "run_subagent", "add_finding", "run_task",
 		          "run_workflow", "query_workspace", "mark_vuln_exploited"):
 			self.assertIn(t, names, t)
@@ -224,7 +228,7 @@ class TestBuildToolSchemas(unittest.TestCase):
 		from secator.ai.tools import build_tool_schemas
 
 		def names(**kw):
-			return {s["function"]["name"] for s in build_tool_schemas(**kw)}
+			return {s["function"]["name"] for s in build_tool_schemas(backend=Frontend(), **kw)}
 		self.assertIn("change_mode", names(mode="chat", mode_is_auto=True))       # auto chat
 		self.assertNotIn("change_mode", names(mode="chat", mode_is_auto=False))   # pinned read-only chat
 		self.assertIn("change_mode", names(mode="scan", mode_is_auto=False))    # pinned scan
@@ -243,15 +247,15 @@ class TestBuildToolSchemas(unittest.TestCase):
 
 	def test_unknown_mode_falls_back_to_chat(self):
 		from secator.ai.tools import build_tool_schemas
-		chat_schemas = build_tool_schemas("chat")
-		unknown_schemas = build_tool_schemas("nonexistent_mode")
+		chat_schemas = build_tool_schemas("chat", backend=Frontend())
+		unknown_schemas = build_tool_schemas("nonexistent_mode", backend=Frontend())
 		chat_names = {s["function"]["name"] for s in chat_schemas}
 		unknown_names = {s["function"]["name"] for s in unknown_schemas}
 		self.assertEqual(chat_names, unknown_names)
 
 	def test_returns_list_of_dicts(self):
 		from secator.ai.tools import build_tool_schemas
-		schemas = build_tool_schemas("scan")
+		schemas = build_tool_schemas("scan", backend=Frontend())
 		self.assertIsInstance(schemas, list)
 		for s in schemas:
 			self.assertIsInstance(s, dict)
@@ -276,7 +280,8 @@ class _AdmissionCase(unittest.TestCase):
 	def _admit(self, name, arguments):
 		from secator.ai.actions import ActionContext
 		from secator.ai.tools import TOOLS_BY_NAME
-		ctx = ActionContext(targets=["127.0.0.1"], model="m", dry_run=True)
+		# Admission is the subject: every registered tool is offered and the permission engine is bypassed.
+		ctx = ActionContext(targets=["127.0.0.1"], model="m", dry_run=True, tools=set(TOOLS_BY_NAME), dangerous=True)
 		tool = TOOLS_BY_NAME.get(name)
 		if tool is None:
 			return _execute([_tool_call(name, arguments)], ctx)
@@ -418,7 +423,7 @@ class TestAdmission(_AdmissionCase):
 
 	def test_bare_stop_ends_the_turn(self):
 		from secator.ai.actions import ActionContext
-		items, out = _execute([_tool_call("stop", None)], ActionContext(targets=[], model="m"))
+		items, out = _execute([_tool_call("stop", None)], ActionContext(targets=[], model="m", tools={"stop"}))
 		self.assertEqual([(i.ai_type, i.content) for i in items], [("stopped", "completed")])
 		self.assertEqual(out.results, [])  # the end of the turn gets no tool result
 
@@ -429,6 +434,7 @@ class TestAdmission(_AdmissionCase):
 			self.assertEqual(self._action(call), "list_runners", empty)
 			self.assertEqual(call.description, "list_runners")
 
+	@pytest.mark.shell_parser
 	def test_tool_outside_the_turn_offer_is_rejected(self):
 		"""A registered tool the turn does not offer (`ctx.tools`) is rejected as unavailable."""
 		from secator.ai.actions import ActionContext

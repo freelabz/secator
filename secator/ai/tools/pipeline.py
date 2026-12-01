@@ -90,7 +90,7 @@ def execute(tool_calls, ctx):
 	A prompt nobody answers in time ends the batch with ``UserInputTimeout``, a revoked run with ``Aborted``:
 	nothing is recorded for it.
 	"""
-	out, seen, segment = Outcome(), len(ctx.results or ()), []
+	out, seen, segment = Outcome(), len(ctx.results), []
 	try:
 		for index, tool_call in enumerate(tool_calls):
 			answered, call = len(out.results), None
@@ -118,8 +118,7 @@ def execute(tool_calls, ctx):
 		yield from _run_segment(segment, ctx, out)
 	finally:
 		# Items are kept as objects while the batch runs: whoever consumes them (a runner) completes them.
-		if ctx.results is not None:
-			ctx.results[seen:] = [r.toDict() if isinstance(r, OutputType) else r for r in ctx.results[seen:]]
+		ctx.results[seen:] = [r.toDict() if isinstance(r, OutputType) else r for r in ctx.results[seen:]]
 	out.results.sort(key=lambda result: result.index)
 	return out
 
@@ -176,7 +175,7 @@ def _admit(tool_call, ctx, out):
 	if tool is None:
 		yield incomplete("unknown", f"unknown tool '{name}'")
 		return None
-	if ctx.tools is not None and name not in ctx.tools:
+	if name not in ctx.tools:
 		yield reject("unavailable", f"tool '{name}' is not available in the current mode",
 		             "rejected: not available in this mode", hint="Use only the tools offered for this turn.")
 		return None
@@ -308,22 +307,18 @@ def _denial_text(verdict, after_prompt=False):
 
 def ask(ctx, question, permission_type, value, deny_message, command=""):
 	"""Put one approval to the front end; generator returning a ``Denial`` or None. Only "allow" approves."""
-	answer = None
-	if ctx.backend is not None:
-		answer = yield from ctx.backend.ask(Prompt(
-			"permission", question, ["allow", "allow_all", "deny"], ptype=permission_type, value=value, command=command))
-		if answer is not None and answer.steers:
-			raise Interjected(answer.steers)
-		if not ctx.backend.interactive:
-			return Denial(f"{deny_message} ({UNANSWERED_ASK})", unanswered=True)
+	answer = yield from ctx.backend.ask(Prompt(
+		"permission", question, ["allow", "allow_all", "deny"], ptype=permission_type, value=value, command=command))
+	if answer is not None and answer.steers:
+		raise Interjected(answer.steers)
+	if not ctx.backend.interactive:
+		return Denial(f"{deny_message} ({UNANSWERED_ASK})", unanswered=True)
 	return None if answer is not None and answer.text == "allow" else Denial(deny_message)
 
 
 def authorize(call, ctx):
 	"""Check one call against the permission engine, asking when it says so; returns a ``Denial`` or None."""
 	engine = ctx.permission_engine
-	if engine is None:
-		return None
 	tool = _tool(call.name)
 	request = tool.permission(call)
 	denied = next(filter(None, (url_denial(engine, url) for url in tool.urls(call))), None)
@@ -388,10 +383,10 @@ def _items(step, tool, call, ctx):
 	except ToolError as e:
 		yield (Warning if e.level == "warning" else Error)(message=str(e), _context=context)
 	except Exception as e:  # a failing tool is that call's result, never the end of the run
-		trace = traceback.format_exc()
-		detail = "\n".join([f"{type(e).__name__}: {e}" if str(e) else type(e).__name__] + trace.strip().splitlines()[-6:])
+		detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+		# Where it failed is said once, by the traceback: its last frames are enough for the model.
 		yield Error(message=f"Action failed with error: {clip(detail, 400)}\nFix the issue and try again.",
-		            traceback=trace, _context=context)
+		            traceback="\n".join(traceback.format_exc().strip().splitlines()[-6:]), _context=context)
 	return True
 
 
@@ -522,8 +517,7 @@ def _keep(call, item, ctx):
 	# A child subagent's own items are not this call's result: the parent reads its handback.
 	if not (isinstance(item, OutputType) and context.get("subagent") and context.get("session_id") != ctx.session_id):
 		call.kept.append(item)
-	if ctx.results is not None:
-		ctx.results.append(item)
+	ctx.results.append(item)
 	return not context.get("ai_query_result")
 
 

@@ -269,7 +269,7 @@ def follow(runner, ctx):
 			except (GeneratorExit, StopIteration):
 				pass
 		raise
-	if ctx.permission_engine and runner.reports_folder:
+	if runner.reports_folder:
 		folder = str(runner.reports_folder)
 		ctx.permission_engine.add_runtime_allow([("read", f"{folder}/*"), ("read", folder)])
 

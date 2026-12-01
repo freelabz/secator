@@ -10,6 +10,7 @@ compound shell command must resolve to allow in ONE round with zero prompts (was
 - test_regression_isolated_ip_from_in_scope_hostname — RC2: isolated, an in-scope
 hostname resolved to its IP, target given as that IP -> allow, 0 prompts.
 """
+import pytest
 import unittest
 from unittest.mock import patch
 
@@ -142,6 +143,7 @@ class TestIsolatedAlwaysAllowsShellAndPath(unittest.TestCase):
 		self.assertIsNone(denial)
 		self.assertEqual(pending, 0)
 
+	@pytest.mark.shell_parser
 	def test_isolated_shell_simple(self):
 		self._assert_isolated_allow("shell-simple")
 
@@ -155,6 +157,7 @@ class TestIsolatedAlwaysAllowsShellAndPath(unittest.TestCase):
 		denial, _ = _guard(ACTIONS["shell-compound"], isolated=True, backend=SpyAuto())
 		self.assertIn("unverified targets", denial)
 
+	@pytest.mark.shell_parser
 	def test_isolated_path(self):
 		self._assert_isolated_allow("path")
 
@@ -163,6 +166,7 @@ class TestIsolatedAlwaysAllowsShellAndPath(unittest.TestCase):
 class TestIsolatedTargetScope(unittest.TestCase):
 	"""Target/scope decisions are UNAFFECTED by isolation."""
 
+	@pytest.mark.shell_parser
 	def test_isolated_target_in_scope_direct(self):
 		denial, pending = _guard(
 			{"action": "shell", "command": "curl http://10.0.0.1/"},
@@ -171,6 +175,7 @@ class TestIsolatedTargetScope(unittest.TestCase):
 		self.assertIsNone(denial)
 		self.assertEqual(pending, 0)
 
+	@pytest.mark.shell_parser
 	def test_isolated_target_in_scope_ip_from_hostname(self):
 		with patch("socket.getaddrinfo", return_value=[(None, None, None, "", ("34.118.235.207", 0))]):
 			scope = resolve_scope_hostnames(["vuln-apache.testlab.svc.cluster.local"])
@@ -182,6 +187,7 @@ class TestIsolatedTargetScope(unittest.TestCase):
 		self.assertIsNone(denial)
 		self.assertEqual(pending, 0)
 
+	@pytest.mark.shell_parser
 	def test_isolated_target_in_scope_wildcard_host(self):
 		denial, pending = _guard(
 			{"action": "shell", "command": "curl http://api.acme.com/"},
@@ -316,6 +322,7 @@ class TestObservedRegressions(unittest.TestCase):
 		self.assertEqual(engine.check_action(action).decision, "allow")
 		self.assertEqual(engine.check_action(action).decision, "ask")  # the approval covered one action
 
+	@pytest.mark.shell_parser
 	def test_regression_isolated_ip_from_in_scope_hostname(self):
 		"""RC2: in_scope hostname resolves to an IP; target given as that IP -> allow."""
 		with patch("socket.getaddrinfo", return_value=[(None, None, None, "", ("34.118.235.207", 0))]):

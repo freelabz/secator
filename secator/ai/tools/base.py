@@ -165,6 +165,11 @@ class ExternalTool(BaseTool):
 		yield from self.tool.run(action, ctx)
 
 
+def _nobody():
+	from secator.ai.interactivity import Frontend
+	return Frontend()
+
+
 @dataclass
 class ActionContext:
 	"""What a tool call runs in: the run's options, its store and permission engine, and what it spawned."""
@@ -177,7 +182,7 @@ class ActionContext:
 	dry_run: bool = False
 	verbose: bool = False
 	context: Dict = field(default_factory=dict)
-	results: Optional[List[Dict]] = None
+	results: List[Dict] = field(default_factory=list)
 	max_workers: int = 3
 	budget: Any = None        # the run's budget: a subagent gets its iteration limit
 	subagent: bool = False
@@ -185,7 +190,7 @@ class ActionContext:
 	mode_is_auto: bool = True
 	silent: bool = False
 	sync: bool = True
-	backend: Any = field(default=None, repr=False)   # the front end: who is asked, who is shown
+	backend: Any = field(default_factory=_nobody, repr=False)   # the front end: who is asked, who is shown
 	aborted: Callable = field(default=lambda: False, repr=False)   # whether the run was revoked
 	session_id: str = ""
 	isolated: bool = False    # shell commands run in a per-run container
@@ -195,13 +200,19 @@ class ActionContext:
 	dangerous: bool = False   # the operator bypasses the permission engine and the scope of children
 	permission_engine: Any = field(default=None, repr=False)
 	run_item_update_hooks: Optional[Callable] = field(default=None, repr=False)
-	tools: Optional[set] = None   # names offered to the model for this turn; None means any registered tool
+	tools: set = field(default_factory=set)   # names offered to the model for this turn: no other tool runs
 	result_budget: int = 0        # token budget of one model-facing result; 0 means the default
 	spawned_runners: Dict = field(default_factory=dict, repr=False)   # runner id -> runner this run started
 	subagent_sessions: set = field(default_factory=set, repr=False)   # session ids of its subagents
 	unapproved_streak: int = 0    # subagent: denials in a row that nobody could approve
 	blocked: Dict = field(default_factory=lambda: {"unapproved": {}, "denied": {}}, repr=False)
 	_query_engine: Any = field(default=None, repr=False)
+
+	def __post_init__(self):
+		if self.permission_engine is None:  # a context built by hand is checked like any run, with the default rules
+			from secator.ai.guardrails import PermissionEngine
+			from secator.config import CONFIG
+			self.permission_engine = PermissionEngine(CONFIG.addons.ai.permissions, targets=self.targets, workspace="")
 
 	def record_runner(self, runner, *ids):
 		"""Remember a runner this run started, under each of its ids."""
@@ -358,4 +369,4 @@ def build_tool_schemas(mode, is_subagent=False, backend=None, mode_is_auto=True,
 		if not t.injected and t.name not in excluded and (
 			tool_matches_mode(t.name, patterns, external=t.external)
 			or (t.name in extras and not mode_excludes_tool(t.name, patterns)))]
-	return schemas + (backend.extra_tools() if backend is not None else [])
+	return schemas + backend.extra_tools()

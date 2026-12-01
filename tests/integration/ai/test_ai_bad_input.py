@@ -93,7 +93,8 @@ def test_text_tool_call_is_dispatched(run_ai):
 		             '{"command": "echo from-text", "description": "x"}}</tool_call>'),
 		say('done'),
 	])
-	assert 'from-text' in run.tool_result('textcall_0_run_shell')
+	[call_id] = [tc['id'] for m in run.requests[1].messages for tc in m.get('tool_calls') or []]
+	assert call_id.startswith('textcall_') and 'from-text' in run.tool_result(call_id)
 
 
 def test_parallel_mix_of_bad_and_good_calls(run_ai, lab):

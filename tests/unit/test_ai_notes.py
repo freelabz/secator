@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
+	from secator.ai.interactivity import Frontend
 	from secator.ai.actions import ActionContext
 	from secator.ai.tools.findings import _NOTE_IDENTITY_FIELDS
 	from secator.ai.tools import TOOLS_BY_NAME, build_tool_schemas
@@ -49,9 +50,9 @@ class TestAddNoteTool(unittest.TestCase):
 
 	def test_tool_exposed_in_active_modes_only(self):
 		for mode in ('scan', 'exploit', 'research'):
-			names = [s['function']['name'] for s in build_tool_schemas(mode)]
+			names = [s['function']['name'] for s in build_tool_schemas(mode, backend=Frontend())]
 			self.assertIn('add_note', names, f'add_note missing from {mode}')
-		chat_names = [s['function']['name'] for s in build_tool_schemas('chat')]
+		chat_names = [s['function']['name'] for s in build_tool_schemas('chat', backend=Frontend())]
 		self.assertNotIn('add_note', chat_names, 'add_note must not be in read-only chat')
 
 	def test_guardrails_auto_allow(self):

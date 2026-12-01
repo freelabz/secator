@@ -1,4 +1,5 @@
 """SensitiveDataEncryptor encrypts secrets, URL credentials and auth headers, and nothing else."""
+import pytest
 import json
 import re
 import types
@@ -329,7 +330,8 @@ class TestSecretFindings(unittest.TestCase):
 		def run(tool, call, ctx):
 			yield dict(finding)
 
-		ctx = ActionContext(targets=["example.com"], model="test-model", encryptor=self.enc)
+		ctx = ActionContext(targets=["example.com"], model="test-model", encryptor=self.enc,
+		                    tools={"query_workspace", "run_task"})
 		calls = {
 			"query_workspace": {"query": {"_type": "tag"}},
 			"run_task": {"name": "httpx", "targets": ["example.com"], "description": "probe"},
@@ -354,8 +356,10 @@ class TestToolArgsDecryptToCommand(unittest.TestCase):
 	def setUp(self):
 		from secator.ai.actions import ActionContext
 		self.enc = SensitiveDataEncryptor(salt="test")
-		self.ctx = ActionContext(targets=["10.0.0.5"], model="gpt-4", dry_run=True, encryptor=self.enc)
+		self.ctx = ActionContext(targets=["10.0.0.5"], model="gpt-4", dry_run=True, encryptor=self.enc,
+		                         tools={"run_shell"})
 
+	@pytest.mark.shell_parser
 	def test_placeholders_decrypted_before_execution(self):
 		from secator.ai.tools.pipeline import dispatch
 

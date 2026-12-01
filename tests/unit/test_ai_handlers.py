@@ -34,7 +34,7 @@ class TestActionContext(unittest.TestCase):
         self.assertFalse(ctx.dry_run)
         self.assertFalse(ctx.verbose)
         self.assertEqual(ctx.context, {})
-        self.assertIsNone(ctx.results)
+        self.assertEqual(ctx.results, [])
 
     def test_action_context_with_all_params(self):
         from secator.ai.actions import ActionContext

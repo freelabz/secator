@@ -1,4 +1,5 @@
 # tests/unit/test_ai_guardrails.py
+import pytest
 import shlex
 import shutil
 import unittest
@@ -113,12 +114,19 @@ class TestGithubCloneAlwaysAllowed(unittest.TestCase):
 	covered by a public mandate but never land in a run's in_scope/out_of_scope,
 	so without a default allow they'd hit the target(*) ask on every clone."""
 
+	def setUp(self):
+		# A clone writes into the folder it runs from: one the default rules allow writes in, wherever the tests run.
+		cwd = patch('os.getcwd', return_value='/tmp/clones')
+		cwd.start()
+		self.addCleanup(cwd.stop)
+
 	def _engine(self, **kw):
 		return PermissionEngine(config=CONFIG.addons.ai.permissions, **kw)
 
 	def _clone(self, url):
 		return {"action": "shell", "command": f"git clone {url}"}
 
+	@pytest.mark.shell_parser
 	def test_git_clone_github_allowed_no_prompt(self):
 		"""A code-hosting clone resolves to allow, not ask, with no mandate scope set."""
 		for url in (
@@ -144,12 +152,14 @@ class TestGithubCloneAlwaysAllowed(unittest.TestCase):
 			self._clone("https://codeload.github.com/foo/bar/zip/main"))
 		self.assertEqual((res.decision, res.kind), ("deny", "out_of_scope"))
 
+	@pytest.mark.shell_parser
 	def test_raw_github_allowed_with_in_scope_set(self):
 		"""A raw-file fetch host is allowed even when a restrictive in_scope excludes it."""
 		res = self._engine(in_scope=["10.0.0.0/8"]).check_action(
 			{"action": "shell", "command": "curl https://raw.githubusercontent.com/foo/bar/main/poc.py"})
 		self.assertEqual(res.decision, "allow")
 
+	@pytest.mark.shell_parser
 	def test_github_allowed_even_with_hard_deny(self):
 		"""scope_hard_deny (cloud) must not block code-hosting: allowed for github.com,
 		a wildcard host, and raw.githubusercontent.com even when out of a defined scope."""
@@ -162,6 +172,7 @@ class TestGithubCloneAlwaysAllowed(unittest.TestCase):
 				res = self._engine(in_scope=["10.0.0.0/8"]).check_action(self._clone(url))
 				self.assertEqual(res.decision, "allow", f"{url} -> {res.decision} ({res.reason})")
 
+	@pytest.mark.shell_parser
 	def test_github_clone_allowed_when_isolated(self):
 		"""Isolated run + a github clone shell command still resolves to allow."""
 		res = self._engine(isolated=True).check_action(self._clone("https://github.com/foo/bar.git"))
@@ -288,6 +299,7 @@ class TestDetection(unittest.TestCase):
 		self.assertEqual(command_targets("sleep 0.5"), [])
 		self.assertIn("1.2.3.4", command_targets("nmap 1.2.3.4"))  # real IP still a target
 
+	@pytest.mark.shell_parser
 	def test_extract_command_targets_ip_hidden_in_code_string(self):
 		"""An IP buried in a `python3 -c "..."` code string (one multi-token arg the
 		per-arg walk skips) must still be extracted, so the scope gate sees it and a
@@ -377,6 +389,7 @@ class TestPermissionEngine(unittest.TestCase):
 
 	# --- Action checks ---
 
+	@pytest.mark.shell_parser
 	def test_shell_allowed(self):
 		engine = self._make_engine(allow=["shell(nmap,curl)", "target(*)"])
 		result = engine.check_action({"action": "shell", "command": "nmap -sV 10.0.0.1"})
@@ -387,6 +400,7 @@ class TestPermissionEngine(unittest.TestCase):
 		result = engine.check_action({"action": "shell", "command": "rm -rf /*"})
 		self.assertEqual(result.decision, "deny")
 
+	@pytest.mark.shell_parser
 	def test_shell_unmatched_reason_dedups_command_names(self):
 		# a command whose name repeats across subcommands must list it ONCE in the ask reason,
 		# not N times ("No rule for command(s): mk" — not "mk, mk, mk, ...").
@@ -439,6 +453,7 @@ class TestPermissionEngine(unittest.TestCase):
 
 	# --- Target checks ---
 
+	@pytest.mark.shell_parser
 	def test_target_allowed_via_targets_variable(self):
 		engine = self._make_engine(
 			allow=["shell(nmap)", "target({targets})"],
@@ -455,6 +470,7 @@ class TestPermissionEngine(unittest.TestCase):
 		result = engine.check_action({"action": "shell", "command": "nmap 169.254.169.254"})
 		self.assertEqual(result.decision, "deny")
 
+	@pytest.mark.shell_parser
 	def test_target_ask_for_unknown(self):
 		engine = self._make_engine(
 			allow=["shell(nmap)"],
@@ -490,6 +506,7 @@ class TestPermissionEngine(unittest.TestCase):
 
 	# --- Path checks ---
 
+	@pytest.mark.shell_parser
 	def test_read_path_allowed(self):
 		engine = self._make_engine(
 			allow=["shell(cat)", "read(/tmp/workspace/*)"],
@@ -506,6 +523,7 @@ class TestPermissionEngine(unittest.TestCase):
 		result = engine.check_action({"action": "shell", "command": "cat /etc/shadow"})
 		self.assertEqual(result.decision, "deny")
 
+	@pytest.mark.shell_parser
 	def test_read_path_ask(self):
 		engine = self._make_engine(
 			allow=["shell(cat)"],
@@ -515,6 +533,7 @@ class TestPermissionEngine(unittest.TestCase):
 		self.assertEqual(result.decision, "ask")
 		self.assertIn("/etc/passwd", asked(result, "read", "write"))
 
+	@pytest.mark.shell_parser
 	def test_read_path_no_rule_asks_instead_of_deny(self):
 		"""A path with no matching rule should ask (not silently deny)."""
 		engine = self._make_engine(
@@ -533,6 +552,7 @@ class TestPermissionEngine(unittest.TestCase):
 		result = engine.check_action({"action": "shell", "command": "cat /etc/shadow"})
 		self.assertEqual(result.decision, "deny")
 
+	@pytest.mark.shell_parser
 	def test_cat_etc_passwd_no_target_prompt(self):
 		"""cat /etc/passwd should NOT trigger a target prompt for 'etc.passwd'."""
 		engine = self._make_engine(
@@ -548,6 +568,7 @@ class TestPermissionEngine(unittest.TestCase):
 
 	# --- Runtime allow list expansion ---
 
+	@pytest.mark.shell_parser
 	def test_add_runtime_allow(self):
 		engine = self._make_engine(allow=["shell(nmap)"], ask=["target(*)"])
 		result = engine.check_action({"action": "shell", "command": "nmap 10.5.2.3"})
@@ -601,11 +622,13 @@ class TestInScope(unittest.TestCase):
 		return PermissionEngine(
 			config, targets=targets or [], workspace=workspace, in_scope=in_scope or [])
 
+	@pytest.mark.shell_parser
 	def test_in_scope_exact_match(self):
 		engine = self._make_engine(allow=["shell(nmap)"], in_scope=["example.com"])
 		result = engine.check_action({"action": "shell", "command": "nmap example.com"})
 		self.assertEqual(result.decision, "allow")
 
+	@pytest.mark.shell_parser
 	def test_in_scope_wildcard_match(self):
 		engine = self._make_engine(allow=["shell(nmap)"], in_scope=["*.example.com"])
 		result = engine.check_action({"action": "shell", "command": "nmap api.example.com"})
@@ -637,6 +660,7 @@ class TestInScope(unittest.TestCase):
 		result = engine.check_action({"action": "shell", "command": "nmap 169.254.169.254"})
 		self.assertEqual(result.decision, "deny")
 
+	@pytest.mark.shell_parser
 	def test_in_scope_url_host_component(self):
 		engine = self._make_engine(allow=["shell(curl)"], in_scope=["example.com"])
 		result = engine.check_action({"action": "shell", "command": "curl https://example.com/path"})
@@ -751,6 +775,7 @@ class TestPromptTarget(unittest.TestCase):
 		}
 		return PermissionEngine(config, targets=targets or [], workspace=workspace)
 
+	@pytest.mark.shell_parser
 	def test_prompt_target_adds_to_runtime_allow(self):
 		engine = self._make_engine(allow=["shell(nmap)"], ask=["target(*)"])
 		with patch(MENU, pick_menu(0)):
@@ -827,6 +852,7 @@ class TestGuardrailsIntegration(unittest.TestCase):
 		self.assertIsNotNone(denial)
 		self.assertIn("denied", denial.lower())
 
+	@pytest.mark.shell_parser
 	def test_authorize_allowed_action(self):
 		"""authorize should return None for allowed actions."""
 		engine = self._make_engine(
@@ -840,15 +866,16 @@ class TestGuardrailsIntegration(unittest.TestCase):
 		self.assertIsNone(denial)
 
 	def test_authorize_without_engine(self):
-		"""When no permission_engine is set, authorize returns None and yields nothing."""
+		"""A context built without an engine is checked against the default rules."""
 		ctx = ActionContext(targets=["example.com"], model="test")
+		self.assertIsInstance(ctx.permission_engine, PermissionEngine)
 		action = {"action": "shell", "command": "curl http://169.254.169.254/"}
 		denial, items = authorize_action(action, ctx)
-		self.assertIsNone(denial)
+		self.assertEqual(denial, "Action denied by guardrails: Denied by rule: target(169.254.169.254)")
 		self.assertEqual(items, [])
 
 	def test_dispatch_without_engine(self):
-		"""When no permission_engine is set, actions should pass through."""
+		"""Under the default rules of a context built without an engine, an auto-allowed action passes through."""
 		ctx = ActionContext(targets=["example.com"], model="test")
 		action = {"action": "stop", "reason": "test"}
 		results = list(dispatch(as_call(action), ctx))
@@ -858,6 +885,7 @@ class TestGuardrailsIntegration(unittest.TestCase):
 		)
 		self.assertFalse(has_denial)
 
+	@pytest.mark.shell_parser
 	def test_multi_prompt_target_then_path(self):
 		"""Commands with both unknown targets AND unknown paths should prompt for each layer.
 
@@ -904,6 +932,7 @@ class TestGuardrailsIntegration(unittest.TestCase):
 		self.assertIsNotNone(denial)
 		self.assertIn("denied", denial.lower())
 
+	@pytest.mark.shell_parser
 	def test_multi_prompt_path_only_no_rule(self):
 		"""Unknown path with no matching rule should trigger prompt, not silent deny."""
 		engine = self._make_engine(
@@ -936,6 +965,7 @@ class TestDefaultPermissions(unittest.TestCase):
 
 	# === Should trigger approval (ask) ===
 
+	@pytest.mark.shell_parser
 	def test_read_file_outside_workspace(self):
 		"""Reading a file outside the workspace should trigger approval."""
 		engine = self._engine()
@@ -951,6 +981,7 @@ class TestDefaultPermissions(unittest.TestCase):
 		result = engine.check_action(action)
 		self.assertEqual(result.decision, "ask")
 
+	@pytest.mark.shell_parser
 	def test_curl_unknown_url(self):
 		"""Curling a remote URL not in the target whitelist should trigger approval."""
 		engine = self._engine(targets=["10.0.0.1"])
@@ -1031,6 +1062,7 @@ class TestDefaultPermissions(unittest.TestCase):
 		result = engine.check_action({"action": "shell", "command": "rm -rf /tmp/data/x"})
 		self.assertEqual(result.decision, "ask")
 
+	@pytest.mark.shell_parser
 	def test_wrapper_preserves_allowed_inner_command(self):
 		"""`timeout 60 curl ...` must not regress: curl stays allowed at the action level."""
 		engine = self._engine(targets=["10.0.0.1"])
@@ -1041,6 +1073,7 @@ class TestDefaultPermissions(unittest.TestCase):
 
 	# === Should NOT trigger approval (allow) ===
 
+	@pytest.mark.shell_parser
 	def test_read_file_in_workspace(self):
 		"""Reading a file in the workspace directory should be allowed."""
 		engine = self._engine()
@@ -1049,6 +1082,7 @@ class TestDefaultPermissions(unittest.TestCase):
 		result = engine.check_action(action)
 		self.assertEqual(result.decision, "allow")
 
+	@pytest.mark.shell_parser
 	def test_write_file_in_workspace_outputs(self):
 		"""Writing to workspace .outputs should be allowed."""
 		engine = self._engine()
@@ -1057,6 +1091,7 @@ class TestDefaultPermissions(unittest.TestCase):
 		result = engine.check_action(action)
 		self.assertEqual(result.decision, "allow")
 
+	@pytest.mark.shell_parser
 	def test_whitelisted_command_with_workspace_file(self):
 		"""Allowed command with a file in the workspace should pass."""
 		engine = self._engine(targets=["10.0.0.1"])
@@ -1178,6 +1213,7 @@ class TestEdgeCases(unittest.TestCase):
 		paths = path_names("echo test > /tmp/payload && docker run --rm ubuntu bash")
 		self.assertIn("/tmp/payload", paths)
 
+	@pytest.mark.shell_parser
 	def test_docker_bash_c_skips_internal_paths(self):
 		"""Docker run with bash -c should not detect paths from inside the container command."""
 		cmd = 'docker run --rm -w /app node:18-slim bash -c "npm init -y >/dev/null 2>&1 && echo test > t.mjs && node t.mjs"'
@@ -1194,6 +1230,7 @@ class TestEdgeCases(unittest.TestCase):
 
 	# --- Env variable detection ---
 
+	@pytest.mark.shell_parser
 	def test_detect_sensitive_env_var_api_key(self):
 		"""Should detect $ANTHROPIC_API_KEY."""
 		vars = shell.parse("echo $ANTHROPIC_API_KEY").env
@@ -1204,11 +1241,13 @@ class TestEdgeCases(unittest.TestCase):
 		vars = shell.parse("echo ${SECRET_TOKEN}").env
 		self.assertIn("SECRET_TOKEN", vars)
 
+	@pytest.mark.shell_parser
 	def test_detect_sensitive_env_var_password(self):
 		"""Should detect $DB_PASSWORD."""
 		vars = shell.parse("mysql -p$DB_PASSWORD").env
 		self.assertIn("DB_PASSWORD", vars)
 
+	@pytest.mark.shell_parser
 	def test_detect_sensitive_env_var_auth(self):
 		"""Should detect $AUTH_TOKEN."""
 		vars = shell.parse('curl -H "Authorization: $AUTH_TOKEN"').env
@@ -1224,6 +1263,7 @@ class TestEdgeCases(unittest.TestCase):
 		vars = shell.parse("echo $PATH").env
 		self.assertEqual(vars, [])
 
+	@pytest.mark.shell_parser
 	def test_env_var_triggers_ask(self):
 		"""Commands referencing sensitive env vars should trigger ask."""
 		engine = self._make_engine(
@@ -1305,6 +1345,7 @@ class TestEdgeCases(unittest.TestCase):
 
 	# --- cd-aware path resolution ---
 
+	@pytest.mark.shell_parser
 	def test_cd_resolves_relative_paths(self):
 		"""Relative paths after cd should resolve against the cd target, not real CWD."""
 		paths = command_paths(
@@ -1369,6 +1410,7 @@ class TestEdgeCases(unittest.TestCase):
 
 	# --- Subdirectory matching ---
 
+	@pytest.mark.shell_parser
 	def test_parent_glob_matches_nested_subdirectories(self):
 		"""Approving read(parent/*) should also match nested subdirectory paths."""
 		engine = self._make_engine(
@@ -1393,6 +1435,7 @@ class TestEdgeCases(unittest.TestCase):
 		result = engine.check_action({"action": "shell", "command": "cat /home/user/other/file.py"})
 		self.assertEqual(result.decision, "ask")
 
+	@pytest.mark.shell_parser
 	def test_runtime_allow_subdirectory_matching(self):
 		"""Runtime-added parent glob should match nested paths."""
 		engine = self._make_engine(
@@ -1631,6 +1674,7 @@ class TestRunShellScopeHardening(unittest.TestCase):
 		self.assertEqual(self._decision("ssh root@10.0.0.9"), "ask")
 		self.assertEqual(self._decision("nmap -iL /tmp/targets.txt"), "ask")
 
+	@pytest.mark.shell_parser
 	def test_in_scope_still_allowed(self):
 		self.assertEqual(self._decision("curl http://example.com/"), "allow")
 		self.assertEqual(self._decision("nmap example.com"), "allow")
@@ -1791,6 +1835,7 @@ class TestUrlTargetMalformedPortKeepsHost(unittest.TestCase):
 		self.assertEqual(r.decision, "deny")
 		self.assertEqual(r.kind, "rule_deny")
 
+	@pytest.mark.shell_parser
 	def test_check_action_in_scope_malformed_port_allowed(self):
 		# curl is allowed at the shell-command layer, so the verdict comes from the target check.
 		eng = PermissionEngine(config={"allow": ["shell(curl)"], "deny": [], "ask": ["target(*)"]},
@@ -1835,12 +1880,14 @@ class TestIsolatedShellLoopback(unittest.TestCase):
 		patcher.start()
 		self.addCleanup(patcher.stop)
 
+	@pytest.mark.shell_parser
 	def test_isolated_shell_loopback_allowed(self):
 		eng = self._engine(isolated=True)
 		for cmd in self.LOOPBACK:
 			r = eng.check_action(self._shell(cmd))
 			self.assertEqual(r.decision, "allow", f"{cmd} -> {r.decision} ({r.reason})")
 
+	@pytest.mark.shell_parser
 	def test_isolated_shell_loopback_allowed_with_in_scope_and_hard_deny(self):
 		with patch.dict(CONFIG.security, {"scope_hard_deny": True}):
 			eng = self._engine(isolated=True, in_scope=["testphp.vulnweb.com"])

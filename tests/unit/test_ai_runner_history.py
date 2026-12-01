@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
+	from secator.ai.interactivity import Frontend
 	from secator.ai import runner_history as rh
 	from secator.ai.tools import build_tool_schemas
 	from secator.ai.tools.base import ActionContext, Call
@@ -90,7 +91,7 @@ class TestListRunnersTool(unittest.TestCase):
 
 	def test_tool_exposed_in_modes(self):
 		for mode in ('attack', 'chat', 'exploit'):
-			names = [s['function']['name'] for s in build_tool_schemas(mode)]
+			names = [s['function']['name'] for s in build_tool_schemas(mode, backend=Frontend())]
 			self.assertIn('list_runners', names, mode)
 
 	def test_guardrails_auto_allow(self):

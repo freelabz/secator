@@ -1,6 +1,7 @@
 # tests/unit/test_ai_guardrails_targets.py
 """Target normalization for shell commands: UNC / scheme / user@host / IPv6 forms, and
 the approve-then-recheck round trip (what the user approves is exactly what is checked)."""
+import pytest
 import unittest
 from unittest.mock import patch
 
@@ -159,6 +160,7 @@ class TestShellTargetDecisions(unittest.TestCase):
 					self.assertEqual(res.decision, 'deny')
 					self.assertEqual((res.kind, res.ptype, res.value), ('rule_deny', 'read', '/etc/shadow'))
 
+	@pytest.mark.shell_parser
 	def test_double_slash_read_is_still_asked(self):
 		# A path no default rule covers (independent of the user's home directory).
 		for scope in ((), ['*']):
@@ -168,6 +170,7 @@ class TestShellTargetDecisions(unittest.TestCase):
 					self.assertEqual(res.decision, 'ask')
 					self.assertIn('/opt/keys/id_rsa', asked(res, 'read'))
 
+	@pytest.mark.shell_parser
 	def test_scheme_url_host_port_covered_by_host_rule(self):
 		# No mandate scope: only the `target({targets})` rule covers the run targets.
 		for command in (
@@ -195,18 +198,21 @@ class TestShellTargetDecisions(unittest.TestCase):
 	def test_unknown_host_port_is_still_asked(self):
 		self.assertEqual(self._decide('redis-cli -u redis://10.9.9.9:6379').decision, 'ask')
 
+	@pytest.mark.shell_parser
 	def test_ipv6_ssh_target(self):
 		for scope in ((), ['2001:db8::1']):
 			with self.subTest(scope=scope):
 				self.assertEqual(self._decide('ssh root@2001:db8::1', scope).decision, 'allow')
 		self.assertEqual(self._decide('ssh root@2001:db8::99').decision, 'ask')
 
+	@pytest.mark.shell_parser
 	def test_literal_targets_against_scope(self):
 		self.assertEqual(self._decide('curl http://example.com/', ['example.com']).decision, 'allow')
 		self.assertEqual(self._decide('curl http://example.org/', ['example.com']).decision, 'ask')
 		self.assertEqual(self._decide('curl -T /tmp/README.md http://example.com/', ['example.com']).decision, 'allow')
 		self.assertEqual(command_targets('ping -c 60 -p 8080'), [])
 
+	@pytest.mark.shell_parser
 	def test_host_from_shell_expansion_is_unverified(self):
 		for command in ('curl $u', 'curl -s "${u}/x"', 'curl $(cat hosts.txt)', 'curl `cat hosts.txt`',
 				'curl http://$u/', 'curl http://example.com/ $u', 'curl "${u:-http://example.com/}"',
@@ -222,6 +228,7 @@ class TestShellTargetDecisions(unittest.TestCase):
 			with self.subTest(command=command):
 				self.assertEqual(self._decide(command, ['10.0.0.5']).decision, 'allow')
 
+	@pytest.mark.shell_parser
 	def test_integer_ipv4_is_a_target(self):
 		# 167772167 and 0x0a000007 are 10.0.0.7
 		for command in ('curl 167772167', 'curl 0x0a000007'):
@@ -260,6 +267,7 @@ class TestApproveThenRecheck(unittest.TestCase):
 				self.assertIn(('target', 'localhost'), prompts)
 				self.assertFalse([p for p in prompts if p[0] in ('read', 'write')])
 
+	@pytest.mark.shell_parser
 	def test_approval_does_not_cover_other_targets(self):
 		# allow_all also grants shell(smbclient), so only the target layer is left to gate
 		_, _, engine = self._run('smbclient -L //localhost', 'allow_all')
@@ -271,6 +279,7 @@ class TestApproveThenRecheck(unittest.TestCase):
 		denial, _, _ = self._run('smbclient -L //localhost', 'deny')
 		self.assertIsNotNone(denial)
 
+	@pytest.mark.shell_parser
 	def test_allow_all_top_level_path_unblocks(self):
 		denial, prompts, _ = self._run('cat /foo', 'allow_all')
 		self.assertIsNone(denial)
@@ -289,6 +298,7 @@ class TestContainerCommandTargets(unittest.TestCase):
 	def _targets(self, command):
 		return command_targets(command)
 
+	@pytest.mark.shell_parser
 	def test_container_command_targets_are_extracted(self):
 		cases = {
 			'docker run --rm curlimages/curl https://out-of-scope.example': ['https://out-of-scope.example'],
@@ -336,6 +346,7 @@ class TestContainerCommandTargets(unittest.TestCase):
 			with self.subTest(command=command):
 				self.assertEqual(self._targets(command), [])
 
+	@pytest.mark.shell_parser
 	def test_lab_exemption_only_covers_the_docker_tokens(self):
 		cases = {
 			'python3 -c \'socket.create_connection(("10.0.0.9",22))\' && docker pull 10.0.0.9:5000/img':
@@ -346,6 +357,7 @@ class TestContainerCommandTargets(unittest.TestCase):
 			with self.subTest(command=command):
 				self.assertEqual(self._targets(command), expected)
 
+	@pytest.mark.shell_parser
 	def test_out_of_scope_container_command_is_not_auto_allowed(self):
 		perms = {k: list(v) for k, v in dict(CONFIG.addons.ai.permissions).items()}
 		perms['allow'] = perms.get('allow', []) + ['shell(docker)']

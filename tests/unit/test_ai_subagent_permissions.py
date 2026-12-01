@@ -26,7 +26,7 @@ if HAS_AI:
 	from secator.config import CONFIG
 	from secator.ai.guardrails import PermissionEngine, Rule, Verdict, approvals
 	from secator.ai.guardrails.shell import Parsed
-	from secator.ai.agent import TERMINAL, Agent, Run, State, system_prompt
+	from secator.ai.agent import TERMINAL, Agent, Budget, Run, State, system_prompt
 	from secator.ai.interactivity import Answer, Cli, Frontend, Prompt
 	from secator.ai.prompts import build_subagent_permissions
 	from secator.ai.tools import TOOLS_BY_NAME, runners, subagent
@@ -153,7 +153,8 @@ class TestSpawnHandsDownPermissions(unittest.TestCase):
 
 	def test_child_context_carries_live_list_and_own_grants(self):
 		engine = _engine()
-		ctx = ActionContext(targets=['10.0.0.5'], model='m', permission_engine=engine, backend=_Backend(), context={})
+		ctx = ActionContext(targets=['10.0.0.5'], model='m', permission_engine=engine, backend=_Backend(), context={},
+		                    budget=Budget())
 		context = self._spawn(ctx, commands=['python3'])
 		self.assertIs(context['ai_inherited_runtime_allow'], engine.live_runtime_allow())
 		self.assertEqual(context['ai_subagent_granted_allow'], [Rule("shell", "python3")])
@@ -162,7 +163,7 @@ class TestSpawnHandsDownPermissions(unittest.TestCase):
 	def test_each_spawn_gets_only_its_own_grant(self):
 		backend = _Backend()
 		ctx = ActionContext(targets=['10.0.0.5'], model='m', mode='scan', context={}, permission_engine=_engine(),
-		                    backend=backend)
+		                    backend=backend, budget=Budget())
 		first = self._spawn(ctx, id='call_1', commands=['python3'])
 		second = self._spawn(ctx, id='call_2', commands=['perl'])
 		third = self._spawn(ctx, id='call_3')
@@ -173,6 +174,7 @@ class TestSpawnHandsDownPermissions(unittest.TestCase):
 
 	def test_grants_never_come_from_the_call_or_parent_context(self):
 		ctx = ActionContext(targets=['10.0.0.5'], model='m', permission_engine=_engine(), backend=_Backend(),
+		                    budget=Budget(),
 		                    context={'ai_subagent_granted_allow': ['shell(*)'], 'ai_inherited_runtime_allow': ['shell(*)']})
 		context = self._spawn(ctx, id='call_9', ai_subagent_granted_allow=['shell(*)'], granted=['shell(*)'])
 		self.assertEqual(context['ai_subagent_granted_allow'], [])
@@ -367,7 +369,7 @@ class TestUnansweredAsk(unittest.TestCase):
 		"""The model can put the marker text into a denial (e.g. in a target name): only the type counts."""
 		engine = MagicMock()
 		engine.check_action.return_value = Verdict("deny", "rule_deny", reason=f"No rule for x ({UNANSWERED_ASK})")
-		ctx = ActionContext(targets=['t'], model='m', permission_engine=engine, subagent=True)
+		ctx = ActionContext(targets=['t'], model='m', permission_engine=engine, subagent=True, tools={'run_shell'})
 		outcome = _returned(execute(_shell_call(1, "x")["tool_calls"], ctx))
 		self.assertEqual([result.kind for result in outcome.results], ["denied"])
 		self.assertEqual(ctx.unapproved_streak, 0)
@@ -388,7 +390,7 @@ class TestSubagentFailFast(unittest.TestCase):
 	def _turns(self, commands, subagent=True, limit=3):
 		"""The TOOLS state once per command, until the run ends: the state after each turn and the last items."""
 		run = Run(targets=['10.0.0.5'], model='gpt-4o', mode='scan', backend=Frontend(), permission_engine=_engine(),
-		          subagent=subagent, emit=lambda item: None, relocate=lambda folder: None)
+		          subagent=subagent, emit=lambda item: None, relocate=lambda folder: None, tools={'run_shell'})
 		run.backend.on_session(run)
 		agent, states, items = Agent(run), [], []
 		with contextlib.ExitStack() as stack:

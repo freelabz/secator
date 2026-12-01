@@ -39,7 +39,7 @@ def fetch(url, redirect_to=None, deny=(), **ctx_args):
 	scope = {key: ctx_args.pop(key) for key in ('in_scope', 'out_of_scope') if key in ctx_args}
 	engine = PermissionEngine(permissions, targets=['in.test'], workspace='/srv/ws', **scope)
 	ctx = ActionContext(targets=['in.test'], model='m', results=[], permission_engine=engine, backend=Frontend(),
-	                    **ctx_args)
+	                    tools={'fetch_url'}, **ctx_args)
 	requested = []
 
 	def get(session, hop, **kwargs):

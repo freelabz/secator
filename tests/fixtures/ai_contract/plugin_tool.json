@@ -134,7 +134,7 @@
      "context": "+celery_id -ai_completion_tokens -ai_cost -ai_prompt_tokens -ai_tokens",
      "context.tool_call_name": null
     },
-    "version": "3.14.9"
+    "version": "<PYTHON>"
    },
    {
     "_type": "ai",
@@ -177,7 +177,7 @@
          "is_false_positive": false,
          "match": "http://127.0.0.1:<PORT>",
          "product": "Python",
-         "version": "3.14.9"
+         "version": "<PYTHON>"
         }
        ],
        "status": "success",
@@ -348,7 +348,7 @@
      "is_false_positive": false,
      "match": "http://127.0.0.1:<PORT>",
      "product": "Python",
-     "version": "3.14.9"
+     "version": "<PYTHON>"
     }
    ],
    "status": "success",

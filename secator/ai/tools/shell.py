@@ -204,7 +204,7 @@ class RunShell(BaseTool):
 		"""Refuse to read the installation's secrets: no rule, approval or bypass lifts this on the host."""
 		command, engine = call.get("command", ""), ctx.permission_engine
 		# The permission check has read the command: its parsed form is the one checked here.
-		denial = None if ctx.isolated else secret_read(engine.parsed(command) if engine else command)
+		denial = None if ctx.isolated else secret_read(engine.parsed(command))
 		if not denial:
 			return None
 		call.failed = True

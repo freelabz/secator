@@ -166,7 +166,8 @@ class TestHandleQuery(unittest.TestCase):
 		mock_engine = MagicMock()
 		mock_engine.search.return_value = [{'_type': 'url', '_context': {}}]
 		mock_get_engine.return_value = mock_engine
-		ctx = ActionContext(targets=['t.com'], model='m', context={'workspace_id': 'ws1'}, encryptor=_PrefixEncryptor())
+		ctx = ActionContext(targets=['t.com'], model='m', context={'workspace_id': 'ws1'}, encryptor=_PrefixEncryptor(),
+		                    tools={'query_workspace'})
 
 		results = list(execute([_model_call('query_workspace', {'query': '{"_type": "url", "verified": true}'})], ctx))
 
@@ -180,7 +181,7 @@ class TestHandleQuery(unittest.TestCase):
 		mock_engine = MagicMock()
 		mock_engine.search.return_value = []
 		mock_get_engine.return_value = mock_engine
-		ctx = ActionContext(targets=['t.com'], model='m', context={'workspace_id': 'ws1'})
+		ctx = ActionContext(targets=['t.com'], model='m', context={'workspace_id': 'ws1'}, tools={'query_workspace'})
 
 		results = list(execute([_model_call('query_workspace', {'query': '{"_type": "url"}}'})], ctx))
 
@@ -217,7 +218,8 @@ class TestHandleQuery(unittest.TestCase):
 		self.assertEqual(len(errors), 1)
 
 	def test_query_decrypts_filter(self):
-		ctx = ActionContext(targets=['t.com'], model='m', context={'workspace_id': 'ws1'}, encryptor=_PrefixEncryptor())
+		ctx = ActionContext(targets=['t.com'], model='m', context={'workspace_id': 'ws1'}, encryptor=_PrefixEncryptor(),
+		                    tools={'query_workspace'})
 
 		with patch.object(ctx, 'get_query_engine') as mock_get_engine:
 			mock_engine = MagicMock()
@@ -292,7 +294,7 @@ class TestHandleQuery(unittest.TestCase):
 		mock_engine = MagicMock()
 		mock_engine.backend.name = "mongodb"
 		mock_engine.search.return_value = []
-		ctx = ActionContext(targets=['t'], model='m', context={'workspace_id': 'ws1'})
+		ctx = ActionContext(targets=['t'], model='m', context={'workspace_id': 'ws1'}, tools={'query_workspace'})
 		with patch.object(ctx, 'get_query_engine', return_value=mock_engine):
 			list(execute([_model_call('query_workspace', {'query': {'_type': 'ip'}, 'limit': '10'})], ctx))
 		self.assertEqual(mock_engine.search.call_args.kwargs.get('limit'), 10)
@@ -302,7 +304,7 @@ class TestHandleQuery(unittest.TestCase):
 		mock_engine = MagicMock()
 		mock_engine.backend.name = "mongodb"
 		mock_engine.search.return_value = []
-		ctx = ActionContext(targets=['t'], model='m', context={'workspace_id': 'ws1'})
+		ctx = ActionContext(targets=['t'], model='m', context={'workspace_id': 'ws1'}, tools={'query_workspace'})
 		with patch.object(ctx, 'get_query_engine', return_value=mock_engine):
 			list(execute([_model_call('query_workspace', {'query': {}, 'limit': 'notanumber'})], ctx))
 		self.assertEqual(mock_engine.search.call_args.kwargs.get('limit'), 100)
@@ -360,7 +362,7 @@ class TestHandleAddFinding(unittest.TestCase):
 		self.assertIsInstance(results[0], Error)
 
 	def test_add_finding_decrypts_values(self):
-		ctx = ActionContext(targets=['t.com'], model='m', encryptor=_PrefixEncryptor())
+		ctx = ActionContext(targets=['t.com'], model='m', encryptor=_PrefixEncryptor(), tools={'add_finding'})
 		args = {'_type': 'vulnerability', 'name': 'XSS', 'matched_at': 'ENC_http://t.com/search'}
 		results = list(execute([_model_call('add_finding', args)], ctx))
 
@@ -369,7 +371,7 @@ class TestHandleAddFinding(unittest.TestCase):
 		self.assertEqual(vulns[0].matched_at, 'http://t.com/search')
 
 	def test_add_finding_takes_only_the_description_the_model_gave(self):
-		ctx = ActionContext(targets=['t.com'], model='m')
+		ctx = ActionContext(targets=['t.com'], model='m', tools={'add_finding'})
 		args = {'_type': 'vulnerability', 'fields': {'name': 'XSS', 'matched_at': 'http://t.com/search'}}
 		bare = [r for r in execute([_model_call('add_finding', args)], ctx) if isinstance(r, Vulnerability)][0]
 		self.assertEqual(bare.description, '')

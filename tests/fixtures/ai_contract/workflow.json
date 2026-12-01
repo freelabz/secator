@@ -105,7 +105,7 @@
     "match": "http://127.0.0.1:<PORT>",
     "product": "Python",
     "stored": "yes",
-    "version": "3.14.9"
+    "version": "<PYTHON>"
    },
    {
     "_type": "ai",
@@ -142,7 +142,7 @@
          "is_false_positive": false,
          "match": "http://127.0.0.1:<PORT>",
          "product": "Python",
-         "version": "3.14.9"
+         "version": "<PYTHON>"
         }
        ],
        "status": "success",

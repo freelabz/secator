@@ -1197,6 +1197,12 @@ class TestWait:
 			step(agent, State.WAIT)
 			assert (frontend.asked[1].question, frontend.asked[1].choices) == ("What's next?", [])
 
+	@pytest.mark.parametrize('persistent, state', [(True, State.DONE), (False, State.WAIT)])
+	def test_empty_answer_is_never_a_message(self, tmp_path, persistent, state):
+		agent, run, _ = self.agent(tmp_path, Answer(''), Answer('  \n'), persistent=persistent)
+		assert [step(agent, State.WAIT) for _ in range(2)] == [([], state)] * 2
+		assert (users(run), run.budget.counts) == ([], {})
+
 	def test_same_answer_three_times_without_progress_ends_the_run(self, tmp_path):
 		agent, run, _ = self.agent(tmp_path, Answer('Go on'), Answer(' go ON '), Answer('go on'))
 		steps = [step(agent, State.WAIT) for _ in range(3)]
@@ -1208,7 +1214,6 @@ class TestWait:
 	@pytest.mark.parametrize('answers, progress', [
 		(['go on', 'go on', 'other', 'go on', 'go on'], [0, 0, 0, 0, 0]),   # a different answer starts the count over
 		(['go on'] * 6, [0, 0, 1, 1, 2, 2]),                               # so does a tool run between two answers
-		([''] * 4, [0, 0, 0, 0]),                                          # an empty answer is never counted
 	])
 	def test_answers_that_are_not_a_loop(self, tmp_path, answers, progress):
 		agent, run, _ = self.agent(tmp_path, *[Answer(text) for text in answers])

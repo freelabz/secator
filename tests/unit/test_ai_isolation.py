@@ -5,6 +5,7 @@ Covers the two behavioral guarantees of isolated mode, without any real Docker:
 - `run_shell`: the command is routed through `docker exec` into the per-runner container,
 while the transcript still shows the original command.
 """
+import pytest
 import unittest
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -57,6 +58,7 @@ def _shell(command, ctx):
 @unittest.skipUnless(HAS_AI, "ai addon required")
 class TestIsolatedGuardrails(unittest.TestCase):
 
+	@pytest.mark.shell_parser
 	def test_shell_and_path_asks_dropped_when_isolated(self):
 		# Unknown command + a non-allowed path. Nobody answers: any ask is a denial.
 		command = "unknowncmd /etc/shadow"

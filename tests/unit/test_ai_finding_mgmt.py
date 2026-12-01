@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
+	from secator.ai.interactivity import Frontend
 	from secator.ai.actions import ActionContext
 	from secator.ai.tools import TOOLS_BY_NAME, build_tool_schemas
 	from secator.ai.tools.base import Call
@@ -81,12 +82,12 @@ class TestFindingMgmtTools(unittest.TestCase):
 		write_tools = ('mark_vuln_exploited', 'mark_vuln_false_positive',
 		               'mark_vuln_exploit_failed', 'update_finding')
 		for mode in ('scan', 'exploit'):
-			names = [s['function']['name'] for s in build_tool_schemas(mode)]
+			names = [s['function']['name'] for s in build_tool_schemas(mode, backend=Frontend())]
 			for t in write_tools:
 				self.assertIn(t, names, f'{t} missing from {mode}')
 			self.assertNotIn('add_vuln_poc', names, mode)
 			self.assertNotIn('delete_finding', names, mode)
-		chat_names = [s['function']['name'] for s in build_tool_schemas('chat')]
+		chat_names = [s['function']['name'] for s in build_tool_schemas('chat', backend=Frontend())]
 		for t in write_tools:
 			self.assertNotIn(t, chat_names, f'{t} must not be exposed in read-only chat')
 
@@ -273,9 +274,9 @@ class TestFindingMgmtTools(unittest.TestCase):
 		request = TOOLS_BY_NAME['mark_vuln_fixed'].permission(Call('mark_vuln_fixed', {'_uuid': 'u1'}))
 		self.assertEqual(engine.check_action(request).decision, 'allow')
 		for mode in ('scan', 'exploit', 'research', 'monitor'):
-			names = [s['function']['name'] for s in build_tool_schemas(mode)]
+			names = [s['function']['name'] for s in build_tool_schemas(mode, backend=Frontend())]
 			self.assertIn('mark_vuln_fixed', names, mode)
-		self.assertNotIn('mark_vuln_fixed', [s['function']['name'] for s in build_tool_schemas('chat')])
+		self.assertNotIn('mark_vuln_fixed', [s['function']['name'] for s in build_tool_schemas('chat', backend=Frontend())])
 
 	# --- mark_vuln_exploit_failed ---
 	def test_exploit_failed_sets_status_without_hiding(self):

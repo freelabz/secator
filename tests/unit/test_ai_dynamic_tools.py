@@ -199,13 +199,14 @@ class TestDynamicAITools(unittest.TestCase):
 		from secator.ai.tools import build_tool_schemas
 		discover_ai_tools()
 		# scan is `tools: ["*"]` — the glob must not expose the external tool.
-		scan_names = [s["function"]["name"] for s in build_tool_schemas("scan")]
+		scan_names = [s["function"]["name"] for s in build_tool_schemas("scan", backend=Frontend())]
 		self.assertNotIn("ping_pong", scan_names)
 		# Added on top only when requested for the run.
-		chat_names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=["ping_pong"])]
+		chat_schemas = build_tool_schemas("chat", extra_tools=["ping_pong"], backend=Frontend())
+		chat_names = [s["function"]["name"] for s in chat_schemas]
 		self.assertIn("ping_pong", chat_names)
 		# Not sticky: a later run without extra_tools does not expose it.
-		self.assertNotIn("ping_pong", [s["function"]["name"] for s in build_tool_schemas("chat")])
+		self.assertNotIn("ping_pong", [s["function"]["name"] for s in build_tool_schemas("chat", backend=Frontend())])
 
 	def test_extra_tools_from_config_default(self):
 		"""`CONFIG.addons.ai.extra_tools` adds a tool to every run, merged with the option."""
@@ -218,7 +219,7 @@ class TestDynamicAITools(unittest.TestCase):
 			self.assertEqual(resolve_extra_tools(), ["ping_pong"])
 			# config ∪ run option, deduplicated
 			self.assertEqual(resolve_extra_tools(["ping_pong"]), ["ping_pong"])
-			names = [s["function"]["name"] for s in build_tool_schemas("chat")]
+			names = [s["function"]["name"] for s in build_tool_schemas("chat", backend=Frontend())]
 			self.assertIn("ping_pong", names)
 
 	def test_extra_tools_unknown_name_errors(self):
@@ -227,7 +228,7 @@ class TestDynamicAITools(unittest.TestCase):
 		with self.assertRaises(ValueError):
 			resolve_extra_tools(["does_not_exist"])
 		with self.assertRaises(ValueError):
-			build_tool_schemas("chat", extra_tools=["does_not_exist"])
+			build_tool_schemas("chat", extra_tools=["does_not_exist"], backend=Frontend())
 
 	def test_mode_exclude_overrides_extra_tools(self):
 		"""A mode's `!name` exclude removes a tool even if passed via extra_tools."""
@@ -239,7 +240,7 @@ class TestDynamicAITools(unittest.TestCase):
 		orig = list(MODES["chat"]["tools"])
 		MODES["chat"]["tools"] = orig + ["!ping_pong"]
 		try:
-			names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=["ping_pong"])]
+			names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=["ping_pong"], backend=Frontend())]
 			self.assertNotIn("ping_pong", names)
 		finally:
 			MODES["chat"]["tools"] = orig
@@ -436,7 +437,7 @@ class TestExtraToolsGlobs(unittest.TestCase):
 
 	def _names(self, mode, **kwargs):
 		from secator.ai.tools import build_tool_schemas
-		return [s["function"]["name"] for s in build_tool_schemas(mode, **kwargs)]
+		return [s["function"]["name"] for s in build_tool_schemas(mode, backend=Frontend(), **kwargs)]
 
 	def test_glob_expands_to_every_matching_tool(self):
 		from secator.ai.tools import resolve_extra_tools
@@ -566,12 +567,12 @@ class TestExtraToolsConfigSetEndToEnd(unittest.TestCase):
 		from secator.ai.tools import build_tool_schemas
 		from secator.tasks.ai import ai
 		self.assertIn("extra_tools", ai.opts)
-		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=None)]
+		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=None, backend=Frontend())]
 		self.assertIn("foo_a", names)
 		self.assertIn("foo_b", names)
 		self.assertEqual(len(names), len(set(names)))
 		# The per-run option (CLI-style comma string) merges with the config glob, deduplicated.
-		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools="foo_a,foo_*")]
+		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools="foo_a,foo_*", backend=Frontend())]
 		self.assertEqual([n for n in names if n.startswith("foo_")], ["foo_a", "foo_b"])
 
 	def test_ai_task_binds_per_run_extra_tools(self):
@@ -580,7 +581,7 @@ class TestExtraToolsConfigSetEndToEnd(unittest.TestCase):
 		from secator.tasks.ai import ai
 		run, _ = ai(["hi"], extra_tools="foo_a,foo_*", sync=True, interactive=False)._wire()
 		self.assertEqual(run.extra_tools, "foo_a,foo_*")
-		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=run.extra_tools)]
+		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=run.extra_tools, backend=Frontend())]
 		self.assertEqual([n for n in names if n.startswith("foo_")], ["foo_a", "foo_b"])
 
 
@@ -665,7 +666,7 @@ class TestCustomToolReusesExtensions(unittest.TestCase):
 		# Activation ONLY via extra_tools (here the config default).
 		with mock.patch.object(CFG.addons.ai, "extra_tools", ["export_report"]):
 			# Exposed on a run because it's a configured extra tool.
-			names = [s["function"]["name"] for s in build_tool_schemas("chat")]
+			names = [s["function"]["name"] for s in build_tool_schemas("chat", backend=Frontend())]
 			self.assertIn("export_report", names)
 			# The public accessors resolve the sibling extensions (load order proven).
 			self.assertIsNotNone(get_task_class("cockpit"))
@@ -678,7 +679,9 @@ class TestCustomToolReusesExtensions(unittest.TestCase):
 				calls.append(call)
 				return iter(())
 			with mock.patch("secator.ai.tools.pipeline.dispatch", _rec):
-				_, out = _execute([_tool_call("export_report", {})], actions.ActionContext(targets=[], model="m"))
+				# What the tool reuses is the subject, not the permission check on the task it runs.
+				ctx = actions.ActionContext(targets=[], model="m", tools={"export_report"}, dangerous=True)
+				_, out = _execute([_tool_call("export_report", {})], ctx)
 			self.assertEqual([c.name for c in out.ran], ["export_report"])
 			self.assertIs(TOOLS_BY_NAME["export_report"].external, True)
 
@@ -723,10 +726,10 @@ class TestRunTaskFromToolGuardrails(unittest.TestCase):
 
 	def _ctx(self, engine, backend=None, dangerous=False):
 		from secator.ai.actions import ActionContext
-		ctx = ActionContext(targets=["example.com"], model="m", permission_engine=engine,
+		backend = backend or Frontend()
+		ctx = ActionContext(targets=["example.com"], model="m", permission_engine=engine, tools={"run_task"},
 		                    backend=backend, dangerous=dangerous, dry_run=True)
-		if backend is not None:
-			backend.on_session(ctx)
+		backend.on_session(ctx)
 		return ctx
 
 	def _builtin(self, name, targets, ctx):
@@ -848,7 +851,7 @@ class TestToolCallStamping(unittest.TestCase):
 			yield Error(message="bad input")
 
 		self._tool("plain_error", run)
-		results = self._collect("plain_error", ActionContext(targets=[], model="m"))
+		results = self._collect("plain_error", ActionContext(targets=[], model="m", tools={"plain_error"}))
 		self.assertEqual(len(results), 1)
 		self.assertEqual(results[0][:2], ("plain_error", "tc1"))
 		self.assertIn("bad input", results[0][2])
@@ -863,7 +866,7 @@ class TestToolCallStamping(unittest.TestCase):
 				("list_error", lambda self, a, c: [Error(message="bad input")])):
 			with self.subTest(name=name):
 				self._tool(name, run)
-				results = self._collect(name, ActionContext(targets=[], model="m"))
+				results = self._collect(name, ActionContext(targets=[], model="m", tools={name}))
 				self.assertEqual(len(results), 1)
 				self.assertEqual(results[0][:2], (name, "tc1"))
 				self.assertIn("bad input", results[0][2])
@@ -873,7 +876,7 @@ class TestToolCallStamping(unittest.TestCase):
 		from secator.ai.guardrails import PermissionEngine
 		self._tool("runs_task", lambda self, a, c: run_task_from_tool(c, "httpx", targets=["example.com"]))
 		engine = PermissionEngine(config=dict(allow=["target(*)"], deny=["task(httpx)"]), targets=["example.com"])
-		ctx = ActionContext(targets=["example.com"], model="m", permission_engine=engine)
+		ctx = ActionContext(targets=["example.com"], model="m", permission_engine=engine, tools={"runs_task"})
 		results = self._collect("runs_task", ctx)
 		self.assertEqual(len(results), 1)
 		self.assertEqual(results[0][:2], ("runs_task", "tc1"))
@@ -887,7 +890,8 @@ class TestToolCallStamping(unittest.TestCase):
 			raise RuntimeError("backend unreachable")
 
 		self._tool("raises", run)
-		items, out = _execute([_tool_call("raises", {}, call_id="tc1")], ActionContext(targets=[], model="m"))
+		ctx = ActionContext(targets=[], model="m", tools={"raises"})
+		items, out = _execute([_tool_call("raises", {}, call_id="tc1")], ctx)
 		errors = [i for i in items if getattr(i, "_type", "") == "error"]
 		self.assertEqual(len(errors), 1)
 		self.assertIn("RuntimeError: backend unreachable", errors[0].message)
@@ -1006,12 +1010,12 @@ class TestOldStyleExternalTool(unittest.TestCase):
 		from secator.ai.guardrails import PermissionEngine
 		from secator.ai.tools import build_tool_schemas
 		engine = PermissionEngine(config=dict(allow=list(allow), deny=list(deny)), targets=["example.com"])
-		offered = {s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=["legacy_*"])}
+		backend = backend or Frontend()
+		offered = {s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=["legacy_*"], backend=backend)}
 		ctx = ActionContext(
 			targets=["example.com"], model="m", permission_engine=engine, backend=backend, dry_run=True, tools=offered,
 			context={"workspace_id": "ws", "task_id": "parent"}, session_id="sess", **kwargs)
-		if backend is not None:
-			backend.on_session(ctx)
+		backend.on_session(ctx)
 		return ctx
 
 	def _probe(self, ctx, **args):
@@ -1028,9 +1032,9 @@ class TestOldStyleExternalTool(unittest.TestCase):
 		# An explicit action is kept; a tool cannot opt out of the auto-allow class.
 		self.assertEqual((pinned.external, pinned.auto_allow, pinned.action), (True, True, "pinned"))
 		self.assertIs(TOOLS_BY_ACTION["pinned"], pinned)
-		names = [s["function"]["name"] for s in build_tool_schemas("chat")]
+		names = [s["function"]["name"] for s in build_tool_schemas("chat", backend=Frontend())]
 		self.assertFalse({"legacy_probe", "legacy_pinned"} & set(names))
-		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools="legacy_*")]
+		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools="legacy_*", backend=Frontend())]
 		self.assertEqual([n for n in names if n.startswith("legacy_")], ["legacy_pinned", "legacy_probe"])
 
 	def test_call_runs_through_the_pipeline(self):
@@ -1188,7 +1192,7 @@ class TestOldStyleExternalTool(unittest.TestCase):
 
 		self.assertIsNotNone(register_ai_tool(Reporter))
 		ctx = self._ctx()
-		ctx.tools = None
+		ctx.tools = {"legacy_reporter", "legacy_pinned"}
 		for calls in ([_tool_call("legacy_reporter", {})],
 		              [_tool_call("legacy_reporter", {}, "call_a"), _tool_call("legacy_pinned", {}, "call_b")]):
 			items, out = _execute(calls, ctx)

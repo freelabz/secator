@@ -6,7 +6,7 @@ from unittest import mock
 
 import pytest
 
-from secator.ai.agent import State
+from secator.ai.agent import Budget, State
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.history import TOOL_ACK_RESULT
 from secator.ai.interactivity import Answer, Cli, Frontend, Remote
@@ -71,9 +71,9 @@ def tool_messages(run):
 
 @pytest.fixture
 def context():
-	"""What a call runs in when nothing is checked: no engine, the operator bypass on."""
+	"""What a call runs in when nothing is checked: every tool offered, the operator bypass on."""
 	return ActionContext(targets=[], model='gpt-4o-mini', context={'session_id': 's1'}, dangerous=True,
-	                     result_budget=1_000_000)
+	                     result_budget=1_000_000, tools=set(TOOLS_BY_NAME))
 
 
 class TestApprovals:
@@ -87,6 +87,7 @@ class TestApprovals:
 		('curl http://unknown-host.com/api', ['allow'], False, ['target']),
 		('curl http://unknown-host.com/api', ['deny'], True, ['target']),
 	])
+	@pytest.mark.shell_parser
 	def test_user_who_can_answer(self, tmp_path, command, answers, denied, asked):
 		frontend = Approver(*answers)
 		denial = check(command, make_run(tmp_path, frontend, permission_engine=engine()))
@@ -95,6 +96,7 @@ class TestApprovals:
 			('permission', ['allow', 'allow_all', 'deny'])] * len(asked)
 		assert ('not approved' in denial) if denied else denial is None
 
+	@pytest.mark.shell_parser
 	@pytest.mark.parametrize('command, denied', [
 		('curl http://10.0.0.1/api', False), (UNKNOWN_COMMAND, True), ('curl http://unknown.com', True)])
 	def test_run_nobody_can_answer_for(self, tmp_path, command, denied):
@@ -103,6 +105,7 @@ class TestApprovals:
 		if denied:
 			assert 'not approved' in denial and denial.unanswered
 
+	@pytest.mark.shell_parser
 	@pytest.mark.parametrize('answer, same_again, same_binary', [('allow', [], ['shell']), ('allow_all', [], [])])
 	def test_what_an_approval_covers(self, tmp_path, answer, same_again, same_binary):
 		frontend = Approver(answer, 'deny', 'deny')
@@ -176,7 +179,7 @@ class TestSubagentPolicy:
 		('scan', False, None, 'scan'),      # inherited when not given
 	])
 	def test_mode_of_a_subagent(self, mode, auto, asked, settled):
-		ctx = ActionContext(targets=['x'], model='m', mode=mode, mode_is_auto=auto)
+		ctx = ActionContext(targets=['x'], model='m', mode=mode, mode_is_auto=auto, budget=Budget())
 		got = self.spawn(ctx, **({'mode': asked} if asked else {}))
 		assert got == (settled, ["[DRY RUN] Would run task: ai on ['x']"], [])
 
@@ -210,7 +213,7 @@ class TestResults:
 		        '_context': {'tool_call_id': 'tc1', 'tool_call_name': name, **context}}
 
 	def test_failing_tool_is_the_result_of_its_call(self, tmp_path):
-		run = make_run(tmp_path, mode='scan', announced=True, dangerous=True, dry_run=False, permission_engine=None)
+		run = make_run(tmp_path, mode='scan', announced=True, dangerous=True, dry_run=False)
 		agent = started(run)
 		run.calls = [tool_call('tc_err', 'run_shell', command='curl http://10.0.0.1')]
 		with tool_run('run_shell', raises=TypeError("'str' object is not a mapping")):
@@ -228,7 +231,7 @@ class TestResults:
 			list(dispatch(Call('run_shell', {'command': 'x'}, id='tc'), context))
 
 	def test_every_call_of_a_batch_gets_a_result_once_the_batch_is_over(self, tmp_path):
-		run = make_run(tmp_path, mode='scan', announced=True, dangerous=True, permission_engine=None)
+		run = make_run(tmp_path, mode='scan', announced=True, dangerous=True)
 		agent = started(run)
 		run.calls = [
 			tool_call('tc_a', 'run_shell', command='echo a'), tool_call('tc_b', 'run_shell', command='echo b'),
@@ -270,7 +273,7 @@ class TestResults:
 		assert doc.message == {'role': 'tool', 'tool_call_id': 'tc1', 'name': 'run_shell', 'content': result.content}
 
 	def test_denial_is_said_once_in_the_result(self, tmp_path):
-		run = make_run(tmp_path, Frontend(), mode='scan', permission_engine=engine())
+		run = make_run(tmp_path, Frontend(), mode='scan', permission_engine=engine(), tools={'run_shell'})
 		items, outcome = drive(execute([tool_call('tc_scope', 'run_shell', command='curl http://unknown.com')], run))
 		[doc] = tool_results(items)
 		assert doc.extra_data['blocked'] is True and 'not approved' in doc.message['content']

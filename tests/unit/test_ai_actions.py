@@ -1,6 +1,7 @@
 # tests/unit/test_ai_actions.py
 """The runner tools of the ai task (run_shell, run_task, run_workflow, run_subagent) and their context."""
 
+import pytest
 import json
 import unittest
 from contextlib import contextmanager
@@ -145,6 +146,7 @@ class TestDecryptDict(unittest.TestCase):
 		self.assertIsInstance(result['pair'], tuple)
 		self.assertEqual(args['matrix'][0][0], '[HOST:1]')  # the arguments passed in are left as they were
 
+	@pytest.mark.shell_parser
 	def test_arguments_are_decrypted_before_the_tool_runs(self):
 		"""A placeholder the model wrote in an argument reaches the tool as its value."""
 		encryptor = SensitiveDataEncryptor()
@@ -152,7 +154,7 @@ class TestDecryptDict(unittest.TestCase):
 		self.assertNotIn("host.example.com", command)
 		tool_call = SimpleNamespace(id="call_1", function=SimpleNamespace(
 			name="run_shell", arguments=json.dumps({"command": command, "description": "Print the host"})))
-		ctx = ActionContext(targets=['t.com'], model='m', encryptor=encryptor)
+		ctx = ActionContext(targets=['t.com'], model='m', encryptor=encryptor, tools={'run_shell'})
 		_, items = _drain(execute([tool_call], ctx))
 		shell = next(i for i in items if isinstance(i, Ai) and i.ai_type == 'shell')
 		self.assertEqual(shell.content, "echo host.example.com")
@@ -630,6 +632,7 @@ class TestRunSubagent(unittest.TestCase):
 
 	def _ctx(self, **kwargs):
 		kwargs.setdefault('context', {'workspace_id': 'ws1', 'session_id': 'parent-sess', 'drivers': ['mongodb']})
+		kwargs.setdefault('budget', Budget())
 		return ActionContext(targets=['t'], model='m', session_id='parent-sess', **kwargs)
 
 	def test_structures_subagent_prompt(self):
@@ -648,7 +651,7 @@ class TestRunSubagent(unittest.TestCase):
 		props = subagent.RunSubagent.schema['function']['parameters']['properties']
 		self.assertNotIn('model', props)
 		ctx = ActionContext(targets=['10.0.0.1'], model='openrouter/anthropic/x', api_key='PARENTKEY',
-		                    api_base='https://base', context={'workspace_id': 'ws1'})
+		                    api_base='https://base', context={'workspace_id': 'ws1'}, budget=Budget())
 		_, kwargs = self._spawn(ctx, model='explicit/model', api_base='https://elsewhere')
 		run_opts = kwargs['run_opts']
 		self.assertEqual(run_opts.get('model'), 'openrouter/anthropic/x')
@@ -656,11 +659,12 @@ class TestRunSubagent(unittest.TestCase):
 		self.assertEqual(run_opts.get('api_base'), 'https://base')
 
 	def test_iteration_limit_is_the_runs(self):
-		"""The child gets the limit the run's budget stands at; a context without a budget gives none."""
+		"""The child gets the limit the run's budget stands at, whatever the call asks for."""
 		_, kwargs = self._spawn(self._ctx(budget=Budget(7)), opts={'max_iterations': 99})
 		self.assertEqual(kwargs['run_opts']['max_iterations'], 7)
-		_, kwargs = self._spawn(self._ctx())
-		self.assertNotIn('max_iterations', kwargs['run_opts'])
+		budget = Budget()
+		_, kwargs = self._spawn(self._ctx(budget=budget))
+		self.assertEqual(kwargs['run_opts']['max_iterations'], budget.limit)
 
 	def test_forced_flags_over_model_input(self):
 		"""Whatever the call carries, the child is a non-interactive subagent, and it is
@@ -711,7 +715,7 @@ class TestRunSubagent(unittest.TestCase):
 	def test_nested_subagent_card_keeps_own_parent_link(self):
 		"""A conversation that is itself a child: its card and handback carry its OWN
 		parent link, not the link to itself."""
-		ctx = ActionContext(targets=['t'], model='m', session_id='sub-sess',
+		ctx = ActionContext(targets=['t'], model='m', session_id='sub-sess', budget=Budget(),
 		                    context={'workspace_id': 'ws1', 'session_id': 'sub-sess',
 		                             'parent_session_id': 'root-sess', 'subagent': 'X'})
 		results, kwargs = self._spawn(ctx, id='tc-1')
@@ -723,14 +727,14 @@ class TestRunSubagent(unittest.TestCase):
 			self.assertEqual(doc._context.get('parent_session_id'), 'root-sess')
 
 	def test_handback_usage_is_the_subagents_own_calls(self):
-		"""The handback's usage sums the subagent's per-call `response` items; the parent's
+		"""The handback's usage is the running totals of the subagent's last item; the parent's
 		totals must never show up as the subagent's."""
+		def totals(tokens, prompt, completion, cost):
+			return {"ai_tokens": tokens, "ai_prompt_tokens": prompt, "ai_completion_tokens": completion, "ai_cost": cost}
 		sub_out = [
-			Ai(content="step 1", ai_type="response",
-			   extra_data={"tokens": 300, "prompt_tokens": 250, "completion_tokens": 50, "cost": 0.03}),
-			Ai(content="", ai_type="response", extra_data={"tokens": None, "cost": None}),
-			Ai(content="done", ai_type="response",
-			   extra_data={"tokens": 200, "prompt_tokens": 150, "completion_tokens": 50, "cost": 0.02}),
+			Ai(content="step 1", ai_type="response", _context=totals(300, 250, 50, 0.03)),
+			Ai(content="", ai_type="response", _context=totals(300, 250, 50, 0.03)),
+			Ai(content="done", ai_type="response", _context=totals(500, 400, 100, 0.05)),
 		]
 		ctx = self._ctx(context={'workspace_id': 'ws1', 'ai_tokens': 999999, 'ai_cost': 99.0})
 		results, _ = self._spawn(ctx, sub_out, id='tc-1')
@@ -1163,7 +1167,7 @@ class TestSubagentFanoutCap(unittest.TestCase):
 
 	def _spawn(self, run_context, cap=10, hooks=None, build_error=None, **ctx_kwargs):
 		"""Run one run_subagent call against the run's context; returns (items, child class mock)."""
-		ctx = ActionContext(targets=['t.com'], model='m', context=run_context, **ctx_kwargs)
+		ctx = ActionContext(targets=['t.com'], model='m', context=run_context, budget=Budget(), **ctx_kwargs)
 		with _children(hooks=hooks) as task_cls, _config(CONFIG.addons.ai, max_subagents=cap):
 			task_cls.side_effect = build_error
 			return _run("run_subagent", self.ARGS, ctx), task_cls
@@ -1228,7 +1232,7 @@ class TestSubagentFanoutCap(unittest.TestCase):
 	def test_started_subagent_keeps_its_slot_even_if_it_fails(self):
 		"""Once the child is built it counts, whatever happens while it runs."""
 		run_context = {}
-		ctx = ActionContext(targets=['t.com'], model='m', context=run_context)
+		ctx = ActionContext(targets=['t.com'], model='m', context=run_context, budget=Budget())
 		with _children() as task_cls:
 			task_cls.return_value.__iter__.side_effect = RuntimeError('crashed mid-run')
 			results = _run("run_subagent", self.ARGS, ctx)

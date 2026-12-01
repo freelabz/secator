@@ -9,7 +9,7 @@ from secator.definitions import ADDONS_ENABLED
 pytestmark = pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not installed')
 
 if ADDONS_ENABLED['ai']:
-	from secator.ai.agent import Agent, Run, State
+	from secator.ai.agent import Agent, Budget, Run, State
 	from secator.ai.encryption import SensitiveDataEncryptor
 	from secator.ai.interactivity import Frontend
 	from secator.ai.tools.base import ActionContext
@@ -93,7 +93,7 @@ class TestSubagentSensitive:
 
 	@pytest.mark.parametrize('masking', [False, True])
 	def test_the_child_gets_the_state_of_the_parents_encryptor(self, masking):
-		ctx = ActionContext(targets=['t'], model='m', context={'workspace_id': 'ws1'})
+		ctx = ActionContext(targets=['t'], model='m', context={'workspace_id': 'ws1'}, budget=Budget())
 		if masking:
 			ctx.encryptor = SensitiveDataEncryptor()
 		with _children() as task_cls:

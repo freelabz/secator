@@ -311,6 +311,7 @@ OTHER_HOST = "git clone https://other-host.example/x/y"
 	(False, ["allow", "ask", "ask"]),    # this value
 	(True, ["allow", "allow", "ask"]),   # what contains it: the host
 ])
+@pytest.mark.shell_parser
 def test_approve_a_target(broad, decisions):
 	permission_engine = engine(allow=["shell(git)", "write(*)"], deny=[], ask=[])
 	assert _decisions(permission_engine, SAME_URL) == ["ask"]
@@ -639,6 +640,7 @@ def test_remote_permission_answer_grants_what_it_allows(waits, picked, answer, r
 	("allow_all", ["allow", "allow", "ask"]),
 	("deny", ["ask", "ask", "ask"]),
 ])
+@pytest.mark.shell_parser
 def test_remote_target_approval_is_seen_by_the_next_check(waits, picked, decisions):
 	"""Without a rule the check that follows the answer would ask again, for ever."""
 	frontend, store = remote(permission_engine=engine(allow=["shell(git)", "write(*)"], deny=[], ask=[]))

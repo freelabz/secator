@@ -7,6 +7,7 @@ structure. :class:`Golden` writes it to ``tests/fixtures/ai_contract/<name>.json
 """
 import json
 import os
+import platform
 import re
 import threading
 import time
@@ -72,6 +73,7 @@ class Normalizer:
 			(root, '<TMP>'), (os.path.realpath(root), '<TMP>'),
 			(str(Path.home()), '<HOME>'),
 			(str(lab.port2), '<PORT2>'), (str(lab.port), '<PORT>'),
+			(platform.python_version(), '<PYTHON>'),  # the lab server names the interpreter that runs it
 			*extra,
 		]
 

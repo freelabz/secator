@@ -7,6 +7,7 @@ import random
 import re
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
@@ -180,13 +181,20 @@ class Reply:
 	category: str = ''   # refusal: what the provider says it declined for
 
 
-class LLMRefusalError(ValueError):
+class LLMNoAnswerError(ValueError):
+	"""The provider answered with nothing; ``usage`` is what it billed for that."""
+
+	def __init__(self, message, usage=None):
+		super().__init__(message)
+		self.usage = usage or {}
+
+
+class LLMRefusalError(LLMNoAnswerError):
 	"""The model (or the endpoint's moderation) declined the request and generated nothing."""
 
 	def __init__(self, message, category=None, usage=None):
-		super().__init__(message)
+		super().__init__(message, usage)
 		self.category = category
-		self.usage = usage or {}
 
 
 _REFUSAL_ADVICE = ('Retrying sends the same request. Use another model, or set a fallback model '
@@ -253,9 +261,9 @@ def _raise_if_declined(response, model, purpose, refusal_usage):
 	if not hint and usage.get('completion_tokens') == 0:
 		hint = ('the model generated nothing (0 output tokens): a refusal or an upstream error the endpoint '
 		        'did not pass on. Set LITELLM_LOG=DEBUG to see the raw response')
-	raise ValueError(
+	raise LLMNoAnswerError(
 		f"LLM returned no choices for model {model} ({purpose} call)" + (f": {hint}" if hint else '')
-		+ f". Response: {diag}")
+		+ f". Response: {diag}", usage=refusal_usage)
 
 
 # Overflow messages LiteLLM's own check misses, e.g. an endpoint answering 5xx for a negative
@@ -278,12 +286,16 @@ def _overflow_error(error, model):
 def _merge_choices(choices):
 	"""(content, tool_calls, finish_reason) of all ``choices`` (we never ask for ``n`` > 1)."""
 	content = '\n\n'.join(c.message.content for c in choices if c.message.content)
-	tool_calls, seen = [], set()
+	tool_calls, seen, ids = [], set(), set()
 	for tc in (tc for c in choices for tc in (getattr(c.message, 'tool_calls', None) or [])):
-		tc_id = getattr(tc, 'id', None)
-		if tc_id is None or tc_id not in seen:  # an endpoint ignoring `n` could repeat a call
-			seen.add(tc_id)
-			tool_calls.append(tc)
+		call = (tc.id, tc.function.name, tc.function.arguments)
+		if tc.id is not None and call in seen:  # an endpoint ignoring `n` could repeat a call
+			continue
+		seen.add(call)
+		if tc.id in ids:  # two different calls under one id: each needs a result of its own
+			tc.id = f"{tc.id}_{len(tool_calls)}"
+		ids.add(tc.id)
+		tool_calls.append(tc)
 	return content, tool_calls, getattr(choices[-1], 'finish_reason', None)
 
 
@@ -467,8 +479,9 @@ def _failure(error, model):
 	"""The reply that stands for a failed call."""
 	import litellm
 	text = str(error)
+	usage = error.usage if isinstance(error, LLMNoAnswerError) else {}  # a call that was billed is accounted
 	if isinstance(error, LLMRefusalError):
-		return Reply(model=model, stop='refusal', error=text, category=error.category or '', usage=error.usage)
+		return Reply(model=model, stop='refusal', error=text, category=error.category or '', usage=usage)
 	kinds = (
 		(litellm.ContextWindowExceededError, 'overflow'), (litellm.RateLimitError, 'rate_limit'),
 		(litellm.AuthenticationError, 'auth'), (litellm.APIConnectionError, 'connection'))
@@ -477,8 +490,9 @@ def _failure(error, model):
 	if isinstance(error, litellm.InternalServerError) and 'connection error' in text.lower():
 		stop = 'connection'
 	if stop in ('overflow', 'error'):
-		text = f'{type(error).__name__}: {text}' if text else type(error).__name__
-	return Reply(model=model, stop=stop, error=text)
+		name = ValueError.__name__ if isinstance(error, LLMNoAnswerError) else type(error).__name__
+		text = f'{name}: {text}' if text else name
+	return Reply(model=model, stop=stop, error=text, usage=usage)
 
 
 def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait):
@@ -551,7 +565,8 @@ def _parse_tool_call_block(block: str, index: int):
 	if not name:
 		return None
 	function = SimpleNamespace(name=name, arguments=json.dumps(args))
-	return SimpleNamespace(id=f"textcall_{index}_{name}", type="function", function=function)
+	# Unique over the conversation: providers reject a transcript where two calls share an id.
+	return SimpleNamespace(id=f"textcall_{uuid.uuid4().hex[:8]}_{index}_{name}", type="function", function=function)
 
 
 def parse_text_tool_calls(content: Optional[str]) -> Tuple[List, Optional[str]]:

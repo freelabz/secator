@@ -634,11 +634,11 @@ class Agent:
 			yield from self._compact(force=True)
 			return State.WAIT
 		ctx.stop, ctx.question = None, ""  # asked: whatever ends the next turn is a new question
-		if answer.text == DISMISS_ANSWER:
+		text = ctx.encryptor.decrypt(answer.text).strip().casefold()
+		if answer.text == DISMISS_ANSWER or not text:  # nothing was said: it is never a message
 			# A local run has no other way to get the next message than to wait for it here.
 			return State.DONE if self.frontend.persistent else State.WAIT
-		text = (ctx.encryptor.decrypt(answer.text) or "").strip().casefold()
-		if not text or (text, ctx.progress) != ctx.last_answer:
+		if (text, ctx.progress) != ctx.last_answer:
 			ctx.budget.clear("same_answer")
 		ctx.last_answer = (text, ctx.progress)
 		if ctx.budget.strike("same_answer"):

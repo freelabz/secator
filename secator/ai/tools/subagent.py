@@ -186,7 +186,7 @@ class RunSubagent(BaseTool):
 				f"Subagent spawn denied: target(s) {', '.join(bad_targets)} can't be approved (wildcards or rule syntax).")
 		if not need_commands and not need_targets:
 			return None
-		if ctx.backend is None or not ctx.backend.interactive:
+		if not ctx.backend.interactive:
 			# Nobody to ask: an unapproved target would be denied to the child anyway, so the spawn is
 			# refused; unapproved commands are only listed as denied in the child's prompt.
 			from secator.ai.tools.pipeline import UNANSWERED_ASK
@@ -224,8 +224,7 @@ class RunSubagent(BaseTool):
 			opts["sensitive"] = ctx.encryptor.enabled
 			if ctx.encryptor.enabled:
 				opts.update(prompt=ctx.encryptor.encrypt_known(opts["prompt"]), pii_map=dict(ctx.encryptor.pii_map))
-			if ctx.budget is not None:
-				opts["max_iterations"] = ctx.budget.limit
+			opts["max_iterations"] = ctx.budget.limit
 			opts["dangerous"] = bool(ctx.dangerous)
 			if ctx.dry_run:
 				yield Info(message=f"[DRY RUN] Would run task: ai on {targets}")
@@ -235,7 +234,7 @@ class RunSubagent(BaseTool):
 			context.update(
 				parent_session_id=parent_session, session_id=session,
 				# The parent's live approvals (read by the child, never written) and this spawn's own.
-				ai_inherited_runtime_allow=ctx.permission_engine.live_runtime_allow() if ctx.permission_engine else [],
+				ai_inherited_runtime_allow=ctx.permission_engine.live_runtime_allow(),
 				ai_subagent_granted_allow=list(call.state["granted"]))
 			runner, context = build_runner(child, targets, call, ctx, context)
 			held = False  # the child exists: it keeps its slot
@@ -254,24 +253,21 @@ class RunSubagent(BaseTool):
 
 	def _handback(self, items, session, context):
 		"""The child's findings, then one response: its last reply, what it persisted, what it spent."""
-		last_response, persisted = "", []
-		usage = {key: cast() for key, _, cast in USAGE_COUNTERS}
+		last_response, persisted, totals = "", [], {}
 		for item in items:
+			# Every item of the child carries its running totals: the last ones count every model call it made.
+			totals = item._context if "ai_tokens" in item._context else totals
 			if isinstance(item, tuple(FINDING_TYPES)) and not isinstance(item, Ai):
 				yield item
 			if not isinstance(item, Ai):
 				continue
 			if item.ai_type == "response":
-				for key, _, cast in USAGE_COUNTERS:
-					try:
-						usage[key] += cast((item.extra_data or {}).get(key) or 0)
-					except (TypeError, ValueError):
-						pass
 				last_response = item.content if (item.content or "").strip() else last_response
 			elif item.ai_type in _PERSISTING_TYPES:
 				persisted.append(item.ai_type)
 		note = " Persisted: NOTHING (subagent made no add_finding/mark_vuln_* call)."
 		if persisted:
 			note = " Persisted: " + ", ".join(f"{t} ×{n}" if n > 1 else t for t, n in Counter(persisted).items()) + "."
+		usage = {key: cast(totals.get(total) or 0) for key, total, cast in USAGE_COUNTERS}
 		yield Ai(content=(last_response.strip() or "(subagent produced no summary)") + "\n[subagent handback]" + note,
 		         ai_type="response", extra_data={"subagent_session_id": session, "usage": usage}, _context=context)

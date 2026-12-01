@@ -15,10 +15,11 @@ def _tool_call(call_id, name, args):
 
 
 def _execute(tool_calls):
-	"""Run a batch as a dry run, permission checks off: (the items it yielded, its outcome)."""
-	from secator.ai.tools.base import ActionContext
+	"""Run a batch as a dry run, every tool offered, permission checks off: (the items it yielded, its outcome)."""
+	from secator.ai.tools.base import TOOLS_BY_NAME, ActionContext
 	from secator.ai.tools.pipeline import execute
-	ctx = ActionContext(targets=[], model="test-model", dry_run=True, dangerous=True, subagent=True)
+	ctx = ActionContext(targets=[], model="test-model", dry_run=True, dangerous=True, subagent=True,
+	                    tools=set(TOOLS_BY_NAME))
 	batch, items = execute(tool_calls, ctx), []
 	while True:
 		try:

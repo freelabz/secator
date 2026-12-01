@@ -44,6 +44,7 @@ def engine(**kwargs):
 
 def context(**kwargs):
 	kwargs.setdefault('context', {'workspace_id': 'ws', 'task_id': 'own-task', 'ai_tokens': 5})
+	kwargs.setdefault('tools', set(base.TOOLS_BY_NAME))  # every tool registered when the context is built
 	return ActionContext(targets=['example.com'], model='gpt-4o-mini', results=[], session_id='sess', **kwargs)
 
 
@@ -241,10 +242,13 @@ class TestAdmission:
 		assert 'not available in the current mode' in outcome.results[0].content
 		assert tool_results(items)[0].content == '[echo_test] rejected: not available in this mode'
 
-	def test_any_registered_tool_runs_when_no_tool_set_is_given(self, register):
+	def test_no_tool_runs_when_no_tool_set_is_given(self, register):
 		register(Echo)
-		_, outcome = run([tool_call('c1', 'echo_test', {'text': 'a'})], context())
-		assert [call.name for call in outcome.ran] == ['echo_test']
+		ctx = ActionContext(targets=['example.com'], model='gpt-4o-mini')
+		items, outcome = run([tool_call('c1', 'echo_test', {'text': 'a'})], ctx)
+		assert ctx.tools == set()
+		assert outcome.ran == [] and outcome.results[0].kind == 'unavailable'
+		assert tool_results(items)[0].content == '[echo_test] rejected: not available in this mode'
 
 	@pytest.mark.parametrize('arguments, reason', [
 		('{"text": ', 'malformed arguments'),
@@ -611,6 +615,7 @@ class TestShellResult:
 		_, outcome = run([tool_call('c1', 'run_shell', {'command': 'cat ~/.secator/config.yml'})], context(dangerous=True))
 		assert json.loads(outcome.results[0].content.split('\n')[1])['status'] == 'error'
 
+	@pytest.mark.shell_parser
 	def test_command_is_read_once_for_the_permission_check_and_the_secret_check(self):
 		ctx = context(permission_engine=engine(), backend=Frontend(), dry_run=True)
 		with mock.patch.object(shell, 'parse', wraps=shell.parse) as parse:

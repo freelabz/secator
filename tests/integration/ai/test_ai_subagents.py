@@ -29,3 +29,14 @@ def test_foreground_subagent(run_ai, model):
 	assert 'sub_fg.child' not in model.overruns
 	# the child's turns ended before the parent's next request
 	assert child[-1].t < run.requests[1].t
+
+
+def test_handback_usage_counts_every_model_call_of_the_subagent(run_ai, model):
+	"""A reply without text leaves no response item: the handback still counts its tokens."""
+	model.script([say(''), say('Lab home checked.')], tag='sub_usage.child')
+	run = run_ai('sub_usage', [tools(_spawn('sub_usage.child')), say('done')], check_log=False)
+	child = model.for_tag('sub_usage.child')
+	[handback] = [i for i in run.items if getattr(i, 'ai_type', '') == 'response'
+	              and 'subagent_session_id' in (i.extra_data or {})]
+	assert len(child) == 2
+	assert handback.extra_data['usage']['tokens'] == 2 * 1050   # each scripted reply bills 1000 + 50 tokens

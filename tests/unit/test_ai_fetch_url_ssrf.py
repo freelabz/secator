@@ -10,6 +10,7 @@ from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
 	import requests
+	from secator.ai.guardrails import PermissionEngine
 	from secator.ai.tools import search as ws, web as fu
 	from secator.ai.tools.base import ActionContext, Call
 	from secator.ai.tools.pipeline import dispatch
@@ -25,7 +26,9 @@ def _settings(strict=False, proxy_url=''):
 
 def _items(name, **args):
 	"""The items of one tool call."""
-	ctx = ActionContext(targets=['example.com'], model='m', context={'workspace_id': 'ws1'})
+	# No permission rule names a host: what refuses a URL here is the SSRF check alone.
+	engine = PermissionEngine({}, targets=['example.com'], workspace='')
+	ctx = ActionContext(targets=['example.com'], model='m', context={'workspace_id': 'ws1'}, permission_engine=engine)
 	return list(dispatch(Call(name, args, id='call_1'), ctx))
 
 

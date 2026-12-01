@@ -1,5 +1,6 @@
 """Behaviour of the permission engine verdicts: typed kinds, deny first, rule matching, extraction."""
 import os
+import posixpath
 import shutil
 import tempfile
 import unittest
@@ -21,8 +22,12 @@ class VerdictCase(unittest.TestCase):
 
 	def setUp(self):
 		self.home = tempfile.mkdtemp()
+		# A verdict depends on where paths lead: the commands run from a fixed folder, on a tree without symlinks
+		# (`/etc/resolv.conf` is one on some hosts).
 		for patcher in (
 				mock.patch.dict(os.environ, {'HOME': self.home, 'SECATOR_AI_SANDBOX_NETWORK': ''}),
+				mock.patch.object(os, 'getcwd', lambda: '/srv/cwd'),
+				mock.patch.object(posixpath, 'realpath', lambda path, **kwargs: posixpath.abspath(path)),
 				mock.patch.object(shell, 'which', lambda name: None)):
 			patcher.start()
 			self.addCleanup(patcher.stop)
