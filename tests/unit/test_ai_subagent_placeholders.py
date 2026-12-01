@@ -110,7 +110,7 @@ class TestSubagentPlaceholders(unittest.TestCase):
 		for card in cards:
 			self.assertNotIn("pii_map", card.extra_data.get("opts", {}))
 		# the subagent's runner doc stores its options with the map redacted
-		run_opts = [json.loads(p.read_text())["info"]["run_opts"] for p in Path(self.reports).rglob("report_ai.json")]
+		run_opts = [json.loads(p.read_text())["info"]["run_opts"] for p in Path(self.reports).rglob("report.json")]
 		self.assertTrue(any("pii_map" in opts for opts in run_opts))
 		for opts in run_opts:
 			self.assertEqual(opts.get("pii_map", "[REDACTED]"), "[REDACTED]")
