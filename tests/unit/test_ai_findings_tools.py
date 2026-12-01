@@ -246,6 +246,15 @@ class TestHandleQuery(unittest.TestCase):
 		# no live results -> persisted returned unchanged
 		self.assertEqual(_union_live_results([{"_uuid": "z"}], [], {}, 0), [{"_uuid": "z"}])
 
+	def test_union_live_results_reads_items_still_held_as_objects(self):
+		"""Items of a call still running in the batch (or in a background job) are objects, not dicts yet."""
+		from secator.ai.tools.findings import _union_live_results
+		from secator.output_types import Ai, Vulnerability
+		live = [Ai(content="x", ai_type="response"), Vulnerability(name="SQLi", matched_at="http://a", severity="high")]
+		out = _union_live_results([], live, {"_type": "vulnerability"}, 10)
+		self.assertEqual([(r["_type"], r["name"]) for r in out], [("vulnerability", "SQLi")])
+		self.assertIsInstance(live[1], Vulnerability)  # the run's own items are left as they are
+
 	def test_query_local_driver_unions_live_results(self):
 		"""Local (json) driver: query_workspace unions this run's in-memory findings
 		with the backend (JSON exporter only writes to disk at end-of-run)."""

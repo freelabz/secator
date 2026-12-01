@@ -232,7 +232,8 @@ def _union_live_results(persisted, live, query, limit):
 	if not live:
 		return persisted
 	seen = {r.get("_uuid") for r in persisted}
-	for result in live:
+	for result in live:  # an item of a call still running in this batch, or in a job, is still an object
+		result = result.toDict() if isinstance(result, OutputType) else result
 		uuid = result.get("_uuid")
 		if is_internal_doc(result) or not match_query(result, query) or (uuid and uuid in seen):
 			continue
