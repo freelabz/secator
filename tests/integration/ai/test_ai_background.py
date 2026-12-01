@@ -3,6 +3,8 @@ background subagents; a model that polls in a loop.
 
 Runs in-process (sync). The same jobs run in a real Celery worker in test_ai_worker_background.py.
 """
+import uuid
+
 import pytest
 
 from tests.integration.ai.conftest import FINAL_STATUSES
@@ -66,6 +68,20 @@ def test_a_query_after_a_mode_change_in_one_turn_on_the_json_driver(run_ai, firs
 	], context={'drivers': ['json']})
 	assert '"status":"success"' in run.tool_result('q').replace(' ', ''), run.tool_result('q')
 	assert 'exploit' in run.tool_result('q')
+
+
+def test_a_job_read_before_it_is_passed_on_is_queried_once(run_ai):
+	"""A check that reads an item before the run passed it on gives the model a copy; a query lists the item once."""
+	marker = f'read-early-{uuid.uuid4().hex[:8]}'
+	run = run_ai('bg_read_before_drain', [
+		tools(call('run_shell', id='bg', command=f'sleep 2; echo {marker}', description='Short', background=True)),
+		Turn(calls=[call('check_background_jobs', id='chk', job_ids=['bg-1'])], delay=4),  # the job ends meanwhile
+		tools(call('query_workspace', id='q', query={'_type': 'ai', 'ai_type': 'shell_output',
+		                                                     'content': {'$regex': marker}})),
+		say('done'),
+	], context={'drivers': ['json']})
+	assert marker in run.tool_result('chk')
+	assert [r['content'] for r in run.tool_json('q')['results']] == [marker]
 
 
 def test_two_background_and_one_foreground_in_one_turn(run_ai):
