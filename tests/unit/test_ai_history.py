@@ -722,6 +722,19 @@ def test_compact_summary_prompt_fits_the_window():
 	assert litellm.token_counter(model=MODEL, text=prompt) <= 2000
 
 
+def test_compact_summary_prompt_fits_a_smaller_window_than_the_model():
+	import litellm
+	history = _conversation(3)
+	history.messages[2]["content"] = "port 443 is open. " * 20000
+	summarize = _Summarizer()
+	with patch("secator.ai.history.get_context_window", return_value=WINDOW):
+		summary, _, error = history.compact(MODEL, summarize, force=True, window=2000)
+	prompt, = summarize.prompts
+	assert summary is not None and error == ""
+	assert "under 300 words" in prompt
+	assert litellm.token_counter(model=MODEL, text=prompt) <= 2000
+
+
 @pytest.mark.parametrize("reply_fields, error", [
 	({"stop": "rate_limit", "error": "RateLimitError: slow down"}, "RateLimitError: slow down"),
 	({"stop": "refusal", "error": "declined", "usage": {"tokens": 5}}, "declined"),

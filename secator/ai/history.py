@@ -283,9 +283,10 @@ class ChatHistory:
 			stubbed += 1
 		return stubbed
 
-	def compact(self, model: str, summarize, force: bool = False) -> Tuple[Optional[Dict], int, str]:
+	def compact(self, model: str, summarize, force: bool = False, window: int = 0) -> Tuple[Optional[Dict], int, str]:
 		"""Shrink the history: stub the results that can be read again, then put a summary in place of all but
-		the first user turn and the last messages. ``summarize(prompt)`` is the model call.
+		the first user turn and the last messages. ``summarize(prompt)`` is the model call; it is sized to
+		``window`` tokens when that is smaller than the model's usable window.
 
 		Returns ``(summary message, kept, error)``: no message when stubbing was enough or the call failed;
 		``kept`` counts the assistant and tool messages left after the summary.
@@ -300,9 +301,10 @@ class ChatHistory:
 		self._stub_recoverable_tool_results(to_summarize)
 		if not to_summarize or not (force or self.should_compact(model)):
 			return None, 0, ""
-		max_words = int(_usable_tokens(model) * 0.3) // 2  # 30% of the window, at about two tokens per word
+		room = min(window, _usable_tokens(model)) if window > 0 else _usable_tokens(model)
+		max_words = int(room * 0.3) // 2  # 30% of the window, at about two tokens per word
 		# The summary call has a window too.
-		history = truncate_to_tokens(json.dumps(to_summarize, indent=None), int(_usable_tokens(model) * 0.8), model)
+		history = truncate_to_tokens(json.dumps(to_summarize, indent=None), int(room * 0.8), model)
 		reply = summarize(SUMMARIZATION_PROMPT.format(history=history, max_words=max_words))
 		if not reply.content:
 			return None, 0, reply.error or "empty summary"

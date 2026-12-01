@@ -689,6 +689,25 @@ class TestPrepare:
 		assert notices(items) == [
 			('Warning', 'The chat history could not be summarised (provider down): going on without a summary.')]
 
+	def test_failed_summary_is_not_tried_again_before_the_history_grows(self, tmp_path, llm):
+		run = make_run(tmp_path, announced=True)
+		agent = started(run)
+		for n in range(4):
+			run.history.add_user(f'question {n}')
+			run.history.add_assistant(f'answer {n}')
+		llm.replies = [Reply(stop='error', error='provider down'), Reply(stop='error', error='provider down')]
+		with mock.patch.object(ChatHistory, 'should_compact', return_value=True):
+			step(agent, State.PREPARE)
+			assert step(agent, State.PREPARE) == ([], State.MODEL)
+			run.history.add_user('a question that grows the history ' + 'word ' * 1000)
+			step(agent, State.PREPARE)
+			assert [call.purpose for call in llm.calls] == ['compaction'] * 2
+			llm.replies = [Reply(content='what happened so far', usage=USAGE)]
+			run.compact = True  # asked by the user: tried whatever the growth
+			items, _ = step(agent, State.PREPARE)
+		assert ai_types(items) == ['chat_compacted'] and len(llm.calls) == 3
+		assert run.compact_failed == 0
+
 	def test_history_under_the_threshold_is_left_alone(self, tmp_path, llm):
 		run = make_run(tmp_path, announced=True)
 		agent = started(run)
@@ -872,7 +891,44 @@ class TestModel:
 		items, state = step(agent, State.MODEL)
 		assert (state, run.window) == (State.MODEL, int(sent * 0.75))
 		assert notices(items) == [('Warning', (
-			f"Prompt over the context window of '{MODEL}': retrying with history trimmed to {run.window} tokens."))]
+			f"Prompt over the context window of '{MODEL}': retrying with history compacted or trimmed "
+			f"to {run.window} tokens."))]
+
+	def long_history(self, run):
+		for n in range(10):
+			run.history.add_user(f'question {n} ' + 'word ' * 400)
+			run.history.add_assistant(f'answer {n} ' + 'word ' * 400)
+
+	def test_overflow_compacts_the_history_before_trimming_it(self, tmp_path, llm):
+		agent, run = self.agent(tmp_path)
+		self.long_history(run)
+		llm.replies = [
+			Reply(stop='overflow', error='too long', model=MODEL), Reply(content='what happened so far', usage=USAGE),
+			Reply(content='done', model=MODEL)]
+		items, state = step(agent, State.MODEL)
+		assert (state, ai_types(items)) == (State.MODEL, ['chat_compacted'])
+		assert [getattr(call, 'purpose', 'main') for call in llm.calls] == ['main', 'compaction']
+		assert run.history.count_tokens(MODEL) < run.window
+		messages = list(run.history.messages)
+		step(agent, State.MODEL)
+		assert [m['content'] for m in llm.calls[-1].messages] == [m['content'] for m in messages]  # nothing trimmed
+		assert 'what happened so far' in users(run)[1]
+
+	def test_overflow_trims_the_history_when_it_cannot_be_summarised(self, tmp_path, llm):
+		agent, run = self.agent(tmp_path)
+		self.long_history(run)
+		count = len(run.history.messages)
+		llm.replies = [
+			Reply(stop='overflow', error='too long', model=MODEL), Reply(stop='error', error='provider down'),
+			Reply(content='done', model=MODEL)]
+		items, state = step(agent, State.MODEL)
+		assert state is State.MODEL and run.compact_failed > 0
+		assert notices(items)[1] == (
+			'Warning', 'The chat history could not be summarised (provider down): going on without a summary.')
+		step(agent, State.MODEL)
+		sent = llm.calls[-1].messages
+		assert len(sent) < count and sent[1]['content'] == 'do it'
+		assert not any('Summary of previous iterations' in (m.get('content') or '') for m in sent)
 
 	def test_window_shrinks_three_times_for_one_call(self, tmp_path, llm):
 		agent, run = self.agent(tmp_path)
