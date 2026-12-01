@@ -362,7 +362,8 @@ class JsonBackend(QueryBackend):
 		runner dir of the workspace, each finding by its latest record (see ``_iter_report_dir``).
 		A point read (``_uuid`` equality) or a per-type read (``_type`` equality) only
 		parses the lines containing that uuid / type name. A finding lives in one runner's store;
-		should a ``_uuid`` appear in several, the first runner dir read wins."""
+		should a ``_uuid`` appear in several, the oldest runner dir wins: dirs are read in the order
+		they were numbered, so a runner that emits a finding of a run it started holds the copy read."""
 		needles = _line_needles(query)
 		type_sets = _line_type_sets(query)
 		report_dir = self.context.get('report_dir')
@@ -376,7 +377,8 @@ class JsonBackend(QueryBackend):
 				for runner_type in ['tasks', 'workflows', 'scans']:
 					runner_path = workspace_path / runner_type
 					if runner_path.exists():
-						dirs.extend((d, runner_type.rstrip('s')) for d in runner_path.iterdir() if d.is_dir())
+						runner_dirs = sorted((d for d in runner_path.iterdir() if d.is_dir()), key=lambda d: (len(d.name), d.name))
+						dirs.extend((d, runner_type.rstrip('s')) for d in runner_dirs)
 		seen = set()
 		for d, singular in dirs:
 			for rec in self._iter_report_dir(d, singular, query, needles, type_sets):
@@ -587,7 +589,7 @@ class JsonBackend(QueryBackend):
 		keys = (f'{rtype}_chunk_id', f'{rtype}_id')
 		dirs = sorted(self._report_dirs(), key=lambda d: d.stat().st_mtime, reverse=True)
 		for d in dirs:
-			for path in d.glob('report*.json'):
+			for path in sorted(d.glob('report*.json')):  # a runner's own report.json before its chunks'
 				try:
 					with open(path, 'r') as f:
 						info = json.load(f).get('info', {})

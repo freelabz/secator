@@ -90,9 +90,7 @@
     "matched_at": "http://127.0.0.1:<PORT>/admin",
     "name": "Child vuln",
     "severity": "medium",
-    "stored": {
-     "context": "+ai_inherited_runtime_allow +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count"
-    }
+    "stored": "yes"
    },
    {
     "_type": "ai",

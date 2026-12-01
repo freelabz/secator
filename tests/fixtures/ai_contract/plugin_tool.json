@@ -116,10 +116,7 @@
     "host": "127.0.0.1",
     "is_false_positive": false,
     "status_code": 200,
-    "stored": {
-     "context": "+celery_id -ai_completion_tokens -ai_cost -ai_prompt_tokens -ai_tokens",
-     "context.tool_call_name": null
-    },
+    "stored": "yes",
     "title": "Lab home",
     "url": "http://127.0.0.1:<PORT>"
    },
@@ -130,10 +127,7 @@
     "is_false_positive": false,
     "match": "http://127.0.0.1:<PORT>",
     "product": "Python",
-    "stored": {
-     "context": "+celery_id -ai_completion_tokens -ai_cost -ai_prompt_tokens -ai_tokens",
-     "context.tool_call_name": null
-    },
+    "stored": "yes",
     "version": "<PYTHON>"
    },
    {
