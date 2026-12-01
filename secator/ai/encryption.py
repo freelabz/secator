@@ -105,10 +105,12 @@ PII_PATTERNS = {
 		r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(?:\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}|[0-9A-Fa-f]{0,4})"
 		r"(?![0-9A-Za-z:])"
 	),
-	# Not inside a word or number; ``_`` does not count (``ip_10.0.0.1``), unlike a word boundary.
+	# Not inside a word or a longer dotted number (``06.12.34.56.78``); ``_`` does not count
+	# (``ip_10.0.0.1``), unlike a word boundary. One trailing ``.port`` is allowed (``10.0.0.5.443``,
+	# packet capture logs). An octet has no leading zero.
 	"ipv4": re.compile(
-		r"(?<![0-9A-Za-z])(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
-		r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(?![0-9A-Za-z])"
+		r"(?<![0-9A-Za-z])(?<![0-9]\.)(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}"
+		r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?![0-9A-Za-z])(?!\.[0-9]+\.[0-9])(?!\.[0-9]{6})"
 	),
 	"host": re.compile(r"\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b"),
 }
