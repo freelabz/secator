@@ -131,3 +131,35 @@ def _long_history(task):
 		history.add_assistant(f"step {i} " + "x" * 200)
 		history.add_user(f"result {i} " + "y" * 200)
 	return history
+
+
+class TestOverflowKeepsFirstUserTurn:
+	"""Trimming drops the oldest messages but the first user turn: it states the task."""
+
+	def test_trim_keeps_the_first_user_turn_after_the_system_prompt(self):
+		history = _long_history("Scan scanme.example.com for exposed admin panels.")
+		before = list(history.messages)
+		trimmed = history.trim(max_tokens=300)
+		assert len(trimmed) < len(before) and history.messages == trimmed
+		assert trimmed[:2] == before[:2]
+		# then the most recent messages, in order (the oldest of them may be cut short)
+		assert trimmed[-1] == before[-1]
+		assert [m["content"].split("x")[0].split("y")[0] for m in trimmed[2:]] == [
+			m["content"].split("x")[0].split("y")[0] for m in before[-len(trimmed[2:]):]]
+
+	def test_to_messages_keeps_it_too(self):
+		history = _long_history("Scan scanme.example.com for exposed admin panels.")
+		task = history.messages[1]
+		sent = history.to_messages(max_tokens_total=300)
+		assert sent[1] == task and len(sent) < 22
+
+	def test_first_user_turn_taking_over_half_of_the_room_is_not_kept(self):
+		history = _long_history("Scan these hosts: " + "host.example.com " * 200)
+		task = history.messages[1]
+		trimmed = history.trim(max_tokens=300)
+		assert task not in trimmed and trimmed[0]["role"] == "system"
+
+	def test_history_that_fits_is_left_as_it_is(self):
+		history = _long_history("Scan scanme.example.com.")
+		before = list(history.messages)
+		assert history.trim(max_tokens=100000) == before

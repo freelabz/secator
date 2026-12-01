@@ -181,14 +181,22 @@ class ChatHistory:
 	def trim(self, max_tokens: int) -> List[Dict[str, str]]:
 		"""Drop the oldest messages until the history fits ``max_tokens``; the history keeps the result."""
 		from litellm.utils import trim_messages
+		import litellm
 		original_count = len(self.messages)
 		# trim_messages raises on a message without content (a tool-call-only assistant turn).
 		trimmed = [dict(m, content="") if m.get("content") is None else m for m in self.messages]
+		# The first user turn states the task: it stays, unless it alone takes half of the room.
+		first = next((m for m in trimmed if m.get("role") == "user"), None)
+		room = litellm.token_counter(model=self.model or "", messages=[first]) if first else max_tokens
+		pinned = [first] if room <= max_tokens // 2 else []
+		trimmed = [m for m in trimmed if not (pinned and m is first)]
 		try:
-			trimmed = trim_messages(trimmed, max_tokens=max_tokens)
+			trimmed = trim_messages(trimmed, max_tokens=max_tokens - (room if pinned else 0))
 		except Exception as e:  # noqa: BLE001 - a trimming error must not end the run
 			console.print(Warning(
 				message=f'Chat history trim failed ({type(e).__name__}: {e}); using untrimmed history.'))
+		lead = next((i for i, m in enumerate(trimmed) if m.get("role") != "system"), len(trimmed))
+		trimmed[lead:lead] = pinned
 		# The cut ignores tool pairing: the window can start with results whose call was dropped.
 		_repair_orphan_tool_uses(trimmed, complete=False)
 		# Some Chat-to-Responses converters read a tool-call turn with content "" as text and drop

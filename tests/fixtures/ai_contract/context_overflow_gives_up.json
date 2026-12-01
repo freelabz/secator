@@ -98,16 +98,26 @@
      "roles": "su"
     },
     {
-     "new": [],
+     "new": [
+      {
+       "content": "[scenario:context_overflow_gives_up] run the scenario",
+       "role": "user"
+      }
+     ],
      "reply": null,
      "rewritten_from": 0,
-     "roles": "s"
+     "roles": "su"
     },
     {
-     "new": [],
+     "new": [
+      {
+       "content": "[scenario:context_overflow_gives_up] run the scenario",
+       "role": "user"
+      }
+     ],
      "reply": null,
      "rewritten_from": 0,
-     "roles": "s"
+     "roles": "su"
     }
    ]
   },

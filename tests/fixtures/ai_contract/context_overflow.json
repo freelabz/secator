@@ -211,6 +211,10 @@
     {
      "new": [
       {
+       "content": "[scenario:context_overflow] run the scenario",
+       "role": "user"
+      },
+      {
        "content": {
         "continue": {
          "instruction": "<tool_result_analysis>\nAnalyze the tool ",
@@ -226,7 +230,7 @@
       "content": "Fits now."
      },
      "rewritten_from": 0,
-     "roles": "su"
+     "roles": "suu"
     }
    ]
   },
