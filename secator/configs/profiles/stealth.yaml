@@ -1,7 +1,7 @@
 type: profile
 name: stealth
 category: evasion
-description: "Stealth scan"
+description: "TCP SYN (half-open) port scans: the handshake is never completed, so fewer services log the connection. Needs root."
 opts:
   tcp_syn_stealth: true
   nmap_light_tcp_syn_stealth: true
