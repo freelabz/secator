@@ -169,3 +169,14 @@ def test_finding_management(run_ai, lab, mark):
 	vulns = [v for v in run.stored('vulnerability') if v.get('matched_at') == url]
 	assert len(vulns) == 1, vulns
 	assert check(vulns[0]), vulns[0]
+
+
+def test_a_query_after_a_mode_change_in_one_turn_on_the_json_driver(run_ai):
+	"""A mode change ends a segment: the query after it reads the items before it (json store)."""
+	run = run_ai('query_after_mode_change', [
+		tools(call('change_mode', id='mode', mode='exploit'),
+		      call('query_workspace', id='q', query={'_type': 'ai', 'ai_type': 'mode_changed'})),
+		say('done'),
+	], context={'drivers': ['json']})
+	assert '"status":"success"' in run.tool_result('q').replace(' ', ''), run.tool_result('q')
+	assert 'exploit' in run.tool_result('q')

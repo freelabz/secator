@@ -232,10 +232,13 @@ def _union_live_results(persisted, live, query, limit):
 	if not live:
 		return persisted
 	seen = {r.get("_uuid") for r in persisted}
-	for result in live:  # an item of a call still running in this batch, or in a job, is still an object
+	for result in live:  # an item of a call running next to this one is still an object
 		result = result.toDict() if isinstance(result, OutputType) else result
 		uuid = result.get("_uuid")
-		if is_internal_doc(result) or not match_query(result, query) or (uuid and uuid in seen):
+		# A re-read (a job check, a query) is a copy for the model: never stored, and maybe of an item not yet
+		# completed, without its `_uuid`.
+		copy = (result.get("_context") or {}).get("ai_query_result")
+		if copy or is_internal_doc(result) or not match_query(result, query) or (uuid and uuid in seen):
 			continue
 		persisted.append(result)
 		seen.add(uuid)

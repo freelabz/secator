@@ -145,6 +145,22 @@ class Unlock(BaseTool):
 		yield Tag(name='unlocked', value='echo_test', match='x', category='info')
 
 
+class Peek(BaseTool):
+	"""Reads the run's items as a query on the local store does; waits for one when asked to."""
+	name = 'peek_test'
+	auto_allow = True
+	schema = schema('peek_test', {'wait': {'type': 'boolean'}})
+
+	def run(self, call, ctx):
+		from secator.ai.tools.findings import _union_live_results
+		deadline = time.monotonic() + 5
+		while call.get('wait') and not ctx.results and time.monotonic() < deadline:
+			time.sleep(0.01)
+		self.seen = [type(r) for r in ctx.results]
+		self.read = [type(r) for r in _union_live_results([], ctx.results, {}, 0)]
+		yield from ()
+
+
 class Logged(BaseTool):
 	"""Records when each call is admitted and when it runs."""
 	name = 'logged_test'
@@ -423,6 +439,28 @@ class TestSegments:
 		assert logged.log[:3] == [('admit', 'a'), ('run', 'a'), ('admit', 'b')]
 		assert sorted(logged.log[3:]) == [('admit', 'c'), ('run', 'b'), ('run', 'c')]
 		assert [call.id for call in outcome.ran] == ['c1', 'c2', 'c3', 'c4']
+
+	def test_the_calls_after_a_segment_end_read_its_items_as_dicts(self, register):
+		"""What the run produced is read by later calls (a query on the local store) once completed, as dicts."""
+		peek = register(Peek)
+		register(Echo)
+		register(Unlock)
+		ctx = context(tools={'echo_test', 'unlock_test', 'peek_test'})
+		run([tool_call('c1', 'echo_test', {'text': 'a'}), tool_call('c2', 'unlock_test', '{}'),
+		     tool_call('c3', 'peek_test', '{}')], ctx)
+		assert peek.seen == [dict, dict]
+		assert [type(r) for r in ctx.results] == [dict, dict]
+
+	def test_a_call_reads_the_items_of_a_call_running_next_to_it(self, register):
+		"""Items yielded as produced (in a worker, under a TUI) are objects until the batch ends."""
+		peek = register(Peek)
+		register(Echo)
+		ctx = context(tools={'echo_test', 'peek_test'})
+		with mock.patch('secator.definitions.IN_WORKER', True):
+			run([tool_call('c1', 'echo_test', {'text': 'a'}), tool_call('c2', 'peek_test', {'wait': True})], ctx)
+		assert peek.seen == [Tag]
+		assert peek.read == [dict]
+		assert [type(r) for r in ctx.results] == [dict]
 
 
 # One call runs on the consumer's thread, several in a pool.

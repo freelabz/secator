@@ -255,6 +255,13 @@ class TestHandleQuery(unittest.TestCase):
 		self.assertEqual([(r["_type"], r["name"]) for r in out], [("vulnerability", "SQLi")])
 		self.assertIsInstance(live[1], Vulnerability)  # the run's own items are left as they are
 
+	def test_union_live_results_skips_the_copies_a_read_gave_the_model(self):
+		"""A job check or a query result is a copy, never stored: the item it copies is the one listed."""
+		from secator.ai.tools.findings import _union_live_results
+		item = {"_type": "tag", "name": "t", "_uuid": "u1", "_context": {}}
+		copy = {**item, "_uuid": "", "_context": {"ai_query_result": True}}
+		self.assertEqual(_union_live_results([], [copy, item], {"_type": "tag"}, 0), [item])
+
 	def test_query_local_driver_unions_live_results(self):
 		"""Local (json) driver: query_workspace unions this run's in-memory findings
 		with the backend (JSON exporter only writes to disk at end-of-run)."""

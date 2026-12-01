@@ -92,14 +92,13 @@ def execute(tool_calls, ctx):
 			segment.append(call)
 			if lookup(call.name).ends_segment:
 				yield from _run_segment(segment, ctx, out)
-				segment = []
+				segment, seen = [], as_dicts(ctx.results, seen)
 		limit = CONFIG.addons.ai.subagent_max_unapproved
 		if out.kind == "results" and ctx.subagent and 0 < limit <= ctx.unapproved_streak:
 			out.kind = "blocked"
 		yield from _run_segment(segment, ctx, out)
 	finally:
-		# Items are kept as objects while the batch runs: whoever consumes them (a runner) completes them.
-		ctx.results[seen:] = [r.toDict() if isinstance(r, OutputType) else r for r in ctx.results[seen:]]
+		as_dicts(ctx.results, seen)
 	out.results.sort(key=lambda result: result.index)
 	return out
 
@@ -418,6 +417,15 @@ def _keep(call, item, ctx):
 		call.kept.append(item)
 	ctx.results.append(item)
 	return not context.get("ai_query_result")
+
+
+def as_dicts(results, start):
+	"""The run's items from ``start`` on as dicts; returns where the next ones start.
+
+	Items stay objects until their consumer (a runner) completed them: once the calls that yielded them ran.
+	"""
+	results[start:] = [r.toDict() if isinstance(r, OutputType) else r for r in results[start:]]
+	return len(results)
 
 
 def _results(calls, out, ctx):
