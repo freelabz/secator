@@ -41,9 +41,10 @@ class FakeStore:
 		for doc in matched:
 			for path, value in update["$set"].items():
 				*parents, leaf = path.split(".")
+				target = doc
 				for key in parents:
-					doc = doc.setdefault(key, {})
-				doc[leaf] = value
+					target = target.setdefault(key, {})
+				target[leaf] = value
 		return len(matched)
 
 
