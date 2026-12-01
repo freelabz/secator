@@ -2,7 +2,8 @@
 import hashlib
 import ipaddress
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
+from urllib.parse import urlsplit
 
 # Key names whose value is a credential in ``key=value`` / ``key: value`` pairs. The key may
 # carry a prefix (``db_password``, ``client_secret``, ``AWS_SECRET_ACCESS_KEY``, camelCase
@@ -193,6 +194,28 @@ def _unescaped_view(text: str) -> str:
 	return _ESCAPE_RE.sub(lambda m: m.group() if m.group() == "\\\\" else " " * len(m.group()), text)
 
 
+# Characters a hostname can hold: a host value is replaced only where none of them touches it.
+_HOSTNAME_CHAR = r"[A-Za-z0-9_-]"
+
+
+def _missed_host(target: str) -> Optional[str]:
+	"""The host of a target (name, ``host:port``, URL) when no pattern would encrypt it (``localhost``), else None."""
+	try:
+		ipaddress.ip_network(target, strict=False)
+		return None
+	except ValueError:
+		pass
+	try:
+		host = urlsplit(target if "://" in target else f"//{target}").hostname
+	except ValueError:
+		return None
+	if not host or not re.fullmatch(_HOSTNAME_CHAR + r"+(?:\." + _HOSTNAME_CHAR + r"+)*", host):
+		return None
+	if PII_PATTERNS["ipv4"].fullmatch(host) or (PII_PATTERNS["host"].fullmatch(host) and _VALID["host"](host)):
+		return None
+	return host
+
+
 # A secret shorter than this is not replaced inside other text: too likely to hit unrelated text.
 _MIN_INLINE_SECRET_LEN = 4
 
@@ -214,6 +237,21 @@ class SensitiveDataEncryptor:
 		self.salt = salt
 		self.pii_map: Dict[str, str] = {}  # placeholder -> original
 		self.hash_map: Dict[str, str] = {}  # bare hash -> original
+		self.hosts: set = set()  # host values encrypted wherever they stand alone, whatever the patterns say
+		self._hosts_re: Optional[re.Pattern] = None
+
+	def add_hosts(self, targets: Iterable[str]) -> None:
+		"""Encrypt the hosts of these targets that the patterns miss, as whole host tokens, case-insensitive."""
+		hosts = {host for host in map(_missed_host, map(str, targets)) if host} - self.hosts
+		if not hosts:
+			return
+		for host in hosts:  # minted now, so a subagent gets them with the map
+			self._hash_value(host, "host")
+		self.hosts |= hosts
+		alternation = "|".join(re.escape(h) for h in sorted(self.hosts, key=len, reverse=True))
+		self._hosts_re = re.compile(
+			r"(?<![A-Za-z0-9._-])(?:" + alternation + r")(?!" + _HOSTNAME_CHAR + r"|\." + _HOSTNAME_CHAR + r")",
+			re.IGNORECASE)
 
 	def _hash_value(self, value: str, pii_type: str) -> str:
 		"""Mint (and record) the placeholder of a value. Stored sessions depend on this exact recipe."""
@@ -265,6 +303,8 @@ class SensitiveDataEncryptor:
 		"""Encrypt all sensitive data in text."""
 		if not text:
 			return text
+		if self._hosts_re:
+			text = self._sub_outside_placeholders(text, self._hosts_re, "host")
 		for pii_type, pattern in PII_PATTERNS.items():
 			text = self._sub_outside_placeholders(text, pattern, pii_type)
 		return text
@@ -337,6 +377,9 @@ class NullEncryptor:
 		return text
 
 	encrypt_known = encrypt_finding = decrypt = encrypt
+
+	def add_hosts(self, targets):
+		pass
 
 
 def _decrypt_dict(d: Dict, encryptor: Any) -> Dict:

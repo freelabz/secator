@@ -212,6 +212,7 @@ class Agent:
 		ctx.history.model = ctx.model
 		ctx.encryptor.pii_map.update(session.pii_map)
 		ctx.encryptor.hash_map.update(session.hash_map)
+		ctx.encryptor.add_hosts(v for ph, v in session.pii_map.items() if ph.startswith("[HOST:"))
 		for ptype, value, answer in session.approvals:
 			approve(ctx.permission_engine, ptype, value, broad=answer == "allow_all")
 		if ctx.mode_is_auto and session.mode:  # a mode given with this run wins over the stored one

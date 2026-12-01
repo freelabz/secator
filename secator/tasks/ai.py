@@ -243,6 +243,8 @@ class ai(PythonRunner):
 		if subagent and encryptor.enabled and isinstance(inherited, dict):  # the parent's placeholders, in its prompt
 			encryptor.pii_map.update(inherited)
 			encryptor.hash_map.update({ph.strip("[]").rsplit(":", 1)[-1]: v for ph, v in inherited.items()})
+			encryptor.add_hosts(v for ph, v in inherited.items() if ph.startswith("[HOST:"))
+		encryptor.add_hosts([*self.inputs, *in_scope])
 		engine = PermissionEngine(
 			config.permissions, targets=self.inputs, workspace=self.reports_folder or "", in_scope=in_scope,
 			out_of_scope=out_of_scope, isolated=opt("isolated"))
