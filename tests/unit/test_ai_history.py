@@ -101,9 +101,9 @@ class TestChatHistory(unittest.TestCase):
 		history.set_system("s")
 		history.add_user("u")
 		# assistant turn carrying only tool_calls -> content is None
-		history.add_assistant_with_tool_calls(None, [
+		history.messages.append({"role": "assistant", "tool_calls": [
 			{"id": "1", "type": "function", "function": {"name": "q", "arguments": "{}"}}
-		])
+		]})
 		history.add_tool_result("q", "1", "result")
 
 		captured = {}
@@ -127,9 +127,9 @@ class TestChatHistory(unittest.TestCase):
 		and drop the calls, orphaning the tool results that follow)."""
 		history = ChatHistory()
 		history.add_user("u")
-		history.add_assistant_with_tool_calls(None, [
+		history.messages.append({"role": "assistant", "tool_calls": [
 			{"id": "1", "type": "function", "function": {"name": "stop", "arguments": "{}"}}
-		])
+		]})
 		history.add_tool_result("stop", "1", "ok")
 		trimmed = history.trim(max_tokens=100000)
 		self.assertNotIn("content", trimmed[1])
@@ -237,7 +237,7 @@ class TestChatHistory(unittest.TestCase):
 		for i in range(30):
 			tool_calls = [{"id": f"call_{i}", "type": "function",
 						   "function": {"name": "nmap", "arguments": "{}"}}]
-			history.add_assistant_with_tool_calls("x" * 2000, tool_calls)
+			history.messages.append({"role": "assistant", "content": "x" * 2000, "tool_calls": tool_calls})
 			history.add_tool_result("nmap", f"call_{i}", "y" * 2000)
 
 		messages = history.to_messages(max_tokens_total=100000)
@@ -254,9 +254,9 @@ class TestChatHistory(unittest.TestCase):
 		left untouched (repair happens on the returned copy)."""
 		history = ChatHistory()
 		history.add_user("find vulns")
-		history.add_assistant_with_tool_calls(
-			None, [{"id": "call_fu", "type": "function",
-					"function": {"name": "stop", "arguments": "{}"}}])
+		history.messages.append({
+			"role": "assistant", "tool_calls": [{"id": "call_fu", "type": "function",
+					"function": {"name": "stop", "arguments": "{}"}}]})
 		history.add_user("Exploit the first one")  # answer arrives as a user turn
 
 		msgs = history.to_messages()
@@ -517,30 +517,6 @@ class TestChatHistory(unittest.TestCase):
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestChatHistoryToolCalling(unittest.TestCase):
 
-	def test_add_assistant_with_tool_calls(self):
-		"""add_assistant_with_tool_calls stores role, content, and tool_calls."""
-		history = ChatHistory()
-		tool_calls = [{"id": "call_1", "type": "function", "function": {"name": "nmap", "arguments": "{}"}}]
-		history.add_assistant_with_tool_calls("Let me scan that.", tool_calls)
-
-		messages = history.messages  # raw storage (to_messages() repairs orphans)
-		self.assertEqual(len(messages), 1)
-		self.assertEqual(messages[0]["role"], "assistant")
-		self.assertEqual(messages[0]["content"], "Let me scan that.")
-		self.assertEqual(messages[0]["tool_calls"], tool_calls)
-
-	def test_add_assistant_with_tool_calls_no_content(self):
-		"""add_assistant_with_tool_calls works when content is None."""
-		history = ChatHistory()
-		tool_calls = [{"id": "call_1", "type": "function", "function": {"name": "nmap", "arguments": "{}"}}]
-		history.add_assistant_with_tool_calls(None, tool_calls)
-
-		messages = history.messages  # raw storage (to_messages() repairs orphans)
-		self.assertEqual(len(messages), 1)
-		self.assertEqual(messages[0]["role"], "assistant")
-		self.assertIsNone(messages[0].get("content"))
-		self.assertEqual(messages[0]["tool_calls"], tool_calls)
-
 	def test_add_tool_result(self):
 		"""add_tool_result stores role, tool_call_id, and content."""
 		history = ChatHistory()
@@ -721,7 +697,7 @@ def test_compact_never_separates_a_call_from_its_results(window):
 	history.set_system("system")
 	history.add_user("scan it")
 	for i in range(5):  # the last four messages start in the middle of a batch of results
-		history.add_assistant_with_tool_calls(None, [_call(f"c{i}a"), _call(f"c{i}b")])
+		history.messages.append({"role": "assistant", "tool_calls": [_call(f"c{i}a"), _call(f"c{i}b")]})
 		history.add_tool_result("run_task", f"c{i}a", "first")
 		history.add_tool_result("run_task", f"c{i}b", "second")
 	summary, kept, error = history.compact(MODEL, _Summarizer(), force=True)
@@ -766,7 +742,7 @@ def _runner_history():
 	history = ChatHistory(model=MODEL)
 	history.set_system("SYS")
 	history.add_user("scan it")
-	history.add_assistant_with_tool_calls(None, [_call("tc1")])
+	history.messages.append({"role": "assistant", "tool_calls": [_call("tc1")]})
 	history.add_tool_result(
 		"run_task", "tc1", json.dumps({"results": [{"x": i} for i in range(200)]}), runner_id="task-9",
 		runner_type="task")
@@ -806,7 +782,7 @@ def test_compact_stubs_only_results_of_child_runners():
 	history = ChatHistory(model=MODEL)
 	history.set_system("SYS")
 	history.add_user("go")
-	history.add_assistant_with_tool_calls(None, [_call("s1", "run_shell")])
+	history.messages.append({"role": "assistant", "tool_calls": [_call("s1", "run_shell")]})
 	history.add_tool_result("run_shell", "s1", json.dumps({"results": "x" * 500}))  # no runner to read it from
 	assert history._stub_recoverable_tool_results([m for m in history.messages if m["role"] == "tool"]) == 0
 

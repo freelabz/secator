@@ -10,7 +10,7 @@ from secator.ai.guardrails import PermissionEngine  # noqa: E402
 from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, ChatHistory  # noqa: E402
 from secator.ai import interactivity  # noqa: E402
 from secator.ai.interactivity import (  # noqa: E402
-	DISMISS_ANSWER, Aborted, Answer, Auto, Cli, Frontend, Prompt, Remote, Steer, Tui, UserInputTimeout, approve,
+	DISMISS_ANSWER, Aborted, Answer, Cli, Frontend, Prompt, Remote, Steer, Tui, UserInputTimeout, approve,
 	create_frontend, pause)
 from secator.output_types import Ai, Warning  # noqa: E402
 from secator.rich import set_tui  # noqa: E402
@@ -192,15 +192,15 @@ def history_of(tokens):
 # --- the protocol of every front end -------------------------------------------------------------------------
 
 @pytest.mark.parametrize("kind, cls, interactive, persistent, local, owns_display", [
-	("auto", Auto, False, False, False, False),
-	("unknown", Auto, False, False, False, False),
+	("auto", Frontend, False, False, False, False),
+	("unknown", Frontend, False, False, False, False),
 	("local", Cli, True, False, True, False),
 	("tui", Tui, True, False, True, True),
 	("remote", Remote, True, True, False, False),
 ])
 def test_create_frontend(kind, cls, interactive, persistent, local, owns_display):
 	frontend = create_frontend(kind, timeout=60)
-	assert type(frontend) is cls and isinstance(frontend, Frontend)
+	assert type(frontend) is cls
 	assert (frontend.interactive, frontend.persistent, frontend.local, frontend.owns_display) == (
 		interactive, persistent, local, owns_display)
 
@@ -209,7 +209,7 @@ def test_create_frontend_gives_the_remote_its_timeout():
 	assert (create_frontend("remote", timeout=60).timeout, create_frontend("remote").timeout) == (60, 600)
 
 
-@pytest.mark.parametrize("cls, choices", [(Auto, False), (Cli, True), (Tui, True), (Remote, True)])
+@pytest.mark.parametrize("cls, choices", [(Frontend, False), (Cli, True), (Tui, True), (Remote, True)])
 def test_extra_tools_is_the_stop_tool(cls, choices):
 	"""It offers choices only when someone can pick one."""
 	schema, = cls().extra_tools()
@@ -222,7 +222,7 @@ def test_extra_tools_is_the_stop_tool(cls, choices):
 	Prompt("permission", "Shell `nmap` requires approval", ANSWERS, ptype="shell", value="nmap"),
 ])
 def test_auto_asks_nobody(prompt):
-	frontend = Auto()
+	frontend = Frontend()
 	run = make_run(frontend)
 	assert drive(frontend.ask(prompt)) == ([], None)
 	assert run.permission_engine.runtime_allow == []
@@ -244,7 +244,7 @@ def test_initial_prompt_is_asked_on_the_terminal_only(in_worker, expected):
 		def show(self):
 			return "scan the web server"
 
-	frontend = Auto()
+	frontend = Frontend()
 	make_run(frontend)
 	with patch("secator.rich.FullScreenPrompt", FullScreenPrompt), patch.object(interactivity, "IN_WORKER", in_worker):
 		assert frontend.initial_prompt() == expected

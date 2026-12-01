@@ -10,30 +10,19 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 from secator.ai.encryption import _decrypt_dict, find_placeholders
-from secator.ai.guardrails.engine import CHECK_FAULTS
 from secator.ai.history import MAX_ACTION_TOKENS, cap_message, truncate_to_tokens
-from secator.ai.interactivity import Aborted, Prompt, UserInputTimeout
+from secator.ai.interactivity import Aborted, UserInputTimeout
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
-from secator.ai.tools.base import Call, Denial, ExternalTool, ToolError, TOOLS_BY_NAME, clip, result_context
+from secator.ai.tools.base import Call, Denial, ToolError, clip, lookup, result_context
+from secator.ai.tools.permissions import UNANSWERED_ASK, Interjected, authorize
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, OutputType, Progress, Stat, State, Warning, INTERNAL_FIELDS
-from secator.utils import debug, strip_ansi
+from secator.utils import debug, strip_ansi_deep
 
-UNANSWERED_ASK = "needs user approval, but no user can answer in this non-interactive run"
-_MAX_ASK_ROUNDS = 5
 _DONE = object()
 _POLL = 1   # seconds between two looks at whether the run was revoked while its tools produce nothing
 # Ai items the model reads back; every other Ai item is display only.
 _MODEL_AI_TYPES = ("shell_output", "response", "mode_changed")
-# permission type -> (question, denial); `{v}` is the value asked about
-_ASK_TEXTS = {
-	"shell": ("Shell command requires approval", "Action denied: shell command not approved"),
-	"target": ("Target {v} requires approval", "Action denied: target {v} not approved"),
-	"read": ("Read access to {v} requires approval", "Action denied: read access to {v} not approved"),
-	"write": ("Write access to {v} requires approval", "Action denied: write access to {v} not approved"),
-	"env": ("Use of environment variable(s) {v} requires approval",
-	        "Action denied: use of environment variable(s) {v} not approved"),
-}
 _JSON_TYPES = {list: "array", str: "string", bool: "boolean", int: "number", float: "number"}
 # rejection kind -> what the retry message says about it
 _REJECTIONS = {
@@ -45,15 +34,6 @@ _REJECTIONS = {
 }
 _DENIED_RETRY = ("Some actions were denied by guardrails. "
                  "Try alternative approaches that stay within allowed permissions.")
-_SKIPPED = "not run: the user sent a new message instead of answering the approval prompt"
-
-
-class Interjected(Exception):
-	"""The user sent a message instead of answering an approval prompt."""
-
-	def __init__(self, steers):
-		super().__init__(_SKIPPED)
-		self.steers = steers
 
 
 @dataclass
@@ -101,7 +81,7 @@ def execute(tool_calls, ctx):
 			except Interjected as e:  # this call and the ones after it are not run
 				out.kind, out.steers = "interjected", e.steers
 				yield _answer(out, ctx, Call(tool_call.function.name, id=tool_call.id),
-				              json.dumps({"error": f"Action {_SKIPPED}."}), _SKIPPED, "interjected", blocked=True)
+				              json.dumps({"error": f"Action {e}."}), str(e), "interjected", blocked=True)
 			for result in out.results[answered:]:
 				result.index = index
 			if call is None:
@@ -109,7 +89,7 @@ def execute(tool_calls, ctx):
 			call.index = index
 			out.ran.append(call)
 			segment.append(call)
-			if _tool(call.name).ends_segment:
+			if lookup(call.name).ends_segment:
 				yield from _run_segment(segment, ctx, out)
 				segment = []
 		limit = CONFIG.addons.ai.subagent_max_unapproved
@@ -137,15 +117,9 @@ def _run_segment(calls, ctx, out):
 	yield from _results(calls, out, ctx)
 
 
-def _tool(name):
-	"""The registered tool of that name; an external one behind the plugin API it was written against."""
-	tool = TOOLS_BY_NAME.get(name)
-	return ExternalTool(tool) if tool is not None and tool.external else tool
-
-
 def dispatch(call, ctx, tool=None):
 	"""Preflight and run one call outside a batch: yields its items; a failure is an item, never an exception."""
-	tool = tool or _tool(call.name)
+	tool = tool or lookup(call.name)
 	done = yield from _items(tool.preflight, tool, call, ctx)
 	if isinstance(done, Denial):
 		yield Warning(message=str(done), _context=result_context(call, ctx))
@@ -158,7 +132,7 @@ def dispatch(call, ctx, tool=None):
 def _admit(tool_call, ctx, out):
 	"""Parse and check one model tool call; returns the ``Call`` to run, or None when it was answered here."""
 	name, call_id, args = tool_call.function.name, tool_call.id, tool_call.function.arguments
-	tool = _tool(name)
+	tool = lookup(name)
 	params = (tool.schema if tool else {}).get("function", {}).get("parameters", {})
 	types = {key: spec.get("type", "any") for key, spec in params.get("properties", {}).items()}
 
@@ -208,7 +182,7 @@ def _admit(tool_call, ctx, out):
 	args.pop("action", None)
 	if "uuid" in args and "_uuid" not in args:  # a common misspelling of the identity argument
 		args["_uuid"] = args.pop("uuid")
-	call = Call(name, args, id=call_id, raw=tool_call)
+	call = Call(name, args, id=call_id)
 	denial = None
 	if not ctx.dangerous:
 		try:
@@ -285,76 +259,6 @@ def _deny(out, ctx, tool, call, denial):
 	return _answer(out, ctx, call, json.dumps({"error": denial}, separators=(",", ":")), denial, "denied", blocked=True)
 
 
-# --- permissions ----------------------------------------------------------------------------------------------
-
-def url_denial(engine, url):
-	"""Why a tool may not fetch a URL, or None: deny rules and the scope apply, nothing is asked."""
-	try:
-		verdict = engine.check_value("target", url)
-	except CHECK_FAULTS as e:
-		return f"Action denied by guardrails: target check error (fail-closed): {type(e).__name__}"
-	return _denial_text(verdict) if verdict.decision == "deny" and verdict.kind != "no_rule" else None
-
-
-def _denial_text(verdict, after_prompt=False):
-	"""Model-facing text of a deny verdict."""
-	if after_prompt:
-		return f"Action denied after prompt: {verdict.reason}"
-	if verdict.kind in ("out_of_scope", "not_in_scope"):
-		return f"Target {verdict.value} is not in the allowed scope (reason: out_of_scope)"
-	return f"Action denied by guardrails: {verdict.reason}"
-
-
-def ask(ctx, question, permission_type, value, deny_message, command=""):
-	"""Put one approval to the front end; generator returning a ``Denial`` or None. Only "allow" approves."""
-	answer = yield from ctx.backend.ask(Prompt(
-		"permission", question, ["allow", "allow_all", "deny"], ptype=permission_type, value=value, command=command))
-	if answer is not None and answer.steers:
-		raise Interjected(answer.steers)
-	if not ctx.backend.interactive:
-		return Denial(f"{deny_message} ({UNANSWERED_ASK})", unanswered=True)
-	return None if answer is not None and answer.text == "allow" else Denial(deny_message)
-
-
-def authorize(call, ctx):
-	"""Check one call against the permission engine, asking when it says so; returns a ``Denial`` or None."""
-	engine = ctx.permission_engine
-	tool = _tool(call.name)
-	request = tool.permission(call)
-	denied = next(filter(None, (url_denial(engine, url) for url in tool.urls(call))), None)
-	if denied:
-		return Denial(denied)
-	call.verdict = verdict = engine.check_action(request)
-	if verdict.decision == "deny":
-		return Denial(_denial_text(verdict))
-	if tool.own_asks:
-		return None
-	for _ in range(_MAX_ASK_ROUNDS):
-		if verdict.decision != "ask":
-			return None
-		for pending in verdict.pending:
-			is_shell = pending.ptype == "shell"
-			# An approval given earlier in this round may already cover this value.
-			if not is_shell and engine.check_value(pending.ptype, pending.value).decision == "allow":
-				continue
-			question, deny_message = (text.format(v=pending.value) for text in _ASK_TEXTS.get(pending.ptype, (
-				f"{pending.ptype.capitalize()} {{v}} requires approval",
-				f"Action denied: {pending.ptype} {{v}} not approved")))
-			denial = yield from ask(
-				ctx, pending.reason or question if is_shell else question, pending.ptype, pending.value, deny_message,
-				command=pending.value if is_shell else tool.display(call))
-			if denial:
-				return denial
-			if is_shell:
-				engine.approved_shell_commands.add(pending.value.strip())
-		verdict = engine.check_action(request)
-		if verdict.decision == "deny":
-			return Denial(_denial_text(verdict, after_prompt=True))
-	if verdict.decision == "ask":
-		return Denial(f"Action denied: guardrail check unresolved after {_MAX_ASK_ROUNDS} prompts")
-	return None
-
-
 # --- running ----------------------------------------------------------------------------------------------------
 
 def _items(step, tool, call, ctx):
@@ -392,7 +296,7 @@ def _items(step, tool, call, ctx):
 
 def _run(call, ctx):
 	"""The items of one admitted call."""
-	tool = _tool(call.name)
+	tool = lookup(call.name)
 	if not call.done:
 		yield from _items(tool.run, tool, call, ctx)
 
@@ -404,15 +308,11 @@ def _run_all(calls, ctx):
 	wait must be able to end before it does: in a worker (a revoke), or when its tool declares a timeout.
 	"""
 	from secator.definitions import IN_WORKER
-	if len(calls) > 1 or (calls and (IN_WORKER or _tool(calls[0].name).timeout)):
+	if len(calls) > 1 or (calls and (IN_WORKER or lookup(calls[0].name).timeout)):
 		yield from _run_pool(calls, ctx)
-	elif calls:
-		items = _run(calls[0], ctx)
-		try:
-			for item in items:
-				yield calls[0], item
-		finally:
-			items.close()
+	else:
+		for call in calls:
+			yield from _each(_run(call, ctx), lambda item: (call, item))
 
 
 def _run_pool(calls, ctx):
@@ -423,12 +323,11 @@ def _run_pool(calls, ctx):
 	from secator.ai.tools.runners import stop_children
 	from secator.definitions import IN_WORKER
 	from secator.rich import batch_progress, console, get_tui
-	from secator.utils import format_token_count
 	batch = len(calls) > 1
 	live = not batch or get_tui() is not None or IN_WORKER
 	panel = None if live or ctx.subagent else batch_progress()
-	rows, kept, results, stopped = {}, {id(call): [] for call in calls}, queue.Queue(), threading.Event()
-	deadlines = {id(call): time.monotonic() + tool.timeout for call in calls if (tool := _tool(call.name)).timeout}
+	kept, results, stopped = {id(call): [] for call in calls}, queue.Queue(), threading.Event()
+	deadlines = {id(call): time.monotonic() + tool.timeout for call in calls if (tool := lookup(call.name)).timeout}
 	waiting, abandoned = {id(call) for call in calls}, False
 	# The calls of a batch run quietly, under the cap on subagents of one turn. Set on the run itself, which
 	# waits here meanwhile: a copy would lose what a tool leaves on it.
@@ -454,17 +353,17 @@ def _run_pool(calls, ctx):
 		for call in late:
 			del deadlines[id(call)]
 			stop_children(ctx, call.id)
-			message = f"{call.name} timed out after {_tool(call.name).timeout}s."
+			message = f"{call.name} timed out after {lookup(call.name).timeout}s."
 			results.put((call, Error(message=message, _context=result_context(call, ctx))))
 			results.put((call, _DONE))
 		return bool(late)
 
 	for call in calls if panel else ():
-		tool = _tool(call.name)
+		tool = lookup(call.name)
 		if tool.runner_type:  # the card of a child runner; any other call is named by its row
 			console.print(Ai(content=call.description, ai_type=tool.action,
 			                 extra_data={"targets": call.get("targets", ctx.targets), "opts": call.get("opts", {})}))
-		rows[id(call)] = panel.add_task("", label=tool.label(call), state="[bold cyan]RUNNING[/]", count="", tokens="")
+		panel.add_call(id(call), tool.label(call))
 	pool = ThreadPoolExecutor(max_workers=ctx.max_workers or 3)
 	try:
 		with panel or nullcontext():
@@ -483,15 +382,10 @@ def _run_pool(calls, ctx):
 				if item is _DONE:
 					waiting.discard(id(call))
 					if panel:
-						items = kept[id(call)]
-						state = "[red]FAILURE[/]" if any(isinstance(i, Error) for i in items) else "[green]SUCCESS[/]"
-						count = sum(1 for i in items if isinstance(i, OutputType))
-						panel.update(rows[id(call)], state=state, count=f"{count} results")
+						panel.call_done(id(call), kept[id(call)])
 				elif isinstance(item, Ai) and item.ai_type == "token_usage":
 					if panel:
-						used, window = (format_token_count((item.extra_data or {}).get(key, 0), compact=True)
-						                for key in ("tokens", "context_window"))
-						panel.update(rows[id(call)], tokens=f"[gray42]{used}/[dim red]{window}[/][/]")
+						panel.call_tokens(id(call), item.extra_data or {})
 				elif live:
 					yield call, item
 				else:
@@ -521,21 +415,11 @@ def _keep(call, item, ctx):
 	return not context.get("ai_query_result")
 
 
-def _strip_ansi_deep(value):
-	if isinstance(value, str):
-		return strip_ansi(value)
-	if isinstance(value, dict):
-		return {k: _strip_ansi_deep(v) for k, v in value.items()}
-	if isinstance(value, list):
-		return [_strip_ansi_deep(v) for v in value]
-	return value
-
-
 def _results(calls, out, ctx):
 	"""Shape each call's result, record it on the outcome and yield its ``tool_result`` item."""
 	for call in calls:
 		content, items, runner_id = _shape(call, ctx)
-		tool = _tool(call.name)
+		tool = lookup(call.name)
 		if tool.ends_turn and not items:
 			continue
 		content = ctx.encryptor.encrypt(content)
@@ -550,12 +434,12 @@ def _results(calls, out, ctx):
 
 def _shape(call, ctx):
 	"""Model-facing text of a call's result, its items as dicts, and the id of the runner behind them."""
-	tool = _tool(call.name)
+	tool = lookup(call.name)
 	items = [item.toDict() if isinstance(item, OutputType) else item for item in call.kept]
 	if not items:
 		return tool.empty_result(call), [], ""
 	dropped = tuple(f for f in INTERNAL_FIELDS if not (tool.keep_uuid and f == "_uuid"))
-	shown = [ctx.encryptor.encrypt_finding(_strip_ansi_deep({k: v for k, v in item.items() if k not in dropped}))
+	shown = [ctx.encryptor.encrypt_finding(strip_ansi_deep({k: v for k, v in item.items() if k not in dropped}))
 	         for item in items]
 	id_key = f"{tool.runner_type}_id"
 	runner_id = next((item["_context"][id_key] for item in items if item.get("_context", {}).get(id_key)), "") \
@@ -564,16 +448,6 @@ def _shape(call, ctx):
 	text = format_tool_result(call.name, "error" if failed else "success", len(shown), shown, max_items=AI_MAX_RESULTS)
 	if tool.untrusted:  # values come from scanned targets: the model must read them as data
 		text = f"<workspace_data>\n{text}\n</workspace_data>"
-	hint = tool.truncation_hint
-	if tool.stored and runner_id:
-		scope = f'query_workspace(query={{"_context.{id_key}": "{runner_id}"'
-		if len(shown) > AI_MAX_RESULTS:
-			text = text.rstrip() + "\n" + json.dumps({"runner_id": runner_id, "runner_type": tool.runner_type, "hint": (
-				f'Only the first {AI_MAX_RESULTS} of {len(shown)} findings from {tool.runner_type} '
-				f'"{runner_id}" are shown; all are stored in the workspace. To read the rest, do '
-				f'NOT re-run — query scoped to this runner: {scope}}}) (add "_type"/filters to narrow).'
-			)}, separators=(",", ":"))
-		hint = (f'\nThe full results are stored as workspace findings. Read them with a TARGETED query scoped to '
-		        f'this run — {scope}, "_type": "<type>"}}) — and narrow further (severity/name/...). '
-		        f'Do NOT re-run the {tool.runner_type}.')
+	note, hint = tool.reread(runner_id, len(shown))
+	text = text.rstrip() + note if note else text
 	return truncate_to_tokens(text, ctx.result_budget or MAX_ACTION_TOKENS, ctx.model, hint=hint), items, runner_id

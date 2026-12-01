@@ -325,6 +325,8 @@ ECHOED_5XX = "upstream error on body.messages: 'runs in a fresh context window'"
 	(("APIConnectionError", "all connection attempts failed"), "connection", "all connection attempts failed", 3),
 	(("InternalServerError", "Connection error."), "connection", "Connection error.", 3),
 	(("AuthenticationError", "401 invalid key"), "auth", "401 invalid key", 1),
+	# the call/result pairing of a request is repaired before it is sent: a 400 about it has nothing left to fix
+	(("BadRequestError", "tool_use ids were found without tool_result blocks"), "error", "BadRequestError: ", 1),
 ])
 def test_provider_error_becomes_a_reply(completion, error, stop, text, attempts):
 	completion.side_effect = _error(*error)
@@ -345,46 +347,6 @@ def test_transient_error_then_an_answer(completion):
 	completion.side_effect = [_error("RateLimitError", "rate limited"), _response("ok")]
 	reply, waits = _call()
 	assert (reply.content, reply.stop, waits, completion.call_count) == ("ok", "end", [2], 2)
-
-
-ORPHAN_400 = "AnthropicException - tool_use ids were found without tool_result blocks"
-DUPLICATE_400 = ("messages.24.content.3: each tool_use must have a single result. "
-                 "Found multiple tool_result blocks with id: toolu_dup")
-BROKEN_TRANSCRIPTS = {
-	"orphan": (ORPHAN_400, lambda n: [_assistant_with_tool_calls(f"toolu_{n}", name="f")]),
-	"duplicate": (DUPLICATE_400, lambda n: [
-		_assistant_with_tool_calls("toolu_dup", name="f"),
-		{"role": "tool", "tool_call_id": "toolu_dup", "name": "f", "content": "r1"},
-		{"role": "tool", "tool_call_id": "toolu_dup", "name": "f", "content": "r2"}]),
-}
-
-
-def _reject_pairing(completion, kind, times):
-	"""A provider that finds the transcript broken ``times`` times: each time the pairing is broken anew."""
-	message, broken = BROKEN_TRANSCRIPTS[kind]
-	error = _error("BadRequestError", message)
-
-	def side_effect(**kwargs):
-		if completion.call_count <= times:
-			kwargs["messages"][:0] = broken(completion.call_count)
-			raise error
-		return _response("ok")
-	completion.side_effect = side_effect
-
-
-@pytest.mark.parametrize("kind", ["orphan", "duplicate"])
-def test_rejected_tool_pairing_is_repaired_and_resent(completion, kind):
-	_reject_pairing(completion, kind, times=1)
-	reply, waits = _call(model="claude")
-	assert (reply.content, reply.stop) == ("ok", "end")
-	assert completion.call_count == 2 and waits == []  # a repair is resent at once
-
-
-def test_tool_pairing_rejected_on_every_attempt_is_an_error_reply(completion):
-	_reject_pairing(completion, "orphan", times=3)
-	reply, waits = _call(model="claude")
-	assert (reply.stop, ORPHAN_400 in reply.error) == ("error", True)
-	assert completion.call_count == 3 and waits == []
 
 
 # --- the error ladder: a response that is no answer ---------------------------------------------------------
@@ -960,7 +922,7 @@ class TestOrphanToolBlockRepair(unittest.TestCase):
 class TestFormatLLMStatus(unittest.TestCase):
 
 	def test_model_shown_before_token_counts(self):
-		from secator.ai.llm import format_llm_status
+		from secator.ai.interactivity import format_llm_status
 		by_role = {"system": 10, "user": 20, "assistant": 0, "tool": 0, "total": 30}
 		msg = format_llm_status(30, 200000, by_role, model="openai/claude-opus-5-5")
 		self.assertNotIn("openai/", msg)

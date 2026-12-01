@@ -3,11 +3,11 @@ import sys
 from functools import partial
 from pathlib import Path
 
-from secator.ai.agent import Agent, Budget, Run, State, is_revoked, system_prompt
+from secator.ai.agent import Agent, Budget, Run, State
 from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import create_frontend
-from secator.ai.prompts import MODES, normalize_mode
+from secator.ai.prompts import MODES, normalize_mode, system_prompt
 from secator.ai.session import show_session_picker
 from secator.ai.setup import setup_ai
 from secator.ai.tools.base import USAGE_COUNTERS
@@ -17,6 +17,12 @@ from secator.definitions import ADDONS_ENABLED
 from secator.output_types import Error, Info, Warning, Target, FINDING_TYPES, OutputType
 from secator.rich import console, get_tui
 from secator.runners import PythonRunner
+
+
+def is_revoked(task_id):
+	"""Whether this Celery task was revoked on this worker (never outside one)."""
+	state = sys.modules.get("celery.worker.state")
+	return bool(task_id and state) and task_id in state.revoked
 
 
 def write_system_prompt(prompt, mode):
@@ -55,9 +61,7 @@ class ai(PythonRunner):
 		"prompt": {"type": str, "default": "", "short": "p", "help": "Prompt"},
 		"mode": {"type": str, "default": "", "help": f"Mode: {', '.join(MODES)}"},  # derive from MODES, don't drift
 		"model": {"type": str, "default": CONFIG.addons.ai.default_model, "help": "LLM model"},
-		# Never default this to CONFIG.addons.ai.api_key: a remote server serves task opts
-		# (incl. defaults) to clients, which would leak the key into client-rendered run options.
-		# Falls back to CONFIG at runtime instead; still `sensitive` so it's redacted.
+		# Never defaults to the configured key: option defaults are served to clients. Read from the config at run time.
 		"api_key": {"type": str, "default": "", "sensitive": True, "help": "API key for LLM provider (defaults to configured key)"},  # noqa: E501
 		"api_base": {"type": str, "default": "", "help": "API base URL (defaults to configured base)"},
 		"sensitive": {"is_flag": True, "default": CONFIG.addons.ai.encrypt_pii, "help": "Encrypt sensitive data"},
@@ -68,94 +72,46 @@ class ai(PythonRunner):
 		"fallback_model": {
 			"type": str, "default": CONFIG.addons.ai.fallback_model,
 			"help": "Model a declined (safety-refused) turn is retried on once"},
-		# Extra (non-core) tools to add on top of the mode's baseline for this run, by name or
-		# fnmatch glob (e.g. add_suggestion, sysreptor_*). Merged with CONFIG.addons.ai.extra_tools;
-		# every exact name must resolve to a loaded tool; a glob expands to the matching external
-		# tools (templates dir / SECATOR_AI_TOOLS_DIRS / bundle) and warns if none match. Generic
-		# and driver-agnostic — the same option lets any caller (CLI, a template, a library call)
-		# grant external tools to a run without a core edit.
+		# Merged with addons.ai.extra_tools. An exact name must be a loaded tool; a glob matches external tools.
 		"extra_tools": {"type": "list", "default": None, "help": "Extra AI tools to add on top of the mode baseline: comma-separated names or globs (e.g. 'sysreptor_*,add_suggestion'); globs match external tools only"},  # noqa: E501
 		"max_tokens_total": {
 			"type": int, "default": CONFIG.addons.ai.max_tokens_total,
-			"help": "Hard token limit - truncate oldest messages beyond this",
-		},
+			"help": "Hard token limit - truncate oldest messages beyond this"},
 		"interactive": {"type": str, "default": "local", "help": "Interactivity mode: local, remote, or auto"},
 		"headless": {"is_flag": True, "default": False, "help": "Run in the plain console instead of the Textual TUI (local interactive runs use the TUI by default; needs `pip install textual`)"},  # noqa: E501
 		"context": {
-			"type": dict,
-			"default": None,
-			"internal": True,
-			"help": "Context to pass to AI (findings, scope, objective)"
-		},
+			"type": dict, "default": None, "internal": True, "help": "Context to pass to AI (findings, scope, objective)"},
 		"in_scope": {
-			# "list" (string) → CLICK_LIST via the CLI type map, so `--in-scope a.com,b.com` is
-			# comma-split. The builtin `list` would reach click as a converter and `list()` the
-			# string into single CHARACTERS (so nothing matches host_in_scope).
-			"type": "list",
-			"default": None,
-			"internal": True,
+			# "list" as a string is the comma-split CLI type; the builtin `list` would split a value into characters.
+			"type": "list", "default": None, "internal": True,
 			"help": "Platform-set allow-list of targets the AI must stay within (mandate scope; same host_in_scope as in_scope/out_of_scope run options)"  # noqa: E501
 		},
 		"out_of_scope": {
-			"type": "list",
-			"default": None,
-			"internal": True,
+			"type": "list", "default": None, "internal": True,
 			"help": "Platform-set deny-list of targets the AI must never touch (mandate deny scope; deny wins over in_scope)"  # noqa: E501
 		},
 		"pii_map": {
-			"type": dict,
-			"default": None,
-			"internal": True,
-			"sensitive": True,
+			"type": dict, "default": None, "internal": True, "sensitive": True,
 			"help": "Placeholder map handed down by the parent of a subagent, so it resolves the parent's placeholders"  # noqa: E501
 		},
 		"subagent": {
-			"is_flag": True,
-			"default": False,
-			"internal": True,
-			"help": "Mark as subagent (suppresses interactive prompts and progress display)"
-		},
-		"max_workers": {
-			"type": int,
-			"default": 3,
-			"internal": True,
-			"help": "Max concurrent tasks for batch execution"
-		},
-		"resume": {
-			"is_flag": True,
-			"default": False,
-			"help": "Resume a previous AI session"
-		},
+			"is_flag": True, "default": False, "internal": True,
+			"help": "Mark as subagent (suppresses interactive prompts and progress display)"},
+		"max_workers": {"type": int, "default": 3, "internal": True, "help": "Max concurrent tasks for batch execution"},
+		"resume": {"is_flag": True, "default": False, "help": "Resume a previous AI session"},
 		"show_map": {
-			"is_flag": True,
-			"default": False,
-			"help": "Print the placeholder -> real value map and exit (shows real values; never saved to a report)"
-		},
+			"is_flag": True, "default": False,
+			"help": "Print the placeholder -> real value map and exit (shows real values; never saved to a report)"},
 		"context_warnings": {
-			"is_flag": True,
-			"default": True,
-			"help": "Show context window usage warnings at 50%/75%"
-		},
+			"is_flag": True, "default": True, "help": "Show context window usage warnings at 50%/75%"},
 		"async_tasks": {
-			"is_flag": True,
-			"default": False,
-			"help": "Run tasks/workflows asynchronously (via Celery worker)"
-		},
+			"is_flag": True, "default": False, "help": "Run tasks/workflows asynchronously (via Celery worker)"},
 		"show_prompt": {
-			"is_flag": True,
-			"default": False,
-			"help": "Write the rendered system prompt to stdout, then exit"
-		},
-		"dangerous": {
-			"is_flag": True,
-			"default": False,
-			"help": "Skip all permission engine checks (dangerous!)"
-		},
+			"is_flag": True, "default": False, "help": "Write the rendered system prompt to stdout, then exit"},
+		"dangerous": {"is_flag": True, "default": False, "help": "Skip all permission engine checks (dangerous!)"},
 		"isolated": {
 			"is_flag": True,
-			# Default from config so a sandboxed worker (SECATOR_SECURITY_SHELL_ISOLATED=1) makes
-			# every AI task isolated without the caller passing the flag. The API forbids callers
-			# from setting this option, so the worker's config value is authoritative.
+			# From the config, so a worker set up for isolation isolates every run without the caller asking.
 			"default": CONFIG.security.shell_isolated,
 			"help": "Run every run_shell command inside a per-runner Docker container (DinD). Drops "
 			        "path/command permission prompts (the container is the boundary); target prompts remain."

@@ -26,12 +26,14 @@ if HAS_AI:
 	from secator.config import CONFIG
 	from secator.ai.guardrails import PermissionEngine, Rule, Verdict, approvals
 	from secator.ai.guardrails.shell import Parsed
-	from secator.ai.agent import TERMINAL, Agent, Budget, Run, State, system_prompt
+	from secator.ai.agent import TERMINAL, Agent, Budget, Run, State
+	from secator.ai.prompts import system_prompt
 	from secator.ai.interactivity import Answer, Cli, Frontend, Prompt
 	from secator.ai.prompts import build_subagent_permissions
 	from secator.ai.tools import TOOLS_BY_NAME, runners, subagent
 	from secator.ai.tools.base import ActionContext, Call
-	from secator.ai.tools.pipeline import UNANSWERED_ASK, ask, authorize, execute
+	from secator.ai.tools.permissions import UNANSWERED_ASK, ask, authorize
+	from secator.ai.tools.pipeline import execute
 	from secator.runners import Task
 	from secator.tasks.ai import ai as AiTask
 

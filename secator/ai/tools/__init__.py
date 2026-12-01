@@ -1,8 +1,7 @@
 """Tools of the ai task: the built-in ones, registered in the order the model sees them."""
+from secator.ai.mode import build_tool_schemas, resolve_extra_tools  # noqa: F401
 from secator.ai.tools.base import (  # noqa: F401
-	BaseTool, Call, ToolError, TOOLS, TOOLS_BY_NAME, TOOLS_BY_ACTION, TOOL_SCHEMAS, _add, build_tool_schemas,
-	register_ai_tool, resolve_extra_tools,
-)
+	BaseTool, Call, ToolError, TOOLS, TOOLS_BY_NAME, TOOLS_BY_ACTION, TOOL_SCHEMAS, _add, register_ai_tool)
 from secator.ai.tools.runners import RunTask, RunWorkflow
 from secator.ai.tools.subagent import RunSubagent
 from secator.ai.tools.shell import RunShell

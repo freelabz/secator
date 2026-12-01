@@ -134,7 +134,7 @@ class StopRunner(BaseTool):
 
 	def preflight(self, call, ctx):
 		"""Find the runner; one this run did not start is only stopped with the user's approval."""
-		from secator.ai.tools.pipeline import ask
+		from secator.ai.tools.permissions import ask
 		runner_id = str(call.get("runner_id") or "").strip()
 		reason = str(call.get("reason") or "").strip()
 		if not runner_id:

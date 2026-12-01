@@ -8,7 +8,7 @@ import litellm
 import pytest
 
 from secator.config import CONFIG
-from secator.ai import llm as u
+from secator.ai import endpoint, llm as u
 from secator.ai.setup import default_oauth2_token_url
 
 BASE = 'https://llm.example.com/v1'
@@ -37,7 +37,7 @@ def _auth_error():
 
 @pytest.fixture
 def oauth2(monkeypatch):
-	monkeypatch.setattr(u, '_oauth2_tokens', u.OAuth2TokenCache())
+	monkeypatch.setattr(endpoint, '_oauth2_tokens', endpoint.OAuth2TokenCache())
 	clock = [1000.0]
 	monkeypatch.setattr('time.monotonic', lambda: clock[0])
 	cfg = {
@@ -230,7 +230,7 @@ def test_secret_and_token_never_logged(oauth2, caplog):
 	with caplog.at_level(logging.DEBUG), patch.object(u.console, 'print', side_effect=lambda *a, **k: printed.append(a)):
 		reply = _call()
 		with pytest.raises(RuntimeError) as exc:
-			u._oauth2_tokens.get(force=True)
+			endpoint._oauth2_tokens.get(force=True)
 	assert reply.stop == 'auth'
 	output = caplog.text + repr(printed) + str(exc.value) + reply.error
 	for value in (SECRET, 'tok-SECRET-1', 'tok-SECRET-2'):

@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from secator.ai import agent as agent_module
+from secator.ai import agent as agent_module, interactivity
 from secator.ai.agent import CEILING, LIMITS, NUDGE, Agent, Budget, Run, State
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.history import STEER_PREFIX, ChatHistory
@@ -47,10 +47,27 @@ class Script(Frontend):
 		self.answers, self.pending, self.changes = list(answers), list(steers), dict(control or {})
 		self.first, self.pick = first, pick
 		self.asked, self.consumed, self.said, self.told = [], [], [], []
+		self._claim = ''
 
 	def on_session(self, run):
-		self.run = run
+		self.run, self.engine = run, run.get_query_engine()
 		self.told.append(('session', run.session_id))
+
+	def kind(self):
+		"""The front end whose handling of the session this one stands for."""
+		return Remote if self.persistent else Frontend
+
+	def load(self, saved=None):
+		return self.kind().load(self, saved)
+
+	def claim(self):
+		return self.kind().claim(self)
+
+	def release(self, completed):
+		return self.kind().release(self, completed)
+
+	def save(self):
+		return self.kind().save(self)
 
 	def ask(self, prompt):
 		yield from ()
@@ -381,7 +398,7 @@ class TestStart:
 
 	def test_only_a_persistent_front_end_reads_the_store(self, tmp_path, monkeypatch):
 		load = mock.Mock(return_value=Session())
-		monkeypatch.setattr(agent_module, 'load', load)
+		monkeypatch.setattr(interactivity, 'load', load)
 		step(Agent(make_run(tmp_path, prompt='hi')), State.START)
 		load.assert_not_called()
 		run = make_run(tmp_path, Script(persistent=True), prompt='hi', context={'celery_id': 'd1'})
@@ -389,7 +406,7 @@ class TestStart:
 		load.assert_called_once_with('sess', run.get_query_engine(), run.encryptor, 'd1')
 
 	def test_completed_delivery_is_not_run_again(self, tmp_path, monkeypatch):
-		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: Session(completed=True))
+		monkeypatch.setattr(interactivity, 'load', lambda *args, **kwargs: Session(completed=True))
 		run = make_run(tmp_path, Script(persistent=True), prompt='again')
 		agent = Agent(run)
 		items, state = step(agent, State.START)
@@ -405,7 +422,7 @@ class TestStart:
 	])
 	def test_stored_session_and_what_counts_as_a_new_turn(self, tmp_path, monkeypatch, prompt, delivered, new, state):
 		session = stored('first', 'middle', 'last', delivered=delivered)
-		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: session)
+		monkeypatch.setattr(interactivity, 'load', lambda *args, **kwargs: session)
 		frontend = Script(persistent=True, first='never asked')
 		run = make_run(tmp_path, frontend, prompt=prompt)
 		items, next_state = step(Agent(run), State.START)
@@ -422,13 +439,13 @@ class TestStart:
 	def test_run_without_a_message_goes_on_with_a_turn_that_did_not_end(self, tmp_path, monkeypatch, tail):
 		session = stored('first')
 		session.history.messages.append(tail)
-		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: session)
+		monkeypatch.setattr(interactivity, 'load', lambda *args, **kwargs: session)
 		assert step(Agent(make_run(tmp_path, Script(persistent=True))), State.START) == ([], State.PREPARE)
 
 	def test_answer_given_after_the_run_ended_is_recorded_as_a_turn(self, tmp_path, monkeypatch):
 		session = stored('first', answer='yes, go on')
 		session.history.add_user('yes, go on')
-		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: session)
+		monkeypatch.setattr(interactivity, 'load', lambda *args, **kwargs: session)
 		run = make_run(tmp_path, Script(persistent=True))
 		[item], state = step(Agent(run), State.START)
 		assert (state, item.ai_type, item.content, item.message) == (
@@ -446,7 +463,7 @@ class TestStart:
 		run = make_run(tmp_path, Script(persistent=True), prompt='hi', context={'celery_id': 'd1'})
 		agent = Agent(run)
 		assert step(agent, State.START)[1] is State.PREPARE
-		assert markers(run) == [('running', 'd1')] and agent.claim
+		assert markers(run) == [('running', 'd1')] and agent.frontend._claim
 
 	def test_delivery_another_run_took_is_not_run(self, tmp_path):
 		store = FakeStore()
@@ -455,7 +472,7 @@ class TestStart:
 		step(Agent(first), State.START)
 		agent = Agent(second)
 		items, state = step(agent, State.START)
-		assert (state, agent.live, agent.claim) == (State.DONE, False, '')
+		assert (state, agent.live, agent.frontend._claim) == (State.DONE, False, '')
 		assert notices(items) == [('Info', 'This turn is already being run: nothing to do.')]
 		assert markers(first) == [('running', 'd1'), ('aborted', 'd1')] and second.history.messages == []
 
@@ -466,7 +483,7 @@ class TestStart:
 		('', True, dict(), ('chat', True)),
 	])
 	def test_stored_mode_is_restored_for_a_run_without_one(self, tmp_path, monkeypatch, mode, auto, session, expected):
-		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: stored('first', **session))
+		monkeypatch.setattr(interactivity, 'load', lambda *args, **kwargs: stored('first', **session))
 		run = make_run(tmp_path, Script(persistent=True), mode=mode, mode_is_auto=auto)
 		step(Agent(run), State.START)
 		assert (run.mode, run.mode_is_auto) == expected
@@ -476,7 +493,7 @@ class TestStart:
 
 	def test_delivery_that_ran_before_keeps_the_mode_the_conversation_reached(self, tmp_path, monkeypatch):
 		session = stored('scan the target', 'exploit it', mode='exploit', delivered=True)
-		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: session)
+		monkeypatch.setattr(interactivity, 'load', lambda *args, **kwargs: session)
 		run = make_run(tmp_path, Script(persistent=True), mode='', mode_is_auto=True, prompt='scan the target')
 		items, _ = step(Agent(run), State.START)
 		assert (run.mode, run.mode_is_auto, items) == ('exploit', True, [])
@@ -486,7 +503,7 @@ class TestStart:
 		from secator.ai.encryption import SensitiveDataEncryptor
 		session = stored(
 			'first', pii_map={'[HOST:aaaaaaaaaaaa]': 'a.example.com'}, hash_map={'aaaaaaaaaaaa': 'a.example.com'})
-		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: session)
+		monkeypatch.setattr(interactivity, 'load', lambda *args, **kwargs: session)
 		run = make_run(tmp_path, Script(persistent=True), encryptor=SensitiveDataEncryptor())
 		step(Agent(run), State.START)
 		assert run.encryptor.decrypt('[HOST:aaaaaaaaaaaa]') == 'a.example.com'
@@ -499,7 +516,7 @@ class TestStart:
 	])
 	def test_mode_is_detected_only_for_an_auto_run_with_a_new_turn(
 			self, tmp_path, monkeypatch, auto, prompt, session, detected):
-		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: copy.deepcopy(session))
+		monkeypatch.setattr(interactivity, 'load', lambda *args, **kwargs: copy.deepcopy(session))
 		detect = mock.Mock(return_value=('scan', 'Detected intent: scan (fast-path)'))
 		monkeypatch.setattr(agent_module, 'detect_mode', detect)
 		frontend = Script(persistent=session is not None)
@@ -522,7 +539,7 @@ class TestResume:
 		sessions = [saved or self.saved(tmp_path)] if sessions is None else sessions
 		monkeypatch.setattr(agent_module, 'list_sessions', mock.Mock(return_value=sessions))
 		load = mock.Mock(return_value=session)
-		monkeypatch.setattr(agent_module, 'load', load)
+		monkeypatch.setattr(interactivity, 'load', load)
 		frontend, moved = Script(pick=saved, interactive=True), []
 		run = make_run(tmp_path / 'own', frontend, resume=True, workspace_name='wsB', relocate=moved.append, mode='',
 		               mode_is_auto=True)
@@ -560,7 +577,7 @@ class TestResume:
 		session = stored('hi', pii_map={'[HOST:aaaaaaaaaaaa]': 'a.example.com'})
 		emitted, saved = [], self.saved(tmp_path, '')
 		monkeypatch.setattr(agent_module, 'list_sessions', lambda workspace: [saved])
-		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: session)
+		monkeypatch.setattr(interactivity, 'load', lambda *args, **kwargs: session)
 		run = make_run(tmp_path, Script(pick=saved), resume=True, emit=emitted.append)
 		step(Agent(run), State.START)
 		assert [(i.ai_type, i.extra_data['pii_map']) for i in emitted] == [('pii_map', session.pii_map)]

@@ -13,7 +13,7 @@ from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 
-from secator.ai.llm import _ssl_verify
+from secator.ai.endpoint import _ssl_verify
 from secator.ai.tools.base import BaseTool, ToolError, result_context
 from secator.config import CONFIG
 from secator.output_types import Ai
@@ -291,7 +291,7 @@ class FetchUrl(BaseTool):
 		return [url for url in [str(call.get("url") or "").strip()] if url]
 
 	def run(self, call, ctx):
-		from secator.ai.tools.pipeline import url_denial
+		from secator.ai.tools.permissions import url_denial
 		url = str(call.get("url") or "").strip()
 		if not url:
 			raise ToolError("fetch_url requires a `url`.")

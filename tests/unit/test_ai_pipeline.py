@@ -17,7 +17,8 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai.interactivity import Aborted, Answer, Frontend, Steer, UserInputTimeout
 	from secator.ai.tools import base
 	from secator.ai.tools.base import ActionContext, BaseTool, Call, Denial, ToolError
-	from secator.ai.tools.pipeline import ask, dispatch, execute
+	from secator.ai.tools.permissions import ask
+	from secator.ai.tools.pipeline import dispatch, execute
 	from secator.config import AiAddon
 	from secator.output_types import Ai, Error, Info, Tag, Warning
 

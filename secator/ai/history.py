@@ -104,7 +104,7 @@ def classify_user_message(content) -> Tuple[str, str]:
 	"""``(kind, text)`` of a user-role message: ``internal`` (loop control), ``summary`` or ``user``."""
 	text = content if isinstance(content, str) else ""
 	stripped = text.strip()
-	if stripped.startswith("{") and '"instruction"' in stripped:
+	if stripped.startswith("{"):
 		try:
 			data = json.loads(stripped)
 		except ValueError:
@@ -170,13 +170,6 @@ class ChatHistory:
 
 	def add_assistant(self, content: str) -> None:
 		self.messages.append({"role": "assistant", "content": content})
-
-	def add_assistant_with_tool_calls(self, content: Optional[str], tool_calls: list) -> None:
-		"""Add an assistant message with tool calls; ``content`` is None when it has no text."""
-		msg = {"role": "assistant", "tool_calls": tool_calls}
-		if content is not None:
-			msg["content"] = content
-		self.messages.append(msg)
 
 	def add_tool_result(self, name: str, tool_call_id: str, content: str,
 						runner_id: str = "", runner_type: str = "") -> None:
@@ -263,9 +256,10 @@ class ChatHistory:
 		"""Replace the results of child runners (stored in the workspace) by a pointer to re-read them."""
 		stubbed = 0
 		for m in msgs:
-			if m.get("role") != "tool" or not m.get("_runner_id") or '"aged_out"' in (m.get("content") or ""):
+			if m.get("role") != "tool" or not m.get("_runner_id"):
 				continue
-			rid, rtype = m["_runner_id"], m.get("_runner_type") or "task"
+			# Popped: this is what keeps a stub from being stubbed again.
+			rid, rtype = m.pop("_runner_id"), m.pop("_runner_type", None) or "task"
 			m["content"] = json.dumps({
 				"aged_out": True,
 				"runner_id": rid,

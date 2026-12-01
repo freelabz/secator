@@ -1,22 +1,20 @@
 """The agent of the ai task: a state machine over one model and one tool pipeline."""
-import sys
-import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
 
 from secator.ai import interactivity
 from secator.ai.history import STEER_PREFIX, ChatHistory, cap_message, get_context_window
-from secator.ai.interactivity import Aborted, Prompt, UserInputTimeout, approve
-from secator.ai.llm import call_llm, format_llm_status
+from secator.ai.interactivity import Aborted, Prompt, UserInputTimeout, approve, format_llm_status
+from secator.ai.llm import call_llm
 from secator.ai.mode import detect_mode
-from secator.ai.prompts import (
-	MODES, build_subagent_permissions, format_continue, get_mode_config, get_system_prompt, load_prompt, normalize_mode)
-from secator.ai.session import (
-	DISMISS_ANSWER, Session, claim_turn, list_sessions, load, pii_map_update, release_turn, save)
-from secator.ai.tools.base import USAGE_COUNTERS, ActionContext, build_tool_schemas
+from secator.ai.prompts import MODES, format_continue, get_mode_config, load_prompt, normalize_mode, system_prompt
+from secator.ai.session import DISMISS_ANSWER, list_sessions, pii_map_update
+from secator.ai.tools import build_tool_schemas
+from secator.ai.tools.base import USAGE_COUNTERS, ActionContext
 from secator.ai.tools.pipeline import execute
 from secator.ai.tools.runners import stop_children
+from secator.ai.tools.subagent import blocked_handback
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, Warning
 from secator.utils import debug, format_token_count
@@ -36,8 +34,13 @@ LIMITS = {
 	"extension": 200,         # extensions of the budget, whoever asks: a channel that re-serves a message still ends
 }
 NUDGE = "Continue: make the tool calls you announced now, or call `stop` if you are done or need the user's input."
-NO_API_KEY = 'Please set a valid API key with `secator config set addons.ai.api_key <KEY>`'
-NO_CONNECTION = 'Check api_base and connectivity: `secator config set addons.ai.api_base <URL>`'
+# Reply.stop of a call that cannot be made again -> the errors that say so
+FAILURES = {
+	"auth": ("{error}", 'Please set a valid API key with `secator config set addons.ai.api_key <KEY>`'),
+	"connection": ("Cannot connect to model '{model}': {error}",
+	               'Check api_base and connectivity: `secator config set addons.ai.api_base <URL>`'),
+	"error": ("{error}",),
+}
 EMPTY_GIVE_UP = (
 	"{n} consecutive empty responses — {reason}. Not a lack of tool-calling support. If it persists, try a "
 	"different model or provider — e.g. route Anthropic directly instead of via OpenRouter, which can moderate "
@@ -111,39 +114,18 @@ class Run(ActionContext):
 	map_size: int = 0             # size of the placeholder map when it was last stored
 
 
-def is_revoked(task_id):
-	"""Whether this Celery task was revoked on this worker (never outside one)."""
-	state = sys.modules.get("celery.worker.state")
-	return bool(task_id and state) and task_id in state.revoked
-
-
-def system_prompt(ctx, mode):
-	"""The system prompt of ``mode`` for this run."""
-	permissions = ""
-	if ctx.subagent and not ctx.dangerous:  # nobody can approve anything for a subagent: it is told what is allowed
-		permissions = build_subagent_permissions(
-			ctx.permission_engine, isolated=ctx.isolated, max_unapproved=CONFIG.addons.ai.subagent_max_unapproved)
-	return get_system_prompt(
-		mode, workspace_path=ctx.workspace, backend=ctx.backend, in_scope=ctx.in_scope, out_of_scope=ctx.out_of_scope,
-		isolated=ctx.isolated, is_subagent=ctx.subagent, workspace_name=ctx.workspace_name,
-		workspace_id=ctx.context.get("workspace_id"), context_includes=ctx.context_includes,
-		subagent_permissions=permissions)
-
-
 class Agent:
 	"""Drives one run through its states; everything it produces is an item it yields."""
 
 	def __init__(self, ctx):
 		self.ctx, self.frontend = ctx, ctx.backend
 		self.state, self.live = State.START, False
-		self.claim = ""  # the delivery this run took: how it ended is recorded when the run ends
 		self.steps = {
 			State.START: self.start, State.PREPARE: self.prepare, State.MODEL: self.model,
 			State.TOOLS: self.tools, State.SETTLE: self.settle, State.WAIT: self.wait}
 		self.replies = {
 			"tools": self._on_tools, "end": self._on_text, "length": self._on_text, "refusal": self._on_refusal,
-			"overflow": self._on_overflow, "rate_limit": self._on_rate_limit, "auth": self._on_auth,
-			"connection": self._on_connection, "error": self._on_error}
+			"overflow": self._on_overflow, "rate_limit": self._on_rate_limit, **dict.fromkeys(FAILURES, self._on_failure)}
 
 	# --- driver ---------------------------------------------------------------------------------------------
 
@@ -168,25 +150,19 @@ class Agent:
 		"""End the run whatever ended it. Never yields: it also runs when the generator is closed."""
 		ctx = self.ctx
 		self.state = state if state in TERMINAL else State.ABORTED
-		steps = [self.save, self.frontend.park]
+		steps = [self.frontend.save, self.frontend.park]
 		if self.state is State.ABORTED:  # what the run started does not outlive it
 			steps.insert(0, lambda: stop_children(ctx))
 		if ctx.isolated:
 			from secator.ai.tools.shell import _teardown_sandbox_container
 			steps.append(lambda: _teardown_sandbox_container(ctx))
-		if self.claim:  # an aborted run did not complete its delivery: it can be delivered again
-			steps.append(lambda: release_turn(
-				ctx.get_query_engine(), ctx.session_id, ctx.context["celery_id"], self.claim,
-				self.state is not State.ABORTED, ctx.emit))
+		# An aborted run did not complete its delivery: it can be delivered again.
+		steps.append(lambda: self.frontend.release(completed=self.state is not State.ABORTED))
 		for step in steps if self.live else ():
 			try:
 				step()
 			except Exception as e:  # noqa: BLE001 - one failing step does not skip the others
 				debug(f'finish: {type(e).__name__}: {e}', sub='runner.ai')
-
-	def save(self):
-		if not self.frontend.persistent:  # there, the store docs are the conversation
-			save(self.ctx.history, self.ctx.workspace, session_id=self.ctx.session_id)
 
 	def pause(self, seconds):
 		interactivity.pause(seconds, self.ctx.aborted)
@@ -197,9 +173,7 @@ class Agent:
 		ctx = self.ctx
 		if ctx.resume:
 			return (yield from self._resume())
-		session, delivery = Session(), ctx.context.get("celery_id") if self.frontend.persistent else None
-		if self.frontend.persistent:
-			session = load(ctx.session_id, ctx.get_query_engine(), ctx.encryptor, delivery)
+		session = self.frontend.load()
 		if session.completed:
 			yield Info(message="This turn already ran to its end: nothing to do.")
 			return State.DONE
@@ -208,11 +182,10 @@ class Agent:
 			if not ctx.prompt:
 				yield Info(message="No prompt provided. Exiting.")
 				return State.DONE
-		claim = uuid.uuid4().hex
-		if delivery and not claim_turn(ctx.get_query_engine(), ctx.session_id, delivery, claim, ctx.emit):
+		if not self.frontend.claim():
 			yield Info(message="This turn is already being run: nothing to do.")
 			return State.DONE
-		self.claim, self.live = claim if delivery else "", True
+		self.live = True
 		self._restore(session)
 		if session.answer:  # given after the run that asked ended: recorded now, as a run that got it would have
 			yield Ai(content=session.answer, ai_type="prompt", message=dict(ctx.history.messages[-1]))
@@ -223,9 +196,7 @@ class Agent:
 		ctx.context["session_name"] = ctx.session_name
 		if ctx.subagent:
 			ctx.context["subagent"] = ctx.session_name
-		if ctx.mode_is_auto and new:
-			self._detect(ctx.prompt)
-		self.set_mode(ctx.mode or "chat")
+		self._follow(ctx.prompt if new else "")
 		if new:
 			yield self._user_turn(ctx.prompt, content=ctx.encryptor.decrypt(ctx.prompt))
 		last = ctx.history.messages[-1]
@@ -264,7 +235,7 @@ class Agent:
 			ctx.session_id = ctx.context["session_id"] = saved["session_id"]
 			self.frontend.on_session(ctx)
 		with self.frontend.status("[bold orange3]Loading session…[/]"):
-			session = load(ctx.session_id, ctx.get_query_engine(), ctx.encryptor, saved=saved)
+			session = self.frontend.load(saved)
 		if not session.found:
 			yield Error(message="Failed to restore session.")
 			return State.DONE
@@ -290,30 +261,26 @@ class Agent:
 		ctx.tools = {schema["function"]["name"] for schema in ctx.schemas}
 		ctx.history.set_system(ctx.encryptor.encrypt(system_prompt(ctx, mode)))
 
-	def _detect(self, prompt):
-		"""Let the mode of an auto conversation follow ``prompt``; the iteration cap follows the mode."""
+	def _follow(self, text, requested=""):
+		"""The mode of a new user message: the one ``requested`` (pinned), else the one the message calls for in a
+		conversation whose mode follows it (``auto``). The iteration cap follows a detected mode."""
 		ctx = self.ctx
-		selection = load_prompt("modes/_selection.md")
+		if requested and requested != "auto":
+			return self.set_mode(normalize_mode(requested), pinned=True)
+		if requested or (ctx.mode_is_auto and text):
+			selection = load_prompt("modes/_selection.md")
 
-		def classify(text):
-			with self.frontend.status("[bold orange3]Detecting intent...[/]"):
-				return self._side(f"{selection}\n{ctx.encryptor.encrypt(text)}", ctx.intent_model, "intent detection")
+			def classify(text):
+				with self.frontend.status("[bold orange3]Detecting intent...[/]"):
+					return self._side(f"{selection}\n{ctx.encryptor.encrypt(text)}", ctx.intent_model, "intent detection")
 
-		ctx.mode, notice = detect_mode(prompt, ctx.mode, classify)
-		if notice:
-			self.frontend.say(Info(message=notice))
-		floor = CONFIG.addons.ai.max_iterations
-		ctx.budget.limit = CEILING if floor <= 0 else max(
-			ctx.budget.limit, get_mode_config(ctx.mode).get("max_iterations", 0), floor)
-
-	def _switch(self, requested, prompt):
-		"""A mode the user asks for: pinned, or back to following the conversation (``auto``)."""
-		if requested == "auto":
-			self.ctx.mode_is_auto = True
-			self._detect(prompt)
-			self.set_mode(self.ctx.mode, pinned=False)
-		else:
-			self.set_mode(normalize_mode(requested), pinned=True)
+			ctx.mode, notice = detect_mode(text, ctx.mode, classify)
+			if notice:
+				self.frontend.say(Info(message=notice))
+			floor = CONFIG.addons.ai.max_iterations
+			ctx.budget.limit = CEILING if floor <= 0 else max(
+				ctx.budget.limit, get_mode_config(ctx.mode).get("max_iterations", 0), floor)
+		self.set_mode(ctx.mode or "chat", pinned=False if requested else None)
 
 	# --- PREPARE --------------------------------------------------------------------------------------------
 
@@ -324,7 +291,7 @@ class Agent:
 			yield Info(message=(
 				f"Resumed session from DB ({len(ctx.history.messages)} messages), model: {ctx.model}, mode: {ctx.mode}"
 				if ctx.resumed else f"Using model: {ctx.model}, mode: {ctx.mode}"))
-		self._steers()
+		self._steers(self.frontend.steers())
 		yield from self._control()
 		if ctx.budget.spent:
 			yield Info(message=f"Reached max iterations ({ctx.budget.used}/{ctx.budget.limit})")
@@ -339,13 +306,12 @@ class Agent:
 		self.frontend.report()
 		return State.MODEL
 
-	def _steers(self, steers=None, prefix=STEER_PREFIX):
-		"""Add the messages the user sent while the agent worked; whether there were any.
+	def _steers(self, steers, prefix=STEER_PREFIX):
+		"""Add messages the user sent while the agent worked; whether there were any.
 
 		The message is recorded on the steer itself: no other item carries it.
 		"""
 		ctx = self.ctx
-		steers = self.frontend.steers() if steers is None else steers
 		for steer in steers:
 			message = {"role": "user", "content": ctx.encryptor.encrypt(prefix + steer.text)}
 			ctx.history.messages.append(message)
@@ -364,7 +330,7 @@ class Agent:
 		requested = normalize_mode(control.get("mode") or "")
 		known = requested == "auto" or requested in MODES
 		if known and (not ctx.mode_is_auto if requested == "auto" else (ctx.mode_is_auto or requested != ctx.mode)):
-			self._switch(requested, ctx.prompt)
+			self._follow(ctx.prompt, requested)
 			yield Ai(content=ctx.mode or "auto", ai_type="mode_changed")
 		name = str(control.get("session_name") or "").strip()
 		if name:
@@ -519,18 +485,9 @@ class Agent:
 			"retrying in the next iteration"))
 		return State.PREPARE
 
-	def _on_auth(self, reply):
-		yield Error(message=reply.error)
-		yield Error(message=NO_API_KEY)
-		return State.FAILED
-
-	def _on_connection(self, reply):
-		yield Error(message=f"Cannot connect to model '{reply.model}': {reply.error}")
-		yield Error(message=NO_CONNECTION)
-		return State.FAILED
-
-	def _on_error(self, reply):
-		yield Error(message=reply.error)
+	def _on_failure(self, reply):
+		for text in FAILURES[reply.stop]:
+			yield Error(message=text.format(model=reply.model, error=reply.error))
 		return State.FAILED
 
 	# --- TOOLS ----------------------------------------------------------------------------------------------
@@ -547,7 +504,7 @@ class Agent:
 		ctx.progress += sum(1 for call in outcome.ran if call.name != "stop")
 		self._save_map()
 		if outcome.kind == "blocked":
-			yield self._handback()
+			yield blocked_handback(ctx)
 			return State.DONE
 		if outcome.kind == "interjected":  # the user wrote instead of answering an approval: that is the next turn
 			self._steers(outcome.steers)
@@ -583,38 +540,16 @@ class Agent:
 			ctx.history.add_user(ctx.encryptor.encrypt(format_continue(budget.used, budget.limit, instruction)))
 		return State.PREPARE
 
-	def _handback(self):
-		"""What a subagent hands back when its calls keep needing an approval nobody can give."""
-		ctx = self.ctx
-
-		def lines(blocked):
-			shown = [f"- {display}: {reason}" for display, reason in list(blocked.items())[:20]]
-			return shown + ([f"- ... and {len(blocked) - 20} more"] if len(blocked) > 20 else [])
-
-		parts = [
-			f"Stopped early: {ctx.unapproved_streak} actions in a row were denied because they need user "
-			"approval, and this subagent runs non-interactively (nobody can approve them).",
-			"Blocked, needs approval:", *lines(ctx.blocked["unapproved"])]
-		if ctx.blocked["denied"]:
-			parts += ["Denied by guardrail rules or scope (approval won't change these):", *lines(ctx.blocked["denied"])]
-		parts.append(
-			"To go on: get the user's approval for the blocked commands/targets/paths, then re-run the subagent "
-			"declaring them (run_subagent `commands` / `targets`), or do that work yourself.")
-		content = "\n".join(parts)
-		ctx.history.add_assistant(ctx.encryptor.encrypt(content))
-		return Ai(content=content, ai_type="response", mode=ctx.mode, model=ctx.model, summary=True, extra_data={
-			"blocked_unapproved": list(ctx.blocked["unapproved"]), "blocked_denied": list(ctx.blocked["denied"])})
-
 	# --- SETTLE and WAIT ------------------------------------------------------------------------------------
 
 	def settle(self):
 		yield from ()
 		ctx = self.ctx
-		if self._steers():  # the user already said what is next
+		if self._steers(self.frontend.steers()):  # the user already said what is next
 			self.frontend.withdraw(ctx.stop)
 			return State.PREPARE
 		self._save_map()
-		self.save()
+		self.frontend.save()
 		return State.WAIT if self.frontend.interactive else State.DONE
 
 	def wait(self):
@@ -650,11 +585,8 @@ class Agent:
 		ctx.budget.clear("nudge")
 		previous, ctx.prompt = (ctx.mode, ctx.mode_is_auto), answer.text
 		turn = self._user_turn(answer.text, content=answer.text)
-		if answer.mode:
-			self._switch(answer.mode, answer.text)
-		elif ctx.mode_is_auto:
-			self._detect(answer.text)
-			self.set_mode(ctx.mode)
+		if answer.mode or ctx.mode_is_auto:
+			self._follow(answer.text, answer.mode)
 		by_role = ctx.history.count_tokens_by_role(ctx.model)
 		turn.extra_data = {"tokens": by_role["total"], "context_window": get_context_window(ctx.model), "by_role": by_role}
 		yield turn

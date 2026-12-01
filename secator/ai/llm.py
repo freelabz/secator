@@ -1,34 +1,21 @@
-"""Model calls: litellm setup, call_llm, OAuth2 tokens, text tool-call parsing."""
+"""Model calls: litellm setup, call_llm, text tool-call parsing."""
 import json
 import logging
-import math
-import os
-import random
 import re
-import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
-from urllib.parse import quote_plus, urlparse
 
-import requests
-from rich.console import Group
-from rich.markup import escape
-from rich.panel import Panel
-from rich.pretty import Pretty
-from rich.text import Text
 
+from secator.ai import endpoint
 from secator.ai.history import OUTPUT_TOKEN_RESERVATION, _repair_orphan_tool_uses
 from secator.config import CONFIG
-from secator.definitions import LLM_SPINNER_MESSAGES
 from secator.output_types import Error, Warning
-from secator.rich import CustomMarkdown as Markdown, console
-from secator.utils import format_token_count
+from secator.rich import console
 
 MAX_ATTEMPTS = 3
-_DEBUG_MAX_CHARS = 2000
 _llm_initialized = False
 
 
@@ -48,125 +35,9 @@ def init_llm(api_key: Optional[str] = None):
 		for name in ("LiteLLM", "litellm", "httpx"):
 			logging.getLogger(name).setLevel(logging.WARNING)
 	if "litellm" in CONFIG.debug:
+		from secator.ai.debug import _debug_callbacks
 		litellm.callbacks = _debug_callbacks()
 	_llm_initialized = True
-
-
-def _debug_clip(text):
-	if "litellm.raw" in CONFIG.debug or len(text) <= _DEBUG_MAX_CHARS:
-		return text
-	return text[:_DEBUG_MAX_CHARS] + f"\n\n... ({len(text) - _DEBUG_MAX_CHARS} chars truncated)"
-
-
-def _debug_message_panel(msg, count, total):
-	"""One request message as a panel (`litellm` debug)."""
-	role = msg.get("role", "")
-	style = {"system": "blue", "user": "green", "assistant": "red", "tool": "yellow"}.get(role, "white")
-	content = msg.get("content") or ""
-	content = _debug_clip(content.strip() if isinstance(content, str) else str(content))
-	renderable, title_extra = Text(content), ""
-	if role == "assistant":
-		calls = [
-			f"**tool_call**: `{tc.get('function', {}).get('name', '')}({tc.get('function', {}).get('arguments', '')})`"
-			for tc in msg.get("tool_calls") or []]
-		renderable = Markdown("\n\n".join(([content] if content else []) + calls))
-	elif role == "tool":
-		title_extra = f" [dim]{msg.get('name', msg.get('tool_call_id', ''))}[/]"
-		try:
-			renderable = Pretty(json.loads(content))
-		except (ValueError, TypeError):
-			pass
-	title = f"[bold {style}]{msg.get('role', 'unknown').upper()}[/]{title_extra} [dim]({count}/{total})[/]"
-	return Panel(renderable, title=title, border_style=style)
-
-
-def _debug_callbacks():
-	"""LiteLLM callbacks printing each request (its new messages only) and each response (`litellm` debug)."""
-	from litellm.integrations.custom_logger import CustomLogger
-
-	class LLMCallbackHandler(CustomLogger):
-		_last_message_count = 0
-
-		def log_pre_api_call(self, model, messages, kwargs):
-			total = len(messages)
-			# A list that did not grow is another conversation (intent detection, compaction): show it all.
-			hidden = self._last_message_count if total > self._last_message_count else 0
-			if total > self._last_message_count:
-				self._last_message_count = total
-			panels = [Text(f"... {hidden} previous message(s) hidden ...", style="dim")] if hidden else []
-			panels += [_debug_message_panel(msg, i, total) for i, msg in enumerate(messages, 1) if i > hidden]
-			console.print(Panel(
-				Group(*panels), title=f"[bold white]LLM REQUEST[/] [dim]({total} messages)[/]", border_style="white"))
-
-		def log_success_event(self, kwargs, response_obj, start_time, end_time):
-			if not response_obj.choices:
-				return
-			content, tool_calls, _ = _merge_choices(response_obj.choices)
-			parts = ([content] if content else []) + [
-				f"**tool_call**: `{tc.function.name}({tc.function.arguments})`" for tc in tool_calls]
-			text = _debug_clip("\n\n".join(parts) or "(empty response)")
-			console.print(Panel(Markdown(text), title="[bold red]LLM RESPONSE[/]", border_style="red"))
-
-	return [LLMCallbackHandler()]
-
-
-class OAuth2TokenCache:
-	"""The OAuth2 client-credentials token of the configured endpoint: kept in memory, refetched before it expires."""
-
-	REFRESH_MARGIN = 30  # seconds before expiry to refetch
-
-	def __init__(self):
-		self._lock = threading.Lock()
-		self._key = None
-		self._token = None
-		self._expires_at = 0.0
-
-	def get(self, force=False):
-		cfg = CONFIG.addons.ai
-		key = (cfg.oauth2_endpoint, cfg.oauth2_client_id, cfg.oauth2_client_secret, cfg.oauth2_scope)
-		with self._lock:
-			if force or key != self._key or time.monotonic() >= self._expires_at:
-				self._token, ttl = self._fetch(*key)
-				self._key = key
-				self._expires_at = time.monotonic() + max(ttl - self.REFRESH_MARGIN, ttl / 2)
-			return self._token
-
-	@staticmethod
-	def _fetch(endpoint, client_id, client_secret, scope):
-		"""POST a client_credentials grant (RFC 6749 4.4, HTTP Basic client auth)."""
-		if _normalize_api_base(endpoint)[1]:
-			raise ValueError('addons.ai.oauth2_endpoint must be https:// (http:// only for a bare localhost host).')
-		data = {'grant_type': 'client_credentials'}
-		if scope:
-			data['scope'] = scope
-		resp = requests.post(
-			# RFC 6749 2.3.1: form-encode both parts before HTTP Basic.
-			endpoint, data=data, auth=(quote_plus(client_id, safe=''), quote_plus(client_secret, safe='')),
-			timeout=15, allow_redirects=False, verify=_ssl_verify())
-		if resp.status_code != 200:
-			raise RuntimeError(f'OAuth2 token request failed (HTTP {resp.status_code}).')
-		try:
-			body = resp.json()
-			token = body['access_token']
-			ttl = 300.0 if body.get('expires_in') is None else float(body['expires_in'])
-		except (ValueError, KeyError, TypeError):
-			token, ttl = None, 0
-		# An empty token would make litellm fall back to another configured key for this base.
-		if not token or not isinstance(token, str) or not math.isfinite(ttl) or ttl <= 0:
-			raise RuntimeError('OAuth2 token response has no valid access_token.')
-		return token, ttl
-
-
-# Process-wide so every call (agent loop, subagents, compaction) shares one token; keeping it on the
-# runner would put the token into runner state and subagent opts.
-_oauth2_tokens = OAuth2TokenCache()
-
-
-def _uses_oauth2(api_base, api_key):
-	"""Whether this call gets the OAuth2 token: only with no explicit key, on the configured base."""
-	cfg = CONFIG.addons.ai
-	base = (cfg.api_base or '').rstrip('/')
-	return bool(cfg.oauth2_endpoint and base and not api_key and (api_base or '').rstrip('/') == base)
 
 
 @dataclass
@@ -179,22 +50,6 @@ class Reply:
 	stop: str = 'end'    # end | tools | length | refusal | overflow | rate_limit | auth | connection | error
 	error: str = ''      # why there is no answer
 	category: str = ''   # refusal: what the provider says it declined for
-
-
-class LLMNoAnswerError(ValueError):
-	"""The provider answered with nothing; ``usage`` is what it billed for that."""
-
-	def __init__(self, message, usage=None):
-		super().__init__(message)
-		self.usage = usage or {}
-
-
-class LLMRefusalError(LLMNoAnswerError):
-	"""The model (or the endpoint's moderation) declined the request and generated nothing."""
-
-	def __init__(self, message, category=None, usage=None):
-		super().__init__(message, usage)
-		self.category = category
 
 
 _REFUSAL_ADVICE = ('Retrying sends the same request. Use another model, or set a fallback model '
@@ -230,40 +85,57 @@ def _response_shape_hint(text):
 	return ''
 
 
-def _raise_if_declined(response, model, purpose, refusal_usage):
-	"""Raise for an empty reply that is a refusal or has no choices, with the response fields that say why."""
+_EMPTY = {
+	'length': ('length', 'response truncated (finish_reason=length) — the model hit its output-token cap'),
+	'refusal': ('refusal', 'The model declined this turn (finish_reason=refusal).'),
+	'content_filter': ('refusal', (
+		"The model provider's content filter blocked this response (finish_reason=content_filter) — intermittent, "
+		"route-dependent moderation, not a secator or tool-calling issue. Refine your request (or switch model) "
+		"and I'll continue.")),
+}
+
+
+def _no_answer(response, model, purpose, usage, finish_reason):
+	"""The reply for a response with no text and no tool call, with the response fields that say why."""
 	raw = response.model_dump() if hasattr(response, 'model_dump') else {}
-	usage = raw.get('usage') or {}
+	billed = raw.get('usage') or {}
 	stop_details = raw.get('stop_details') if isinstance(raw.get('stop_details'), dict) else {}
 	reason = (raw.get('choices') or [{}])[-1].get('finish_reason') or raw.get('stop_reason') or raw.get('finish_reason')
 	diag = str(_response_diagnostics(raw))[:1500]
+
+	def reply(stop, error, category=''):  # `usage`: a call that produced nothing is billed like any other
+		return Reply(usage=usage, model=model, stop=stop, error=error, category=category)
+
 	# A declined request (Anthropic: HTTP 200, stop_reason=refusal, no answer; LiteLLM's anthropic
 	# route maps it to finish_reason=content_filter) is answered the same way on every retry.
 	if reason in ('refusal', 'content_filter') or stop_details.get('type') == 'refusal':
 		category = stop_details.get('category')
 		why = ', '.join(str(x) for x in (category or reason, stop_details.get('explanation')) if x)
 		note = ' A router\'s content filter can be intermittent and route-dependent.' if reason == 'content_filter' else ''
-		raise LLMRefusalError(
+		return reply('refusal', (
 			f"Model {model} declined the {purpose} call ({why}): no answer was generated.{note} {_REFUSAL_ADVICE} "
-			f"Response: {diag}", category=category, usage=refusal_usage)
+			f"Response: {diag}"), category or '')
 	if response.choices:
-		return
+		stop, error = _EMPTY.get(finish_reason, (
+			'end', f"empty response from the provider (finish_reason={finish_reason or 'unknown'})"))
+		return reply(stop, error, finish_reason if stop == 'refusal' else '')
 	# Claude models answer a safety refusal with no output; an OpenAI-compatible endpoint
 	# that drops the stop reason turns it into an empty `choices` list.
-	if usage.get('completion_tokens') == 0 and 'claude' in model:
-		raise LLMRefusalError(
+	if billed.get('completion_tokens') == 0 and 'claude' in model:
+		return reply('refusal', (
 			f"Model {model} returned nothing for the {purpose} call (0 output tokens, "
-			f"{usage.get('prompt_tokens')} prompt tokens): most likely a safety refusal (e.g. Anthropic's "
+			f"{billed.get('prompt_tokens')} prompt tokens): most likely a safety refusal (e.g. Anthropic's "
 			f"cyber classifier) whose stop reason the endpoint did not pass on. {_REFUSAL_ADVICE} If the endpoint "
 			"also serves the Anthropic Messages API, routing the model as anthropic/<id> with the same api_base "
-			f"keeps the refusal category. Response: {diag}", usage=refusal_usage)
+			f"keeps the refusal category. Response: {diag}"))
 	hint = _response_shape_hint(str(sorted(raw)))
-	if not hint and usage.get('completion_tokens') == 0:
+	if not hint and billed.get('completion_tokens') == 0:
 		hint = ('the model generated nothing (0 output tokens): a refusal or an upstream error the endpoint '
 		        'did not pass on. Set LITELLM_LOG=DEBUG to see the raw response')
-	raise LLMNoAnswerError(
-		f"LLM returned no choices for model {model} ({purpose} call)" + (f": {hint}" if hint else '')
-		+ f". Response: {diag}", usage=refusal_usage)
+	# Named a ValueError, like every other response that is not a chat completion.
+	return reply('error', (
+		f"ValueError: LLM returned no choices for model {model} ({purpose} call)" + (f": {hint}" if hint else '')
+		+ f". Response: {diag}"))
 
 
 # Overflow messages LiteLLM's own check misses, e.g. an endpoint answering 5xx for a negative
@@ -332,16 +204,6 @@ def _split_after(error, kwargs):
 	return True
 
 
-def _repaired_after(error, messages):
-	"""Repair the tool-call pairing a provider rejected; whether to retry."""
-	if 'tool_use' not in str(error) or 'tool_result' not in str(error):
-		return False
-	repaired = _repair_orphan_tool_uses(messages)
-	if repaired:
-		console.print(Warning(message=f"Repaired {repaired} orphan tool_use block(s); retrying LLM call."))
-	return bool(repaired)
-
-
 def _provider_messages(messages, model, api_base):
 	"""Copies of the messages in the shape providers accept."""
 	# Without the `_` keys ChatHistory keeps: some providers reject unknown keys, or answer with an empty reply.
@@ -352,6 +214,10 @@ def _provider_messages(messages, model, api_base):
 		if msg.get("role") == "assistant" and ("content" not in msg or (msg.get("tool_calls") and msg["content"] == "")):
 			msg["content"] = None
 	_repair_orphan_tool_uses(out)
+	# Strict OpenAI-compatible endpoints reject `name` on tool messages.
+	for msg in out:
+		if msg.get("role") == "tool":
+			msg.pop("name", None)
 	if model.startswith('openai/') and (api_base or '') in _SPLIT_TOOL_CALL_BASES:
 		return _split_text_and_tool_calls(out)
 	return out
@@ -377,7 +243,7 @@ def _accepted_temperature(model, temperature):
 
 
 def _complete(kwargs, purpose, use_oauth2, wait):
-	"""litellm.completion with retries: transient errors back off, a fixable transcript is fixed and resent."""
+	"""litellm.completion with retries: transient errors back off, a transcript the endpoint mangles is split."""
 	import litellm
 	model = kwargs["model"]
 	retryable = (
@@ -386,16 +252,11 @@ def _complete(kwargs, purpose, use_oauth2, wait):
 	oauth2_retried = False
 	for attempt in range(1, MAX_ATTEMPTS + 1):
 		last = attempt == MAX_ATTEMPTS
-		# Strict OpenAI-compatible endpoints reject `name` on tool messages. Per attempt: the
-		# pair repair below inserts tool messages.
-		for msg in kwargs["messages"]:
-			if msg.get("role") == "tool":
-				msg.pop("name", None)
 		try:
 			return litellm.completion(**kwargs)
 		except litellm.BadRequestError as e:
-			# A 400 is not retried, unless splitting or repairing the transcript can fix it.
-			if not last and (_split_after(e, kwargs) or _repaired_after(e, kwargs["messages"])):
+			# A 400 is not retried, unless splitting the transcript can fix it.
+			if not last and _split_after(e, kwargs):
 				continue
 			console.print(Error(message=f"LLM call failed with non-retryable 400: {e}"))
 			if not isinstance(e, litellm.ContextWindowExceededError) and _is_context_overflow(e):
@@ -420,7 +281,7 @@ def _complete(kwargs, purpose, use_oauth2, wait):
 			if use_oauth2 and not oauth2_retried and not last:
 				# Token revoked or expired early: refetch once and retry.
 				oauth2_retried = True
-				kwargs["api_key"] = _oauth2_tokens.get(force=True)
+				kwargs["api_key"] = endpoint._oauth2_tokens.get(force=True)
 				continue
 			if use_oauth2:
 				console.print(Error(message='Check addons.ai.oauth2_client_id / oauth2_client_secret / oauth2_scope'))
@@ -452,16 +313,6 @@ def _usage(response, model, messages, content, tool_calls):
 	return {"tokens": prompt + completion, "prompt_tokens": prompt, "completion_tokens": completion, "cost": None}
 
 
-_EMPTY = {
-	'length': ('length', 'response truncated (finish_reason=length) — the model hit its output-token cap'),
-	'refusal': ('refusal', 'The model declined this turn (finish_reason=refusal).'),
-	'content_filter': ('refusal', (
-		"The model provider's content filter blocked this response (finish_reason=content_filter) — intermittent, "
-		"route-dependent moderation, not a secator or tool-calling issue. Refine your request (or switch model) "
-		"and I'll continue.")),
-}
-
-
 def call_llm(messages: List[Dict], model: str, temperature: float = 0.7, api_base: Optional[str] = None,
              api_key: Optional[str] = None, tools: Optional[List[Dict]] = None, purpose: str = 'main',
              wait=time.sleep) -> Reply:
@@ -479,9 +330,6 @@ def _failure(error, model):
 	"""The reply that stands for a failed call."""
 	import litellm
 	text = str(error)
-	usage = error.usage if isinstance(error, LLMNoAnswerError) else {}  # a call that was billed is accounted
-	if isinstance(error, LLMRefusalError):
-		return Reply(model=model, stop='refusal', error=text, category=error.category or '', usage=usage)
 	kinds = (
 		(litellm.ContextWindowExceededError, 'overflow'), (litellm.RateLimitError, 'rate_limit'),
 		(litellm.AuthenticationError, 'auth'), (litellm.APIConnectionError, 'connection'))
@@ -490,9 +338,9 @@ def _failure(error, model):
 	if isinstance(error, litellm.InternalServerError) and 'connection error' in text.lower():
 		stop = 'connection'
 	if stop in ('overflow', 'error'):
-		name = ValueError.__name__ if isinstance(error, LLMNoAnswerError) else type(error).__name__
+		name = type(error).__name__
 		text = f'{name}: {text}' if text else name
-	return Reply(model=model, stop=stop, error=text, usage=usage)
+	return Reply(model=model, stop=stop, error=text)
 
 
 def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait):
@@ -509,11 +357,11 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait)
 		max_tokens=_model_info(model).get('max_output_tokens') or OUTPUT_TOKEN_RESERVATION,
 	)
 	# OAuth2: (re)checked on every call so a long run never sends an expired token.
-	use_oauth2 = _uses_oauth2(api_base, api_key)
+	use_oauth2 = endpoint._uses_oauth2(api_base, api_key)
 	if use_oauth2:
-		if _normalize_api_base(api_base)[1]:
+		if endpoint._normalize_api_base(api_base)[1]:
 			raise ValueError('addons.ai.api_base must be https:// (http:// only for a bare localhost host) with OAuth2.')
-		kwargs["api_key"] = _oauth2_tokens.get()
+		kwargs["api_key"] = endpoint._oauth2_tokens.get()
 	if tools is not None:
 		kwargs["tools"] = tools  # tool_choice left unset: "auto" is the default with tools
 
@@ -525,10 +373,7 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait)
 	if content or tool_calls:
 		stop = 'tools' if tool_calls else 'length' if finish_reason == 'length' else 'end'
 		return Reply(content or '', tool_calls, usage, model, stop)
-	_raise_if_declined(response, model, purpose, usage)  # a declined call is billed like any other
-	stop, error = _EMPTY.get(finish_reason, (
-		'end', f"empty response from the provider (finish_reason={finish_reason or 'unknown'})"))
-	return Reply(usage=usage, model=model, stop=stop, error=error, category=finish_reason if stop == 'refusal' else '')
+	return _no_answer(response, model, purpose, usage, finish_reason)
 
 
 # Some models write their tool calls as text (`<tool_call>` blocks) in the reply content.
@@ -580,50 +425,6 @@ def parse_text_tool_calls(content: Optional[str]) -> Tuple[List, Optional[str]]:
 	if not tool_calls:
 		return [], content
 	return tool_calls, _TOOL_CALL_BLOCK_RE.sub('', content).strip()
-
-
-def _format_token_breakdown(token_count, ctx_window, by_role):
-	"""``(tokens, context window, per-role tokens)`` as rich markup."""
-	roles = ' | '.join(
-		f'[orange4]{role}[/]:{format_token_count(by_role[role], compact=True)}'
-		for role in ('system', 'user', 'assistant', 'tool') if role in by_role)
-	token_str = format_token_count(token_count, icon='arrow_up', compact=True)
-	return token_str, format_token_count(ctx_window, compact=True), roles
-
-
-def format_llm_status(token_count, ctx_window, by_role, model=None):
-	"""The spinner line shown during a model call: a message, the model and the token counts."""
-	token_str, ctx_str, role_str = _format_token_breakdown(token_count, ctx_window, by_role)
-	model_str = f"{escape(model.rsplit('/', 1)[-1] or model)} • " if model else ""
-	return (
-		f"[bold orange3]{random.choice(LLM_SPINNER_MESSAGES)}[/]"
-		f" [gray42] • {model_str}{token_str}/[dim red]{ctx_str}[/] ({role_str})[/]"
-	)
-
-
-def _normalize_api_base(raw):
-	"""``(base, error)`` of a user-entered API base: https, or http to a bare localhost only."""
-	base = (raw or '').strip().rstrip('/')
-	if not base:
-		return '', 'API base cannot be empty.'
-	try:
-		parsed = urlparse(base)
-		host = parsed.hostname
-	except ValueError:
-		return '', 'Invalid API base URL.'
-	if base.startswith('https://'):
-		return (base, None) if host else ('', 'Invalid API base URL.')
-	# The parsed destination, never a string split: `http://localhost@evil` goes to `evil`, and
-	# userinfo is refused, or the key would be sent in clear to a remote host.
-	if parsed.scheme == 'http' and host in ('localhost', '127.0.0.1') and not parsed.username and not parsed.password:
-		return base, None
-	return '', 'API base must be https:// (http:// allowed only for a bare localhost host).'
-
-
-def _ssl_verify():
-	"""Whether to verify TLS certificates: the ``SSL_VERIFY`` variable litellm reads too (default: verify)."""
-	val = os.environ.get('SSL_VERIFY')
-	return val is None or val.strip().lower() not in ('false', '0', 'no', 'off', '')
 
 
 def _model_info(model):

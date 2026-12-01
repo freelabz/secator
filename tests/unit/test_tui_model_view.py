@@ -35,9 +35,9 @@ def _history(enc):
 	h = ChatHistory()
 	h.set_system(enc.encrypt(f"You test {HOST} only."))
 	h.add_user(enc.encrypt(f"scan {HOST} and {IP}, report to {EMAIL}"))
-	h.add_assistant_with_tool_calls(enc.encrypt("Probing it."), [{
+	h.messages.append({"role": "assistant", "content": enc.encrypt("Probing it."), "tool_calls": [{
 		"id": "c1", "type": "function",
-		"function": {"name": "run_task", "arguments": json.dumps({"name": "httpx", "targets": [enc.encrypt(HOST)]})}}])
+		"function": {"name": "run_task", "arguments": json.dumps({"name": "httpx", "targets": [enc.encrypt(HOST)]})}}]})
 	h.add_tool_result("run_task", "c1", enc.encrypt(f"{HOST} [200] title=Login on {IP}"))
 	h.add_user(enc.encrypt(format_continue(1, 10, "continue")))
 	return h
@@ -191,7 +191,6 @@ async def _toggle_body():
 		h.add_assistant(enc.encrypt(f"{HOST} looks live."))
 		guard.take()
 		await app._refresh_model_view()
-		await app._tick_model_view()
 		await pilot.pause(0.05)
 		guard.check()
 		bodies = _panel_bodies(app)

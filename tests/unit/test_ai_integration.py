@@ -77,7 +77,7 @@ class TestToolCallHistoryFormat:
 			"id": "call_abc", "type": "function",
 			"function": {"name": "run_shell", "arguments": '{"command": "ls"}'}
 		}]
-		history.add_assistant_with_tool_calls("thinking...", tool_calls)
+		history.messages.append({"role": "assistant", "content": "thinking...", "tool_calls": tool_calls})
 		msg = history.messages[-1]
 		assert msg["role"] == "assistant"
 		assert msg["content"] == "thinking..."

@@ -31,12 +31,13 @@ def _unregister(tool):
 
 def _reset():
 	from secator import loader
+	from secator.ai import mode
 	from secator.ai.tools import base
 	loader.discover_ai_tools.cache_clear()
 	# Drop any external tool registered by a previous test.
 	for tool in [t for t in base.TOOLS if t.external]:
 		_unregister(tool)
-	base._warned.clear()
+	mode._warned.clear()
 	for key in [k for k in sys.modules if k.startswith('secator.ai.tools_ext.')]:
 		del sys.modules[key]
 

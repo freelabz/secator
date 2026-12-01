@@ -71,7 +71,7 @@ class TestIterationCapItem:
 class TestCompletedTurnItem:
 
 	def test_completed_delivery_says_so(self, tmp_path, monkeypatch):
-		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: Session(completed=True))
+		monkeypatch.setattr('secator.ai.interactivity.load', lambda *args, **kwargs: Session(completed=True))
 		run = make_run(tmp_path, Script(persistent=True), prompt='again')
 		items, state = step(Agent(run), State.START)
 		assert (state, notices(items)) == (State.DONE, [('Info', 'This turn already ran to its end: nothing to do.')])
@@ -81,7 +81,7 @@ class TestApprovalsSurviveRespawn:
 
 	def test_stored_approvals_are_rules_of_the_engine_again(self, tmp_path, monkeypatch):
 		approvals = [('shell', 'nmap -sV example.org', 'allow'), ('target', 'sub.example.org', 'allow_all')]
-		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: stored('first', approvals=approvals))
+		monkeypatch.setattr('secator.ai.interactivity.load', lambda *args, **kwargs: stored('first', approvals=approvals))
 		run = make_run(tmp_path, Script(persistent=True))
 		assert list(run.permission_engine.runtime_allow) == []
 		step(Agent(run), State.START)

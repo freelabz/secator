@@ -484,6 +484,19 @@ def format_tool_result(name: str, status: str, count: int, results: Any, max_ite
 	return json.dumps(data, separators=(',', ':'), default=str)
 
 
+def system_prompt(ctx, mode):
+	"""The system prompt of ``mode`` for a run."""
+	permissions = ""
+	if ctx.subagent and not ctx.dangerous:  # nobody can approve anything for a subagent: it is told what is allowed
+		permissions = build_subagent_permissions(
+			ctx.permission_engine, isolated=ctx.isolated, max_unapproved=CONFIG.addons.ai.subagent_max_unapproved)
+	return get_system_prompt(
+		mode, workspace_path=ctx.workspace, backend=ctx.backend, in_scope=ctx.in_scope, out_of_scope=ctx.out_of_scope,
+		isolated=ctx.isolated, is_subagent=ctx.subagent, workspace_name=ctx.workspace_name,
+		workspace_id=ctx.context.get("workspace_id"), context_includes=ctx.context_includes,
+		subagent_permissions=permissions)
+
+
 def format_continue(iteration: int, max_iterations: int, instruction="continue") -> str:
 	"""The control message added after each tool round, as compact JSON."""
 	return json.dumps({"iteration": iteration, "max": max_iterations, "instruction": instruction}, separators=(',', ':'))

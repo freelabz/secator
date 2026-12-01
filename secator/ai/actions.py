@@ -6,7 +6,8 @@ from secator.output_types import Warning
 def run_task_from_tool(ctx, name, targets=None, opts=None, description=None, runner_type="task"):
 	"""Run a task or workflow from a tool, through the same permission check as a call the model makes."""
 	from secator.ai.tools import TOOLS_BY_NAME
-	from secator.ai.tools.pipeline import authorize, dispatch
+	from secator.ai.tools.permissions import authorize
+	from secator.ai.tools.pipeline import dispatch
 	if f"run_{runner_type}" not in TOOLS_BY_NAME:
 		yield Warning(message=f"Unknown action: {runner_type}")
 		return

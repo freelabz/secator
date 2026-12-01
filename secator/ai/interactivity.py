@@ -1,19 +1,24 @@
 """Front ends of the ai task: how a run asks its user, hears from them, and shows what it does."""
+import random
 import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from rich.markup import escape
+
 from secator.ai.guardrails.approvals import prompt as permission_menu, rules_for
 from secator.ai.history import OUTPUT_TOKEN_RESERVATION, get_context_window
 from secator.ai.prompts import MODES, format_continue, normalize_mode
-from secator.ai.session import DISMISS_ANSWER, print_session_results, session_choices, show_session_picker  # noqa: F401
+from secator.ai.session import (  # noqa: F401
+	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, release_turn, save, session_choices,
+	show_session_picker)
 from secator.ai.tools import STOP_TOOL_SCHEMA, STOP_TOOL_SCHEMA_SIMPLE
-from secator.definitions import IN_WORKER
+from secator.definitions import IN_WORKER, LLM_SPINNER_MESSAGES
 from secator.output_types import Ai, Warning
 from secator.rich import console, get_tui, maybe_status
-from secator.utils import debug
+from secator.utils import debug, format_token_count
 
 
 class UserInputTimeout(Exception):
@@ -78,13 +83,30 @@ class Frontend:
 	"""Nobody to talk to: the base of every front end, and the one of an autonomous run (``Auto``)."""
 	interactive = False    # someone can answer
 	persistent = False     # the store is the conversation: read back at start, prompts are docs in it
-	local = False          # on the user's own machine
+	local = False          # on the user's own machine: what the run writes there, the user can open
 	owns_display = False   # draws the items itself: the runner prints nothing
 	run = None
 
 	def on_session(self, run):
 		"""Bind to the run (again when it takes over the id of a resumed session)."""
 		self.run = run
+
+	def load(self, saved=None):
+		"""What the run starts from: nothing, or the ``saved`` local session the user picked."""
+		if saved is None:
+			return Session()
+		return load(self.run.session_id, self.run.get_query_engine(), self.run.encryptor, saved=saved)
+
+	def claim(self):
+		"""Take the delivery of this run; False when another run already took it."""
+		return True
+
+	def release(self, completed):
+		"""Record how the delivery this run took ended."""
+
+	def save(self):
+		"""Save the conversation where the next run finds it: its history file."""
+		save(self.run.history, self.run.workspace, session_id=self.run.session_id)
 
 	def ask(self, prompt):
 		"""Put ``prompt`` to the user. A generator: yields the items to store, returns an ``Answer`` or None."""
@@ -148,9 +170,6 @@ class Frontend:
 			return Answer("deny")
 		approve(self.run.permission_engine, prompt.ptype, prompt.value, broad=answer.text == "allow_all")
 		return Answer("allow")
-
-
-Auto = Frontend
 
 
 class Cli(Frontend):
@@ -264,6 +283,7 @@ class Remote(Frontend):
 		self.timeout = timeout
 		self._raised = set()   # prompt ids of this run: parked when it ends
 		self._read = set()     # steer ids this run read: never served twice, whatever the store says
+		self._claim = ""       # the delivery this run took
 		self._mode = None      # mode asked for with the last steer or answer
 
 	def initial_prompt(self):
@@ -271,6 +291,23 @@ class Remote(Frontend):
 
 	def on_session(self, run):
 		self.run, self.engine = run, run.get_query_engine()
+
+	def load(self, saved=None):
+		return load(self.run.session_id, self.engine, self.run.encryptor, self.run.context.get("celery_id"))
+
+	def claim(self):
+		delivery, claim = self.run.context.get("celery_id"), uuid.uuid4().hex
+		if delivery and claim_turn(self.engine, self.run.session_id, delivery, claim, self.run.emit):
+			self._claim = claim
+		return not delivery or bool(self._claim)
+
+	def release(self, completed):
+		if self._claim:
+			release_turn(
+				self.engine, self.run.session_id, self.run.context["celery_id"], self._claim, completed, self.run.emit)
+
+	def save(self):
+		"""The store docs are the conversation."""
 
 	def _query(self, **match):
 		return {"_type": "ai", "_context.session_id": self.run.session_id, **match}
@@ -374,18 +411,34 @@ class Remote(Frontend):
 			self._update({"status": "pending", "extra_data.prompt_uuid": prompt_uuid}, {"extra_data.run_ended": True})
 
 
-FRONTENDS = {"local": Cli, "tui": Tui, "auto": Auto}
+def _format_token_breakdown(token_count, ctx_window, by_role):
+	"""``(tokens, context window, per-role tokens)`` as rich markup."""
+	roles = ' | '.join(
+		f'[orange4]{role}[/]:{format_token_count(by_role[role], compact=True)}'
+		for role in ('system', 'user', 'assistant', 'tool') if role in by_role)
+	token_str = format_token_count(token_count, icon='arrow_up', compact=True)
+	return token_str, format_token_count(ctx_window, compact=True), roles
+
+
+def format_llm_status(token_count, ctx_window, by_role, model=None):
+	"""The spinner line shown during a model call: a message, the model and the token counts."""
+	token_str, ctx_str, role_str = _format_token_breakdown(token_count, ctx_window, by_role)
+	model_str = f"{escape(model.rsplit('/', 1)[-1] or model)} • " if model else ""
+	return (
+		f"[bold orange3]{random.choice(LLM_SPINNER_MESSAGES)}[/]"
+		f" [gray42] • {model_str}{token_str}/[dim red]{ctx_str}[/] ({role_str})[/]"
+	)
 
 
 def create_frontend(kind, timeout=600):
-	return Remote(timeout) if kind == "remote" else FRONTENDS.get(kind, Auto)()
+	"""The front end of a run: ``local``, ``tui``, ``remote``; any other kind has nobody to talk to."""
+	return Remote(timeout) if kind == "remote" else {"local": Cli, "tui": Tui}.get(kind, Frontend)()
 
 
 def prompt_user(history, max_iterations=10, choices=None, mode="chat", *, model):
 	"""The end-of-turn menu of the terminal: ``{"answer", "extra_iters", "switch_mode"}``, ``{"compact"}`` or None."""
 	if IN_WORKER:
 		return None
-	from secator.ai.llm import _format_token_breakdown
 	from secator.rich import InteractiveMenu
 	choices = list(choices or [])
 	by_role = history.count_tokens_by_role(model)

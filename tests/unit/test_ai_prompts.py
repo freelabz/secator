@@ -737,11 +737,11 @@ class TestContributeMode(unittest.TestCase):
 
 	def test_contribute_deliverable_depends_on_a_local_front_end(self):
 		from secator.ai.prompts import build_contribute_deliverable
-		from secator.ai.interactivity import Auto, Cli
+		from secator.ai.interactivity import Cli, Frontend
 		# A local front end: can fork + open the PR.
 		self.assertIn("OFFER to fork", build_contribute_deliverable(Cli()))
 		# Not on the user's machine: inline files only, no PR attempt.
-		elsewhere = build_contribute_deliverable(Auto())
+		elsewhere = build_contribute_deliverable(Frontend())
 		self.assertNotIn("OFFER to fork", elsewhere)
 		self.assertIn("CANNOT open a PR", elsewhere)
 

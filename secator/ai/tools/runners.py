@@ -1,9 +1,12 @@
 """run_task and run_workflow, and what every child runner of the ai task shares."""
+import json
 import signal
 import uuid
 from dataclasses import dataclass
 
-from secator.ai.tools.base import BaseTool, ToolError, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA, result_context
+from secator.ai.prompts import AI_MAX_RESULTS
+from secator.ai.tools.base import (
+	BaseTool, ToolError, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA, _function, _param, result_context)
 from secator.config import CONFIG
 from secator.output_types import Ai, Info
 from secator.runners import Task, Workflow
@@ -275,15 +278,12 @@ def follow(runner, ctx):
 
 
 def _runner_schema(name, description, name_description, opts_description):
-	return {"type": "function", "function": {"name": name, "description": description, "parameters": {
-		"type": "object",
-		"properties": {
-			"name": {"type": "string", "description": name_description},
-			"targets": _TARGETS_SCHEMA,
-			"description": _DESCRIPTION_SCHEMA,
-			"opts": {"type": "object", "description": opts_description},
-		},
-		"required": ["name", "targets", "description"]}}}
+	return _function(name, description, {
+		"name": _param("string", name_description),
+		"targets": _TARGETS_SCHEMA,
+		"description": _DESCRIPTION_SCHEMA,
+		"opts": _param("object", opts_description),
+	}, ["name", "targets", "description"])
 
 
 class RunTask(BaseTool):
@@ -307,6 +307,22 @@ class RunTask(BaseTool):
 		if isinstance(opts, dict) and opts.get("session_name"):
 			return opts["session_name"]
 		return f"{call.get('name', '?')} on {targets[0] if len(targets) == 1 else f'{len(targets)} targets'}"
+
+	def reread(self, runner_id, count):
+		if not runner_id:
+			return super().reread(runner_id, count)
+		kind, note = self.runner_type, ""
+		scope = f'query_workspace(query={{"_context.{kind}_id": "{runner_id}"'
+		if count > AI_MAX_RESULTS:
+			note = "\n" + json.dumps({"runner_id": runner_id, "runner_type": kind, "hint": (
+				f'Only the first {AI_MAX_RESULTS} of {count} findings from {kind} '
+				f'"{runner_id}" are shown; all are stored in the workspace. To read the rest, do '
+				f'NOT re-run — query scoped to this runner: {scope}}}) (add "_type"/filters to narrow).'
+			)}, separators=(",", ":"))
+		return note, (
+			f'\nThe full results are stored as workspace findings. Read them with a TARGETED query scoped to '
+			f'this run — {scope}, "_type": "<type>"}}) — and narrow further (severity/name/...). '
+			f'Do NOT re-run the {kind}.')
 
 	def resolve(self, name):
 		if resolves_to_ai_task(name):

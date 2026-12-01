@@ -6,7 +6,8 @@ from unittest import mock
 
 import pytest
 
-from secator.ai.agent import CEILING, State, is_revoked
+from secator.ai.agent import CEILING, State
+from secator.tasks.ai import is_revoked
 from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor
 from secator.ai.interactivity import Cli, Frontend, Remote, Tui
 from secator.ai.llm import Reply

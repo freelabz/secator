@@ -24,7 +24,8 @@ def test_repair_drops_a_leading_tool_result():
 def test_trim_drops_the_result_of_a_call_the_trimmer_dropped():
 	history = ChatHistory(model="test-model")
 	history.set_system("sys")
-	history.add_assistant_with_tool_calls(None, [{"id": "t1", "function": {"name": "noop", "arguments": "{}"}}])
+	history.messages.append({
+		"role": "assistant", "tool_calls": [{"id": "t1", "function": {"name": "noop", "arguments": "{}"}}]})
 	history.add_tool_result("noop", "t1", "{}")
 	history.add_user("u1")
 	history.add_assistant("a1")

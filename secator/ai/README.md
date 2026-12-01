@@ -11,16 +11,18 @@ it yields; the runner stores and prints items like those of any other task.
 | `tasks/ai.py` | The task: its options, and building the `Run` the agent drives |
 | `agent.py` | The state machine, the `Run` state, the limits |
 | `llm.py` | `call_llm()`: one model call that returns a `Reply` and never raises |
+| `endpoint.py`, `debug.py` | The model endpoint (base URL check, TLS, OAuth2 token); the request / reply panels of the `litellm` debug flag |
 | `history.py` | The messages, the copy sent to the model (trim, call / result pairing), compaction |
 | `session.py` | What a run saves, and `load()`: what it starts or resumes from |
 | `compat.py` | Reading sessions stored by earlier versions |
-| `interactivity.py` | The front ends: `Cli`, `Tui`, `Remote`, `Auto` |
-| `mode.py` | Which mode a user message asks for |
+| `interactivity.py` | The front ends: `Cli`, `Tui`, `Remote`, and `Frontend` itself when nobody answers |
+| `mode.py` | Which mode a user message asks for, which tools a mode offers |
 | `prompts.py` | Modes, system prompt, tool-result formatting |
 | `encryption.py` | Placeholders for sensitive values |
 | `guardrails/` | The permission engine |
 | `tools/base.py` | `BaseTool`, `Call`, the tool context, the registry |
 | `tools/pipeline.py` | `execute()`: the one path of every tool call |
+| `tools/permissions.py` | `authorize()`: the engine's verdict, the approvals asked, the denial texts |
 | `tools/*.py` | The tools |
 
 ## State machine
@@ -32,8 +34,10 @@ serves several turns when someone can answer.
 stateDiagram-v2
     [*] --> START
     START --> PREPARE: conversation ready
+    START --> SETTLE: no new message, last turn ended
     START --> WAIT: local session resumed
-    START --> DONE: nothing to do
+    START --> DONE: nothing to do / delivery already taken
+    START --> FAILED: store cannot be read
     PREPARE --> MODEL
     PREPARE --> SETTLE: budget spent
     MODEL --> TOOLS: tool calls
@@ -56,18 +60,34 @@ stateDiagram-v2
 
 | State | Does |
 |---|---|
-| START | Load the session (store, saved file, or none), restore history, placeholders, approvals and mode; first `prompt` item |
+| START | Load the session (store, saved file, or none), claim the delivery, restore history, placeholders, approvals and mode; first `prompt` item |
 | PREPARE | Take the user's pending messages and control changes; check the budget; at most one compaction; store the placeholder map |
 | MODEL | One model call; account its usage first; route on `Reply.stop` |
 | TOOLS | `execute()` the calls; add their results to the history in call order |
 | SETTLE | Save; decide whether anyone can be asked what is next |
 | WAIT | Ask; an answer or a message starts the next turn |
-| DONE, FAILED, PARKED, ABORTED | `finish()`: save, park prompts, tear down the sandbox, mark the delivery done |
+| DONE, FAILED, PARKED, ABORTED | `finish()`: save, park prompts, tear down the sandbox, release the delivery; an aborted run stops the children it started |
 
-The driver checks for an abort at every state entry, inside every wait, and between tool items.
-A prompt nobody answers in time ends the run as PARKED: the prompt stays pending, and answering
-it later starts the task again from the stored session. Every bound of a run is in one table
-(`LIMITS`) and one object (`Budget`).
+The driver checks for an abort at every state entry, inside every wait, between tool items,
+and every second while tools produce nothing. A prompt nobody answers in time ends the run as
+PARKED: the prompt stays pending, and answering it later starts the task again from the stored
+session. Every bound of a run is in one table (`LIMITS`) and one object (`Budget`); every
+extension of the budget (an answer, a steer, a workspace query) is charged against one limit.
+
+## Sessions on a document store
+
+- **One delivery, one run.** A run with a delivery id writes a turn marker (`running`) at its
+  start, reads the markers back and goes on only if its own is the oldest; it ends `completed`,
+  or `aborted` when revoked (then it can be delivered again). Best effort: the store has no
+  insert-if-absent.
+- **A new turn is told by ids, never by text.** The prompt of a run is a new turn unless its
+  delivery already stored a `prompt` item. A run without a message goes on with a turn that did
+  not end, else waits for the user without calling the model.
+- **A store that cannot be read at start fails the run**; it is never taken for an empty session.
+- **An answer given after the run ended** is the next user turn, stored as a `prompt` item.
+- **Steers** are marked as read in the store and remembered by the run: each is read once.
+- **Earlier versions** (`compat.py`) are read doc by doc: a doc without a `message` field is
+  text, tool-call arguments cut into non-JSON are wrapped in a JSON object.
 
 ## Tool pipeline
 
@@ -81,14 +101,17 @@ Admission, one call at a time so prompts never race:
 4. The permission engine decides: deny, allow, or ask the front end (then check again).
 5. The tool's own `preflight`.
 
-Then the admitted calls run (one inline, several in a thread pool), items stream as they are
-produced, and each call gets one model-facing result: capped, fenced when it holds data from
-targets, sensitive values replaced by placeholders. A tool that changes the agent's state
-(`change_mode`, `stop`) ends its segment: the calls after it are admitted once it ran.
+Then the admitted calls run, items stream as they are produced, and each call gets one
+model-facing result: capped, fenced when it holds data from targets, sensitive values replaced
+by placeholders. One call runs on the loop thread (terminal, menus, Ctrl-C); several run in a
+thread pool, and so does one call in a worker or of a tool that declares a `timeout`. The wait
+for a pool ends when the run is revoked (`Aborted`); a call past its timeout is answered with
+an error. A tool that changes the agent's state (`change_mode`, `stop`) ends its segment: the
+calls after it are admitted once it ran.
 
-The outcome is `results`, `blocked` (a subagent that keeps needing approvals nobody can give),
-`interjected` (the user sent a message instead of answering an approval: that call and the
-later ones are not run) or `aborted`.
+The outcome is `results`, `blocked` (a subagent that keeps needing approvals nobody can give)
+or `interjected` (the user sent a message instead of answering an approval: that call and the
+later ones are not run).
 
 ## Permissions
 
@@ -124,7 +147,8 @@ register_ai_tool(LabelHost)
 
 - `run` is a generator of items; raise `ToolError(message)` to report a failure to the model.
 - `ctx` gives `targets`, `context`, `session_id`, `mode`, `dry_run`, `encryptor`,
-  `get_query_engine()` and `permission_engine`.
+  `get_query_engine()` and `permission_engine` (a context built by hand gets the default rules).
+- `timeout = <seconds>` on the tool bounds one call; none by default.
 - To run a secator task from a tool, use `secator.ai.actions.run_task_from_tool`: the task goes
   through the same permission checks as a model call.
 - A tool is offered in a mode when the mode's `tools` patterns match it, or when the run names it
@@ -135,6 +159,8 @@ register_ai_tool(LabelHost)
 A front end is a subclass of `interactivity.Frontend`. It says what it is (`interactive`,
 `persistent`, `local`, `owns_display`) and overrides what it needs:
 
+- `load()`, `save()`, `claim()`, `release(completed)`: where the conversation is kept, and the
+  delivery the run takes.
 - `ask(prompt)`: a generator. It yields the items to store (a pending prompt), returns an
   `Answer` or `None`, and raises `UserInputTimeout` when a prompt it waits on gets no answer.
 - `steers()` and `consume(steer, message)`: the messages the user sent while the agent worked.

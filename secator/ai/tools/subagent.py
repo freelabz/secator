@@ -91,6 +91,27 @@ def _release_slot(ctx):
 			ctx.context[key] = max(0, int(ctx.context.get(key, 0) or 0) - 1)
 
 
+def blocked_handback(ctx):
+	"""What a subagent hands back when its calls keep needing an approval nobody can give: its last message."""
+	def lines(blocked):
+		shown = [f"- {display}: {reason}" for display, reason in list(blocked.items())[:20]]
+		return shown + ([f"- ... and {len(blocked) - 20} more"] if len(blocked) > 20 else [])
+
+	parts = [
+		f"Stopped early: {ctx.unapproved_streak} actions in a row were denied because they need user "
+		"approval, and this subagent runs non-interactively (nobody can approve them).",
+		"Blocked, needs approval:", *lines(ctx.blocked["unapproved"])]
+	if ctx.blocked["denied"]:
+		parts += ["Denied by guardrail rules or scope (approval won't change these):", *lines(ctx.blocked["denied"])]
+	parts.append(
+		"To go on: get the user's approval for the blocked commands/targets/paths, then re-run the subagent "
+		"declaring them (run_subagent `commands` / `targets`), or do that work yourself.")
+	content = "\n".join(parts)
+	ctx.history.add_assistant(ctx.encryptor.encrypt(content))
+	return Ai(content=content, ai_type="response", mode=ctx.mode, model=ctx.model, summary=True, extra_data={
+		"blocked_unapproved": list(ctx.blocked["unapproved"]), "blocked_denied": list(ctx.blocked["denied"])})
+
+
 class RunSubagent(BaseTool):
 	name = "run_subagent"
 	action = "subagent"
@@ -189,13 +210,13 @@ class RunSubagent(BaseTool):
 		if not ctx.backend.interactive:
 			# Nobody to ask: an unapproved target would be denied to the child anyway, so the spawn is
 			# refused; unapproved commands are only listed as denied in the child's prompt.
-			from secator.ai.tools.pipeline import UNANSWERED_ASK
+			from secator.ai.tools.permissions import UNANSWERED_ASK
 			return Denial(f"Subagent spawn denied: target(s) {', '.join(need_targets)} {UNANSWERED_ASK}",
 			              unanswered=True) if need_targets else None
 		return (yield from self._ask(call, ctx, need_commands, need_targets))
 
 	def _ask(self, call, ctx, commands, targets):
-		from secator.ai.tools.pipeline import ask
+		from secator.ai.tools.permissions import ask
 		label, on = call.description, f" on {', '.join(targets)}" if targets else ""
 		question = f"Subagent '{label}' will run: {', '.join(commands)}{on}" if commands else \
 			f"Subagent '{label}' will target: {', '.join(targets)}"

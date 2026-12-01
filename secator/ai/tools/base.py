@@ -1,11 +1,12 @@
 """Tool contract of the ai task: the call, the tool, the context tools run in, the registry."""
-import fnmatch
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 from secator.ai.encryption import NullEncryptor
 from secator.ai.history import TOOL_ACK_RESULT
-from secator.output_types import Ai
+from secator.output_types import Ai, Warning
+from secator.output_types.ai import AI_TYPES
+from secator.rich import console
 
 _TARGETS_SCHEMA = {
 	"type": "array",
@@ -65,9 +66,9 @@ class Denial(str):
 class Call(dict):
 	"""One tool call: its decrypted, coerced arguments, and its identity."""
 
-	def __init__(self, name, args=None, id="", raw=None):
+	def __init__(self, name, args=None, id=""):
 		super().__init__(args or {})
-		self.name, self.id, self.raw = name, id, raw
+		self.name, self.id = name, id
 		self.state = None     # what preflight leaves for run
 		self.verdict = None   # the permission engine's verdict on this call
 		self.failed = False   # the tool reports a failure that is not an Error item
@@ -81,11 +82,6 @@ class Call(dict):
 			return "stopped" if self.name == "stop" else self.name
 		return (self.get("description") or self.get("name", "") or self.get("query") or self.get("command")
 		        or self.get("mode") or "unknown")
-
-	def as_action(self, tool):
-		"""The call as the ``action`` dict external tools are written against."""
-		return {"action": tool.action, "description": self.description, **self,
-		        "tool_call_id": self.id, "tool_call_name": self.name}
 
 
 class BaseTool:
@@ -123,15 +119,16 @@ class BaseTool:
 		"""What a permission prompt or a denial shows for this call."""
 		return ""
 
+	def reread(self, runner_id, count):
+		"""How the model reads the rest of a result of ``count`` items: (a note added to it, the hint when it is cut)."""
+		return "", self.truncation_hint
+
 	def label(self, call):
 		"""Short name of the call in a progress display."""
 		return self.action
 
 	def preflight(self, call, ctx):
-		"""Checks and asks before the batch runs, as a function or a generator of items.
-
-		Returns a ``Denial``, True when the call needs no run, or None; what ``run`` needs goes in ``call.state``.
-		"""
+		"""Checks and asks before the batch runs (a function or a generator of items): a ``Denial``, True or None."""
 		return None
 
 	def run(self, call, ctx):
@@ -155,7 +152,8 @@ class ExternalTool(BaseTool):
 		self.tool, self.name, self.schema, self.action = tool, tool.name, tool.schema, tool.action or tool.name
 
 	def run(self, call, ctx):
-		action = call.as_action(self)
+		action = {"action": self.action, "description": call.description, **call,
+		          "tool_call_id": call.id, "tool_call_name": call.name}
 		if call.id:  # the call's card: an external tool only yields its results
 			shown = {k: v for k, v in action.items() if k not in ("action", "tool_call_id", "tool_call_name")}
 			if shown["description"] == "unknown":
@@ -251,16 +249,6 @@ TOOLS_BY_NAME = {}
 TOOLS_BY_ACTION = {}
 TOOL_SCHEMAS = {}   # the tools a mode can offer: everything but the injected `stop`
 _RESERVED_NAMES = ("tool_result", "token_usage", "mode_changed", "turn_completed", "error")
-_warned = set()
-
-
-def _warn_once(key, message):
-	if key in _warned:
-		return
-	_warned.add(key)
-	from secator.output_types import Warning
-	from secator.rich import console
-	console.print(Warning(message=message))
 
 
 def _add(tool):
@@ -271,9 +259,14 @@ def _add(tool):
 		TOOL_SCHEMAS[tool.name] = tool.schema
 
 
+def lookup(name):
+	"""The registered tool of that name; an external one behind the plugin API it was written against."""
+	tool = TOOLS_BY_NAME.get(name)
+	return ExternalTool(tool) if tool is not None and tool.external else tool
+
+
 def _spec_error(tool):
 	"""Why an external tool cannot be registered, or None."""
-	from secator.output_types.ai import AI_TYPES
 	if not isinstance(tool, BaseTool):
 		return "not a BaseTool subclass/instance"
 	name = tool.name
@@ -292,8 +285,7 @@ def _spec_error(tool):
 
 def register_ai_tool(tool):
 	"""Register an external tool (class or instance); returns it, or None with a warning when it is invalid."""
-	from secator.output_types import Warning
-	from secator.rich import console
+	from secator.ai.mode import _warned
 	tool = tool() if isinstance(tool, type) else tool
 	error = _spec_error(tool)
 	if error:
@@ -308,65 +300,3 @@ def register_ai_tool(tool):
 	_add(tool)
 	_warned.clear()
 	return tool
-
-
-def _names(value):
-	"""An ``extra_tools`` value (list or comma-separated string) as a list of names and globs."""
-	value = value.split(",") if isinstance(value, str) else value or []
-	return [str(v).strip() for v in value if v and str(v).strip()]
-
-
-def resolve_extra_tools(extra_tools=None):
-	"""Tool names added on top of the mode: config and run option; a glob only matches external tools."""
-	from secator.config import CONFIG
-	names, unknown = [], []
-	for entry in dict.fromkeys(_names(CONFIG.addons.ai.extra_tools) + _names(extra_tools)):
-		if entry in TOOLS_BY_NAME:
-			matched = [entry]
-		elif any(c in entry for c in "*?["):
-			matched = [n for n, t in TOOLS_BY_NAME.items() if t.external and fnmatch.fnmatchcase(n, entry)]
-			if not matched:
-				external = sorted(n for n, t in TOOLS_BY_NAME.items() if t.external)
-				_warn_once(("glob", entry), (
-					f"extra_tools pattern {entry!r} matches no loaded external AI tool; it adds nothing. "
-					f"Loaded external tools: {external or 'none'}. Globs match external tools only (templates "
-					f"dir / SECATOR_AI_TOOLS_DIRS); add a built-in tool by its exact name."))
-		else:
-			unknown.append(entry)
-			matched = []
-		names += [n for n in matched if n not in names]
-	if unknown:
-		raise ValueError(
-			f"extra_tools refers to unknown AI tool(s): {unknown}. Known tools: "
-			f"{sorted(TOOLS_BY_NAME)}. Check CONFIG.addons.ai.extra_tools / the run's "
-			f"extra_tools (exact names or globs such as 'prefix_*'), and that the tool dir / "
-			f"bundle is loaded.")
-	return names
-
-
-def build_tool_schemas(mode, is_subagent=False, backend=None, mode_is_auto=True, extra_tools=None):
-	"""Schemas offered to the model in a mode: the mode's tools plus extras, minus what the run withholds."""
-	from secator.ai.prompts import MODES, normalize_mode, mode_tool_patterns, tool_matches_mode, mode_excludes_tool
-	try:
-		from secator.loader import discover_ai_tools
-		discover_ai_tools()
-	except Exception:  # a broken external tool file must not take the built-in tools down
-		pass
-	norm = normalize_mode(mode)
-	lookup = norm if norm in MODES else "chat"
-	patterns = mode_tool_patterns(lookup)
-	for pattern in patterns:
-		if not str(pattern).startswith("!") and not any(fnmatch.fnmatchcase(t.name, str(pattern)) for t in TOOLS):
-			_warn_once((lookup, pattern), f"AI mode {lookup!r}: tools pattern {pattern!r} matches no known tool.")
-	extras = set(resolve_extra_tools(extra_tools))
-	excluded = set()
-	if is_subagent:  # runs at the mode it was given and spawns nothing
-		excluded |= {"change_mode", "run_subagent"}
-	if not mode_is_auto and mode == "chat":  # a chat the user pinned stays read-only
-		excluded.add("change_mode")
-	schemas = [
-		t.schema for t in TOOLS
-		if not t.injected and t.name not in excluded and (
-			tool_matches_mode(t.name, patterns, external=t.external)
-			or (t.name in extras and not mode_excludes_tool(t.name, patterns)))]
-	return schemas + backend.extra_tools()
