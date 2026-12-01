@@ -957,3 +957,9 @@ class TestFormatLLMStatus(unittest.TestCase):
 		self.assertNotIn("openai/", msg)
 		self.assertLess(msg.index("claude-opus-5-5"), msg.index("[dim red]"))
 		self.assertNotIn("claude", format_llm_status(30, 200000, by_role))
+
+
+def test_rate_limit_without_a_response_falls_back_to_the_agent_backoff():
+	from types import SimpleNamespace
+	from secator.ai.llm import _retry_after
+	assert _retry_after(SimpleNamespace()) == 0 and _retry_after(SimpleNamespace(response=None)) == 0

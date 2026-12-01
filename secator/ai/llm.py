@@ -363,7 +363,7 @@ def _retry_after(error):
 	"""The seconds of a ``retry-after`` header on a rate-limited response, 0 when there is none."""
 	try:
 		return max(float(error.response.headers['retry-after']), 0)
-	except (KeyError, TypeError, ValueError):  # absent, or an HTTP date: the caller's own backoff applies
+	except (AttributeError, KeyError, TypeError, ValueError):  # absent, or an HTTP date: the caller's own backoff applies
 		return 0
 
 
