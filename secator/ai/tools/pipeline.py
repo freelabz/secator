@@ -119,7 +119,7 @@ def execute(tool_calls, ctx):
 		# Items are kept as objects while the batch runs: whoever consumes them (a runner) completes them.
 		if ctx.results is not None:
 			ctx.results[seen:] = [r.toDict() if isinstance(r, OutputType) else r for r in ctx.results[seen:]]
-	out.results.sort(key=lambda result: result.kind == "ok")
+	out.results.sort(key=lambda result: result.index)
 	return out
 
 
@@ -507,8 +507,8 @@ def _strip_ansi_deep(value):
 
 def _results(calls, out, ctx):
 	"""Shape each call's result, record it on the outcome and yield its ``tool_result`` item."""
-	shaped = [(call, _shape(call, ctx)) for call in calls]
-	for call, (content, items, runner_id) in sorted(shaped, key=lambda entry: not entry[1][1]):
+	for call in calls:
+		content, items, runner_id = _shape(call, ctx)
 		tool = _tool(call.name)
 		if tool.ends_turn and not items:
 			continue
