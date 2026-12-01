@@ -115,6 +115,8 @@ ai = [
 	# (choice prompt clicks), which also covers Static.update(layout=).
 	# Needs rich >= 14.2, hence the core `rich` pin bump above.
 	'textual >= 6.6.0, < 9',
+	# validates the international phone numbers `--sensitive` encrypts (numbering plan per country)
+	'phonenumberslite >= 9.0.44, < 10',
 ]
 
 [project.scripts]

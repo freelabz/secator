@@ -5,6 +5,7 @@ import re
 from typing import Any, Dict, Iterable, Optional
 from urllib.parse import urlsplit
 
+import phonenumbers
 import tldextract
 
 # Key names whose value is a credential in ``key=value`` / ``key: value`` pairs. The key may
@@ -109,6 +110,7 @@ PII_PATTERNS = {
 		r"(?<![0-9A-Za-z_.,:/+-])(?<![0-9][ -])[0-9](?:[ -]?[0-9]){12,18}(?![0-9A-Za-z_])(?![ .,:-]?[0-9])"
 	),
 	# International form only (``+`` and a country code): local formats look like ports, versions and sizes.
+	# A candidate is then checked against its country's numbering plan (_is_phone).
 	"phone": re.compile(
 		r"(?<![0-9A-Za-z_+])\+[1-9][0-9]{0,2}(?:[ .-]?\([0-9]{1,4}\))?[ .-]?[0-9]{1,14}(?:[ .-][0-9]{1,6})*"
 		r"(?![0-9A-Za-z_])(?![ .-]?[0-9])"
@@ -233,8 +235,11 @@ def _is_iban(value: str) -> bool:
 
 
 def _is_phone(value: str) -> bool:
-	"""Whether ``value`` has the 8 to 15 digits of an E.164 number, not counting a ``(0)`` trunk prefix."""
-	return 8 <= len(re.sub(r"[^0-9]", "", value.replace("(0)", ""))) <= 15
+	"""Whether ``value`` is a valid number in the numbering plan of its country code."""
+	try:
+		return phonenumbers.is_valid_number(phonenumbers.parse(value, None))
+	except phonenumbers.NumberParseException:
+		return False
 
 
 def _is_mac(value: str) -> bool:
