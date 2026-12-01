@@ -46,7 +46,7 @@ LONG_TEXT, LONG_HEAD, LONG_TAIL = 1500, 400, 200
 _SUBS = [
 	(re.compile(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b'), '<UUID>'),
 	(re.compile(r'\b[0-9a-f]{24}\b'), '<OID>'),
-	(re.compile(r'\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?'), '<DATE>'),
+	(re.compile(r'\b\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?'), '<DATE>'),
 	(re.compile(r'\b1[6-9]\d{8}(\.\d+)?\b'), '<TS>'),
 	(re.compile(r'\b(tasks|workflows|scans)/\d+\b'), r'\1/<N>'),
 	(re.compile(r'\b\d+\.\d+ ?(s|seconds|ms)\b'), r'<DUR>\1'),
