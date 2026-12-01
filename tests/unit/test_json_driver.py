@@ -65,6 +65,8 @@ class JsonDriverTestBase(unittest.TestCase):
 				inner.reports_folder = folder
 				inner.status = 'RUNNING'
 				inner.has_parent = False
+				inner.caller = None
+				inner.chunk = None
 
 			def toDict(inner):
 				return {'name': name, 'status': inner.status, 'chunk': None, 'context': inner.context}
@@ -217,9 +219,8 @@ class TestJsonDriverHooks(JsonDriverTestBase):
 
 
 class TestJsonDriverTaskWrapperPath(JsonDriverTestBase):
-	"""A Task wrapper hands its run to the command it runs, a top-level runner in the same
-	reports_folder (report.json): the wrapper must write that same file, not a report_<task>.json
-	the command never finalizes (left at RUNNING)."""
+	"""A Task wrapper and the command it runs are one runner in one reports_folder: both write
+	report.json, so the command's last update is the wrapper's final state (not left at RUNNING)."""
 
 	def _wrapper(self, has_parent):
 		from secator.runners import Task
@@ -236,12 +237,20 @@ class TestJsonDriverTaskWrapperPath(JsonDriverTestBase):
 		self.assertEqual(mod._report_path(self._wrapper(has_parent=True)), Path(self.temp_dir) / 'report.json')
 		self.assertEqual(mod._report_path(self._wrapper(has_parent=False)), Path(self.temp_dir) / 'report.json')
 
+	def _command(self, caller, chunk=None):
+		runner = self._runner()
+		runner.has_parent, runner.caller, runner.chunk = True, caller, chunk
+		runner.fqn = f'httpx_{chunk}' if chunk else 'httpx'
+		return runner
+
+	def test_command_of_a_child_task_wrapper_writes_the_wrapper_report(self):
+		from secator.hooks import json as mod
+		self.assertEqual(mod._report_path(self._command('Task')), Path(self.temp_dir) / 'report.json')
+
 	def test_other_child_runners_keep_their_own_report(self):
 		from secator.hooks import json as mod
-		runner = self._runner()
-		runner.has_parent = True
-		runner.fqn = 'httpx'
-		self.assertEqual(mod._report_path(runner), Path(self.temp_dir) / 'report_httpx.json')
+		self.assertEqual(mod._report_path(self._command('Workflow')), Path(self.temp_dir) / 'report_httpx.json')
+		self.assertEqual(mod._report_path(self._command('Task', chunk=2)), Path(self.temp_dir) / 'report_httpx_2.json')
 
 
 class TestJsonDriverConcurrency(JsonDriverTestBase):

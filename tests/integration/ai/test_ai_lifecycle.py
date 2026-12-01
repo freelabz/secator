@@ -1,5 +1,4 @@
 """I. Lifecycle: start-hook errors, every store driver (json / mongodb / sqlite), session resume."""
-import pytest
 
 from tests.integration.ai.conftest import FINAL_STATUSES, WORKSPACE, driver_context, store_for
 from tests.integration.ai.scripted import call, say, tools
@@ -30,12 +29,9 @@ def _runner_doc(store, runner_id):
 	return None
 
 
-def test_drivers_persist_runs_and_findings(run_ai, lab, driver, request):
+def test_drivers_persist_runs_and_findings(run_ai, lab, driver):
 	"""The same scenario on each store driver: runner docs (final status, #1729 last_updated_db
 	stamp) and findings are persisted, and query_workspace reads them back through the driver."""
-	if driver == 'json':
-		request.applymarker(pytest.mark.xfail(
-			strict=True, reason='json driver: a finished child task leaves its report.json at RUNNING'))
 	tag = f'life_driver_{driver}'
 	url = f'{lab.url}/login'
 	ctx = driver_context(driver, session_id=f'sess-{tag}')
@@ -96,7 +92,6 @@ def test_resume_a_stopped_chat(run_ai, mongo, remote):
 	assert calls == {m['tool_call_id'] for m in first.tool_messages()}
 
 
-@pytest.mark.xfail(strict=True, reason='json driver: a finished child task leaves its report.json at RUNNING')
 def test_json_child_reports_are_final(run_ai, lab):
 	ctx = driver_context('json', session_id='sess-life-json-final')
 	run = run_ai('life_json_final', [
@@ -110,7 +105,8 @@ def test_json_child_reports_are_final(run_ai, lab):
 	statuses = {}
 	for path in glob.glob(str(Path(run.children()[0]['_path']).parent / 'report*.json')):
 		info = json.loads(Path(path).read_text())['info']
-		if card['runner_id'] in ((info.get('context') or {}).get('task_chunk_id'),):
+		ctx = info.get('context') or {}
+		if card['runner_id'] in (ctx.get('task_chunk_id'), ctx.get('task_id')):
 			statuses[Path(path).name] = info['status']
 	assert len(statuses) >= 1
 	assert set(statuses.values()) <= set(FINAL_STATUSES), statuses

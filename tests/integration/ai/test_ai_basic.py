@@ -19,7 +19,6 @@ def _result_items(run, call_id):
 	return data
 
 
-@pytest.mark.xfail(strict=True, reason='json driver: a finished child task leaves its report.json at RUNNING')
 def test_httpx_task(run_ai, lab):
 	run = run_ai('basic_httpx', [
 		tools(call('run_task', id='httpx1', name='httpx', targets=[lab.url], description='Probe the lab')),

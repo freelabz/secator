@@ -362,12 +362,12 @@
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "list_runners",
     "extra_data": {
-     "count": 3,
+     "count": 2,
      "has_more": false,
      "runner_type": "task",
      "runners": [
       {
-       "_id": "tasks/<N>/httpx",
+       "_id": "tasks/<N>",
        "_type": "task",
        "elapsed_human": "<str>",
        "end_time": "<DATE>",
@@ -376,20 +376,6 @@
        "run_id": "<UUID>",
        "start_time": "<DATE>",
        "status": "SUCCESS",
-       "targets": [
-        "http://127.0.0.1:<PORT>"
-       ]
-      },
-      {
-       "_id": "tasks/<N>",
-       "_type": "task",
-       "elapsed_human": "<str>",
-       "end_time": null,
-       "name": "httpx",
-       "progress": 0,
-       "run_id": "<UUID>",
-       "start_time": "<DATE>",
-       "status": "RUNNING",
        "targets": [
         "http://127.0.0.1:<PORT>"
        ]
@@ -419,7 +405,7 @@
    {
     "_type": "ai",
     "ai_type": "tool_result",
-    "content": "[list_runners] 3 result(s)",
+    "content": "[list_runners] 2 result(s)",
     "context": "",
     "extra_data": {
      "runner_id": "<str>",
@@ -428,17 +414,12 @@
     "message": {
      "content": {
       "json": {
-       "count": 3,
+       "count": 2,
        "results": [
         {
          "_type": "task",
          "name": "httpx",
          "status": "SUCCESS"
-        },
-        {
-         "_type": "task",
-         "name": "httpx",
-         "status": "RUNNING"
         },
         {
          "_type": "task",
@@ -814,10 +795,10 @@
    "task": "list_runners"
   },
   "children": {
-   "count": 3,
+   "count": 2,
    "results": [
     {
-     "_id": "tasks/<N>/httpx",
+     "_id": "tasks/<N>",
      "_type": "task",
      "elapsed_human": "<str>",
      "end_time": "<DATE>",
@@ -826,20 +807,6 @@
      "run_id": "<UUID>",
      "start_time": "<DATE>",
      "status": "SUCCESS",
-     "targets": [
-      "http://127.0.0.1:<PORT>"
-     ]
-    },
-    {
-     "_id": "tasks/<N>",
-     "_type": "task",
-     "elapsed_human": "<str>",
-     "end_time": null,
-     "name": "httpx",
-     "progress": 0,
-     "run_id": "<UUID>",
-     "start_time": "<DATE>",
-     "status": "RUNNING",
      "targets": [
       "http://127.0.0.1:<PORT>"
      ]
