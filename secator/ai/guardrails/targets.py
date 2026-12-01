@@ -6,9 +6,8 @@ import posixpath
 import re
 from urllib.parse import urlparse
 
-import tldextract
-
 from secator import utils
+from secator.ai.encryption import has_host_suffix
 from secator.scope import target_host
 
 URL_RE = re.compile(r'https?://[^\s\'"]+')
@@ -33,14 +32,6 @@ NON_TARGET_EXTS = (
 	'.min', '.bak', '.tmp', '.swp', '.pyc', '.class', '.so', '.dll', '.bin', '.dat', '.lst', '.list', '.out',
 	'.pcap', '.nmap', '.gnmap', '.db', '.key', '.pem', '.crt', '.cer', '.csr', '.pub', '.nse', '.rc',
 )
-# Suffixes of private networks and test names (RFC 2606, 6761, 6762, 8375, ICANN .internal, common directory
-# domains): no public suffix list has them, yet a name under one is a host.
-PRIVATE_SUFFIXES = frozenset({
-	'local', 'internal', 'lan', 'corp', 'home', 'intranet', 'localdomain', 'localhost', 'test', 'example', 'invalid',
-	'arpa',
-})
-# The public suffix list bundled with the package: a check never fetches it, nor writes a cache.
-_PUBLIC_SUFFIXES = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
 _CODE_MEMBER_RE = re.compile(r'^[A-Z][A-Za-z0-9]*\.[a-z][A-Za-z0-9_]*$')
 _HOST_LABEL_RE = re.compile(r'^(?=.{1,253}$)[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?(?:\.[A-Za-z0-9_-]+)*\.?$')
 _SCHEME_RE = re.compile(r'^([A-Za-z][A-Za-z0-9+.-]*)://')
@@ -265,5 +256,5 @@ def loose_target(text, known=()):
 	last = host.rsplit('.', 1)[-1]
 	if not last.isalpha() or len(last) < 2 or is_file_name(text):
 		return None
-	named = known is None or last in PRIVATE_SUFFIXES or bool(_PUBLIC_SUFFIXES(host).suffix)
+	named = known is None or has_host_suffix(host)
 	return target if named or any(host == name or host.endswith(f'.{name}') for name in known) else None

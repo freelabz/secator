@@ -110,3 +110,28 @@ class TestNewTypesInToolArguments(unittest.TestCase):
 
 if __name__ == "__main__":
 	unittest.main()
+
+
+def test_stylesheet_file_name_is_not_a_host():
+	from secator.ai.encryption import SensitiveDataEncryptor
+	assert SensitiveDataEncryptor().encrypt('stylesheet nmap.xsl') == 'stylesheet nmap.xsl'
+
+
+def test_dotted_names_without_a_host_suffix_are_not_hosts():
+	from secator.ai.encryption import SensitiveDataEncryptor
+	enc = SensitiveDataEncryptor()
+	for text in ('system.uptime', 'report.json', 'org.example.Main', 'os.path'):
+		assert enc.encrypt(text) == text
+	for text in ('api.example.com', 'dc01.corp', 'x.localhost'):
+		assert enc.encrypt(text).startswith('[HOST:')
+
+
+def test_target_with_an_unknown_suffix_and_its_subdomains_are_encrypted():
+	from secator.ai.encryption import SensitiveDataEncryptor
+	enc = SensitiveDataEncryptor()
+	enc.add_hosts(['srv.acme'])
+	for text in ('srv.acme', 'a.srv.acme', 'http://b.a.srv.acme:8080/x'):
+		encrypted = enc.encrypt(text)
+		assert 'acme' not in encrypted
+		assert enc.decrypt(encrypted) == text
+	assert enc.encrypt('srv.acmex') == 'srv.acmex'

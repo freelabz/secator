@@ -5,6 +5,8 @@ import re
 from typing import Any, Dict, Iterable, Optional
 from urllib.parse import urlsplit
 
+import tldextract
+
 # Key names whose value is a credential in ``key=value`` / ``key: value`` pairs. The key may
 # carry a prefix (``db_password``, ``client_secret``, ``AWS_SECRET_ACCESS_KEY``, camelCase
 # ``accessToken``) but must END with one of these, so ``token_type`` or ``password_policy`` are
@@ -144,17 +146,33 @@ PII_TYPES = {
 	"token": "secret",
 	"kv_password": "password",
 	"kv_secret": "secret",
+	"target": "host",  # a run target the host pattern misses, matched literally (add_hosts)
 }
 
 # File extensions that are never TLDs — prevents hex hash filenames (e.g. sha1.txt) from
 # being treated as hostnames by the host pattern.
 _FAKE_HOST_EXTENSIONS = frozenset({
-	'txt', 'json', 'xml', 'html', 'htm', 'log', 'csv', 'md',
+	'txt', 'json', 'xml', 'xsl', 'xslt', 'html', 'htm', 'log', 'csv', 'md',
 	'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf',
 	'py', 'js', 'ts', 'sh', 'bash', 'rb', 'php', 'go', 'rs', 'java', 'c', 'h', 'cpp',
 	'png', 'jpg', 'jpeg', 'gif', 'svg', 'ico', 'pdf',
 	'zip', 'tar', 'gz', 'bz2', 'xz', 'mp3', 'mp4',
 })
+
+
+# Suffixes of private networks and test names (RFC 2606, 6761, 6762, 8375, ICANN .internal, common directory
+# domains): no public suffix list has them, yet a name under one is a host.
+PRIVATE_SUFFIXES = frozenset({
+	'local', 'internal', 'lan', 'corp', 'home', 'intranet', 'localdomain', 'localhost', 'test', 'example', 'invalid',
+	'arpa',
+})
+# The public suffix list bundled with the package: a check never fetches it, nor writes a cache.
+_PUBLIC_SUFFIXES = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+
+
+def has_host_suffix(name: str) -> bool:
+	"""Whether a dotted name ends in a public suffix or a private-use one, as a host name does."""
+	return name.rsplit('.', 1)[-1].lower() in PRIVATE_SUFFIXES or bool(_PUBLIC_SUFFIXES(name).suffix)
 
 
 def _is_ipv6(value: str) -> bool:
@@ -227,7 +245,7 @@ def _is_mac(value: str) -> bool:
 
 # Checks a whole match must pass to be encrypted.
 _VALID = {
-	"host": lambda value: not _is_hash_filename(value), "ipv6": _is_ipv6,
+	"host": lambda value: has_host_suffix(value) and not _is_hash_filename(value), "ipv6": _is_ipv6,
 	"card": _is_card, "iban": _is_iban, "phone": _is_phone, "mac": _is_mac,
 }
 
@@ -262,7 +280,7 @@ _ESCAPE_RE = re.compile(r"\\(?:u[0-9A-Fa-f]{4}|[bfnrt\\])")
 # on the text and accept an escape right before (``_AFTER_ESCAPE``): key/value secrets keep
 # escapes inside their values (``"a\nb"``), and a token prefix may start with an escape
 # letter (``C:\npm_...``).
-_ESCAPE_SEPARATED = frozenset({"email", "iban", "card", "phone", "mac", "ipv6", "ipv4", "host"})
+_ESCAPE_SEPARATED = frozenset({"email", "iban", "card", "phone", "mac", "ipv6", "ipv4", "host", "target"})
 
 
 def _unescaped_view(text: str) -> str:
@@ -329,7 +347,7 @@ class SensitiveDataEncryptor:
 		alternation = "|".join(re.escape(h) for h in sorted(self.hosts, key=len, reverse=True))
 		# A name after a single "/" is a path segment ("/api/v1"), not a host; "//" opens an authority.
 		self._hosts_re = re.compile(
-			r"(?<![A-Za-z0-9._-])(?:(?<=//)|(?<!/))(?:" + alternation + r")"
+			r"(?<![A-Za-z0-9._-])(?:(?<=//)|(?<!/))(?:" + _HOSTNAME_CHAR + r"+\.)*(?:" + alternation + r")"
 			r"(?!" + _HOSTNAME_CHAR + r"|\." + _HOSTNAME_CHAR + r")",
 			re.IGNORECASE)
 
@@ -384,7 +402,7 @@ class SensitiveDataEncryptor:
 		if not text:
 			return text
 		if self._hosts_re:
-			text = self._sub_outside_placeholders(text, self._hosts_re, "host")
+			text = self._sub_outside_placeholders(text, self._hosts_re, "target")
 		for pii_type, pattern in PII_PATTERNS.items():
 			text = self._sub_outside_placeholders(text, pattern, pii_type)
 		return text

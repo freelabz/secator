@@ -12,7 +12,7 @@ from secator.definitions import ADDONS_ENABLED
 if ADDONS_ENABLED['ai']:
 	from secator.ai.guardrails import PermissionEngine, Rule, parse_rule
 	from secator.ai.guardrails import approvals, shell
-	from secator.ai.guardrails import targets as target_names
+	from secator.ai import encryption
 	from secator.ai.guardrails.engine import match_path, match_target
 	from secator.config import AiAddon
 
@@ -873,7 +873,7 @@ class TestLoosePositions(VerdictCase):
 		self.assertEqual(self.asked_targets(action), ['box.zz', 'squid.zz:3128'])
 
 	def test_suffix_list_is_never_fetched(self):
-		with mock.patch.object(target_names._PUBLIC_SUFFIXES, '_extractor', None), \
+		with mock.patch.object(encryption._PUBLIC_SUFFIXES, '_extractor', None), \
 				mock.patch('socket.getaddrinfo', side_effect=OSError) as lookup, \
 				mock.patch('socket.socket', side_effect=OSError) as connect:
 			self.assertEqual(self.asked_targets({'action': 'shell', 'command': 'sometool api.example.com'}),
