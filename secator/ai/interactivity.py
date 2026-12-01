@@ -359,7 +359,8 @@ class Remote(Frontend):
 		return steers
 
 	def consume(self, steer, message=None):
-		self._update({"ai_type": "steer", "_uuid": steer.uuid}, {"status": "consumed"})
+		values = {"status": "consumed", "extra_data.consumed_at": time.time()}
+		self._update({"ai_type": "steer", "_uuid": steer.uuid}, {**values, **({"message": message} if message else {})})
 
 	def control(self):
 		mode, self._mode = self._mode, None

@@ -163,3 +163,26 @@ class TestOverflowKeepsFirstUserTurn:
 		history = _long_history("Scan scanme.example.com.")
 		before = list(history.messages)
 		assert history.trim(max_tokens=100000) == before
+
+
+class TestSteerStamp:
+	"""A steer that was read says when, and which message of the conversation it became."""
+
+	@pytest.mark.parametrize("message, stamped", [
+		(None, {}),
+		({"role": "user", "content": "[User interjected]: focus on the API"},
+		 {"message": {"role": "user", "content": "[User interjected]: focus on the API"}}),
+	])
+	def test_consume_stamps_the_steer(self, message, stamped):
+		frontend, store = remote()
+		store.add("steer", "pending", content="focus on the API", _uuid="u1")
+		store.add("steer", "pending", content="another one", _uuid="u2")
+		with patch("secator.ai.interactivity.time.time", return_value=1234.5):
+			frontend.consume(Steer("focus on the API", "u1"), message)
+		assert store.updates == [(
+			{"_type": "ai", "_context.session_id": SESSION, "ai_type": "steer", "_uuid": "u1"},
+			{"$set": {"status": "consumed", "extra_data.consumed_at": 1234.5, **stamped}})]
+		first, second = store.docs
+		assert (first["status"], first["extra_data"], first.get("message")) == (
+			"consumed", {"consumed_at": 1234.5}, message)
+		assert (second["status"], second["extra_data"]) == ("pending", {})

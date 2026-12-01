@@ -91,3 +91,37 @@ class TestApprovalsSurviveRespawn:
 		engine = run.permission_engine
 		assert list(engine.runtime_allow) == list(expected.runtime_allow) and list(engine.runtime_allow)
 		assert engine.approved_shell_commands == {'nmap -sV example.org'}
+
+
+class TestSteerStamp:
+	"""The front end is told which message of the conversation a steer became."""
+
+	def consumed(self, run, frontend, steers, prefix=STEER_PREFIX):
+		messages = [m for m in run.history.messages if m['role'] == 'user'][-len(steers):]
+		assert [m['content'] for m in messages] == [prefix + steer.text for steer in steers]
+		assert len(frontend.consumed) == len(steers)
+		for (steer, message), expected, sent in zip(frontend.consumed, messages, steers):
+			assert steer is sent and message is expected
+
+	def test_in_prepare(self, tmp_path):
+		steers = [Steer('look at the login form', 'u1'), Steer('quickly', 'u2')]
+		frontend = Script(steers=steers)
+		run = make_run(tmp_path, frontend, announced=True)
+		step(started(run), State.PREPARE)
+		self.consumed(run, frontend, steers)
+
+	def test_after_an_interjection_in_tools(self, tmp_path, monkeypatch):
+		steers = (Steer('stop that', 'u1'),)
+		frontend = Script()
+		run = make_run(tmp_path, frontend, mode='scan', announced=True)
+		outcome = Outcome(kind='interjected', results=[result(content='{"error": "not run"}')], steers=steers)
+		monkeypatch.setattr(agent_module, 'execute', batch(outcome))
+		step(started(run), State.TOOLS)
+		self.consumed(run, frontend, steers)
+
+	def test_for_a_message_received_in_wait(self, tmp_path):
+		steers = (Steer('new idea', 'u1'),)
+		frontend = Script(answers=[Answer('', steers=steers)], interactive=True)
+		run = make_run(tmp_path, frontend, announced=True)
+		step(started(run), State.WAIT)
+		self.consumed(run, frontend, steers, prefix='')
