@@ -2,6 +2,7 @@
 import os
 import posixpath
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -139,8 +140,14 @@ class TestDenyFirst(VerdictCase):
 		self.assertEqual(verdict.decision, 'ask')
 		self.assertIn('http://evil.com/', self.asked(verdict, 'target'))
 
+	def test_a_parser_that_hangs_reads_the_command_roughly(self):
+		timeout = subprocess.TimeoutExpired('shfmt', 5)
+		with mock.patch('secator.ai.guardrails.syntax.subprocess.run', side_effect=timeout):
+			self.assertEqual(self.check('cat /etc/shadow').kind, 'rule_deny')
+			self.assertEqual(self.check('ls -la').kind, 'parse_failed')
+
 	def test_without_the_parser_deny_rules_still_apply(self):
-		with mock.patch('safecmd.bashxtract.parse_bash', side_effect=FileNotFoundError), \
+		with mock.patch('secator.ai.guardrails.syntax.parse', side_effect=FileNotFoundError), \
 				mock.patch('secator.rich.console.print'):
 			for isolated in (False, True):
 				for command in ('printenv', 'cat /etc/shadow', 'env > /tmp/e', 'find /tmp -exec env \\;'):

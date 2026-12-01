@@ -2,12 +2,16 @@
 import itertools
 import math
 import os
+import json
 import re
 import shlex
+import shutil
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
 _MAX_VARIANTS = 16
+_PARSE_TIMEOUT = 5  # seconds; a parser that hangs must not hold the run, the command is read roughly
 # Constructs read in place: their statements run here, in order.
 _PARTS = ('Word', 'Patterns', 'Cond', 'Then', 'Else', 'Items', 'Stmts', 'Do', 'Stmt', 'Body')
 _UNMODELLED = {
@@ -91,17 +95,25 @@ def resolve_path(path, cwd=''):
 		return path
 
 
+def parse(command):
+	"""The shfmt syntax tree of a command line."""
+	shfmt = shutil.which('shfmt')
+	if not shfmt:
+		raise FileNotFoundError('shfmt')
+	res = subprocess.run([shfmt, '--to-json'], input=command, capture_output=True, text=True, timeout=_PARSE_TIMEOUT)
+	if res.returncode:
+		raise ValueError(res.stderr)
+	return json.loads(res.stdout)
+
+
 def read(command, cwds=('',)):
 	"""Read a command line; one the parser rejects, or read without a parser, is read roughly and marked inexact."""
 	script = Script()
 	try:
-		from safecmd import bashxtract
-		tree = bashxtract.parse_bash(command)
-	except ImportError:
-		script.parser = 'Missing safecmd shell parser'
+		tree = parse(command)
 	except FileNotFoundError:
 		script.parser = 'Missing shfmt binary'
-	except ValueError:
+	except (ValueError, subprocess.TimeoutExpired):
 		pass
 	else:
 		if _COMMENT_CONTINUATION_RE.search(command):

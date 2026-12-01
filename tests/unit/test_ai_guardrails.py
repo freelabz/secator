@@ -1589,17 +1589,8 @@ class TestShellParserFallback(unittest.TestCase):
 			verdicts = [engine.check_action({'action': 'shell', 'command': command}) for command in commands]
 		return verdicts, printed
 
-	def test_missing_safecmd_warns_not_ai_addon(self):
-		with patch.dict('sys.modules', {'safecmd': None}):
-			verdicts, printed = self._check()
-		self.assertEqual((verdicts[0].decision, verdicts[0].kind), ('ask', 'parse_failed'))
-		self.assertEqual(len(printed), 1)
-		self.assertIsInstance(printed[0], Warning)
-		self.assertIn('safecmd', printed[0].message)
-		self.assertNotIn('ai addon', printed[0].message.lower())
-
 	def test_missing_shfmt_binary_warns(self):
-		with patch('safecmd.bashxtract.parse_bash', side_effect=FileNotFoundError('shfmt')):
+		with patch('shutil.which', return_value=None):
 			verdicts, printed = self._check()
 		self.assertEqual((verdicts[0].decision, verdicts[0].kind), ('ask', 'parse_failed'))
 		self.assertEqual(len(printed), 1)
@@ -1608,7 +1599,7 @@ class TestShellParserFallback(unittest.TestCase):
 		self.assertNotIn('ai addon', printed[0].message.lower())
 
 	def test_warns_only_once_across_commands(self):
-		with patch('safecmd.bashxtract.parse_bash', side_effect=FileNotFoundError):
+		with patch('shutil.which', return_value=None):
 			_, printed = self._check(('a | b', 'c | d'))
 		self.assertEqual(len(printed), 1)
 
