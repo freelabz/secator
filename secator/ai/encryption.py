@@ -242,10 +242,27 @@ def _is_mac(value: str) -> bool:
 	return len(set(map(str.lower, octets))) > 1 and (":" in value or bool(re.search(r"[A-Fa-f]", value)))
 
 
+# Words that follow a secret's key in prose or config ("Token: the one you made", "password: none"), not values.
+_NOT_SECRETS = frozenset((
+	"a an and are as at be by for in is it no not of on or set the to this that these those there here your "
+	"yours their from with what which when will would have been "
+	"none null true false undefined empty missing required optional unset hidden redacted"
+).split())
+
+
+def _is_secret_value(value):
+	"""Whether a key or header value can be a credential: not short, and not opening on a common word.
+
+	A short value ("1", "the") would be masked wherever it stands, numbers and words of prose included."""
+	value = value.strip("\"' ")
+	return len(value) >= _MIN_INLINE_SECRET_LEN and value.split(None, 1)[0].lower() not in _NOT_SECRETS
+
+
 # Checks a whole match must pass to be encrypted.
 _VALID = {
 	"host": lambda value: has_host_suffix(value) and not _is_hash_filename(value), "ipv6": _is_ipv6,
 	"card": _is_card, "iban": _is_iban, "phone": _is_phone, "mac": _is_mac,
+	"auth_header": _is_secret_value, "kv_password": _is_secret_value, "kv_secret": _is_secret_value,
 }
 
 # Placeholder types: the ones minted today, plus the custom types found in maps of older sessions.
