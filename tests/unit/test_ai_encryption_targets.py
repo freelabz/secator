@@ -66,6 +66,15 @@ class TestTargetHosts(unittest.TestCase):
 			with self.subTest(text=text):
 				self.assertEqual(enc.encrypt(text), text)
 
+	def test_path_segment_is_not_a_host(self):
+		enc = self._enc("api")
+		for text in ("GET /api/v1", "/srv/api"):
+			with self.subTest(text=text):
+				self.assertEqual(enc.encrypt(text), text)
+		self.assertTrue(enc.encrypt("http://10.0.0.1:8080/api/v1").endswith("/api/v1"))
+		self.assertEqual(enc.encrypt("http://api/v1"), f"http://{_ph('api')}/v1")
+		self.assertEqual(enc.encrypt("\\\\api\\share"), f"\\\\{_ph('api')}\\share")
+
 	def test_tool_arguments_decrypt(self):
 		enc = self._enc()
 		args = json.loads(enc.encrypt(json.dumps({"command": "curl http://localhost:8080/", "targets": ["dc01"]})))

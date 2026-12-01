@@ -249,8 +249,10 @@ class SensitiveDataEncryptor:
 			self._hash_value(host, "host")
 		self.hosts |= hosts
 		alternation = "|".join(re.escape(h) for h in sorted(self.hosts, key=len, reverse=True))
+		# A name after a single "/" is a path segment ("/api/v1"), not a host; "//" opens an authority.
 		self._hosts_re = re.compile(
-			r"(?<![A-Za-z0-9._-])(?:" + alternation + r")(?!" + _HOSTNAME_CHAR + r"|\." + _HOSTNAME_CHAR + r")",
+			r"(?<![A-Za-z0-9._-])(?:(?<=//)|(?<!/))(?:" + alternation + r")"
+			r"(?!" + _HOSTNAME_CHAR + r"|\." + _HOSTNAME_CHAR + r")",
 			re.IGNORECASE)
 
 	def _hash_value(self, value: str, pii_type: str) -> str:
