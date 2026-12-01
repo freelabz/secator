@@ -20,7 +20,7 @@ from secator.runners import PythonRunner
 
 
 def is_revoked(task_id):
-	"""Whether this Celery task was revoked on this worker (never outside one)."""
+	"""Whether this Celery task was revoked on this worker, or (an eager task) stopped in this process."""
 	state = sys.modules.get("celery.worker.state")
 	return bool(task_id and state) and task_id in state.revoked
 

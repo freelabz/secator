@@ -230,16 +230,23 @@ def runner_card(child, targets, call, runner_id, context, **extra):
 
 
 def stop_runner(runner):
-	"""Stop a live child: a dispatched one through its Celery tasks, a local one through its process.
+	"""Stop a live child: a dispatched one through its Celery tasks, a local one through its process. The child
+	ends REVOKED.
 
 	Returns how it was stopped, or '' when it has nothing to stop.
 	"""
+	runner.revoked = True
 	if not runner.sync and runner.celery_ids_map:
 		runner.stop_celery_tasks()
 		return "revoked its Celery tasks"
 	if getattr(runner, "process", None) is not None:
 		runner.stop_process(exit_ok=True, sig=signal.SIGTERM)
 		return "killed its running command"
+	if runner.celery_ids_map:
+		# Eager tasks of this process: marked revoked where a running ai task looks, it stops at its next step.
+		from celery.worker import state
+		state.revoked.update(list(runner.celery_ids_map))  # a dict would be read as a revoke message
+		return "revoked its in-process tasks"
 	return ""
 
 
