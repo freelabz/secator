@@ -24,6 +24,7 @@ from secator.output_types import Ai, Error, Info, Warning
 from tests.unit.test_ai_session import FakeStore, _DownStore
 
 pytestmark = pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not installed')
+REAL_PAUSE = interactivity.pause   # the autouse `pauses` fixture replaces it in every test
 
 MODEL = 'gpt-4o-mini'
 USAGE = {'tokens': 10, 'prompt_tokens': 7, 'completion_tokens': 3, 'cost': 0.5}
@@ -783,9 +784,11 @@ REPLIES = [
 	('declined to show reasoning', dict(fallback_model='other'), {}, lambda: refusal(category='reasoning_extraction'),
 	 'SETTLE', [('Warning', 'declined: use another model')]),
 	('rate limit', {}, {}, dict(stop='rate_limit'), 'PREPARE',
-	 [('Warning', 'Rate limit exceeded (attempt 1/4) - retrying in the next iteration')]),
+	 [('Warning', 'Rate limit exceeded (attempt 1/4) - retrying in 15s')]),
 	('rate limit, third', {}, {'rate_limit': 2}, dict(stop='rate_limit'), 'PREPARE',
-	 [('Warning', 'Rate limit exceeded (attempt 3/4) - retrying in the next iteration')]),
+	 [('Warning', 'Rate limit exceeded (attempt 3/4) - retrying in 60s')]),
+	('rate limit, provider asks', {}, {}, dict(stop='rate_limit', retry_after=7.5), 'PREPARE',
+	 [('Warning', 'Rate limit exceeded (attempt 1/4) - retrying in 7.5s')]),
 	('rate limit, fourth', {}, {'rate_limit': 3}, dict(stop='rate_limit'), 'FAILED', [('Error', RATE_LIMIT_GIVE_UP)]),
 	('overflow, fourth', {}, {'overflow': 3}, dict(stop='overflow', error='too long'), 'FAILED', [('Error', 'too long')]),
 	('auth', {}, {}, dict(stop='auth', error='bad key'), 'FAILED',
@@ -869,6 +872,14 @@ class TestModel:
 		assert error.message.startswith('5 consecutive empty responses — empty response (blocked).')
 		assert 'Not a lack of tool-calling support' in error.message
 		assert [m['role'] for m in run.history.messages] == ['system', 'user']
+
+	@pytest.mark.parametrize('retry_after, expected', [(0, [15, 30, 60]), (20, [20, 20, 20]), (3600, [120, 120, 120])])
+	def test_rate_limits_back_off_then_give_up(self, tmp_path, llm, pauses, retry_after, expected):
+		agent, run = self.agent(tmp_path)
+		llm.replies = [Reply(stop='rate_limit', retry_after=retry_after, model=MODEL) for _ in range(4)]
+		states = [step(agent, State.MODEL)[1] for _ in llm.replies[:]]
+		assert states == [State.PREPARE] * 3 + [State.FAILED]
+		assert pauses == expected
 
 	def test_reply_between_two_empty_ones_starts_the_count_over(self, tmp_path, llm):
 		agent, run = self.agent(tmp_path, counts={'empty': 4})
@@ -1360,6 +1371,23 @@ class TestDriver:
 		assert ai_types(items) == ['prompt', 'response']
 		assert frontend.heard('park') == [('park',)] and out == []
 		assert markers(run) == [('aborted', 'd1')]   # the turn can be delivered again
+
+	def test_revoke_during_a_rate_limit_wait_ends_the_run(self, tmp_path, llm, monkeypatch):
+		monkeypatch.setattr(interactivity, 'pause', REAL_PAUSE)  # it is what sees the revoke
+		monkeypatch.setattr('time.sleep', lambda seconds: pytest.fail('slept through a revoke'))
+		revoked = []
+		run = make_run(tmp_path, Script(persistent=True), prompt='hi', aborted=lambda: bool(revoked),
+		               context={'celery_id': 'd1'})
+		llm.replies = [Reply(stop='rate_limit', model=MODEL)]
+		agent = Agent(run)
+		items = []
+		for item in agent.run():
+			items.append(item)
+			if isinstance(item, Warning):
+				revoked.append(True)
+		assert agent.state is State.ABORTED and len(llm.calls) == 1
+		assert notices(items)[-1] == ('Warning', 'Rate limit exceeded (attempt 1/4) - retrying in 15s')
+		assert markers(run) == [('aborted', 'd1')]
 
 	def test_run_revoked_before_it_started(self, tmp_path, llm):
 		agent = Agent(make_run(tmp_path, prompt='hi', aborted=lambda: True))

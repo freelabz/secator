@@ -47,6 +47,7 @@ class Reply:
 	stop: str = 'end'    # end | tools | length | refusal | overflow | rate_limit | auth | connection | error
 	error: str = ''      # why there is no answer
 	category: str = ''   # refusal: what the provider says it declined for
+	retry_after: float = 0   # rate_limit: seconds the provider asks to wait, 0 when it says none
 
 
 _REFUSAL_ADVICE = ('Retrying sends the same request. Use another model, or set a fallback model '
@@ -355,7 +356,15 @@ def _failure(error, model):
 	if stop in ('overflow', 'error'):
 		name = type(error).__name__
 		text = f'{name}: {text}' if text else name
-	return Reply(model=model, stop=stop, error=text)
+	return Reply(model=model, stop=stop, error=text, retry_after=_retry_after(error) if stop == 'rate_limit' else 0)
+
+
+def _retry_after(error):
+	"""The seconds of a ``retry-after`` header on a rate-limited response, 0 when there is none."""
+	try:
+		return max(float(error.response.headers['retry-after']), 0)
+	except (KeyError, TypeError, ValueError):  # absent, or an HTTP date: the caller's own backoff applies
+		return 0
 
 
 def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait):

@@ -34,6 +34,8 @@ LIMITS = {
 	"query_extension": 3,     # extra iterations for a turn that ends on a workspace query
 	"extension": 200,         # extensions of the budget, whoever asks: a channel that re-serves a message still ends
 }
+# Longest wait between two rate-limited calls, whatever the provider asks: a quota that resets later ends the run.
+RATE_LIMIT_MAX_WAIT = 120
 # Growth of the history after a failed summary before compaction is tried again on its own.
 RECOMPACT_GROWTH = 1.1
 NUDGE = "Continue: make the tool calls you announced now, or call `stop` if you are done or need the user's input."
@@ -500,14 +502,16 @@ class Agent:
 		return State.MODEL
 
 	def _on_rate_limit(self, reply):
-		attempts = LIMITS["rate_limit"] + 1
-		if not self.ctx.budget.grant("rate_limit"):
+		"""Wait as long as the provider asks, else longer after each limited call, then call again."""
+		budget, attempts = self.ctx.budget, LIMITS["rate_limit"] + 1
+		if not budget.grant("rate_limit"):
 			yield Error(message=(
 				f"Rate limit exceeded on {attempts} consecutive attempts - aborting. Check your provider quota/billing."))
 			return State.FAILED
-		yield Warning(message=(
-			f"Rate limit exceeded (attempt {self.ctx.budget.counts['rate_limit']}/{attempts}) - "
-			"retrying in the next iteration"))
+		n = budget.counts["rate_limit"]
+		delay = min(reply.retry_after or 15 * 2 ** (n - 1), RATE_LIMIT_MAX_WAIT)
+		yield Warning(message=f"Rate limit exceeded (attempt {n}/{attempts}) - retrying in {delay:g}s")
+		self.pause(delay)
 		return State.PREPARE
 
 	def _on_failure(self, reply):

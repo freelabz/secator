@@ -361,6 +361,17 @@ def test_any_other_exception_is_an_error_reply(completion):
 	assert (reply.stop, reply.error, waits) == ("error", "KeyError: 'choices'", [])
 
 
+@pytest.mark.parametrize("headers, expected", [
+	({"retry-after": "30"}, 30), ({"retry-after": "1.5"}, 1.5), ({}, 0),
+	({"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}, 0),  # a date: the agent's own backoff applies
+])
+def test_rate_limit_reply_carries_the_wait_the_provider_asks_for(completion, headers, expected):
+	import httpx
+	completion.side_effect = _error("RateLimitError", "rate limited", response=httpx.Response(429, headers=headers))
+	reply, _ = _call()
+	assert (reply.stop, reply.retry_after) == ("rate_limit", expected)
+
+
 def test_transient_error_then_an_answer(completion):
 	completion.side_effect = [_error("RateLimitError", "rate limited"), _response("ok")]
 	reply, waits = _call()

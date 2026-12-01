@@ -30,19 +30,19 @@
    {
     "_type": "warning",
     "context": "",
-    "message": "Rate limit exceeded (attempt 1/4) - retrying in the next iteration",
+    "message": "Rate limit exceeded (attempt 1/4) - retrying in 15s",
     "stored": "no"
    },
    {
     "_type": "warning",
     "context": "",
-    "message": "Rate limit exceeded (attempt 2/4) - retrying in the next iteration",
+    "message": "Rate limit exceeded (attempt 2/4) - retrying in 30s",
     "stored": "no"
    },
    {
     "_type": "warning",
     "context": "",
-    "message": "Rate limit exceeded (attempt 3/4) - retrying in the next iteration",
+    "message": "Rate limit exceeded (attempt 3/4) - retrying in 60s",
     "stored": "no"
    },
    {
