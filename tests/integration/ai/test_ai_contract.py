@@ -618,7 +618,7 @@ def test_remote_respawn_after_permission_answer(remote_run, mongo, lab):
 	remote_run([_shell('ask', f'curl -s http://localhost:{lab.port}/ >/dev/null && echo reached')], label='run_1')
 	_answer_in_store(mongo, remote_run.context, 'allow')
 	remote_run([_shell('again', f'curl -s http://localhost:{lab.port}/ >/dev/null && echo reached'), say('done')],
-	           label='run_2_empty_prompt', prompt=None, unused=1)
+	           label='run_2_empty_prompt', prompt=None)
 
 
 def test_remote_respawn_of_completed_turn(scenario, remote_run):

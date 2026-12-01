@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 from secator.ai import interactivity
 from secator.ai.history import STEER_PREFIX, ChatHistory, cap_message, get_context_window
-from secator.ai.interactivity import Aborted, Prompt, UserInputTimeout
+from secator.ai.interactivity import Aborted, Prompt, UserInputTimeout, approve
 from secator.ai.llm import call_llm, format_llm_status
 from secator.ai.mode import detect_mode
 from secator.ai.prompts import (
@@ -224,6 +224,8 @@ class Agent:
 		ctx.history.model = ctx.model
 		ctx.encryptor.pii_map.update(session.pii_map)
 		ctx.encryptor.hash_map.update(session.hash_map)
+		for ptype, value, answer in session.approvals:
+			approve(ctx.permission_engine, ptype, value, broad=answer == "allow_all")
 		if ctx.mode_is_auto and session.mode:  # a mode given with this run wins over the stored one
 			ctx.mode = session.mode
 			ctx.mode_is_auto = ctx.context["ai_mode_is_auto"] = not session.pinned
