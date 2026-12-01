@@ -65,6 +65,7 @@ AI_TYPES = {
 	'stopped': {'label': '🛑', 'color': 'orange3', 'action': 'Done'},
 	'follow_up': {'label': '[FOLLOW UP]', 'color': 'orange3'},  # only in older transcripts
 	'steer': {'label': '[STEER]', 'color': 'cyan'},
+	'background_job': {'label': '⏳', 'color': 'cyan'},
 }
 
 # Types with no console rendering.

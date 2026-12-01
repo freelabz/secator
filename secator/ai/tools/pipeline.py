@@ -23,7 +23,7 @@ from secator.utils import debug, strip_ansi_deep
 _DONE = object()
 _POLL = 1   # seconds between two looks at whether the run was revoked while its tools produce nothing
 # Ai items the model reads back; every other Ai item is display only.
-_MODEL_AI_TYPES = ("shell_output", "response", "mode_changed")
+_MODEL_AI_TYPES = ("shell_output", "response", "mode_changed", "background_job")
 _JSON_TYPES = {list: "array", str: "string", bool: "boolean", int: "number", float: "number"}
 # rejection kind -> what the retry message says about it
 _REJECTIONS = {
@@ -187,6 +187,8 @@ def _admit(tool_call, ctx, out):
 	if "uuid" in args and "_uuid" not in args:  # a common misspelling of the identity argument
 		args["_uuid"] = args.pop("uuid")
 	call = Call(name, args, id=call_id)
+	if ctx.jobs is not None and tool.background is not None:
+		call.background = bool(args.get("background", tool.background))
 	denial = None
 	if not ctx.dangerous:
 		try:
@@ -302,17 +304,18 @@ def _run(call, ctx):
 	"""The items of one admitted call."""
 	tool = lookup(call.name)
 	if not call.done:
-		yield from _items(tool.run, tool, call, ctx)
+		yield from _items(ctx.jobs.submit if call.background else tool.run, tool, call, ctx)
 
 
 def _run_all(calls, ctx):
 	"""(call, item) pairs of the admitted calls.
 
 	One call runs on this thread (terminal, menus, Ctrl-C). Several run in a pool, and so does one call whose
-	wait must be able to end before it does: in a worker (a revoke), or when its tool declares a timeout.
+	wait must be able to end before it does: in a worker (a revoke), in a subagent (its parent may cancel it), or
+	when its tool declares a timeout.
 	"""
 	from secator.definitions import IN_WORKER
-	if len(calls) > 1 or (calls and (IN_WORKER or lookup(calls[0].name).timeout)):
+	if len(calls) > 1 or (calls and (IN_WORKER or ctx.subagent or lookup(calls[0].name).timeout)):
 		yield from _run_pool(calls, ctx)
 	else:
 		for call in calls:
@@ -405,18 +408,29 @@ def _run_pool(calls, ctx):
 
 # --- results ----------------------------------------------------------------------------------------------------
 
+def _context(item):
+	return (item.get("_context") or {}) if isinstance(item, dict) else item._context
+
+
+def _reads(item, ctx):
+	"""Whether the model reads an item as part of the result of its call."""
+	if isinstance(item, (Stat, Progress, State, Info)) or (isinstance(item, Ai) and item.ai_type not in _MODEL_AI_TYPES):
+		return False
+	context = _context(item)
+	# A child subagent's own items are not this call's result: the parent reads its handback.
+	return not (isinstance(item, OutputType) and context.get("subagent") and context.get("session_id") != ctx.session_id)
+
+
 def _keep(call, item, ctx):
 	"""Record on the call what the model reads of an item; returns whether a client sees the item."""
 	if isinstance(item, (Stat, Progress, State, Info)):
 		return False
 	if isinstance(item, Ai) and item.ai_type not in _MODEL_AI_TYPES:
 		return True
-	context = (item.get("_context") or {}) if isinstance(item, dict) else item._context
-	# A child subagent's own items are not this call's result: the parent reads its handback.
-	if not (isinstance(item, OutputType) and context.get("subagent") and context.get("session_id") != ctx.session_id):
+	if _reads(item, ctx):
 		call.kept.append(item)
 	ctx.results.append(item)
-	return not context.get("ai_query_result")
+	return not _context(item).get("ai_query_result")
 
 
 def as_dicts(results, start):

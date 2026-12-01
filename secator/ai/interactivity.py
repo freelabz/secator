@@ -382,7 +382,8 @@ class Remote(Frontend):
 			if elapsed >= self.timeout:
 				break
 			pause(self.poll_interval, self.run.aborted)
-			elapsed += self.poll_interval
+			# Nobody is idle while background jobs run: the timeout counts from the end of the last one.
+			elapsed = 0 if self.run.jobs.running() else elapsed + self.poll_interval
 		if waited:
 			raise UserInputTimeout(f"No answer for {prompt.kind} prompt after {self.timeout}s; worker exiting")
 		return None

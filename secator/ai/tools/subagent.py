@@ -117,6 +117,7 @@ class RunSubagent(BaseTool):
 	action = "subagent"
 	auto_allow = True
 	own_asks = True
+	background = True   # a subagent works for minutes: its parent goes on meanwhile
 	schema = {"type": "function", "function": {
 		"name": "run_subagent",
 		"description": (
@@ -150,6 +151,12 @@ class RunSubagent(BaseTool):
 					               "it; anything not declared and not already allowed is denied to the subagent."
 				},
 				"description": _DESCRIPTION_SCHEMA,
+				"background": {
+					"type": "boolean",
+					"description": "Defaults to TRUE: the subagent runs as a background job and you keep working; its "
+					               "handback (summary and what it persisted) comes back through check_background_jobs. "
+					               "Set false only when your very next step needs its result."
+				},
 				"mode": {
 					"type": "string",
 					"enum": ["chat", "scan", "exploit"],

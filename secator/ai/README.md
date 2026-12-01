@@ -23,6 +23,7 @@ it yields; the runner stores and prints items like those of any other task.
 | `tools/base.py` | `BaseTool`, `Call`, the tool context, the registry |
 | `tools/pipeline.py` | `execute()`: the one path of every tool call |
 | `tools/permissions.py` | `authorize()`: the engine's verdict, the approvals asked, the denial texts |
+| `tools/jobs.py` | Background jobs: `Jobs`, `check_background_jobs`, `cancel_background_job` |
 | `tools/*.py` | The tools |
 
 ## State machine
@@ -50,9 +51,9 @@ stateDiagram-v2
     TOOLS --> DONE: subagent blocked
     TOOLS --> PARKED: prompt timed out
     SETTLE --> PREPARE: message pending
-    SETTLE --> WAIT: someone can answer
+    SETTLE --> WAIT: someone can answer / background jobs pending
     SETTLE --> DONE: nobody to ask
-    WAIT --> PREPARE: answer or message
+    WAIT --> PREPARE: answer or message / a background job ended
     WAIT --> WAIT: dismissed (local) / compaction asked
     WAIT --> DONE: no answer / repeated answer
     WAIT --> PARKED: prompt timed out
@@ -61,7 +62,7 @@ stateDiagram-v2
 | State | Does |
 |---|---|
 | START | Load the session (store, saved file, or none), claim the delivery, restore history, placeholders, approvals and mode; first `prompt` item |
-| PREPARE | Take the user's pending messages and control changes; check the budget; at most one compaction; store the placeholder map |
+| PREPARE | Pass on what background jobs produced; take the user's pending messages and control changes; check the budget; at most one compaction; store the placeholder map |
 | MODEL | One model call; account its usage first; route on `Reply.stop` |
 | TOOLS | `execute()` the calls; add their results to the history in call order |
 | SETTLE | Save; decide whether anyone can be asked what is next |
@@ -112,6 +113,38 @@ calls after it are admitted once it ran.
 The outcome is `results`, `blocked` (a subagent that keeps needing approvals nobody can give)
 or `interjected` (the user sent a message instead of answering an approval: that call and the
 later ones are not run).
+
+## Background jobs
+
+A tool with `background` set (not `None`) can run a call as a job: `run_task`, `run_workflow`
+and `run_shell` when the call says `background: true`, `run_subagent` unless it says `false`.
+The run keeps its jobs in `Run.jobs` (`tools/jobs.py`); a context without them (a plugin, a
+context built by hand) runs every call in the foreground.
+
+- **Admission is the same.** A background call goes through the five admission steps above;
+  then, instead of running, it is submitted. Its result, in call order, is a `background_job`
+  item with the job id (`bg-N`); the other calls of the batch run as usual. A run holds at most
+  `addons.ai.background_max_jobs` running jobs; past that the call is answered with an error.
+- **A job is the same call, in a thread.** It runs through the same item path as a foreground
+  call, quiet and out of the batch; its children carry the call id like any other.
+- **Reading.** `check_background_jobs` returns what a job produced since the last check, not
+  the execution items. At PREPARE the run passes on what jobs produced since the last turn, so
+  it is printed and stored, and stores one `background_job` record per change of status.
+  MODEL adds a `<background_jobs>` status block to the last user message sent; the block is
+  never stored in the history. A job read after it ended leaves the block.
+- **End of a turn.** With someone to answer, the run waits as usual; a remote front end
+  freezes its idle timer while a job runs. With nobody to answer, SETTLE goes to WAIT while
+  jobs run or ended unreported, unless the model stopped the run or the budget is spent; WAIT
+  waits for a job to end, then gives the model one more turn.
+- **Cancel.** `cancel_background_job` stops the children of the job's call; the job thread
+  stops at its next item. `finish()` cancels what still runs, gives the threads a few seconds,
+  and stores what they produced: a stop, a spent budget, a revoke and an error end the jobs
+  the same way. A stopped child ends `REVOKED`; an in-process subagent stops at its next step.
+- **Lost jobs.** A job whose last stored record is `running` was never seen to end (its
+  process died). The next run of the session stores it as `lost` and tells the model once,
+  with the call id that finds what it stored.
+- **Not built.** A job that ends does not wake a model waiting for the user: turns come from
+  the user, and the status block tells what ended. Event-driven wake is for later.
 
 ## Permissions
 

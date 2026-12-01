@@ -1,0 +1,332 @@
+"""Background jobs: admitted like any call, run in a thread, read with a tool, cancelled, recorded."""
+import json
+import threading
+import time
+from unittest import mock
+
+import pytest
+
+from secator.definitions import ADDONS_ENABLED
+
+pytestmark = pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not installed')
+
+if ADDONS_ENABLED['ai']:
+	from secator.ai.agent import State
+	from secator.ai.interactivity import Remote, UserInputTimeout, Prompt
+	from secator.ai.session import load
+	from secator.ai.tools import base
+	from secator.ai.tools.base import BaseTool, Call
+	from secator.ai.tools.jobs import ENDED, Jobs
+	from secator.config import CONFIG
+	from secator.output_types import Ai, Error, Info, Tag
+	from tests.unit.test_ai_agent import make_run, pauses, started, step  # noqa: F401
+	from tests.unit.test_ai_pipeline import context, register, run, schema, tool_call, tool_results  # noqa: F401
+	from tests.unit.test_ai_session import FakeStore
+
+
+class Slow(BaseTool):
+	"""Yields a tag, then waits for its gate before the last one."""
+	name = 'slow_test'
+	auto_allow = True
+	background = False
+	schema = schema('slow_test', {'text': {'type': 'string'}, 'background': {'type': 'boolean'}})
+	gate = None
+
+	def run(self, call, ctx):
+		yield Info(message='execution detail')
+		yield Tag(name='first', value=call.get('text', ''), match='x', category='info')
+		while not self.gate.wait(0.01):
+			pass
+		yield Tag(name='last', value=call.get('text', ''), match='x', category='info')
+
+
+class Spawner(Slow):
+	"""Background by default, like run_subagent."""
+	name = 'spawner_test'
+	background = True
+	schema = schema('spawner_test', {'background': {'type': 'boolean'}})
+
+
+@pytest.fixture
+def slow(register):
+	Slow.gate = threading.Event()
+	tools = register(Slow), register(Spawner)
+	yield Slow.gate
+	Slow.gate.set()
+	return tools
+
+
+def jobs_context(**kwargs):
+	ctx = context(**kwargs)
+	ctx.jobs = Jobs()
+	ctx.emit = ctx.results.append
+	return ctx
+
+
+def ended(job, timeout=5):
+	job.thread.join(timeout)
+	assert not job.thread.is_alive()
+	return job
+
+
+def check(ctx, call_id='chk', **args):
+	"""The model-facing result of a check_background_jobs call."""
+	_, outcome = run([tool_call(call_id, 'check_background_jobs', args)], ctx)
+	return json.loads(outcome.results[0].content.split('\n', 1)[1].rsplit('\n', 1)[0])
+
+
+# --- the pipeline ---------------------------------------------------------------------------------------------
+
+class TestSubmit:
+
+	def test_a_background_call_is_acked_at_once_and_the_foreground_one_runs(self, slow):
+		ctx = jobs_context()
+		slow.set()
+		items, outcome = run([
+			tool_call('c1', 'slow_test', {'text': 'bg', 'background': True}), tool_call('c2', 'slow_test', {'text': 'fg'})],
+			ctx)
+		assert [r.call.id for r in outcome.results] == ['c1', 'c2']
+		assert 'Started background job bg-1' in outcome.results[0].content
+		assert 'last' in outcome.results[1].content
+		ack = [i for i in items if isinstance(i, Ai) and i.ai_type == 'background_job']
+		assert [(a.extra_data['job_id'], a.extra_data['status']) for a in ack] == [('bg-1', 'running')]
+		assert ack[0]._context['tool_call_id'] == 'c1'
+
+	def test_the_turn_does_not_wait_for_a_background_call(self, slow):
+		ctx = jobs_context()
+		start = time.monotonic()
+		run([tool_call('c1', 'slow_test', {'background': True})], ctx)
+		assert time.monotonic() - start < 2
+		job = ctx.jobs.jobs['bg-1']
+		assert job.running
+		slow.set()
+		assert ended(job).status == 'done'
+
+	def test_a_tool_may_run_in_the_background_by_default(self, slow):
+		ctx = jobs_context()
+		_, outcome = run([tool_call('c1', 'spawner_test', {})], ctx)
+		assert 'Started background job bg-1' in outcome.results[0].content
+		slow.set()
+		_, outcome = run([tool_call('c2', 'spawner_test', {'background': False})], jobs_context())
+		assert 'Started background job' not in outcome.results[0].content
+
+	@pytest.mark.parametrize('jobs', [False, True], ids=['no_registry', 'not_backgroundable'])
+	def test_a_call_runs_in_the_foreground_when_it_cannot_be_a_job(self, slow, jobs):
+		ctx = jobs_context() if jobs else context()
+		slow.set()
+		_, outcome = run([tool_call('c1', 'slow_test' if not jobs else 'check_background_jobs', {'background': True})],
+		                 ctx)
+		assert 'Started background job' not in outcome.results[0].content
+
+	def test_the_limit_refuses_a_job_with_a_typed_answer(self, slow):
+		ctx = jobs_context()
+		with mock.patch.object(ctx.jobs, 'limit', 1):
+			_, outcome = run([tool_call(f'c{i}', 'slow_test', {'background': True}) for i in (1, 2)], ctx)
+		assert 'Too many background jobs running (1/1)' in outcome.results[1].content
+		assert list(ctx.jobs.jobs) == ['bg-1']
+
+	def test_admission_is_the_same_as_in_the_foreground(self, slow):
+		"""A denied background call is never submitted."""
+		ctx = jobs_context(permission_engine=None)
+		_, outcome = run([tool_call('c1', 'run_shell', {
+			'command': 'rm -rf /', 'description': 'x', 'background': True})], ctx)
+		assert outcome.results[0].kind == 'denied'
+		assert not ctx.jobs.jobs
+
+
+# --- reading, cancelling, recording ---------------------------------------------------------------------------
+
+class TestRead:
+
+	def test_results_are_read_once_without_execution_items(self, slow):
+		ctx = jobs_context()
+		run([tool_call('c1', 'slow_test', {'text': 'v', 'background': True})], ctx)
+		slow.set()
+		ended(ctx.jobs.jobs['bg-1'])
+		first = check(ctx)['results']
+		assert [r.get('name') for r in first] == [None, 'first', 'last']
+		assert first[0]['extra_data']['status'] == 'done'
+		second = check(ctx, 'chk2')['results']
+		assert [r['extra_data']['status'] for r in second] == ['done'] and len(second) == 1
+		assert ctx.jobs.status() == ''  # read after it ended: out of the status block
+
+	def test_a_running_job_reports_what_it_has_so_far(self, slow):
+		ctx = jobs_context()
+		run([tool_call('c1', 'slow_test', {'text': 'v', 'background': True})], ctx)
+		job = ctx.jobs.jobs['bg-1']
+		while len(job.items) < 2:
+			time.sleep(0.01)
+		assert [r.get('name') for r in check(ctx)['results']] == [None, 'first']
+		assert 'bg-1 [running' in ctx.jobs.status()
+		slow.set()
+
+	@pytest.mark.parametrize('args, expected', [
+		({'job_ids': ['bg-9']}, "Unknown background job(s): ['bg-9']"),
+		({}, 'No background jobs.'),
+	])
+	def test_check_without_jobs(self, args, expected):
+		ctx = jobs_context()
+		_, outcome = run([tool_call('chk', 'check_background_jobs', args)], ctx)
+		assert expected in outcome.results[0].content
+
+	def test_cancel_stops_the_children_of_the_call(self, slow):
+		ctx = jobs_context()
+		run([tool_call('c1', 'slow_test', {'background': True})], ctx)
+		threading.Timer(0.5, slow.set).start()  # the tool goes on to its next item, where the job stops
+		with mock.patch('secator.ai.tools.runners.stop_children') as stop:
+			_, outcome = run([tool_call('x', 'cancel_background_job', {'job_id': 'bg-1'})], ctx)
+		stop.assert_called_with(mock.ANY, 'c1')
+		assert stop.call_count > 1  # again until the job ended: a child started late is stopped too
+		assert '"status":"cancelled"' in outcome.results[0].content
+		job = ctx.jobs.jobs['bg-1']
+		assert not job.thread.is_alive()
+		assert job.status == 'cancelled'
+		assert [i.name for i in job.items if isinstance(i, Tag)] == ['first', 'last']
+
+	def test_cancel_of_an_unknown_job(self):
+		_, outcome = run([tool_call('x', 'cancel_background_job', {'job_id': 'bg-4'})], jobs_context())
+		assert "Unknown background job 'bg-4'" in outcome.results[0].content
+
+	def test_drain_passes_items_on_once_then_one_record_per_status(self, slow):
+		ctx = jobs_context()
+		run([tool_call('c1', 'slow_test', {'background': True})], ctx)
+		slow.set()
+		ended(ctx.jobs.jobs['bg-1'])
+		items = list(ctx.jobs.drain(ctx))
+		assert [i.name for i in items if isinstance(i, Tag)] == ['first', 'last']
+		assert not [i for i in items if isinstance(i, Info)]
+		assert [i.extra_data['status'] for i in items if isinstance(i, Ai)] == ['done']
+		assert all(isinstance(r, dict) for r in ctx.results)  # what the query tool unions with the store
+		assert list(ctx.jobs.drain(ctx)) == []
+
+	def test_a_failing_job_ends_failed(self, register):
+		class Boom(BaseTool):
+			name, auto_allow, background = 'boom_test', True, False
+			schema = schema('boom_test', {'background': {'type': 'boolean'}})
+
+			def run(self, call, ctx):
+				raise RuntimeError('broken')
+				yield
+		register(Boom)
+		ctx = jobs_context()
+		run([tool_call('c1', 'boom_test', {'background': True})], ctx)
+		job = ended(ctx.jobs.jobs['bg-1'])
+		assert job.status == 'failed' and isinstance(job.items[0], Error)
+
+	def test_close_cancels_and_stores(self, slow):
+		ctx = jobs_context()
+		run([tool_call('c1', 'slow_test', {'background': True})], ctx)
+		emitted = []
+		ctx.emit = emitted.append
+		threading.Timer(0.2, slow.set).start()
+		ctx.jobs.close(ctx)
+		assert not ctx.jobs.jobs['bg-1'].thread.is_alive()
+		assert [i.extra_data['status'] for i in emitted if isinstance(i, Ai)] == ['cancelled']
+
+
+class TestStatus:
+
+	def test_status_block_names_running_and_ended_jobs(self, slow):
+		ctx = jobs_context()
+		run([tool_call('c1', 'slow_test', {'background': True}), tool_call('c2', 'slow_test', {'background': True})],
+		    ctx)
+		with mock.patch('secator.ai.tools.jobs._JOIN_TIMEOUT', 0.3):  # bg-2 ends at its next item, after the gate
+			ctx.jobs.cancel(['bg-2'], ctx)
+		block = ctx.jobs.status()
+		assert block.startswith('<background_jobs>') and 'bg-1 [running' in block
+		assert 'bg-2 [cancelled' in block and 'ENDED since you last read them: bg-2' in block
+		slow.set()
+
+	def test_the_lost_jobs_note_is_given_once(self):
+		jobs, ctx = Jobs(), jobs_context()
+		jobs.lose([{'extra_data': {'job_id': 'bg-1', 'tool': 'run_shell', 'description': 'Long', 'status': 'running'},
+		            '_context': {'tool_call_id': 'call_7', 'session_id': 'old'}}], ctx)
+		assert [(r.extra_data['status'], r._context) for r in ctx.results] == [('lost', {'tool_call_id': 'call_7'})]
+		note = jobs.status()
+		assert '<lost_background_jobs>' in note and 'call_7' in note
+		assert jobs.status() == ''
+
+	def test_session_load_finds_the_jobs_that_never_ended(self):
+		def record(call_id, status, ts):
+			return {'_type': 'ai', 'ai_type': 'background_job', '_timestamp': ts, 'content': 'x',
+			        'extra_data': {'job_id': 'bg-1', 'status': status}, '_context': {
+				        'session_id': 's', 'tool_call_id': call_id}}
+		store = FakeStore([
+			record('a', 'running', 1), record('a', 'done', 2), record('b', 'running', 3), record('c', 'cancelled', 4),
+			record('c', 'running', 4)])
+		session = load('s', store)
+		assert [d['_context']['tool_call_id'] for d in session.lost_jobs] == ['b']
+
+
+# --- the agent ------------------------------------------------------------------------------------------------
+
+class TestAgent:
+
+	def test_nobody_to_answer_waits_for_a_job_then_gives_a_turn(self, tmp_path, slow, pauses):
+		ctx = make_run(tmp_path)
+		agent = started(ctx)
+		ctx.tools = set(base.TOOLS_BY_NAME)
+		run([tool_call('c1', 'slow_test', {'background': True})], ctx)
+		assert step(agent, State.SETTLE)[1] is State.WAIT
+		threading.Timer(0.1, slow.set).start()
+		pauses.clear()
+		with mock.patch('secator.ai.interactivity.pause', lambda seconds, aborted: time.sleep(0.05)):
+			assert step(agent, State.WAIT)[1] is State.PREPARE
+		assert ctx.history.messages[-1]['content'] == ENDED
+		assert ctx.jobs.jobs['bg-1'].status == 'done' and not ctx.jobs.pending()
+
+	@pytest.mark.parametrize('why', ['stop', 'budget'])
+	def test_a_stop_or_a_spent_budget_ends_the_run(self, tmp_path, slow, why):
+		ctx = make_run(tmp_path)
+		agent = started(ctx)
+		ctx.tools = set(base.TOOLS_BY_NAME)
+		run([tool_call('c1', 'slow_test', {'background': True})], ctx)
+		if why == 'stop':
+			ctx.stop = Ai(content='done', ai_type='stopped')
+		else:
+			ctx.budget.used = ctx.budget.limit
+		assert step(agent, State.SETTLE)[1] is State.DONE
+		threading.Timer(0.2, slow.set).start()
+		agent.finish(State.DONE)
+		assert ctx.jobs.jobs['bg-1'].status == 'cancelled'
+
+	def test_prepare_passes_job_items_on_and_the_model_gets_the_status(self, tmp_path, slow, monkeypatch):
+		ctx = make_run(tmp_path)
+		agent = started(ctx)
+		ctx.tools = set(base.TOOLS_BY_NAME)
+		ctx.history.add_user('go')
+		run([tool_call('c1', 'slow_test', {'text': 'v', 'background': True})], ctx)
+		slow.set()
+		ended(ctx.jobs.jobs['bg-1'])
+		items, _ = step(agent, State.PREPARE)
+		assert [i.name for i in items if isinstance(i, Tag)] == ['first', 'last']
+		sent = []
+		monkeypatch.setattr('secator.ai.agent.call_llm', lambda messages, *a, **k: sent.append(messages) or (
+			_ for _ in ()).throw(RuntimeError('stop here')))
+		with pytest.raises(RuntimeError):
+			step(agent, State.MODEL)
+		assert sent[0][-1]['content'].startswith('go\n\n<background_jobs>\nbg-1 [done')
+		assert ctx.history.messages[-1]['content'] == 'go'  # never stored in the history
+
+	def test_the_idle_timer_of_a_remote_prompt_waits_while_jobs_run(self, tmp_path, slow, monkeypatch):
+		frontend = Remote(timeout=2)
+		frontend.poll_interval = 1
+		ctx = make_run(tmp_path, frontend=frontend, tools=set(base.TOOLS_BY_NAME))
+		run([tool_call('c1', 'slow_test', {'background': True})], ctx)
+		ticks = []
+
+		def pause(seconds, aborted):
+			ticks.append(seconds)
+			if len(ticks) == 5:
+				slow.set()
+				ended(ctx.jobs.jobs['bg-1'])
+		monkeypatch.setattr('secator.ai.interactivity.pause', pause)
+		with pytest.raises(UserInputTimeout):
+			list(frontend.ask(Prompt('stopped', 'next?')))
+		assert len(ticks) == 5 + 1  # frozen while the job ran; the tick that saw it end counts toward the 2 s
+
+
+def test_only_admission_makes_a_call_a_job():
+	assert Call('slow_test', {'background': True}).background is False
+	assert Jobs().limit == CONFIG.addons.ai.background_max_jobs
+
