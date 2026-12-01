@@ -5,7 +5,7 @@ import re
 import types
 import unittest
 
-from secator.ai.encryption import SensitiveDataEncryptor, find_placeholders
+from secator.ai.encryption import PII_PATTERNS, SensitiveDataEncryptor, find_placeholders
 
 PH_RE = re.compile(r"\[(?:EMAIL|IPV4|IPV6|HOST|SECRET|PASSWORD|CUSTOM_\d+):[0-9a-f]{12}\]")
 
@@ -76,6 +76,34 @@ class TestEncryptSecrets(unittest.TestCase):
 			with self.subTest(token=token[:12]):
 				out = self.assertEncrypted(f"found {token} in app.js", token, "secret")
 				self.assertTrue(out.startswith("found [SECRET:"))
+
+	def test_provider_token_formats(self):
+		# Fake values of the right shape, one or two per family, built so no literal looks like a live key.
+		hex64 = "0123456789abcdef" * 4
+		alnum = "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv" * 10
+		tokens = [
+			"ABIA" + "IOSFODNN7EXAMPLE", "ABSK" + alnum[:120], "LTAI" + alnum[:20],
+			"abc8Q~" + alnum[:32], "dop_v1_" + hex64, "dapi" + hex64[:32], "HRKU-AA" + alnum[:58],
+			"fo1_" + alnum[:43], "hvs." + alnum[:95], "abcdefghij1234.atlasv1." + alnum[:64],
+			"pul-" + hex64[:40], "dp.pt." + alnum[:43], "dt0c01." + alnum[:24] + "." + alnum[:64],
+			"pscale_tkn_" + alnum[:40], "glsa_" + alnum[:32] + "_0a1b2c3d", "NRAK-" + alnum[:27],
+			"AGE-SECRET-KEY-1" + "QPZRY9X8GF" * 5 + "2TVDW0S3", "A3-ABC123-DEF456GHI78-JKL90-MNO12-PQR34",
+			"sntryu_" + hex64, "glft-" + alnum[:20], "glcbt-12_" + alnum[:20], "GR1348941" + alnum[:20],
+			"ATATT3" + alnum[:186], "sgp_" + hex64[:16] + "_" + hex64[:40], "xapp-1-A0123456789-1234567890-abcdef",
+			"https://hooks.slack.com/services/" + "T00000000/B00000000/" + "X" * 24,
+			"shpat_" + hex64[:32], "sq0atp-" + alnum[:22], "shippo_live_" + hex64[:40], "EZAK" + alnum[:54],
+			"SK" + hex64[:32], "SG." + alnum[:22] + "." + alnum[:43], "xkeysib-" + hex64 + "-" + alnum[:16],
+			"ntn_" + "12345678901" + alnum[:35], "lin_api_" + alnum[:40], "PMAK-" + hex64[:24] + "-" + hex64[:34],
+			"pypi-AgEIcHlwaS5vcmc" + alnum[:60], "rubygems_" + hex64[:48], "CLOJARS_" + alnum[:60],
+			"AKCp" + alnum[:69], "pplx-" + alnum[:48], "hf_" + "abcdefghijklmnopq" * 2, "pnu_" + alnum[:36],
+		]
+		for token in tokens:
+			with self.subTest(token=token[:12]):
+				self.assertEncrypted(f"found {token} in config", token, "secret")
+
+	def test_token_formats_have_no_groups(self):
+		# A group would make the substitution encrypt only that group (see _sub_outside_placeholders).
+		self.assertEqual(PII_PATTERNS["token"].groups, 0)
 
 	def test_jwt_not_split_by_host_rule(self):
 		out = self.assertEncrypted(f"cookie session={JWT}; path=/", JWT, "secret")
@@ -252,6 +280,10 @@ class TestNoFalsePositives(unittest.TestCase):
 			"bypass=1 compass=north passphrase_len=12 tests pass: 42",
 			"sk-learn sk-test-1234 sk-" + "a" * 47 + " sk-" + "a" * 49,
 			"npm_short glpat-short xoxe-short",
+			"CVE-2021-44228 GHSA-jfh8-c2jp-5v3q sha512 " + "cf83e1357eefb8bd" * 8,
+			"api key SK1234 dapi_docs hf_hub_download pul-request ntn_short shippo_test_" + "0" * 40,
+			"cert serial 4b1d0123456789abcdef SG.example.com hvs.short EZAK-1 A3-short",
+			"blob QUJTSzEyMzQ1Njc4OTBBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWg==/TFRBSXh4eHg=",
 		):
 			with self.subTest(text=text):
 				out = self.enc.encrypt(text)
@@ -267,6 +299,7 @@ class TestLinearTime(unittest.TestCase):
 		for text in (
 			"a-" * 200_000, "pass" * 100_000, "_PWD" * 100_000, "sk-" * 100_000, "glpat-" * 60_000,
 			"xoxb-" * 80_000, "-----BEGIN RSA PRIVATE KEY-----\n" * 12_000, "Z" * 400_000,
+			"ABSK+" * 80_000, "sntrys_eyJpYXQiO" * 25_000, "abc0Q~" * 60_000,
 		):
 			with self.subTest(text=text[:10]):
 				start = time.perf_counter()

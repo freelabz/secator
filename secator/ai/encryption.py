@@ -2,6 +2,7 @@
 import hashlib
 import ipaddress
 import re
+from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 from urllib.parse import urlsplit
 
@@ -49,6 +50,12 @@ def _kv_pattern(keys: str, eq_only_keys: Optional[str] = None) -> re.Pattern:
 	return re.compile(_KV_START + body, re.IGNORECASE)
 
 
+def _token_formats() -> str:
+	"""The alternation of the API key and token formats listed in ``token_formats.txt``."""
+	lines = (Path(__file__).parent / "token_formats.txt").read_text().splitlines()
+	return "|".join(line.split(None, 1)[1] for line in lines if line.strip() and not line.startswith("#"))
+
+
 # PII patterns - order matters (specific before general): each pass skips the placeholders
 # of earlier ones. Secrets and URL credentials run before email/ip/host, so a token holding
 # dots (JWT) or a ``user:pass@host`` URL is never split by the host or email rule.
@@ -74,25 +81,10 @@ PII_PATTERNS = {
 	"url_password": re.compile(
 		r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@?#\"'<>]*:(?P<v>[^\s/?#\"'<>]+)@"
 	),
-	# Well-known API key / token formats. Fixed prefixes only, so hashes, UUIDs and random
-	# base64 blobs are never matched.
+	# Well-known API key / token formats (token_formats.txt), not inside a longer token. The start
+	# is _AFTER_ESCAPE or a non-token char, as one lookbehind: one assertion per position is faster.
 	"token": re.compile(
-		r"(?:(?<![A-Za-z0-9_-])|" + _AFTER_ESCAPE + r")(?:"
-		r"(?:AKIA|ASIA)[0-9A-Z]{16}"                   # AWS access key id
-		r"|gh[opsur]_[A-Za-z0-9]{36,}"                  # GitHub tokens
-		r"|github_pat_[A-Za-z0-9_]{22,}"                # GitHub fine-grained PAT
-		r"|xox[abeprs]-[A-Za-z0-9-]{10,}"               # Slack (incl. xoxe- refresh tokens)
-		r"|xoxe\.xox[bp]-[A-Za-z0-9-]{10,}"             # Slack rotating tokens
-		r"|gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*"  # GitLab (PAT, deploy, runner, trigger)
-		r"|npm_[A-Za-z0-9]{36}"                         # npm access token
-		r"|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}"  # OpenAI project / service / admin keys
-		r"|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}"   # OpenAI legacy key (fixed marker)
-		r"|sk-[A-Za-z0-9]{48}"                          # OpenAI legacy key (exactly 48 chars)
-		r"|sk-ant-[a-z]+[0-9]{2}-[A-Za-z0-9_-]{20,}"    # Anthropic keys
-		r"|AIza[0-9A-Za-z_-]{35}"                       # Google API key
-		r"|(?:sk|rk)_live_[0-9A-Za-z]{10,}"             # Stripe live keys
-		r"|eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*"  # JWT (incl. unsigned)
-		r")(?![A-Za-z0-9_-])"
+		r"(?<![A-Za-z0-9_-](?<!\\[bfnrt])(?<!\\u[0-9A-Fa-f]{4}))(?:" + _token_formats() + r")(?![A-Za-z0-9_-])"
 	),
 	"kv_password": _kv_pattern(_KV_PASSWORD_KEYS, _KV_PASSWORD_EQ_KEYS),
 	"kv_secret": _kv_pattern(_KV_SECRET_KEYS),
