@@ -263,9 +263,14 @@ TRACEBACK = 'Traceback (most recent call last)'
 
 
 def _drop_chord_error_tracebacks(text):
-	"""Remove each traceback whose own block (up to the next one) ends on a ChordError."""
+	"""Remove each traceback whose own block (up to the next one) is a chord's error: a ChordError, or (a result
+	backend that polls chords) the TaskRevokedError of Celery's unlock_chord."""
 	head, *blocks = text.split(TRACEBACK)
-	return head + ''.join('' if 'ChordError' in block else TRACEBACK + block for block in blocks)
+	return head + ''.join('' if _chord_error(block) else TRACEBACK + block for block in blocks)
+
+
+def _chord_error(block):
+	return 'ChordError' in block or ('TaskRevokedError' in block and 'celery/app/builtins.py' in block)
 
 
 @pytest.fixture
