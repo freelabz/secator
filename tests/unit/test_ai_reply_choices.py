@@ -176,27 +176,18 @@ def _nameless(id):
 	return {'id': id, 'type': 'function', 'function': {'name': None, 'arguments': '{"name": "nmap"}'}}
 
 
-def test_tool_call_without_a_name_is_dropped(gateway):
-	"""An endpoint returning a parallel call without a name: the named calls are kept, it is not."""
+def test_tool_call_without_a_name_is_kept_under_a_reserved_name(gateway):
+	"""An endpoint returning a parallel call without a name: it is kept, under the reserved name."""
 	gateway.lossy = False
 	gateway.choices.append([{'finish_reason': 'tool_calls', 'message': {
 		'role': 'assistant', 'content': 'Both at once.', 'tool_calls': [_tc('call_Ab1'), _nameless('call_Cd2')]}}])
 	res = _call(gateway, [{'role': 'user', 'content': 'scan'}])
-	assert [tc.id for tc in res['tool_calls']] == ['call_Ab1']
-	assert res['nameless_tool_calls'] == 1
+	assert [(tc.id, tc.function.name) for tc in res['tool_calls']] == [
+		('call_Ab1', 'run_task'), ('call_Cd2', u.UNNAMED_TOOL)]
 
 
-def test_reply_of_only_nameless_calls_says_so(gateway):
-	"""Nothing left to run: the reply is empty and says why, so the error names the cause."""
-	gateway.lossy = False
-	gateway.choices.append([{'finish_reason': 'tool_calls', 'message': {
-		'role': 'assistant', 'content': None, 'tool_calls': [_nameless('call_Ab1')]}}])
-	res = _call(gateway, [{'role': 'user', 'content': 'scan'}])
-	assert (res['content'], res['tool_calls'], res['nameless_tool_calls']) == ('', [], 1)
-
-
-def test_stored_call_without_a_name_is_not_sent_with_its_result(gateway):
-	"""A history that already holds a nameless call (and its result) recovers instead of failing every request."""
+def test_stored_call_without_a_name_is_sent_under_the_reserved_name(gateway):
+	"""A history that already holds a nameless call recovers instead of failing every request."""
 	gateway.lossy = False
 	gateway.choices.append(DONE)
 	history = [
@@ -204,10 +195,29 @@ def test_stored_call_without_a_name_is_not_sent_with_its_result(gateway):
 		{'role': 'assistant', 'content': None, 'tool_calls': [_tc('call_Ab1'), _nameless('call_Cd2')]},
 		{'role': 'tool', 'tool_call_id': 'call_Ab1', 'content': 'ok'},
 		{'role': 'tool', 'tool_call_id': 'call_Cd2', 'content': 'unknown tool'},
-		{'role': 'assistant', 'content': None, 'tool_calls': [_nameless('call_Ef3')]},
-		{'role': 'tool', 'tool_call_id': 'call_Ef3', 'content': 'unknown tool'},
 		{'role': 'user', 'content': 'recap'},
 	]
 	assert _call(gateway, history)['content'] == 'Done.'
-	assert _shape(gateway.requests[-1]['messages']) == [
-		('user', True, []), ('assistant', False, ['call_Ab1']), ('tool', True, []), ('user', True, [])]
+	sent = gateway.requests[-1]['messages']
+	assert [tc['function']['name'] for m in sent for tc in m.get('tool_calls') or []] == ['run_task', u.UNNAMED_TOOL]
+	assert [m['tool_call_id'] for m in sent if m['role'] == 'tool'] == ['call_Ab1', 'call_Cd2']
+	assert history[1]['tool_calls'][1]['function']['name'] is None  # the stored history is left as it is
+
+
+def test_call_under_the_reserved_name_is_answered_with_call_again():
+	"""The agent answers the call instead of running it, telling the model to make it again."""
+	from types import SimpleNamespace
+	from secator.ai.history import ChatHistory
+	from secator.tasks.ai import ai
+	runner = SimpleNamespace(history=ChatHistory(), encryptor=None, context={}, debug=lambda *a, **k: None)
+	call = SimpleNamespace(id='call_Cd2', function=SimpleNamespace(name=u.UNNAMED_TOOL, arguments='{"name": "nmap"}'))
+	gen = ai._process_tool_calls(runner, [call], {})
+	items = []
+	try:
+		while True:
+			items.append(next(gen))
+	except StopIteration as stop:
+		actions = stop.value
+	assert actions == [] and [i.extra_data['reason'] for i in items] == ['rejected: no tool name']
+	result = runner.history.messages[-1]
+	assert result['tool_call_id'] == 'call_Cd2' and 'Make this call again' in result['content']

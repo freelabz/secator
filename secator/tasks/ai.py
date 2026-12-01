@@ -36,7 +36,7 @@ from secator.ai.session import (
 	print_session_results)
 from secator.ai.utils import (
 	call_llm, init_llm, setup_ai, format_llm_status, parse_text_tool_calls,
-	_decrypt_dict, _build_action_display, TOOL_ACK_RESULT, LLMRefusalError,
+	_decrypt_dict, _build_action_display, TOOL_ACK_RESULT, LLMRefusalError, UNNAMED_TOOL,
 )
 
 
@@ -1327,9 +1327,6 @@ class ai(PythonRunner):
 					empty_streak += 1
 					if finish_reason == "length":
 						reason = "response truncated (finish_reason=length) — the model hit its output-token cap"
-					elif result.get("nameless_tool_calls"):
-						reason = (f"empty response: the endpoint returned {result['nameless_tool_calls']} tool call(s) "
-						          "without a name, which cannot be run (an endpoint bug, often on parallel tool calls)")
 					else:
 						reason = f"empty response from the provider (finish_reason={finish_reason or 'unknown'})"
 					yield Warning(message=f"LLM returned an {reason}")
@@ -2182,6 +2179,12 @@ class ai(PythonRunner):
 			name = tc.function.name
 			tc_id = tc.id
 			args = tc.function.arguments
+			if name == UNNAMED_TOOL:
+				yield _reject_malformed_tool_call(
+					self, name, tc_id, f"Tool call '{tc_id}' rejected: the call reached us without a tool name "
+					"(an endpoint fault)", {"hint": "Nothing ran. Make this call again, with its tool name."},
+					"rejected: no tool name")
+				continue
 
 			# Parse JSON arguments
 			if isinstance(args, str):
