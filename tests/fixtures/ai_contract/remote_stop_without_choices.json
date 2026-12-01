@@ -59,7 +59,10 @@
     "context.tool_call_name": "stop",
     "extra_data": {
      "choices": [],
-     "multiple": false
+     "multiple": false,
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "value": ""
     },
     "message": null,
     "status": "",

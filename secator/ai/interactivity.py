@@ -305,7 +305,6 @@ class Remote(Frontend):
 		if doc.choices:  # without choices a `stop` is a summary: the run waits for a message, not an answer
 			self._expire("stopped")
 			doc.status = "pending"
-			doc.extra_data = {**doc.extra_data, "prompt_uuid": str(uuid.uuid4())}
 			self._raised.add(doc.extra_data["prompt_uuid"])
 
 	def withdraw(self, doc):

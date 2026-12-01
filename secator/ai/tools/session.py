@@ -1,4 +1,6 @@
 """Tools that act on the conversation itself: the plan, the mode, the end of the turn."""
+import uuid
+
 from secator.ai.prompts import normalize_mode
 from secator.ai.tools.base import BaseTool, ToolError, _function
 from secator.output_types import Ai, Info
@@ -122,8 +124,10 @@ class Stop(BaseTool):
 	def run(self, call, ctx):
 		choices = call.get("choices") or []
 		multiple = bool(call.get("multiple", False))
+		# The shape of every prompt doc: a front end that waits for an answer makes it pending.
 		yield Ai(content=call.get("reason", "completed"), ai_type="stopped", choices=choices, multiple=multiple,
-		         extra_data={"choices": choices, "multiple": multiple})
+		         extra_data={"permission_type": "", "value": "", "choices": choices, "multiple": multiple,
+		                     "prompt_uuid": str(uuid.uuid4())})
 
 
 # The stop offered when nobody can pick a next step: no `choices`.

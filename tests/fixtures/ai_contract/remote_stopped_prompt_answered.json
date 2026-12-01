@@ -67,7 +67,9 @@
       "Stop here"
      ],
      "multiple": false,
-     "prompt_uuid": "<str>"
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "value": ""
     },
     "message": null,
     "status": "pending",

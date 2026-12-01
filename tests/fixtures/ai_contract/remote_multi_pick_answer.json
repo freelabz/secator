@@ -67,7 +67,9 @@
       "Report"
      ],
      "multiple": true,
-     "prompt_uuid": "<str>"
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "value": ""
     },
     "message": null,
     "multiple": true,

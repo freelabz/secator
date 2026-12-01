@@ -64,3 +64,26 @@ class TestResultsInCallOrder:
 
 
 PROMPT_KEYS = {'permission_type', 'value', 'choices', 'multiple', 'prompt_uuid'}
+
+
+class TestOnePromptShape:
+
+	@pytest.mark.parametrize('args, choices, multiple', [
+		({'reason': 'All done.'}, [], False),
+		({'reason': 'Which one?', 'choices': ['Scan it', 'Leave it']}, ['Scan it', 'Leave it'], False),
+		({'reason': 'Which ones?', 'choices': ['a', 'b'], 'multiple': True}, ['a', 'b'], True),
+	])
+	def test_the_stop_item_carries_every_prompt_key(self, args, choices, multiple):
+		items, outcome = run([tool_call('c1', 'stop', args)], context())
+		[stopped] = items
+		assert (stopped.ai_type, stopped.content, stopped.choices, stopped.multiple) == (
+			'stopped', args['reason'], choices, multiple)
+		assert set(stopped.extra_data) == PROMPT_KEYS
+		assert {key: stopped.extra_data[key] for key in PROMPT_KEYS - {'prompt_uuid'}} == {
+			'permission_type': '', 'value': '', 'choices': choices, 'multiple': multiple}
+		assert stopped.extra_data['prompt_uuid'] and outcome.results == []
+
+	def test_each_stop_has_its_own_id(self):
+		ids = {run([tool_call('c1', 'stop', {'reason': 'done'})], context())[0][0].extra_data['prompt_uuid']
+		       for _ in range(3)}
+		assert len(ids) == 3

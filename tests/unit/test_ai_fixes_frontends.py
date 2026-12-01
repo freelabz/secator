@@ -1,0 +1,99 @@
+"""Front ends, model calls and history: behaviours pinned one class each, so each can be switched on its own."""
+import json
+from unittest.mock import patch
+
+import pytest
+
+pytest.importorskip("litellm")
+
+from secator.ai.history import ChatHistory  # noqa: E402
+from secator.ai.interactivity import Answer, Prompt, Steer, UserInputTimeout  # noqa: E402
+from secator.ai.tools import Stop  # noqa: E402
+from secator.ai.tools.base import Call  # noqa: E402
+from tests.unit.test_ai_interactivity import SESSION, drive, remote, waits  # noqa: E402,F401
+from tests.unit.test_ai_utils import HI, _body, _call, _response, _usage  # noqa: E402
+
+CHOICES = ["Scan the ports", "Crawl the site"]
+
+
+def stop_item(frontend, **arguments):
+	"""The ``stopped`` item the `stop` tool yields for these arguments."""
+	item, = Stop().run(Call("stop", {"reason": "Which one?", **arguments}), frontend.run)
+	return item
+
+
+def stop_prompt(item):
+	return Prompt("stopped", item.content, list(item.choices), bool(item.multiple), doc=item,
+	              uuid=item.extra_data["prompt_uuid"])
+
+
+class TestOnePromptShape:
+	"""The ``stopped`` item of a `stop` with choices is the prompt: the front end takes it over with its id."""
+
+	def test_adopt_makes_the_item_pending_and_replaces_older_prompts(self):
+		frontend, store = remote()
+		store.add("stopped", "pending", extra_data={"prompt_uuid": "older"})
+		store.add("permission", "pending", extra_data={"prompt_uuid": "an-approval"})
+		item = stop_item(frontend, choices=CHOICES)
+		carried = item.extra_data["prompt_uuid"]
+		frontend.adopt(item)
+		assert item.status == "pending"
+		assert item.extra_data["prompt_uuid"] == carried  # no id of its own
+		assert (store.status("stopped"), store.status("permission")) == (["timed_out"], ["pending"])
+
+	def test_adopt_tracks_the_id_the_item_carries(self):
+		frontend, store = remote()
+		item = stop_item(frontend, choices=CHOICES)
+		frontend.adopt(item)
+		store.add("stopped", item.status, extra_data=dict(item.extra_data))
+		frontend.park()
+		assert store.docs[0]["extra_data"]["run_ended"] is True
+		assert store.updates[-1][0]["extra_data.prompt_uuid"] == item.extra_data["prompt_uuid"]
+
+	def test_ask_waits_on_that_id_and_yields_no_second_doc(self, waits):  # noqa: F811
+		frontend, store = remote()
+		item = stop_item(frontend, choices=CHOICES, multiple=True)
+		frontend.adopt(item)
+		store.add("stopped", item.status, extra_data=dict(item.extra_data))
+		prompt_uuid = item.extra_data["prompt_uuid"]
+		waits.steps = [lambda: store.answer(prompt_uuid, CHOICES[1])]
+		del store.searches[:], store.updates[:]
+		assert drive(frontend.ask(stop_prompt(item)), store) == ([], Answer(CHOICES[1]))
+		assert store.searches[0] == {
+			"_type": "ai", "_context.session_id": SESSION, "ai_type": "stopped", "status": "answered",
+			"extra_data.prompt_uuid": prompt_uuid}
+		assert store.updates == []  # the adopted prompt is not replaced by its own ask
+
+	def test_unanswered_adopted_prompt_times_out_and_is_parked(self, waits):  # noqa: F811
+		frontend, store = remote(timeout=5)
+		item = stop_item(frontend, choices=CHOICES)
+		frontend.adopt(item)
+		store.add("stopped", item.status, extra_data=dict(item.extra_data))
+		with pytest.raises(UserInputTimeout):
+			drive(frontend.ask(stop_prompt(item)), store)
+		frontend.park()
+		assert (store.docs[0]["status"], store.docs[0]["extra_data"]["run_ended"]) == ("pending", True)
+
+	def test_withdraw_ends_the_adopted_prompt_by_its_id(self):
+		frontend, store = remote()
+		item = stop_item(frontend, choices=CHOICES)
+		frontend.adopt(item)
+		store.add("stopped", item.status, extra_data=dict(item.extra_data))
+		store.add("stopped", "pending", extra_data={"prompt_uuid": "another"})
+		frontend.withdraw(item)
+		assert store.status("stopped") == ["timed_out", "pending"]
+
+	def test_item_without_choices_is_not_a_prompt(self):
+		frontend, store = remote()
+		item = stop_item(frontend)
+		frontend.adopt(item)
+		frontend.park()
+		assert item.status != "pending" and store.updates == []
+
+
+DECLINED = {
+	"stop_reason": ("openai/m", _body(stop_reason="refusal", usage=_usage(9))),
+	"stop_details": ("openai/claude-opus-5-5", _body(
+		stop_details={"type": "refusal", "category": "cyber"}, usage=_usage(9))),
+	"no_stop_reason": ("openai/claude-opus-5-5", _body(usage=_usage(9))),
+}

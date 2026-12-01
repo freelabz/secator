@@ -601,7 +601,7 @@ class Agent:
 		stop = ctx.stop
 		prompt = Prompt("stopped", ctx.question or "What's next?") if stop is None else Prompt(
 			"stopped", stop.content, list(stop.choices or []), bool(stop.multiple), doc=stop,
-			**({"uuid": stop.extra_data["prompt_uuid"]} if "prompt_uuid" in stop.extra_data else {}))
+			uuid=stop.extra_data["prompt_uuid"])
 		answer = yield from self.frontend.ask(prompt)
 		if answer is None:
 			return State.DONE
