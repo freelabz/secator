@@ -191,6 +191,7 @@ class Agent:
 		if self.frontend.persistent:
 			session = load(ctx.session_id, ctx.get_query_engine(), ctx.encryptor, ctx.context.get("celery_id"))
 		if session.completed:
+			yield Info(message="This turn already ran to its end: nothing to do.")
 			return State.DONE
 		if not ctx.prompt and not session.found:
 			ctx.prompt = self.frontend.initial_prompt() or ""

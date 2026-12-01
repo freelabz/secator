@@ -156,6 +156,12 @@
     "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens",
     "name": "127.0.0.1",
     "stored": "no"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "This turn already ran to its end: nothing to do.",
+    "stored": "no"
    }
   ],
   "requests": {},

@@ -66,3 +66,12 @@ class TestIterationCapItem:
 		run = make_run(tmp_path, budget=Budget(3, used=3), announced=True)
 		items, state = step(started(run), State.PREPARE)
 		assert (state, notices(items)) == (State.SETTLE, [('Info', 'Reached max iterations (3/3)')])
+
+
+class TestCompletedTurnItem:
+
+	def test_completed_delivery_says_so(self, tmp_path, monkeypatch):
+		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: Session(completed=True))
+		run = make_run(tmp_path, Script(persistent=True), prompt='again')
+		items, state = step(Agent(run), State.START)
+		assert (state, notices(items)) == (State.DONE, [('Info', 'This turn already ran to its end: nothing to do.')])
