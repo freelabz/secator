@@ -40,6 +40,20 @@ def test_background_task_while_the_model_keeps_working(run_ai):
 	assert _records(run, 'done'), _records(run)
 
 
+@pytest.mark.parametrize('order', ['check_first', 'query_first'])
+def test_check_and_query_in_one_turn_on_the_json_driver(run_ai, order):
+	"""A query next to a job check reads this run's unsaved items, objects until the batch ends (json store)."""
+	check = call('check_background_jobs', id='chk', job_ids=['bg-1'])
+	query = call('query_workspace', id='q', query={})
+	run = run_ai(f'bg_check_and_query_{order}', [
+		tools(call('run_shell', id='bg', command='echo bg-finished', description='Short', background=True)),
+		Turn(calls=[check, query] if order == 'check_first' else [query, check], delay=2),
+		say('done'),
+	], context={'drivers': ['json']})
+	assert 'bg-finished' in run.tool_result('chk')
+	assert 'has no attribute' not in run.tool_result('q'), run.tool_result('q')
+
+
 def test_two_background_and_one_foreground_in_one_turn(run_ai):
 	"""The turn waits for the foreground call only; both background jobs run on."""
 	run = run_ai('bg_two_plus_sync', [
