@@ -63,7 +63,7 @@
      "tool_name": "run_shell"
     },
     "message": {
-     "content": "{\"error\":\"Tool call 'bad' rejected: malformed JSON arguments (Expecting ',' delimiter: line 1 column 22 (char 21))\",\"raw_arguments\":\"{\\\"command\\\": \\\"echo hi\\\"\",\"expected_schema\":{\"command\":\"string\",\"timeout\":\"integer\",\"description\":\"string\"},\"hint\":\"Retry with properly formatted JSON arguments.\"}",
+     "content": "{\"error\":\"Tool call 'bad' rejected: malformed JSON arguments (Expecting ',' delimiter: line 1 column 22 (char 21))\",\"raw_arguments\":\"{\\\"command\\\": \\\"echo hi\\\"\",\"expected_schema\":{\"command\":\"string\",\"timeout\":\"integer\",\"description\":\"string\",\"background\":\"boolean\"},\"hint\":\"Retry with properly formatted JSON arguments.\"}",
      "name": "run_shell",
      "role": "tool",
      "tool_call_id": "bad"
@@ -114,7 +114,9 @@
      "tools": [
       "add_finding",
       "add_note",
+      "cancel_background_job",
       "change_mode",
+      "check_background_jobs",
       "fetch_url",
       "get_runner",
       "list_runners",

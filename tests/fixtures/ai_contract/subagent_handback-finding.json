@@ -182,7 +182,9 @@
      "tools": [
       "add_finding",
       "add_note",
+      "cancel_background_job",
       "change_mode",
+      "check_background_jobs",
       "fetch_url",
       "get_runner",
       "list_runners",
@@ -251,6 +253,8 @@
      "tools": [
       "add_finding",
       "add_note",
+      "cancel_background_job",
+      "check_background_jobs",
       "fetch_url",
       "get_runner",
       "list_runners",

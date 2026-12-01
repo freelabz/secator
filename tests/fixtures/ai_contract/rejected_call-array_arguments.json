@@ -63,7 +63,7 @@
      "tool_name": "run_shell"
     },
     "message": {
-     "content": "{\"error\":\"Tool call 'bad' rejected: arguments must be a JSON object, got a JSON array\",\"required_fields\":[\"command\",\"description\"],\"schema\":{\"command\":\"string\",\"timeout\":\"integer\",\"description\":\"string\"},\"hint\":\"Provide all required fields. Retry with a complete arguments object.\"}",
+     "content": "{\"error\":\"Tool call 'bad' rejected: arguments must be a JSON object, got a JSON array\",\"required_fields\":[\"command\",\"description\"],\"schema\":{\"command\":\"string\",\"timeout\":\"integer\",\"description\":\"string\",\"background\":\"boolean\"},\"hint\":\"Provide all required fields. Retry with a complete arguments object.\"}",
      "name": "run_shell",
      "role": "tool",
      "tool_call_id": "bad"
@@ -114,7 +114,9 @@
      "tools": [
       "add_finding",
       "add_note",
+      "cancel_background_job",
       "change_mode",
+      "check_background_jobs",
       "fetch_url",
       "get_runner",
       "list_runners",
