@@ -77,6 +77,7 @@ class StoredRunner:
 
 	print_reports_message = False
 	copies_execution_results = True  # the api driver stores findings only, unless copying
+	caller = None  # a stored doc is never the command a Task wrapper runs: it is the merged runner
 	fqn = Runner.fqn
 
 	def __init__(self, doc, workspace_name, parent=None, reports_folder=None):
