@@ -1327,6 +1327,9 @@ class ai(PythonRunner):
 					empty_streak += 1
 					if finish_reason == "length":
 						reason = "response truncated (finish_reason=length) — the model hit its output-token cap"
+					elif result.get("nameless_tool_calls"):
+						reason = (f"empty response: the endpoint returned {result['nameless_tool_calls']} tool call(s) "
+						          "without a name, which cannot be run (an endpoint bug, often on parallel tool calls)")
 					else:
 						reason = f"empty response from the provider (finish_reason={finish_reason or 'unknown'})"
 					yield Warning(message=f"LLM returned an {reason}")

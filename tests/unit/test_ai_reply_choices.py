@@ -183,6 +183,16 @@ def test_tool_call_without_a_name_is_dropped(gateway):
 		'role': 'assistant', 'content': 'Both at once.', 'tool_calls': [_tc('call_Ab1'), _nameless('call_Cd2')]}}])
 	res = _call(gateway, [{'role': 'user', 'content': 'scan'}])
 	assert [tc.id for tc in res['tool_calls']] == ['call_Ab1']
+	assert res['nameless_tool_calls'] == 1
+
+
+def test_reply_of_only_nameless_calls_says_so(gateway):
+	"""Nothing left to run: the reply is empty and says why, so the error names the cause."""
+	gateway.lossy = False
+	gateway.choices.append([{'finish_reason': 'tool_calls', 'message': {
+		'role': 'assistant', 'content': None, 'tool_calls': [_nameless('call_Ab1')]}}])
+	res = _call(gateway, [{'role': 'user', 'content': 'scan'}])
+	assert (res['content'], res['tool_calls'], res['nameless_tool_calls']) == ('', [], 1)
 
 
 def test_stored_call_without_a_name_is_not_sent_with_its_result(gateway):

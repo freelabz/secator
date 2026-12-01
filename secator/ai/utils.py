@@ -1334,7 +1334,9 @@ def call_llm(
 	# finish_reason distinguishes a genuinely-empty turn from a truncated one
 	# (finish_reason == "length") — the caller uses it to report the real cause
 	# of an empty response instead of blaming tool-calling support.
-	return {"content": content, "usage": usage, "tool_calls": tool_calls, "finish_reason": finish_reason}
+	nameless = sum(not _named(tc.function.name) for c in response.choices for tc in (c.message.tool_calls or []))
+	return {"content": content, "usage": usage, "tool_calls": tool_calls, "finish_reason": finish_reason,
+	        "nameless_tool_calls": nameless}
 
 
 # Some models (Hermes-style / XML tool-calling) emit tool calls as TEXT in the
