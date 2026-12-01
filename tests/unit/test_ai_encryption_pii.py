@@ -138,3 +138,18 @@ def test_target_with_an_unknown_suffix_and_its_subdomains_are_encrypted():
 		assert 'acme' not in encrypted
 		assert enc.decrypt(encrypted) == text
 	assert enc.encrypt('srv.acmex') == 'srv.acmex'
+
+
+def test_long_dotted_run_is_encrypted_in_linear_time():
+	import time
+	from secator.ai.encryption import SensitiveDataEncryptor
+	start = time.monotonic()
+	SensitiveDataEncryptor().encrypt('x.atlasv1.' * 40000)
+	assert time.monotonic() - start < 2
+
+
+def test_underscore_labels_are_part_of_the_host():
+	from secator.ai.encryption import SensitiveDataEncryptor
+	enc = SensitiveDataEncryptor()
+	for text in ('_dmarc.example.com', '_sip._tcp.example.com'):
+		assert enc.encrypt(text).startswith('[HOST:') and enc.encrypt(text).endswith(']')

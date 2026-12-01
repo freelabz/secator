@@ -128,7 +128,9 @@ PII_PATTERNS = {
 		r"(?<![0-9A-Za-z])(?<![0-9]\.)(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}"
 		r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?![0-9A-Za-z])(?!\.[0-9]+\.[0-9])(?!\.[0-9]{6})"
 	),
-	"host": re.compile(r"\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b"),
+	# A match starts only where a dotted run starts: restarting at every label is quadratic on long runs.
+	"host": re.compile(
+		r"(?<![A-Za-z0-9_-])(?<![A-Za-z0-9_-]\.)(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?\.)+[a-zA-Z]{2,}\b"),
 }
 
 # Placeholder type minted for each pattern (default: the pattern name). Kept to a few types
