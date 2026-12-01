@@ -163,7 +163,7 @@
    {
     "_type": "info",
     "context": "",
-    "message": "Resumed session from DB (4 messages), model: gpt-4o-mini, mode: scan",
+    "message": "Resumed session from DB (3 messages), model: gpt-4o-mini, mode: scan",
     "stored": "no"
    },
    {

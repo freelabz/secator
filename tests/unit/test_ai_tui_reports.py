@@ -59,7 +59,7 @@ class TestAiTuiQuitReports(unittest.TestCase):
 				mock.patch.object(AiTask, '_verify_model', lambda self: iter(())),
 				mock.patch.object(AiTask, '_prompt_and_redetect', wait_for_user),
 				mock.patch('secator.ai.interactivity.TUIBackend.get_initial_prompt', wait_for_user),
-				mock.patch('secator.tasks.ai.pick_session_via_backend', lambda backend, sessions, **k: sessions[0]),
+				mock.patch('secator.ai.interactivity.TUIBackend.ask_user', lambda *a, **k: {'answer': a[2][0]}),
 				mock.patch.object(AITUI, 'run', run_and_quit),
 				mock.patch.object(click.testing._NamedTextIOWrapper, 'isatty', return_value=True, create=True),
 			]:

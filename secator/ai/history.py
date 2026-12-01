@@ -172,7 +172,7 @@ class ChatHistory:
 	def to_messages(self, max_tokens_total: int = 0) -> List[Dict[str, str]]:
 		"""The messages to send: trimmed to the budget, every tool call paired with a result."""
 		budget = self._trim_budget(max_tokens_total)
-		msgs = self.trim(budget) if budget > 0 else self.messages.copy()
+		msgs = list(self.trim(budget) if budget > 0 else self.messages)  # a copy: a result made up here is not history
 		_repair_orphan_tool_uses(msgs)
 		return msgs
 
@@ -329,6 +329,7 @@ def _repair_orphan_tool_uses(messages: List[Dict], complete: bool = True) -> int
 				# A turn-ending tool ran; any other call was interrupted.
 				content = TOOL_ACK_RESULT if name in _RESULTLESS_TOOLS else TOOL_NOT_RUN_RESULT
 				out.append({"role": "tool", "tool_call_id": tc["id"], "name": name, "content": content})
+				seen.add(tc["id"])
 				changes += 1
 	messages[:] = out
 	return changes

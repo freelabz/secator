@@ -20,7 +20,7 @@ from secator.rich import console
 # next typed user message starts a fresh turn via the normal resume/respawn path.
 # Applies to `stopped`/`follow_up` CHOICE prompts ONLY, never to `permission`
 # prompts (those stay a mandatory allow/deny). In the TUI the key is ESC.
-DISMISS_ANSWER = "__dismiss__"
+from secator.ai.session import DISMISS_ANSWER  # noqa: E402,F401
 
 
 class UserInputTimeout(Exception):
@@ -66,13 +66,6 @@ class InteractivityBackend:
 
 		Called when the run ends (for any reason). No-op for backends that do not
 		persist prompts. Returns the number of prompts parked.
-		"""
-		return 0
-
-	def resolve_parked_prompts(self, session_id: str, query_engine=None) -> int:
-		"""Resolve prompts that earlier, ended runs left unanswered (on resume).
-
-		No-op for backends that do not persist prompts. Returns the number resolved.
 		"""
 		return 0
 
@@ -438,48 +431,6 @@ class RemoteBackend(InteractivityBackend):
 			self._raised_prompt_uuids.discard(prompt_uuid)
 			parked += 1
 		return parked
-
-	def resolve_parked_prompts(self, session_id, query_engine=None):
-		"""Resolve the parked prompts a resumed session will not act on.
-
-		Called by a respawned run BEFORE it restores the conversation. A parked prompt
-		that was answered while the task was stopped is already ``answered``, so it is
-		not matched here and restore threads its answer into the history. One still
-		``pending`` was superseded by the new message that respawned the task: it is
-		marked ``timed_out`` (the status ``_expire_stale_pending`` gives a superseded
-		prompt) so it stops showing as waiting. Resolving before the restore read
-		means an answer either lands first (and is restored) or finds the prompt no
-		longer pending. Only parked prompts (``extra_data.run_ended``) are matched,
-		never one a live run is polling. ``query_engine`` overrides the backend's own,
-		which is only wired once the loop starts. Known limit: a driver that searches
-		then writes has a small window where an answer landing in between is
-		overwritten. Best-effort: a backend error never fails the run.
-		"""
-		engine = query_engine if query_engine is not None else self.query_engine
-		if engine is None:
-			return 0
-		base = {
-			"_type": "ai",
-			"_context.session_id": session_id,
-			"status": "pending",
-			"extra_data.run_ended": True,
-		}
-		try:
-			docs = engine.search(base) or []
-		except Exception:  # noqa: BLE001 - must never fail the run
-			return 0
-		resolved = 0
-		# One update per prompt (some drivers update a single matching doc per call).
-		for prompt_uuid in sorted({(d.get("extra_data") or {}).get("prompt_uuid") for d in docs} - {None}):
-			try:
-				engine.update(
-					{**base, "extra_data.prompt_uuid": prompt_uuid},
-					{"$set": {"status": "timed_out"}},
-				)
-			except Exception:  # noqa: BLE001 - must never fail the run
-				continue
-			resolved += 1
-		return resolved
 
 	def _resolve_answer(self, answered_query):
 		"""Return the newest answered doc's answer, or None if none answered.

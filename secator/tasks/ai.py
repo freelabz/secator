@@ -25,14 +25,13 @@ from secator.ai.interactivity import create_backend, DISMISS_ANSWER, RemoteBacke
 from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor
 from secator.ai.history import ChatHistory, get_context_window, cap_message
 from secator.ai.prompts import (
-	load_prompt, get_system_prompt, get_mode_config, format_continue, MODES, MODE_ALIASES,
+	load_prompt, get_system_prompt, get_mode_config, format_continue, MODES,
 	normalize_mode, build_subagent_permissions,
 )
 from secator.ai.tools import build_tool_schemas
 from secator.ai.setup import setup_ai
 from secator.ai.session import (
-	save_history, show_session_picker, pick_session_via_backend, replay_session, restore_history_from_db,
-	print_session_results)
+	list_sessions, load, pii_map_update, print_session_results, save, session_choices, show_session_picker, turn_marker)
 from secator.ai.llm import call_llm, init_llm, format_llm_status, parse_text_tool_calls, LLMRefusalError
 
 
@@ -394,20 +393,17 @@ class ai(PythonRunner):
 			# A frontend that owns the display (the Textual TUI) can't host the plain-console
 			# picker — it drives the terminal directly and collides with Textual. Route the
 			# choice through the backend so that frontend renders the session list instead.
-			from secator.ai.session import list_sessions
-			# Scanning the reports folders can take a moment: say what is happening, so the
-			# wait isn't mistaken for the model answering.
 			with maybe_status("[bold orange3]Loading sessions…[/]", spinner="dots"):
 				sessions = list_sessions(workspace=self.workspace_name)
-			if getattr(self.backend, "owns_display", False):
-				# `show_session_picker` prints its own "no sessions" notice on the console; a
-				# display-owning backend has no console, so surface the same thing as a Warning
-				# (and distinguish "none to resume" from a cancelled pick, both of which the
-				# picker signals as None).
+			if self.backend.owns_display:
 				if not sessions:
 					yield Warning(message="No previous AI sessions found.")
 					return
-				session = pick_session_via_backend(self.backend, session_id=self.session_id, sessions=sessions)
+				import shutil
+				by_choice = session_choices(sessions, max(40, shutil.get_terminal_size().columns - 4))
+				picked = self.backend.ask_user(
+					"Resume which session?", list(by_choice), self.session_id, prompt_type="stopped", solo=True)
+				session = by_choice.get((picked or {}).get("answer"))
 			else:
 				session = show_session_picker(sessions=sessions)
 			if session is None:
@@ -415,53 +411,26 @@ class ai(PythonRunner):
 			self.session_name = session["name"]
 			self._reports_folder = session['folder']
 			if session.get("session_id"):
-				# New-format session: adopt the prior session_id (instead of a fresh
-				# str(self.id)) so appended docs continue the same `_context.session_id`.
-				self.session_id = session["session_id"]
-				self.context["session_id"] = self.session_id
-				# Rebind the display backend's findings source to the adopted session id:
-				# on_session already ran in setup with the INITIAL id, so without this the
-				# TUI findings panel keeps querying the pre-resume session (shows nothing).
-				if getattr(self.backend, "owns_display", False):
-					self.backend.on_session(
-						self.context.get("workspace_id", ""), dict(self.context), self.session_id)
-				# restore_history_from_db seeds system_prompt; no prompt exists yet (asked
-				# interactively below), so seed the same "chat" default `_detect_mode()`
-				# uses — the user's next answer re-detects the real mode and overwrites it.
+				self.session_id = self.context["session_id"] = session["session_id"]
+				if self.backend.owns_display:
+					self.backend.on_session(self.context.get("workspace_id", ""), dict(self.context), self.session_id)
 				self.mode = self.mode or "chat"
 				self._rebuild_prompt_and_tools()
-				with maybe_status("[bold orange3]Loading session…[/]", spinner="dots"):
-					self.history = restore_history_from_db(
-						self.session_id, self._get_query_engine(),
-						model=self.model, encryptor=self.encryptor, system_prompt=self.system_prompt)
-				# Placeholders minted by earlier turns must still decrypt in tool calls/display.
-				self._restore_pii_map()
-				# Show the prior conversation + findings on the console (the unified
-				# restore only rebuilds in-memory history; replay_session did this for
-				# the legacy path, so print it here to keep resume UX consistent). Skip it
-				# when a frontend owns the display (the TUI) — a raw console print would
-				# corrupt its screen; the restored history still drives the LLM either way.
-				if not getattr(self.backend, "owns_display", False):
-					print_session_results(session)
-			else:
-				# Legacy session: its docs carry no `_context.session_id`, so the unified
-				# restore would rebuild empty history. Fall back to the local
-				# history.json replay instead.
-				with maybe_status("[bold orange3]Loading session…[/]", spinner="dots"):
-					self.history = replay_session(session)
-				# This run keeps its fresh session id, so seed the placeholder map from the
-				# PRIOR session's stored map (its id is in the session's runner info). A chat
-				# saved by an older version without a local report has no known id: seed from
-				# every map of the workspace then.
-				store_session_id = session.get("store_session_id")
-				self._restore_pii_map(session_id=store_session_id, any_session=not store_session_id)
-				# Re-key the restored map under THIS run's id right away: the next save points
-				# the session file at this id, so a later resume must find the map here even
-				# if this run ends before minting a new placeholder.
-				self._persist_pii_map()
-			if self.history is None:
+			with maybe_status("[bold orange3]Loading session…[/]", spinner="dots"):
+				loaded = load(self.session_id, self._get_query_engine(), self.encryptor, saved=session)
+			if not loaded.found:
 				yield Error(message="Failed to restore session.")
 				return
+			self.history = loaded.history
+			self.encryptor.pii_map.update(loaded.pii_map)
+			self.encryptor.hash_map.update(loaded.hash_map)
+			if session.get("session_id"):
+				self.history.set_system(self.encryptor.encrypt(self.system_prompt))
+				if not self.backend.owns_display:
+					print_session_results(session)
+			else:
+				print_session_results(session)
+				self._persist_pii_map()  # under this run's session id, where the next resume looks for it
 			# Replay the restored conversation into a display-owning frontend (the TUI) so the
 			# user sees where they left off. The console path uses print_session_results above;
 			# the TUI can't take a raw print, and the report's ai docs may be empty for legacy
@@ -690,101 +659,27 @@ class ai(PythonRunner):
 				'`mongodb` driver is in the runner context.'
 			)
 
-		# Skip replay of an already-completed turn — acks_late can redeliver the
-		# same celery_id after a worker crash; without this marker we'd re-run every
-		# tool action and re-bill tokens.
-		turn_uuid = self._turn_uuid()
-		if turn_uuid and self._turn_completed_marker(turn_uuid, query_engine):
-			self.debug(f'idempotency: turn {turn_uuid} already completed; skipping replay', sub='llm')
+		session = load(self.session_id, query_engine, self.encryptor, celery_id=self._turn_uuid())
+		if session.completed:
 			return True
-
-		# Look for prior `_type:"ai"` docs for this session
-		try:
-			prior = query_engine.search({"_type": "ai", "_context.session_id": self.session_id}, limit=1)
-		except Exception as e:  # noqa: BLE001 - backend errors must not crash the worker
-			self.debug(f'remote resume: failed to query prior docs: {e}', sub='llm')
-			prior = None
-
-		if not prior:
-			# Fresh conversation: nothing to restore, fall through to normal start.
+		if not session.found:
 			return False
-
-		# Resolve the user's new prompt (the message that triggered this respawn)
 		self.prompt = self._resolve_prompt()
-
-		# Session metadata
 		if not self.session_name:
 			self.session_name = _truncate_label(self.prompt, self.prompt)
 		self.context["session_name"] = self.session_name
-
-		# Restore a prior user PIN before detecting. `_resolve_opts` recomputed
-		# `mode_is_auto` from the incoming run-opt, which on a respawn is usually empty/
-		# "auto" — so a mode the user pinned via `switch_mode` (persisted as
-		# `ai_mode_is_auto=False`) would otherwise be lost and this turn re-detected. Only
-		# restore when the incoming opt itself left the session auto (so an explicit new
-		# pin from the client still wins); read the pinned mode from the persisted docs.
-		if getattr(self, "mode_is_auto", True):
-			try:
-				pinned = query_engine.search({
-					"_type": "ai", "_context.session_id": self.session_id,
-					"_context.ai_mode_is_auto": False,
-				}, limit=1)
-			except Exception as e:  # noqa: BLE001 - a lookup must not crash the worker
-				self.debug(f'resume: pin lookup failed: {e}', sub='llm')
-				pinned = None
-			if pinned:
-				pinned_mode = normalize_mode(pinned[0].get("mode") or (pinned[0].get("_context") or {}).get("ai_mode"))
-				if pinned_mode in MODES:
-					self.mode_is_auto = False
-					self.mode = pinned_mode
-					self.context["ai_mode_is_auto"] = False
-
-		# Carry the last auto-detected mode across a resume. A respawned worker starts at
-		# the default ("chat"), so `_detect_mode`'s no-de-escalation clamp (F3) would have
-		# no prior mode to anchor to — an AUTO session that had escalated to scan/exploit
-		# then silently drops back to chat on the resumed turn (e.g. answering "Sure" to a
-		# follow-up re-classifies as chat). Seed `self.mode` from the newest persisted doc
-		# that carries a concrete mode so the clamp preserves it (escalation and
-		# scan<->exploit stay free; only the silent drop to chat is blocked). Skip when a
-		# pin was just restored above (hard-set modes don't re-detect anyway).
-		if getattr(self, "mode_is_auto", True):
-			try:
-				mode_docs = query_engine.search({
-					"_type": "ai", "_context.session_id": self.session_id,
-					"mode": {"$in": [*MODES, *MODE_ALIASES]},
-				})
-			except Exception as e:  # noqa: BLE001 - a lookup must not crash the worker
-				self.debug(f'resume: last-mode lookup failed: {e}', sub='llm')
-				mode_docs = None
-			if mode_docs:
-				last_mode = normalize_mode(max(mode_docs, key=lambda d: d.get("_timestamp", 0)).get("mode"))
-				if last_mode in MODES:
-					self.mode = last_mode
-
-		# Remember the mode restored from the persisted session (the last-mode lookup
-		# above) BEFORE re-detecting, so a stale respawn prompt can't silently reset it.
+		if self.mode_is_auto and session.mode:
+			self.mode = session.mode
+			if session.pinned:
+				self.mode_is_auto = self.context["ai_mode_is_auto"] = False
 		restored_mode = self.mode
-
-		# Detect mode (defaults to chat) and build the system prompt + tools
 		self._detect_mode()
 		self.system_prompt = self._system_prompt_for(self.mode)
-
-		# Prompts an earlier run left parked: one answered while the task was stopped
-		# is `answered`, so it is not touched and the restore below threads its answer
-		# into the history; one still pending was superseded by the message that
-		# respawned this run, so resolve it. Done BEFORE the restore read, so an answer
-		# either lands first (and is restored) or finds the prompt no longer pending.
-		self._resolve_parked_prompts(query_engine)
-
-		# Rebuild history from the channel docs (text-only; see restore_history_from_db)
-		self.history = restore_history_from_db(
-			self.session_id, query_engine, model=self.model,
-			encryptor=self.encryptor, system_prompt=self.system_prompt)
+		self.history = session.history
 		self.history.model = self.model
-
-		# Seed the encryptor's map so tokens minted by earlier turns still decrypt
-		# (else `[IPV4:...]`/`[HOST:...]` leak into shell commands + scope checks).
-		self._restore_pii_map()
+		self.history.set_system(self.encryptor.encrypt(self.system_prompt))
+		self.encryptor.pii_map.update(session.pii_map)
+		self.encryptor.hash_map.update(session.hash_map)
 
 		# Append the new user message that respawned the conversation — but ONLY if it
 		# isn't already the tail of the restored history. A respawn's run_opts["prompt"]
@@ -832,7 +727,7 @@ class ai(PythonRunner):
 		"""
 		if self.interactive == "remote":
 			return
-		save_history(self.history, self.reports_folder, debug_fn=self.debug, session_id=self.session_id)
+		save(self.history, self.reports_folder, session_id=self.session_id)
 
 	# -------------------------------------------------------------------------
 	# Turn-level idempotency (remote/Celery redelivery)
@@ -847,20 +742,6 @@ class ai(PythonRunner):
 		"""
 		return (self.context or {}).get("celery_id")
 
-	def _turn_completed_marker(self, turn_uuid, query_engine):
-		"""Return the persisted completion marker for ``turn_uuid``, or None."""
-		try:
-			docs = query_engine.search({
-				"_type": "ai",
-				"ai_type": "turn_completed",
-				"_context.session_id": self.session_id,
-				"extra_data.turn_uuid": turn_uuid,
-			}, limit=1)
-		except Exception as e:  # noqa: BLE001 - a marker query must not crash the worker
-			self.debug(f'idempotency: marker query failed: {e}', sub='llm')
-			return None
-		return docs[0] if docs else None
-
 	def _mark_turn_completed(self):
 		"""Persist a turn-completion marker once the turn is durably done.
 
@@ -874,12 +755,7 @@ class ai(PythonRunner):
 		turn_uuid = self._turn_uuid()
 		if not turn_uuid:
 			return
-		self.add_result(Ai(
-			content="",
-			ai_type="turn_completed",
-			status="completed",
-			extra_data={"turn_uuid": turn_uuid},
-		), print=False)
+		self.add_result(turn_marker(turn_uuid), print=False)
 
 	def _persist_pii_map(self):
 		"""Persist the encryptor's placeholder->value map for this session.
@@ -905,50 +781,14 @@ class ai(PythonRunner):
 		size = len(self.encryptor.pii_map) + len(self.encryptor.hash_map)
 		if size == getattr(self, "_pii_map_persisted_size", 0):
 			return
-		payload = {"pii_map": dict(self.encryptor.pii_map), "hash_map": dict(self.encryptor.hash_map)}
 		try:
-			modified = self._get_query_engine().update(
-				{"_type": "ai", "ai_type": "pii_map", "_context.session_id": self.session_id},
-				{"$set": {"extra_data": payload}},
-			)
+			item = pii_map_update(self._get_query_engine(), self.session_id, self.encryptor)
 		except Exception as e:  # noqa: BLE001 - persistence best-effort; never crash the run
 			self.debug(f'pii_map persist failed: {e}', sub='llm')
 			return
-		if not modified:
-			# No existing doc yet — insert one; subsequent turns update it in place.
-			self.add_result(Ai(content="", ai_type="pii_map", extra_data=payload), print=False)
+		if item is not None:
+			self.add_result(item, print=False)
 		self._pii_map_persisted_size = size
-
-	def _restore_pii_map(self, session_id=None, any_session=False):
-		"""Seed the encryptor's map from the persisted session doc (see _persist_pii_map).
-
-		Runs on every resume path (remote respawn and local resume alike) through the active
-		store, so it behaves the same on every driver. ``session_id`` names the PRIOR session
-		when the resumed run keeps a fresh id (local resume of a session whose report carries
-		no ai results). ``any_session`` reads the maps of every session of the workspace, for a
-		chat whose session id is unknown: a placeholder is a salted hash of its type and value
-		only, so it stands for the same value in every session. Every stored version is merged
-		(the map only grows): the json store is append-only, so an early-break ``limit=1`` read
-		could return a stale first version.
-		"""
-		session_id = session_id or self.session_id
-		if not self.encryptor.enabled or not (session_id or any_session):
-			return
-		query = {"_type": "ai", "ai_type": "pii_map"}
-		if not any_session:
-			query["_context.session_id"] = session_id
-		try:
-			# the ONLY read allowed to reach this internal doc (normal queries never return it)
-			docs = self._get_query_engine().search(query, include_internal=True)
-		except Exception as e:  # noqa: BLE001 - restore best-effort; a fresh map still works forward
-			self.debug(f'pii_map restore failed: {e}', sub='llm')
-			return
-		if not docs:
-			self.debug(f'pii_map restore: no stored map for {"the workspace" if any_session else session_id}', sub='llm')
-		for doc in sorted(docs or [], key=lambda d: d.get("_timestamp", 0)):
-			ed = doc.get("extra_data") or {}
-			self.encryptor.pii_map.update(ed.get("pii_map") or {})
-			self.encryptor.hash_map.update(ed.get("hash_map") or {})
 
 	# -------------------------------------------------------------------------
 	# _run_loop: main LLM interaction loop
@@ -1417,23 +1257,6 @@ class ai(PythonRunner):
 			return
 		if parked:
 			self.debug(f'parked {parked} unanswered prompt(s)', sub='llm')
-
-	def _resolve_parked_prompts(self, query_engine):
-		"""On resume, resolve parked prompts superseded by the respawning message (best-effort).
-
-		``query_engine`` is passed explicitly: the backend's own engine is only wired
-		once ``_run_loop`` starts, after this runs.
-		"""
-		backend = getattr(self, "backend", None)
-		if backend is None:
-			return
-		try:
-			resolved = backend.resolve_parked_prompts(self.session_id, query_engine=query_engine)
-		except Exception as e:  # noqa: BLE001 - must never fail the run
-			self.debug(f'resolve parked prompts failed: {e}', sub='llm')
-			return
-		if resolved:
-			self.debug(f'resolved {resolved} parked prompt(s)', sub='llm')
 
 	def _teardown_isolation(self):
 		"""Remove this run's --isolated sandbox container at turn end (best-effort, idempotent).

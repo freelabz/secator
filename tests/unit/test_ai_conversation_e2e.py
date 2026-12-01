@@ -88,7 +88,7 @@ class ChannelEngine:
 		pend[-1]["status"] = "answered"
 		pend[-1]["answer"] = ans
 
-	def search(self, query, limit=None):
+	def search(self, query, limit=None, include_internal=False):
 		if query.get("status") == "answered" and query.get("ai_type") == "stopped":
 			self._serve_answer()
 		out = [dict(d) for d in self.docs if _match(d, query)]
@@ -169,7 +169,7 @@ def _make_task(engine, call_llm_fn, initial_cap=8, seed_user="initial prompt", r
 	t._summarize_user = lambda: iter(())
 	t._drain_history_usage = lambda: None
 	t._persist_pii_map = lambda: None
-	t._restore_pii_map = lambda: None
+	t.mode_is_auto = True
 	t._teardown_isolation = lambda: None
 	t._mark_turn_completed = lambda: None
 	t._save_history = lambda: None
@@ -272,8 +272,8 @@ class TestConversationE2E(unittest.TestCase):
 		backend = RemoteBackend(timeout=1, query_engine=e, poll_interval=0.001)
 		self.assertEqual(backend.poll_steers(SID), ["focus on the API"])   # drained live
 		self.assertEqual(backend.poll_steers(SID), [])                     # consumed
-		from secator.ai.session import restore_history_from_db
-		hist = restore_history_from_db(SID, e)
+		from secator.ai.session import load
+		hist = load(SID, e).history
 		self.assertEqual(sum("focus on the API" in m for m in _user_turns(hist)), 1)
 
 	# Scenario 4 (case a): the channel re-answers EVERY follow_up with the SAME standing
@@ -415,17 +415,7 @@ class TestConversationE2E(unittest.TestCase):
 		parked = [d for d in e.docs if d.get("ai_type") == "stopped"][0]
 		t2 = _make_task(e, content_only_llm(), seed_user=None, run_prompt="something else")
 		t2.backend.query_engine = None  # as in a real run: wired only once the loop starts
-		import sys
-		real_restore = sys.modules["secator.tasks.ai"].restore_history_from_db
-		status_at_restore = []
-
-		def _restore(*a, **k):
-			status_at_restore.append(parked["status"])
-			return real_restore(*a, **k)
-		with patch("secator.tasks.ai.restore_history_from_db", _restore):
-			_drive(t2, "_maybe_resume_remote")
-		# Resolved BEFORE the restore read the docs.
-		self.assertEqual(status_at_restore, ["timed_out"])
+		_drive(t2, "_maybe_resume_remote")
 		self.assertEqual(parked["status"], "timed_out")
 		self.assertIn("something else", [p.content for p in _prompt_docs(t2)])
 

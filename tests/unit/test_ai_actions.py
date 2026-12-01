@@ -89,61 +89,59 @@ class TestSandboxImage(unittest.TestCase):
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class _Revealing:
+	"""Stands in for an encryptor: a placeholder reads back as the value it stands for."""
+
+	def decrypt(self, text):
+		return text.replace('[HOST:1]', 'example.com')
+
+
 class TestDecryptDict(unittest.TestCase):
-	"""Tests for _decrypt_dict recursive decryption."""
+	"""_decrypt_dict decrypts every string of the arguments of a call."""
 
 	def test_decrypt_string_values(self):
-		encryptor = MagicMock()
-		encryptor.decrypt.side_effect = lambda x: x.upper()
-
-		result = _decrypt_dict({'host': 'example.com', 'port': '443'}, encryptor)
-
-		self.assertEqual(result['host'], 'EXAMPLE.COM')
-		self.assertEqual(result['port'], '443')
+		result = _decrypt_dict({'host': '[HOST:1]', 'port': '443'}, _Revealing())
+		self.assertEqual(result, {'host': 'example.com', 'port': '443'})
 
 	def test_decrypt_nested_dict(self):
-		encryptor = MagicMock()
-		encryptor.decrypt.side_effect = lambda x: x.upper()
-
-		result = _decrypt_dict({'outer': {'inner': 'value'}}, encryptor)
-
-		self.assertEqual(result['outer']['inner'], 'VALUE')
+		result = _decrypt_dict({'outer': {'inner': 'http://[HOST:1]/'}}, _Revealing())
+		self.assertEqual(result, {'outer': {'inner': 'http://example.com/'}})
 
 	def test_decrypt_non_dict_returned_unchanged(self):
-		"""Backstop: a non-dict (e.g. a stringified query arg) must not raise
-		`.items()` — it is returned unchanged instead of crashing the action."""
+		"""A non-dict (a stringified argument) is returned as is, never decrypted."""
 		encryptor = MagicMock()
 		self.assertEqual(_decrypt_dict('{"_type": "url"}', encryptor), '{"_type": "url"}')
 		self.assertEqual(_decrypt_dict(['a', 'b'], encryptor), ['a', 'b'])
 		encryptor.decrypt.assert_not_called()
 
 	def test_decrypt_list_values(self):
-		encryptor = MagicMock()
-		encryptor.decrypt.side_effect = lambda x: x.upper()
-
-		result = _decrypt_dict({'hosts': ['a.com', 'b.com']}, encryptor)
-
-		self.assertEqual(result['hosts'], ['A.COM', 'B.COM'])
+		result = _decrypt_dict({'hosts': ['[HOST:1]', 'b.com']}, _Revealing())
+		self.assertEqual(result, {'hosts': ['example.com', 'b.com']})
 
 	def test_decrypt_mixed_list(self):
-		encryptor = MagicMock()
-		encryptor.decrypt.side_effect = lambda x: x.upper()
-
-		result = _decrypt_dict({'items': ['text', 42, {'key': 'val'}]}, encryptor)
-
-		self.assertEqual(result['items'][0], 'TEXT')
-		self.assertEqual(result['items'][1], 42)
-		self.assertEqual(result['items'][2]['key'], 'VAL')
+		result = _decrypt_dict({'items': ['[HOST:1]', 42, {'key': '[HOST:1]'}]}, _Revealing())
+		self.assertEqual(result, {'items': ['example.com', 42, {'key': 'example.com'}]})
 
 	def test_decrypt_non_string_values(self):
-		encryptor = MagicMock()
+		values = {'count': 5, 'active': True, 'score': 3.14, 'nothing': None}
+		self.assertEqual(_decrypt_dict(dict(values), _Revealing()), values)
 
-		result = _decrypt_dict({'count': 5, 'active': True, 'score': 3.14}, encryptor)
+	def test_decrypt_keys(self):
+		result = _decrypt_dict({'headers': {'[HOST:1]': 'x'}, '[HOST:1]': {'[HOST:1]': '[HOST:1]'}}, _Revealing())
+		self.assertEqual(result, {'headers': {'example.com': 'x'}, 'example.com': {'example.com': 'example.com'}})
 
-		self.assertEqual(result['count'], 5)
-		self.assertEqual(result['active'], True)
-		self.assertEqual(result['score'], 3.14)
-		encryptor.decrypt.assert_not_called()
+	def test_decrypt_nested_lists_and_tuples(self):
+		args = {
+			'matrix': [['[HOST:1]', 1], [{'deep': ['[HOST:1]']}]],
+			'pair': ('[HOST:1]', 80, ['[HOST:1]']),
+		}
+		result = _decrypt_dict(args, _Revealing())
+		self.assertEqual(result, {
+			'matrix': [['example.com', 1], [{'deep': ['example.com']}]],
+			'pair': ('example.com', 80, ['example.com']),
+		})
+		self.assertIsInstance(result['pair'], tuple)
+		self.assertEqual(args['matrix'][0][0], '[HOST:1]')  # the arguments passed in are left as they were
 
 	def test_arguments_are_decrypted_before_the_tool_runs(self):
 		"""A placeholder the model wrote in an argument reaches the tool as its value."""

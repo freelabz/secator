@@ -269,41 +269,16 @@ class TestRemoteBackend(unittest.TestCase):
 		query, _ = mock_engine.update.call_args[0]
 		self.assertEqual(query["extra_data.prompt_uuid"], "stop-uuid")
 
-	def test_resolve_parked_prompts_only_matches_parked_pending(self):
-		"""Resume resolves parked, still-pending prompts (one update each) as timed_out."""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [
-			{"extra_data": {"prompt_uuid": "p2", "run_ended": True}},
-			{"extra_data": {"prompt_uuid": "p1", "run_ended": True}},
-		]
-		# The engine is passed in: on resume the backend's own is not wired yet.
-		backend = RemoteBackend(timeout=60)
-		self.assertEqual(backend.resolve_parked_prompts("s1", query_engine=mock_engine), 2)
-		search_query = mock_engine.search.call_args[0][0]
-		self.assertEqual(search_query["status"], "pending")
-		self.assertIs(search_query["extra_data.run_ended"], True)
-		calls = [c[0] for c in mock_engine.update.call_args_list]
-		self.assertEqual([q["extra_data.prompt_uuid"] for q, _ in calls], ["p1", "p2"])
-		for query, update in calls:
-			self.assertEqual(query["status"], "pending")
-			self.assertIs(query["extra_data.run_ended"], True)
-			self.assertEqual(update, {"$set": {"status": "timed_out"}})
-
-	def test_park_and_resolve_are_best_effort(self):
+	def test_park_is_best_effort(self):
 		"""No engine, no prompts or a backend error never raises."""
 		from secator.ai.interactivity import RemoteBackend, AutoBackend
 		self.assertEqual(RemoteBackend(timeout=60).park_raised_prompts("s1"), 0)
-		self.assertEqual(RemoteBackend(timeout=60).resolve_parked_prompts("s1"), 0)
 		self.assertEqual(AutoBackend().park_raised_prompts("s1"), 0)
-		self.assertEqual(AutoBackend().resolve_parked_prompts("s1"), 0)
 		mock_engine = MagicMock()
 		mock_engine.update.side_effect = RuntimeError("db down")
-		mock_engine.search.side_effect = RuntimeError("db down")
 		backend = RemoteBackend(timeout=60, query_engine=mock_engine)
 		backend._raised_prompt_uuids.add("u1")
 		self.assertEqual(backend.park_raised_prompts("s1"), 0)
-		self.assertEqual(backend.resolve_parked_prompts("s1"), 0)
 
 	def test_build_pending_prompt_stamps_permission_prompt_uuid(self):
 		"""A permission pending doc carries its prompt_uuid in extra_data."""

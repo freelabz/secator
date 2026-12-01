@@ -340,11 +340,14 @@ class NullEncryptor:
 
 
 def _decrypt_dict(d: Dict, encryptor: Any) -> Dict:
-	"""Decrypt every string value of a dict, recursively; a non-dict (a stringified argument) is returned as is."""
-	if not isinstance(d, dict):
-		return d
-
+	"""Decrypt every string of a dict, keys and nested containers included; a non-dict (a stringified argument) is returned as is."""  # noqa: E501
 	def decrypt(value):
-		return encryptor.decrypt(value) if isinstance(value, str) else _decrypt_dict(value, encryptor)
+		if isinstance(value, str):
+			return encryptor.decrypt(value)
+		if isinstance(value, dict):
+			return {decrypt(k): decrypt(v) for k, v in value.items()}
+		if isinstance(value, (list, tuple)):
+			return type(value)(decrypt(v) for v in value)
+		return value
 
-	return {k: [decrypt(i) for i in v] if isinstance(v, list) else decrypt(v) for k, v in d.items()}
+	return decrypt(d) if isinstance(d, dict) else d

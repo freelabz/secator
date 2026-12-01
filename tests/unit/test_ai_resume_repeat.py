@@ -7,7 +7,7 @@ turn.
 
 Harness: a stateful in-memory FakeQueryEngine with the Mongo semantics the resume
 path relies on (dotted-path equality + `$in` + `$set`), driving the REAL
-`restore_history_from_db`, `RemoteBackend` polling, and `ai._maybe_resume_remote`.
+`load`, `RemoteBackend` polling, and `ai._maybe_resume_remote`.
 
 Scenario -> result matrix (asserted below):
   1. follow_up timed out, resumes w/ answered prompt  -> REPEAT (answer x2)   [bug]
@@ -29,7 +29,7 @@ from secator.definitions import ADDONS_ENABLED
 HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
-	from secator.ai.session import restore_history_from_db
+	from secator.ai.session import load
 	from secator.ai.interactivity import RemoteBackend
 	from secator.output_types import Ai as AiOut, Warning as WarningOut
 	from secator.ai.history import ChatHistory
@@ -71,7 +71,7 @@ class FakeQueryEngine:
 		self.docs = [copy.deepcopy(d) for d in (docs or [])]
 		self.backend = type("B", (), {"name": backend_name})()
 
-	def search(self, query, limit=None):
+	def search(self, query, limit=None, include_internal=False):
 		out = [d for d in self.docs if _match(d, query)]
 		return copy.deepcopy(out[:limit] if limit else out)
 
@@ -91,7 +91,7 @@ def _make_resume_task(engine, prompt, celery_id="celery-1"):
 	"""A real `ai` runner on the remote channel, as `_maybe_resume_remote` finds it.
 
 	Only the LLM/mode/isolation collaborators are stubbed; the resume logic,
-	`_resolve_prompt`, `restore_history_from_db` and `_emit_user_prompt` are REAL."""
+	`_resolve_prompt`, `load` and `_emit_user_prompt` are REAL."""
 	t = _make_loop_task(
 		mode="auto", subagent=False, interactive="remote", prompt=prompt,
 		context={"session_id": SID, "celery_id": celery_id})
@@ -172,7 +172,7 @@ class TestAiResumeRepeat(unittest.TestCase):
 		backend.poll_steers(SID)  # active run drains it -> consumed
 		# Resume: history rebuilt fresh; the consumed steer appears once (as a real turn),
 		# and is NOT re-served as a new pending prompt.
-		hist = restore_history_from_db(SID, eng)
+		hist = load(SID, eng).history
 		interjections = [m for m in _user_turns(hist) if "CSV_SCOPE" in m]
 		self.assertEqual(len(interjections), 1)
 		# steer stays consumed (not flipped back to pending by resume)
@@ -335,7 +335,7 @@ class _ApiAnswerEngine(FakeQueryEngine):
 		pend[-1]["answer"] = CSV
 		self.answered += 1
 
-	def search(self, query, limit=None):
+	def search(self, query, limit=None, include_internal=False):
 		if query.get("status") == "answered" and query.get("ai_type") == "stopped":
 			self._api_answer()
 		return super().search(query, limit)
@@ -373,7 +373,6 @@ def _drive_content_only_loop(engine, initial_cap=8, llm_fn=None):
 	t._summarize_user = lambda: iter(())
 	t._drain_history_usage = lambda: None
 	t._persist_pii_map = lambda: None
-	t._restore_pii_map = lambda: None
 	t._teardown_isolation = lambda: None
 	t._mark_turn_completed = lambda: None
 	t._save_history = lambda: None

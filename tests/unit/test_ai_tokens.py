@@ -234,7 +234,7 @@ def _loop_patches(task, responses):
 		stack.enter_context(patch('secator.tasks.ai.call_llm', side_effect=responses))
 		stack.enter_context(patch('secator.ai.history.get_context_window', return_value=8000))
 		stack.enter_context(patch('secator.tasks.ai.get_context_window', return_value=8000))
-		stack.enter_context(patch('secator.tasks.ai.save_history'))
+		stack.enter_context(patch('secator.tasks.ai.save'))
 		stack.enter_context(patch.object(type(task), 'reports_folder', property(lambda self: None)))
 		stack.enter_context(patch.object(ai, '_summarize_auto', return_value=iter(())))
 		stack.enter_context(patch.object(ai, '_summarize_user', return_value=iter(())))

@@ -123,9 +123,10 @@ def _write_chat(reports, with_report=False):
 def _resume(store, probes):
 	"""Resume the latest chat; the model calls update_plan once per probe, then stops.
 
-	Returns the plan texts that ran, the rejected calls' reasons, the ``_restore_pii_map``
-	kwargs, the messages sent to the model, the debug lines and the runner."""
+	Returns the plan texts that ran, the rejected calls' reasons, the session id each read of
+	the maps of a saved history asked for, the messages sent to the model and the runner."""
 	import sys
+	from secator.ai import compat
 	from secator.ai.interactivity import InteractivityBackend
 	from secator.ai.session import list_sessions
 	from secator.tasks.ai import ai as AiTask
@@ -143,7 +144,7 @@ def _resume(store, probes):
 		def ask_user(self, question, choices, session_id, prompt_type='stopped', **context):
 			return {'answer': self.answers.pop(0)} if self.answers else None
 
-	calls, restores, debug = [], [], []
+	calls, map_reads = [], []
 
 	def llm(messages, *a, **k):
 		calls.append(messages)
@@ -151,11 +152,11 @@ def _resume(store, probes):
 			return {'content': '', 'usage': {}, 'tool_calls': [_plan_call(f'c{i}', p) for i, p in enumerate(probes)]}
 		return {'content': 'done', 'tool_calls': [], 'usage': {}}
 
-	restore = AiTask._restore_pii_map
+	saved_maps = compat.saved_maps
 
-	def spy(runner, *a, **k):
-		restores.append(k)
-		return restore(runner, *a, **k)
+	def spy(engine, session_id):
+		map_reads.append(session_id)
+		return saved_maps(engine, session_id)
 
 	with contextlib.ExitStack() as stack:
 		stack.enter_context(mock.patch.object(aimod, 'call_llm', llm))
@@ -164,8 +165,7 @@ def _resume(store, probes):
 			aimod, 'show_session_picker', lambda sessions=None: (sessions or list_sessions())[0]))
 		stack.enter_context(mock.patch.object(aimod.time, 'sleep', lambda *a: None))
 		stack.enter_context(mock.patch.object(AiTask, '_get_query_engine', lambda runner: store.engine()))
-		stack.enter_context(mock.patch.object(AiTask, '_restore_pii_map', spy))
-		stack.enter_context(mock.patch.object(AiTask, 'debug', lambda runner, msg, *a, **k: debug.append(str(msg))))
+		stack.enter_context(mock.patch.object(compat, 'saved_maps', spy))
 		task = AiTask(
 			[], mode='chat', model='gpt-4o', interactive='local', headless=True, sync=True,
 			print_item=False, print_line=False, print_cmd=False, sensitive=True, resume=True,
@@ -181,7 +181,7 @@ def _resume(store, probes):
 	plans = [i['extra_data']['items'][0]['text'] for i in items if isinstance(i, dict) and i.get('ai_type') == 'plan']
 	rejected = [i['extra_data']['reason'] for i in items if isinstance(i, dict)
 	            and i.get('ai_type') == 'tool_result' and (i.get('extra_data') or {}).get('error')]
-	return NS(plans=plans, rejected=rejected, restores=restores, calls=calls, debug=debug, task=task)
+	return NS(plans=plans, rejected=rejected, map_reads=map_reads, calls=calls, task=task)
 
 
 @pytest.mark.parametrize('driver', ['json', 'sqlite', 'mongodb', 'api'])
@@ -199,27 +199,27 @@ def test_old_chat_resolves_its_map_then_resumes_directly(reports, driver, with_r
 		assert OTHER not in run.task.encryptor.pii_map.values()
 		assert HOST not in json.dumps(run.calls)
 		# a known id (runner info in the report) is read directly, an unknown one from every map
-		assert run.restores[0]['any_session'] is not with_report
+		assert run.map_reads == ([OLD_SID] if with_report else [''])
 		# the session file now points at the id the map was re-keyed under
 		session_file = reports / WS / 'tasks' / '0' / 'session.json'
 		assert json.loads(session_file.read_text()) == {'session_id': run.task.session_id}
 
 		again = _resume(store, [f'probe {ph_host}'])
 		assert again.plans == [f'probe {HOST}']
-		assert not any(k.get('any_session') for k in again.restores)
+		assert all(again.map_reads)
 	finally:
 		store.close()
 
 
 def test_no_map_stored_degrades_cleanly(reports):
 	"""A run killed before its map was stored: no crash, the model keeps its placeholders, a
-	call using one is rejected (never run with the literal placeholder), one debug line."""
+	call using one is rejected (never run with the literal placeholder)."""
 	ph_host, _ = _write_chat(reports)
 	run = _resume(_Store('json', reports), [f'probe {ph_host}'])
 	assert run.plans == []
 	assert len(run.rejected) == 1 and ph_host in run.rejected[0]
 	assert ph_host in json.dumps(run.calls)
-	assert [m for m in run.debug if 'no stored map' in m] == ['pii_map restore: no stored map for the workspace']
+	assert run.task.encryptor.pii_map == {}
 
 
 def test_partial_map_stored_resolves_what_it_has(reports):

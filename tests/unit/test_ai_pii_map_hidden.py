@@ -174,14 +174,16 @@ class TestModelFacingPaths(unittest.TestCase):
 		finally:
 			shutil.rmtree(tmp)
 
-	def test_restore_history_never_feeds_the_map_to_the_model(self):
-		from secator.ai.session import restore_history_from_db
+	def test_loaded_session_never_feeds_the_map_to_the_model(self):
+		from secator.ai.session import load
 
 		class Engine:
 			def search(self, query, **kw):
 				return [dict(RESPONSE, message={"role": "assistant", "content": "hello"}), dict(PII)]
-		h = restore_history_from_db("s1", Engine())
-		self.assertNotIn(SECRET, json.dumps(h.messages))
+		session = load("s1", Engine())
+		self.assertEqual(session.pii_map, PII["extra_data"]["pii_map"])
+		self.assertEqual(session.history.messages, [{"role": "assistant", "content": "hello"}])
+		self.assertNotIn(SECRET, json.dumps(session.history.to_messages()))
 
 	def test_session_results_printout_skips_the_map(self):
 		from secator.ai.session import print_session_results
