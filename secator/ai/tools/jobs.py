@@ -122,7 +122,7 @@ class Jobs:
 
 	def drain(self, ctx):
 		"""Pass on what the jobs produced since the last drain, then a record of each job whose status changed."""
-		from secator.ai.tools.pipeline import _keep
+		from secator.ai.tools.pipeline import _keep, as_dicts
 		seen = len(ctx.results)
 		for job in list(self.jobs.values()):
 			new = job.items[job.drained:]
@@ -133,7 +133,7 @@ class Jobs:
 			if job.recorded != job.status:
 				job.recorded = job.status
 				yield job.record(result_context(job.call, ctx))
-		ctx.results[seen:] = [r.toDict() if isinstance(r, OutputType) else r for r in ctx.results[seen:]]
+		as_dicts(ctx.results, seen)
 
 	def wait(self, pause):
 		"""Wait until a job ends, unless one already ended that the model was not told about."""

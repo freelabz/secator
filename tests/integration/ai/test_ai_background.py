@@ -8,7 +8,6 @@ import pytest
 from tests.integration.ai.conftest import FINAL_STATUSES
 from tests.integration.ai.scripted import Turn, call, say, tools
 
-
 def _records(run, status=None):
 	"""The background_job records the run stored."""
 	return [r for r in run.stored('ai') if r.get('ai_type') == 'background_job'
@@ -52,6 +51,21 @@ def test_check_and_query_in_one_turn_on_the_json_driver(run_ai, order):
 	], context={'drivers': ['json']})
 	assert 'bg-finished' in run.tool_result('chk')
 	assert 'has no attribute' not in run.tool_result('q'), run.tool_result('q')
+
+
+@pytest.mark.parametrize('first', [[], ['check']], ids=['mode_change', 'check_and_mode_change'])
+def test_a_query_after_a_mode_change_in_one_turn_on_the_json_driver(run_ai, first):
+	"""A mode change ends a segment: the query after it reads the items before it (json store)."""
+	before = [call('check_background_jobs', id='chk', job_ids=['bg-1'])] if first else []
+	job = [tools(call('run_shell', id='bg', command='echo bg-finished', description='Short', background=True))]
+	run = run_ai(f'bg_query_after_mode_change_{len(first)}', [
+		*(job if first else []),
+		Turn(calls=[*before, call('change_mode', id='mode', mode='exploit'), call('query_workspace', id='q', query={
+			'_type': 'ai', 'ai_type': 'mode_changed'})], delay=2),
+		say('done'),
+	], context={'drivers': ['json']})
+	assert '"status":"success"' in run.tool_result('q').replace(' ', ''), run.tool_result('q')
+	assert 'exploit' in run.tool_result('q')
 
 
 def test_two_background_and_one_foreground_in_one_turn(run_ai):
