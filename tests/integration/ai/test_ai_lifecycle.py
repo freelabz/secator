@@ -39,9 +39,11 @@ def test_drivers_persist_runs_and_findings(run_ai, lab, driver, request):
 	tag = f'life_driver_{driver}'
 	url = f'{lab.url}/login'
 	ctx = driver_context(driver, session_id=f'sess-{tag}')
+	# One call per turn: the sqlite driver shares one connection between threads, and the runners of a
+	# batch write through it at the same time.
 	run = run_ai(tag, [
-		tools(call('run_task', id='t', name='httpx', targets=[url], description='Probe'),
-		      call('run_shell', id='sh', command='echo drv', description='Shell')),
+		tools(call('run_task', id='t', name='httpx', targets=[url], description='Probe')),
+		tools(call('run_shell', id='sh', command='echo drv', description='Shell')),
 		tools(call('add_finding', id='add', _type='vulnerability',
 		           fields={'name': f'Login exposed {driver}', 'matched_at': url, 'severity': 'low'})),
 		tools(call('query_workspace', id='q', query={'_type': 'vulnerability', 'matched_at': url,
