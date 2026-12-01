@@ -613,9 +613,26 @@ class TestCapMessage(unittest.TestCase):
 		out = cap_message(msg)
 		assert len(out["content"]) <= MAX_PERSISTED_MESSAGE_CHARS + 20  # marker slack
 		assert "[capped]" in out["content"]
-		assert len(out["tool_calls"][0]["function"]["arguments"]) <= MAX_PERSISTED_MESSAGE_CHARS + 20
 		# original not mutated
 		assert len(msg["content"]) == MAX_PERSISTED_MESSAGE_CHARS + 500
+
+	def test_capped_arguments_are_still_json(self):
+		from secator.ai.history import cap_message, MAX_PERSISTED_MESSAGE_CHARS as limit
+		for arguments in (
+			json.dumps({"command": "echo " + "A" * (limit + 500), "description": "d"}),
+			json.dumps({"a": "x" * limit, "b": ["y" * limit, {"c": "z\n" * limit}], "n": 3}),
+			"not json " * limit,
+			json.dumps("A" * (limit * 2)),
+		):
+			msg = {"role": "assistant", "tool_calls": [{"id": "1", "type": "function", "function": {
+				"name": "q", "arguments": arguments}}]}
+			stored = cap_message(msg)["tool_calls"][0]["function"]["arguments"]
+			assert len(stored) <= limit + 100
+			parsed = json.loads(stored)
+			if arguments.startswith("{"):
+				assert set(parsed) == set(json.loads(arguments)) and parsed.get("n") == json.loads(arguments).get("n")
+		short = {"role": "assistant", "tool_calls": [{"id": "1", "function": {"name": "q", "arguments": '{"a": 1}'}}]}
+		assert cap_message(short) == short
 
 	def test_cap_message_leaves_small_messages_untouched(self):
 		from secator.ai.history import cap_message

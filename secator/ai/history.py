@@ -63,6 +63,29 @@ def _cap(text, max_chars):
 	return text
 
 
+def _cap_values(value, max_chars):
+	if isinstance(value, dict):
+		return {key: _cap_values(item, max_chars) for key, item in value.items()}
+	if isinstance(value, list):
+		return [_cap_values(item, max_chars) for item in value]
+	return _cap(value, max_chars)
+
+
+def _cap_arguments(arguments, max_chars):
+	"""Tool-call arguments capped value by value: what is stored is still the JSON a provider can read back."""
+	if not isinstance(arguments, str) or len(arguments) <= max_chars:
+		return arguments
+	try:
+		parsed = json.loads(arguments)
+	except ValueError:
+		parsed = {"malformed_arguments": arguments}
+	each = max_chars  # per value; halved until the whole fits (several long values, or escapes)
+	while len(arguments) > max_chars + 100 and each > 16:
+		arguments = json.dumps(_cap_values(parsed, each))
+		each //= 2
+	return arguments
+
+
 def cap_message(msg: dict, max_chars: int = MAX_PERSISTED_MESSAGE_CHARS) -> dict:
 	"""A copy of a message with its content and tool-call arguments capped to ``max_chars``."""
 	out = dict(msg)
@@ -70,7 +93,7 @@ def cap_message(msg: dict, max_chars: int = MAX_PERSISTED_MESSAGE_CHARS) -> dict
 		out['content'] = _cap(out['content'], max_chars)
 	if out.get('tool_calls'):
 		out['tool_calls'] = [
-			{**tc, 'function': {**tc['function'], 'arguments': _cap(tc['function'].get('arguments'), max_chars)}}
+			{**tc, 'function': {**tc['function'], 'arguments': _cap_arguments(tc['function'].get('arguments'), max_chars)}}
 			if tc.get('function') else tc
 			for tc in out['tool_calls']
 		]
