@@ -1,6 +1,5 @@
 """Model calls: litellm setup, call_llm, text tool-call parsing."""
 import json
-import logging
 import re
 import time
 import uuid
@@ -32,8 +31,6 @@ def init_llm(api_key: Optional[str] = None):
 		litellm.suppress_debug_info = True
 		litellm.set_verbose = False
 		litellm.json_logs = True
-		for name in ("LiteLLM", "litellm", "httpx"):
-			logging.getLogger(name).setLevel(logging.WARNING)
 	if "litellm" in CONFIG.debug:
 		from secator.ai.debug import _debug_callbacks
 		litellm.callbacks = _debug_callbacks()
