@@ -3,15 +3,16 @@ import inspect
 import json
 import queue
 import threading
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field, replace
+from contextlib import nullcontext
+from dataclasses import dataclass, field
 
 from secator.ai.encryption import _decrypt_dict, find_placeholders
 from secator.ai.guardrails.engine import CHECK_FAULTS
 from secator.ai.history import MAX_ACTION_TOKENS, cap_message, truncate_to_tokens
-from secator.ai.interactivity import Prompt, UserInputTimeout
+from secator.ai.interactivity import Aborted, Prompt, UserInputTimeout
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
 from secator.ai.tools.base import Call, Denial, ExternalTool, ToolError, TOOLS_BY_NAME, clip, result_context
 from secator.config import CONFIG
@@ -21,6 +22,7 @@ from secator.utils import debug, strip_ansi
 UNANSWERED_ASK = "needs user approval, but no user can answer in this non-interactive run"
 _MAX_ASK_ROUNDS = 5
 _DONE = object()
+_POLL = 1   # seconds between two looks at whether the run was revoked while its tools produce nothing
 # Ai items the model reads back; every other Ai item is display only.
 _MODEL_AI_TYPES = ("shell_output", "response", "mode_changed")
 # permission type -> (question, denial); `{v}` is the value asked about
@@ -68,7 +70,7 @@ class Result:
 @dataclass
 class Outcome:
 	"""What a batch of calls came to."""
-	kind: str = "results"     # results | blocked | interjected | aborted
+	kind: str = "results"     # results | blocked | interjected
 	results: list = field(default_factory=list)   # in call order
 	ran: list = field(default_factory=list)       # the calls that passed admission
 	steers: tuple = ()        # interjected: the messages the user sent instead of an answer
@@ -85,7 +87,8 @@ class Outcome:
 def execute(tool_calls, ctx):
 	"""Run one batch of model tool calls: yields their items, returns an ``Outcome``.
 
-	A prompt nobody answers in time ends the batch with ``UserInputTimeout``: nothing is recorded for it.
+	A prompt nobody answers in time ends the batch with ``UserInputTimeout``, a revoked run with ``Aborted``:
+	nothing is recorded for it.
 	"""
 	out, seen, segment = Outcome(), len(ctx.results or ()), []
 	try:
@@ -109,8 +112,6 @@ def execute(tool_calls, ctx):
 			if _tool(call.name).ends_segment:
 				yield from _run_segment(segment, ctx, out)
 				segment = []
-			if out.kind == "aborted":
-				return out
 		limit = CONFIG.addons.ai.subagent_max_unapproved
 		if out.kind == "results" and ctx.subagent and 0 < limit <= ctx.unapproved_streak:
 			out.kind = "blocked"
@@ -129,8 +130,7 @@ def _run_segment(calls, ctx, out):
 	try:
 		for call, item in running:
 			if ctx.aborted():
-				out.kind = "aborted"
-				return
+				raise Aborted()
 			if _keep(call, item, ctx):
 				yield item
 	finally:
@@ -403,8 +403,13 @@ def _run(call, ctx):
 
 
 def _run_all(calls, ctx):
-	"""(call, item) pairs of the admitted calls: one runs on this thread, several in a pool."""
-	if len(calls) > 1:
+	"""(call, item) pairs of the admitted calls.
+
+	One call runs on this thread (terminal, menus, Ctrl-C). Several run in a pool, and so does one call whose
+	wait must be able to end before it does: in a worker (a revoke), or when its tool declares a timeout.
+	"""
+	from secator.definitions import IN_WORKER
+	if len(calls) > 1 or (calls and (IN_WORKER or _tool(calls[0].name).timeout)):
 		yield from _run_pool(calls, ctx)
 	elif calls:
 		items = _run(calls[0], ctx)
@@ -416,18 +421,29 @@ def _run_all(calls, ctx):
 
 
 def _run_pool(calls, ctx):
-	"""Run calls in threads. Items come as produced under a TUI or in a worker, else in call order at the end."""
+	"""Run calls in threads; the wait for their items ends when the run is revoked or a tool passes its timeout.
+
+	Items come as produced under a TUI or in a worker, else in call order at the end, under a progress panel.
+	"""
+	from secator.ai.tools.runners import stop_children
 	from secator.definitions import IN_WORKER
 	from secator.rich import batch_progress, console, get_tui
 	from secator.utils import format_token_count
-	ctx.context["ai_subagent_turn_count"] = 0
-	quiet = replace(ctx, silent=True, in_batch=True)
-	live = get_tui() is not None or IN_WORKER
+	batch = len(calls) > 1
+	live = not batch or get_tui() is not None or IN_WORKER
 	panel = None if live or ctx.subagent else batch_progress()
 	rows, kept, results, stopped = {}, {id(call): [] for call in calls}, queue.Queue(), threading.Event()
+	deadlines = {id(call): time.monotonic() + tool.timeout for call in calls if (tool := _tool(call.name)).timeout}
+	waiting, abandoned = {id(call) for call in calls}, False
+	# The calls of a batch run quietly, under the cap on subagents of one turn. Set on the run itself, which
+	# waits here meanwhile: a copy would lose what a tool leaves on it.
+	flags = ctx.silent, ctx.in_batch
+	if batch:
+		ctx.silent = ctx.in_batch = True
+		ctx.context["ai_subagent_turn_count"] = 0
 
 	def work(call):
-		items = _run(call, quiet)
+		items = _run(call, ctx)
 		try:
 			for item in items:
 				if stopped.is_set():
@@ -437,45 +453,61 @@ def _run_pool(calls, ctx):
 			items.close()
 			results.put((call, _DONE))
 
+	def expire():
+		"""Answer the calls that passed their timeout; their threads may never return."""
+		late = [c for c in calls if id(c) in waiting and deadlines.get(id(c), float("inf")) < time.monotonic()]
+		for call in late:
+			del deadlines[id(call)]
+			stop_children(ctx, call.id)
+			message = f"{call.name} timed out after {_tool(call.name).timeout}s."
+			results.put((call, Error(message=message, _context=result_context(call, ctx))))
+			results.put((call, _DONE))
+		return bool(late)
+
 	for call in calls if panel else ():
 		tool = _tool(call.name)
-		console.print(Ai(content=call.description, ai_type=tool.action,
-		                 extra_data={"targets": call.get("targets", ctx.targets), "opts": call.get("opts", {})}))
+		if tool.runner_type:  # the card of a child runner; any other call is named by its row
+			console.print(Ai(content=call.description, ai_type=tool.action,
+			                 extra_data={"targets": call.get("targets", ctx.targets), "opts": call.get("opts", {})}))
 		rows[id(call)] = panel.add_task("", label=tool.label(call), state="[bold cyan]RUNNING[/]", count="", tokens="")
-	with panel or nullcontext(), ThreadPoolExecutor(max_workers=ctx.max_workers or 3) as pool, _set_on_exit(stopped):
-		for call in calls:
-			pool.submit(work, call)
-		running = len(calls)
-		while running:
-			call, item = results.get()
-			if item is _DONE:
-				running -= 1
-				if panel:
-					items = kept[id(call)]
-					state = "[red]FAILURE[/]" if any(isinstance(i, Error) for i in items) else "[green]SUCCESS[/]"
-					count = sum(1 for i in items if isinstance(i, OutputType))
-					panel.update(rows[id(call)], state=state, count=f"{count} results")
-			elif isinstance(item, Ai) and item.ai_type == "token_usage":
-				if panel:
-					used, window = (format_token_count((item.extra_data or {}).get(key, 0), compact=True)
-					                for key in ("tokens", "context_window"))
-					panel.update(rows[id(call)], tokens=f"[gray42]{used}/[dim red]{window}[/][/]")
-			elif live:
-				yield call, item
-			else:
-				kept[id(call)].append(item)
+	pool = ThreadPoolExecutor(max_workers=ctx.max_workers or 3)
+	try:
+		with panel or nullcontext():
+			for call in calls:
+				pool.submit(work, call)
+			while waiting:
+				if ctx.aborted():
+					raise Aborted()
+				abandoned = bool(deadlines) and expire() or abandoned
+				try:
+					call, item = results.get(timeout=_POLL)
+				except queue.Empty:
+					continue
+				if id(call) not in waiting:  # a call that timed out: what it still produces is not read
+					continue
+				if item is _DONE:
+					waiting.discard(id(call))
+					if panel:
+						items = kept[id(call)]
+						state = "[red]FAILURE[/]" if any(isinstance(i, Error) for i in items) else "[green]SUCCESS[/]"
+						count = sum(1 for i in items if isinstance(i, OutputType))
+						panel.update(rows[id(call)], state=state, count=f"{count} results")
+				elif isinstance(item, Ai) and item.ai_type == "token_usage":
+					if panel:
+						used, window = (format_token_count((item.extra_data or {}).get(key, 0), compact=True)
+						                for key in ("tokens", "context_window"))
+						panel.update(rows[id(call)], tokens=f"[gray42]{used}/[dim red]{window}[/][/]")
+				elif live:
+					yield call, item
+				else:
+					kept[id(call)].append(item)
+	finally:
+		stopped.set()  # the threads stop at their next item
+		pool.shutdown(wait=not (abandoned or ctx.aborted()))  # a thread that may never return is not waited for
+		ctx.silent, ctx.in_batch = flags
 	for call in calls:
 		for item in kept[id(call)]:
 			yield call, item
-
-
-@contextmanager
-def _set_on_exit(event):
-	"""Set ``event`` when the block is left, however: the pool's threads stop at their next item."""
-	try:
-		yield
-	finally:
-		event.set()
 
 
 # --- results ----------------------------------------------------------------------------------------------------

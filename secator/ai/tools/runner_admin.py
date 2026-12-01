@@ -1,9 +1,8 @@
 """Tools on runners that already exist: list_runners, get_runner, stop_runner."""
-import signal
-
 from secator.ai.runner_history import (
 	TERMINAL_STATUSES, _own_ids, filter_runners, find_runner_doc, runner_live_view, runner_scope)
 from secator.ai.tools.base import BaseTool, ToolError, _function, result_context
+from secator.ai.tools.runners import stop_runner
 from secator.output_types import Ai, Info, Warning
 from secator.query._base import RUNNER_ORDER_DESC
 
@@ -183,13 +182,8 @@ class StopRunner(BaseTool):
 		how, revoked = "", []
 		if live is not None:
 			try:
-				# A dispatched runner is stopped through its Celery tasks, a local one through its process.
-				if not live.sync and live.celery_ids_map:
-					how, revoked = "revoked its Celery tasks", list(live.celery_ids_map)
-					live.stop_celery_tasks()
-				elif getattr(live, "process", None) is not None:
-					how = "killed its running command"
-					live.stop_process(exit_ok=True, sig=signal.SIGTERM)
+				how = stop_runner(live)
+				revoked = list(live.celery_ids_map) if not live.sync else []
 			except Exception as e:
 				raise ToolError(f"Could not stop {target}: {e}", "warning")
 		else:

@@ -1,6 +1,8 @@
 """The tool pipeline: admission, permissions, running, and the shape of results."""
 import copy
 import json
+import threading
+import time
 import types
 from unittest import mock
 
@@ -12,7 +14,7 @@ pytestmark = pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not i
 
 if ADDONS_ENABLED['ai']:
 	from secator.ai.guardrails import PermissionEngine, shell
-	from secator.ai.interactivity import Answer, Frontend, Steer, UserInputTimeout
+	from secator.ai.interactivity import Aborted, Answer, Frontend, Steer, UserInputTimeout
 	from secator.ai.tools import base
 	from secator.ai.tools.base import ActionContext, BaseTool, Call, Denial, ToolError
 	from secator.ai.tools.pipeline import ask, dispatch, execute
@@ -175,6 +177,28 @@ class Stream(BaseTool):
 				yield Tag(name='n', value=str(n), match='x', category='info')
 		finally:
 			self.stopped_at[call.id] = n
+
+	def stopped(self, ids, seconds=5):
+		"""Whether the calls stopped: the threads of a revoked run are not waited for."""
+		deadline = time.monotonic() + seconds
+		while sorted(self.stopped_at) != sorted(ids) and time.monotonic() < deadline:
+			time.sleep(0.01)
+		return sorted(self.stopped_at) == sorted(ids)
+
+
+class Silent(BaseTool):
+	"""Produces nothing until it is released."""
+	name = 'silent_test'
+	auto_allow = True
+	schema = schema('silent_test')
+
+	def __init__(self):
+		self.started, self.release = threading.Event(), threading.Event()
+
+	def run(self, call, ctx):
+		self.started.set()
+		self.release.wait(10)
+		yield Tag(name='late', value='v', match='x', category='info')
 
 
 if ADDONS_ENABLED['ai']:
@@ -400,13 +424,66 @@ class TestStopping:
 		seen = []
 		ctx = context(aborted=lambda: bool(seen))
 		batch = execute([tool_call(call_id, 'stream_test', '{}') for call_id in ids], ctx)
-		with mock.patch('secator.definitions.IN_WORKER', True), pytest.raises(StopIteration) as done:
+		with mock.patch('secator.definitions.IN_WORKER', True), pytest.raises(Aborted):
 			while True:
 				seen.append(next(batch))
-		outcome = done.value.value
-		assert (outcome.kind, outcome.results, len(seen)) == ('aborted', [], 1)
-		assert [call.id for call in outcome.ran] == ids
-		assert sorted(stream.stopped_at) == ids and max(stream.stopped_at.values()) < stream.limit - 1
+		assert len(seen) == 1
+		assert stream.stopped(ids) and max(stream.stopped_at.values()) < stream.limit - 1
+
+	@pytest.mark.parametrize('worker', [True, False])
+	def test_a_revoked_run_stops_waiting_for_tools_that_produce_nothing(self, register, monkeypatch, worker):
+		"""In a worker and in a plain console: the wait ends, the children are stopped, the threads are let go."""
+		monkeypatch.setattr('secator.ai.tools.pipeline._POLL', 0.01)
+		silent = register(Silent)
+		child = mock.Mock(done=False, sync=True, context={'tool_call_id': 'c1'})
+		child.stop_process.side_effect = lambda **kwargs: silent.release.set()
+		ctx = context(aborted=lambda: silent.started.wait(5), spawned_runners={'r1': child, 'alias': child})
+		started = time.monotonic()
+		with mock.patch('secator.definitions.IN_WORKER', worker), pytest.raises(Aborted):
+			run([tool_call(call_id, 'silent_test', '{}') for call_id in ('c1', 'c2')], ctx)
+		assert time.monotonic() - started < 3 and (ctx.silent, ctx.in_batch) == (False, False)
+		from secator.ai.tools.runners import stop_children
+		stop_children(ctx)   # what the end of an aborted run does
+		child.stop_process.assert_called_once()
+		assert silent.release.is_set()
+
+	def test_a_tool_that_passes_its_timeout_is_answered_and_the_others_go_on(self, register, monkeypatch):
+		monkeypatch.setattr('secator.ai.tools.pipeline._POLL', 0.01)
+		silent = register(Silent)
+		register(Echo)
+		monkeypatch.setattr(Silent, 'timeout', 0.05)
+		child = mock.Mock(done=False, sync=True, context={'tool_call_id': 'c1'})
+		other = mock.Mock(done=False, sync=True, context={'tool_call_id': 'c2'})
+		ctx = context(spawned_runners={'r1': child, 'r2': other})
+		items, outcome = run([tool_call('c1', 'silent_test', '{}'), tool_call('c2', 'echo_test', {'text': 'hi'})], ctx)
+		silent.release.set()
+		assert [(type(i).__name__, i.message) for i in items if isinstance(i, Error)] == [
+			('Error', 'silent_test timed out after 0.05s.')]
+		assert [(r.call.id, 'timed out' in r.content) for r in outcome.results] == [('c1', True), ('c2', False)]
+		child.stop_process.assert_called_once()
+		other.stop_process.assert_not_called()
+
+	def test_one_call_of_a_tool_with_a_timeout_does_not_block_the_loop_thread(self, register, monkeypatch):
+		monkeypatch.setattr('secator.ai.tools.pipeline._POLL', 0.01)
+		silent = register(Silent)
+		monkeypatch.setattr(Silent, 'timeout', 0.05)
+		items, outcome = run([tool_call('c1', 'silent_test', '{}')], context())
+		silent.release.set()
+		assert 'timed out' in outcome.results[0].content
+
+	def test_a_pooled_tool_works_on_the_run_itself(self, register):
+		seen = []
+
+		class Leaves(Echo):
+			name = 'leaves_test'
+
+			def run(self, call, ctx):
+				seen.append((ctx, ctx.silent, ctx.in_batch))
+				yield from super().run(call, ctx)
+		register(Leaves)
+		ctx = context()
+		run([tool_call(call_id, 'leaves_test', {'text': 'x'}) for call_id in ('c1', 'c2')], ctx)
+		assert seen == [(ctx, True, True)] * 2 and (ctx.silent, ctx.in_batch) == (False, False)
 
 	def test_a_revoked_run_admits_nothing_after_a_segment(self, register):
 		register(Echo)
@@ -417,12 +494,11 @@ class TestStopping:
 		calls = [tool_call('c1', 'stream_test', '{}'), tool_call('c2', 'unlock_test', '{}'),
 		         tool_call('c3', 'echo_test', {'text': 'never'})]
 		batch = execute(calls, ctx)
-		with mock.patch('secator.definitions.IN_WORKER', True), pytest.raises(StopIteration) as done:
+		with mock.patch('secator.definitions.IN_WORKER', True), pytest.raises(Aborted):
 			while True:
 				seen.append(next(batch))
-		outcome = done.value.value
-		assert (outcome.kind, [call.id for call in outcome.ran], outcome.results) == ('aborted', ['c1', 'c2'], [])
-		assert stream.stopped_at['c1'] < stream.limit - 1
+		assert stream.stopped(['c1']) and stream.stopped_at['c1'] < stream.limit - 1
+		assert not any(i.name == 'echo' for i in seen)
 
 	@pytest.mark.parametrize('ids', BATCH_SIZES)
 	def test_the_tools_stop_when_the_consumer_leaves(self, register, ids):

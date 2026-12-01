@@ -237,7 +237,7 @@ class RunSubagent(BaseTool):
 				# The parent's live approvals (read by the child, never written) and this spawn's own.
 				ai_inherited_runtime_allow=ctx.permission_engine.live_runtime_allow() if ctx.permission_engine else [],
 				ai_subagent_granted_allow=list(call.state["granted"]))
-			runner, context, _ = build_runner(child, targets, call, ctx, context)
+			runner, context = build_runner(child, targets, call, ctx, context)
 			held = False  # the child exists: it keeps its slot
 		finally:
 			if held:
@@ -250,7 +250,7 @@ class RunSubagent(BaseTool):
 			card_context["parent_session_id"] = ctx.context["parent_session_id"]
 		yield runner_card(child, targets, call, context["task_id"], card_context,
 		                  subagent=call.description, subagent_session_id=session)
-		yield from self._handback(follow(runner, False, ctx), session, {**card_context, "tool_call_id": call.id or None})
+		yield from self._handback(follow(runner, ctx), session, {**card_context, "tool_call_id": call.id or None})
 
 	def _handback(self, items, session, context):
 		"""The child's findings, then one response: its last reply, what it persisted, what it spent."""

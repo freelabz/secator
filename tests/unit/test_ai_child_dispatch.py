@@ -281,6 +281,7 @@ class TestRunTaskDispatch(unittest.TestCase):
 		ctx = ActionContext(targets=targets, model='m', silent=True)
 		gen = dispatch(Call('run_task', {'name': 'nmap', 'targets': targets}), ctx)
 		next(gen)  # the runner card
+		child.sync = task_cls.call_args.kwargs['run_opts']['sync']
 		return gen, child, task_cls.call_args.kwargs['run_opts']
 
 	def test_wide_task_dispatched_in_worker(self):
@@ -310,6 +311,25 @@ class TestRunTaskDispatch(unittest.TestCase):
 		self.assertIsInstance(items[-1], Error)
 		self.assertIn('boom', items[-1].message)
 		child.stop_celery_tasks.assert_called_once()
+
+	def test_runner_that_yields_after_it_is_interrupted_is_read_to_its_end(self):
+		"""A runner answers an interruption with its last results: closing it would be refused."""
+		drained = []
+
+		def stubborn():
+			try:
+				yield Info(message='x')
+				yield Info(message='y')
+			except BaseException:
+				yield Info(message='last results')
+				drained.append(True)
+
+		child = mock.MagicMock(done=False, reports_folder=None, sync=True, process=None)
+		child.__iter__.side_effect = stubborn
+		gen = runners.follow(child, ActionContext(targets=[], model='m'))
+		next(gen)
+		gen.close()   # no "generator ignored GeneratorExit"
+		self.assertEqual(drained, [True])
 
 	def test_in_process_child_is_not_revoked(self):
 		gen, child, _ = self._run(['a'], fail=True)

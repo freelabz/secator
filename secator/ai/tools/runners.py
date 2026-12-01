@@ -1,4 +1,5 @@
 """run_task and run_workflow, and what every child runner of the ai task shares."""
+import signal
 import uuid
 from dataclasses import dataclass
 
@@ -9,6 +10,7 @@ from secator.runners import Task, Workflow
 from secator.runners.task import TaskNotFoundError
 from secator.template import TemplateLoader
 from secator.tree import build_runner_tree, get_flat_node_list
+from secator.utils import debug
 
 # Tasks that run an arbitrary command: only reachable through run_shell and its permission layers.
 _SHELL_COMMAND_TASKS = ("command", "msfconsole")
@@ -185,7 +187,7 @@ def _refuse_shell_tasks(name, classes, tool):
 
 
 def build_runner(child, targets, call, ctx, context=None):
-	"""Construct a child runner wired to the run's drivers; returns it, its context, and whether a worker runs it."""
+	"""Construct a child runner wired to the run's drivers; returns it and its context."""
 	from secator.rich import attach_display_hooks
 	loud = not ctx.silent and not ctx.subagent
 	run_opts = {
@@ -199,12 +201,10 @@ def build_runner(child, targets, call, ctx, context=None):
 	if child.runner_type == "workflow":
 		run_opts.update(print_start=loud, print_end=loud)
 	# Heavy work leaves the ai task's worker: it is dispatched and its results are polled.
-	dispatched = False
 	if run_opts["sync"] and _is_heavy_runner(child.runner_type, child.name, child.opts, targets):
 		from secator.celery import IN_WORKER
-		dispatched = IN_WORKER
-	if dispatched:
-		run_opts.update(sync=False, tty=False)
+		if IN_WORKER:
+			run_opts.update(sync=False, tty=False)
 	context, hooks = child_context(call, ctx, child.runner_type, context)
 	attach_display_hooks(hooks, child.runner_cls)
 	try:
@@ -212,7 +212,7 @@ def build_runner(child, targets, call, ctx, context=None):
 	except TaskNotFoundError as e:
 		raise ToolError(str(e))
 	ctx.record_runner(runner, context[f"{child.runner_type}_id"])
-	return runner, context, dispatched
+	return runner, context
 
 
 def runner_card(child, targets, call, runner_id, context, **extra):
@@ -226,15 +226,49 @@ def runner_card(child, targets, call, runner_id, context, **extra):
 		**extra})
 
 
-def follow(runner, dispatched, ctx):
-	"""The child's items; a dispatched child the caller stops reading is revoked. Its reports become readable."""
-	completed = False
+def stop_runner(runner):
+	"""Stop a live child: a dispatched one through its Celery tasks, a local one through its process.
+
+	Returns how it was stopped, or '' when it has nothing to stop.
+	"""
+	if not runner.sync and runner.celery_ids_map:
+		runner.stop_celery_tasks()
+		return "revoked its Celery tasks"
+	if getattr(runner, "process", None) is not None:
+		runner.stop_process(exit_ok=True, sig=signal.SIGTERM)
+		return "killed its running command"
+	return ""
+
+
+def stop_children(ctx, call_id=None):
+	"""Stop the children this run started that still run: all of them, or those of one call."""
+	for runner in {id(r): r for r in ctx.spawned_runners.values()}.values():
+		if not runner.done and call_id in (None, runner.context.get("tool_call_id")):
+			try:
+				stop_runner(runner)
+			except Exception as e:  # noqa: BLE001 - the other children are still stopped
+				debug(f'could not stop {runner.unique_name}: {e}', sub='runner.ai')
+
+
+def follow(runner, ctx):
+	"""The child's items; a child the caller stops reading is stopped. Its reports become readable."""
+	items = iter(runner)
 	try:
-		yield from runner
-		completed = True
-	finally:
-		if dispatched and not completed and not runner.done:
-			runner.stop_celery_tasks()
+		for item in items:
+			yield item
+	except BaseException as e:
+		if not runner.done:
+			stop_runner(runner)
+		if isinstance(e, GeneratorExit):
+			# An interrupted runner still yields what its tasks returned: it is read to its end, so that it ends
+			# in a final state. Closing it instead is refused by its generator.
+			try:
+				items.throw(e)
+				for _ in items:
+					pass
+			except (GeneratorExit, StopIteration):
+				pass
+		raise
 	if ctx.permission_engine and runner.reports_folder:
 		folder = str(runner.reports_folder)
 		ctx.permission_engine.add_runtime_allow([("read", f"{folder}/*"), ("read", folder)])
@@ -288,9 +322,9 @@ class RunTask(BaseTool):
 		if ctx.dry_run:
 			yield Info(message=f"[DRY RUN] Would run {child.runner_type}: {child.name} on {targets}")
 			return
-		runner, context, dispatched = build_runner(child, targets, call, ctx)
+		runner, context = build_runner(child, targets, call, ctx)
 		yield runner_card(child, targets, call, context[f"{child.runner_type}_id"], context)
-		yield from follow(runner, dispatched, ctx)
+		yield from follow(runner, ctx)
 
 
 class RunWorkflow(RunTask):

@@ -105,6 +105,7 @@ class BaseTool:
 	ends_segment: bool = False  # changes the agent's state: the calls after it are admitted once it ran
 	own_asks: bool = False      # its preflight puts the pending asks to the user in one prompt
 	truncation_hint: str = ""   # how to get the rest of a result cut to the token budget
+	timeout: int = 0            # seconds a call may run before it is answered as timed out; 0: no limit
 
 	def permission(self, call):
 		"""What the permission engine checks for this call."""

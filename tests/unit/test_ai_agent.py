@@ -999,11 +999,18 @@ class TestTools:
 		assert users(run)[-1] == STEER_PREFIX + 'stop that, look at port 80'
 		assert [steer for steer, _ in agent.frontend.consumed] == list(steers)
 
-	def test_aborted_batch_aborts_the_run(self, tmp_path, monkeypatch):
-		agent, run, _ = self.agent(tmp_path, monkeypatch, Outcome(kind='aborted', results=[result()]))
-		before = list(run.history.messages)
-		assert step(agent, State.TOOLS) == ([], State.ABORTED)
-		assert run.history.messages == before
+	def test_batch_of_a_revoked_run_aborts_it_and_stops_what_it_started(self, tmp_path, monkeypatch, llm):
+		def execute(calls, ctx):
+			yield from ()
+			raise Aborted()
+		monkeypatch.setattr(agent_module, 'execute', execute)
+		child = mock.Mock(done=False, sync=True)
+		run = make_run(tmp_path, mode='scan', prompt='go', spawned_runners={'r1': child})
+		llm.replies = [Reply(tool_calls=[tool_call()], stop='tools', usage=USAGE, model=MODEL)]
+		agent = Agent(run)
+		list(agent.run())
+		assert (agent.state, [m['role'] for m in run.history.messages]) == (State.ABORTED, ['system', 'user', 'assistant'])
+		child.stop_process.assert_called_once()
 
 	def test_real_batch_gives_the_model_what_its_item_stores(self, tmp_path):
 		run = make_run(tmp_path, mode='scan', announced=True)

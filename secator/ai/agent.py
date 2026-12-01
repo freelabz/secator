@@ -16,6 +16,7 @@ from secator.ai.session import (
 	DISMISS_ANSWER, Session, claim_turn, list_sessions, load, pii_map_update, release_turn, save)
 from secator.ai.tools.base import USAGE_COUNTERS, ActionContext, build_tool_schemas
 from secator.ai.tools.pipeline import execute
+from secator.ai.tools.runners import stop_children
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, Warning
 from secator.utils import debug, format_token_count
@@ -168,6 +169,8 @@ class Agent:
 		ctx = self.ctx
 		self.state = state if state in TERMINAL else State.ABORTED
 		steps = [self.save, self.frontend.park]
+		if self.state is State.ABORTED:  # what the run started does not outlive it
+			steps.insert(0, lambda: stop_children(ctx))
 		if ctx.isolated:
 			from secator.ai.tools.shell import _teardown_sandbox_container
 			steps.append(lambda: _teardown_sandbox_container(ctx))
@@ -537,8 +540,6 @@ class Agent:
 		ctx.result_budget = ctx.history.get_action_budget(ctx.model)
 		ctx.stop = None
 		outcome = yield from self._watch(execute(ctx.calls, ctx))
-		if outcome.kind == "aborted":
-			return State.ABORTED
 		for result in outcome.results:
 			ctx.history.add_tool_result(
 				result.call.name, result.call.id, result.content, runner_id=result.runner_id,
