@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from secator.ai.encryption import _decrypt_dict, find_placeholders
 from secator.ai.history import MAX_ACTION_TOKENS, cap_message, truncate_to_tokens
 from secator.ai.interactivity import Aborted, UserInputTimeout
+from secator.ai.llm import UNNAMED_TOOL
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
 from secator.ai.tools.base import Call, Denial, ToolError, clip, lookup, result_context
 from secator.ai.tools.permissions import UNANSWERED_ASK, Interjected, authorize
@@ -146,6 +147,10 @@ def _admit(tool_call, ctx, out):
 		return reject(kind, error, f"rejected: {error}", required_fields=params.get("required", []), schema=types,
 		              hint="Provide all required fields. Retry with a complete arguments object.")
 
+	if name == UNNAMED_TOOL:
+		yield reject("unknown", "the call reached us without a tool name (an endpoint fault)", "rejected: no tool name",
+		             hint="Nothing ran. Make this call again, with its tool name.")
+		return None
 	if tool is None:
 		yield incomplete("unknown", f"unknown tool '{name}'")
 		return None

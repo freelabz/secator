@@ -236,6 +236,14 @@ class TestAdmission:
 			'role': 'tool', 'tool_call_id': 'c1', 'name': 'no_such_tool', 'content': outcome.results[0].content}
 		assert (outcome.kind, outcome.ran, outcome.results[0].kind) == ('results', [], 'unknown')
 
+	def test_call_without_a_name_is_answered_with_call_again(self):
+		items, outcome = run([tool_call('c1', 'unnamed_tool', {'name': 'httpx'})], context())
+		[result] = tool_results(items)
+		payload = json.loads(outcome.results[0].content)
+		assert payload == {"error": "Tool call 'c1' rejected: the call reached us without a tool name (an endpoint "
+		                            "fault)", "hint": "Nothing ran. Make this call again, with its tool name."}
+		assert (result.extra_data['reason'], outcome.ran) == ('rejected: no tool name', [])
+
 	def test_tool_not_offered_this_turn_is_rejected(self, register):
 		register(Echo)
 		items, outcome = run([tool_call('c1', 'echo_test', {'text': 'a'})], context(tools={'stop'}))

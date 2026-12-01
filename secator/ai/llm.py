@@ -112,10 +112,6 @@ def _no_answer(response, model, purpose, usage, finish_reason):
 		return reply('refusal', (
 			f"Model {model} declined the {purpose} call ({why}): no answer was generated.{note} {_REFUSAL_ADVICE} "
 			f"Response: {diag}"), category or '')
-	nameless = sum(not _named(tc.function.name) for c in response.choices for tc in (c.message.tool_calls or []))
-	if nameless:
-		return reply('end', (f"empty response: the endpoint returned {nameless} tool call(s) without a name, which "
-		                     "cannot be run (an endpoint bug, often on parallel tool calls)"))
 	if response.choices:
 		stop, error = _EMPTY.get(finish_reason, (
 			'end', f"empty response from the provider (finish_reason={finish_reason or 'unknown'})"))
@@ -156,6 +152,11 @@ def _overflow_error(error, model):
 		message=str(error), model=model, llm_provider=getattr(error, 'llm_provider', ''))
 
 
+# The name a tool call without one is stored and answered under: providers reject a call with no name in every
+# later request, and the model is told to call again (see the pipeline).
+UNNAMED_TOOL = 'unnamed_tool'
+
+
 def _named(name):
 	"""Whether a tool call has a name a provider accepts."""
 	return isinstance(name, str) and bool(name)
@@ -166,8 +167,8 @@ def _merge_choices(choices):
 	content = '\n\n'.join(c.message.content for c in choices if c.message.content)
 	tool_calls, seen, ids = [], set(), set()
 	for tc in (tc for c in choices for tc in (getattr(c.message, 'tool_calls', None) or [])):
-		if not _named(tc.function.name):  # nothing can run it, and providers reject it in every later request
-			continue
+		if not _named(tc.function.name):  # an endpoint fault, seen on parallel calls
+			tc.function.name = UNNAMED_TOOL
 		call = (tc.id, tc.function.name, tc.function.arguments)
 		if tc.id is not None and call in seen:  # an endpoint ignoring `n` could repeat a call
 			continue
@@ -221,12 +222,12 @@ def _provider_messages(messages, model, api_base):
 	for msg in out:
 		if msg.get("role") == "assistant" and ("content" not in msg or (msg.get("tool_calls") and msg["content"] == "")):
 			msg["content"] = None
-	for msg in out:  # a nameless call stored before it was dropped on receipt; its result goes with it below
-		if msg.get("role") == "assistant" and msg.get("tool_calls"):
-			msg["tool_calls"] = [tc for tc in msg["tool_calls"] if _named((tc.get("function") or {}).get("name"))]
-			if not msg["tool_calls"]:
-				del msg["tool_calls"]
-	out = [m for m in out if not (m.get("role") == "assistant" and not m.get("content") and not m.get("tool_calls"))]
+	for msg in out:  # a nameless call stored by an earlier version
+		if msg.get("role") == "assistant" and any(not _named((tc.get("function") or {}).get("name"))
+		                                          for tc in msg.get("tool_calls") or []):
+			msg["tool_calls"] = [tc if _named((tc.get("function") or {}).get("name")) else
+			                     {**tc, "function": {**(tc.get("function") or {}), "name": UNNAMED_TOOL}}
+			                     for tc in msg["tool_calls"]]
 	_repair_orphan_tool_uses(out)
 	# Strict OpenAI-compatible endpoints reject `name` on tool messages.
 	for msg in out:
