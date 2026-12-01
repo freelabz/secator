@@ -370,7 +370,8 @@ class Agent:
 		if summary or new < old:
 			yield Ai(
 				content=f"Chat history compacted: {old} -> {new} estimated tokens", ai_type="chat_compacted",
-			)
+				message=cap_message({k: summary[k] for k in ("role", "content")}) if summary else {},
+				extra_data={"kept_from": kept} if summary else {})
 
 	def _save_map(self):
 		"""Store the placeholder map when it grew. A subagent works on its parent's and stores none."""

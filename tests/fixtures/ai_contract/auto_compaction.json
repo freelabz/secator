@@ -187,8 +187,13 @@
     "ai_type": "chat_compacted",
     "content": "Chat history compacted: <N> -> <N> estimated tokens",
     "context": "",
-    "extra_data": {},
-    "message": null,
+    "extra_data": {
+     "kept_from": 2
+    },
+    "message": {
+     "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+     "role": "user"
+    },
     "status": "",
     "stored": "yes"
    },
@@ -267,8 +272,13 @@
     "ai_type": "chat_compacted",
     "content": "Chat history compacted: <N> -> <N> estimated tokens",
     "context": "",
-    "extra_data": {},
-    "message": null,
+    "extra_data": {
+     "kept_from": 2
+    },
+    "message": {
+     "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+     "role": "user"
+    },
     "status": "",
     "stored": "yes"
    },
@@ -347,8 +357,13 @@
     "ai_type": "chat_compacted",
     "content": "Chat history compacted: <N> -> <N> estimated tokens",
     "context": "",
-    "extra_data": {},
-    "message": null,
+    "extra_data": {
+     "kept_from": 2
+    },
+    "message": {
+     "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+     "role": "user"
+    },
     "status": "",
     "stored": "yes"
    },
@@ -427,8 +442,13 @@
     "ai_type": "chat_compacted",
     "content": "Chat history compacted: <N> -> <N> estimated tokens",
     "context": "",
-    "extra_data": {},
-    "message": null,
+    "extra_data": {
+     "kept_from": 2
+    },
+    "message": {
+     "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+     "role": "user"
+    },
     "status": "",
     "stored": "yes"
    },
@@ -507,8 +527,13 @@
     "ai_type": "chat_compacted",
     "content": "Chat history compacted: <N> -> <N> estimated tokens",
     "context": "",
-    "extra_data": {},
-    "message": null,
+    "extra_data": {
+     "kept_from": 2
+    },
+    "message": {
+     "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+     "role": "user"
+    },
     "status": "",
     "stored": "yes"
    },

@@ -125,3 +125,30 @@ class TestSteerStamp:
 		run = make_run(tmp_path, frontend, announced=True)
 		step(started(run), State.WAIT)
 		self.consumed(run, frontend, steers, prefix='')
+
+
+class TestCompactionEntry:
+
+	def compacted(self, tmp_path, llm, turns):
+		run = make_run(tmp_path, announced=True, compact=True)
+		agent = started(run)
+		for n in range(turns):
+			run.history.add_user(f'question {n}')
+			run.history.add_assistant(f'answer {n}')
+		llm.replies = [Reply(content='what happened so far', usage=USAGE)]
+		items, _ = step(agent, State.PREPARE)
+		return [i for i in items if isinstance(i, Ai) and i.ai_type == 'chat_compacted'], run
+
+	def test_summary_is_the_message_of_the_entry_with_what_was_kept(self, tmp_path, llm):
+		[item], run = self.compacted(tmp_path, llm, turns=4)
+		summary = {'role': 'user', 'content': f'{SUMMARY_PREFIX}\n\nwhat happened so far'}
+		assert {key: item.message[key] for key in ('role', 'content')} == summary
+		# The last four messages are left as they are: two of them are replies of the model.
+		assert item.extra_data == {'kept_from': 2}
+		assert [m['content'] for m in run.history.messages[1:]] == [
+			'question 0', summary['content'], 'question 2', 'answer 2', 'question 3', 'answer 3']
+		assert item.content.startswith('Chat history compacted: ') and item.content.endswith(' estimated tokens')
+
+	def test_no_entry_when_there_is_nothing_to_summarise(self, tmp_path, llm):
+		items, _ = self.compacted(tmp_path, llm, turns=0)
+		assert items == [] and llm.calls == []
