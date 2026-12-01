@@ -152,11 +152,18 @@ def _overflow_error(error, model):
 		message=str(error), model=model, llm_provider=getattr(error, 'llm_provider', ''))
 
 
+def _named(name):
+	"""Whether a tool call has a name a provider accepts."""
+	return isinstance(name, str) and bool(name)
+
+
 def _merge_choices(choices):
 	"""(content, tool_calls, finish_reason) of all ``choices`` (we never ask for ``n`` > 1)."""
 	content = '\n\n'.join(c.message.content for c in choices if c.message.content)
 	tool_calls, seen, ids = [], set(), set()
 	for tc in (tc for c in choices for tc in (getattr(c.message, 'tool_calls', None) or [])):
+		if not _named(tc.function.name):  # nothing can run it, and providers reject it in every later request
+			continue
 		call = (tc.id, tc.function.name, tc.function.arguments)
 		if tc.id is not None and call in seen:  # an endpoint ignoring `n` could repeat a call
 			continue
@@ -210,6 +217,12 @@ def _provider_messages(messages, model, api_base):
 	for msg in out:
 		if msg.get("role") == "assistant" and ("content" not in msg or (msg.get("tool_calls") and msg["content"] == "")):
 			msg["content"] = None
+	for msg in out:  # a nameless call stored before it was dropped on receipt; its result goes with it below
+		if msg.get("role") == "assistant" and msg.get("tool_calls"):
+			msg["tool_calls"] = [tc for tc in msg["tool_calls"] if _named((tc.get("function") or {}).get("name"))]
+			if not msg["tool_calls"]:
+				del msg["tool_calls"]
+	out = [m for m in out if not (m.get("role") == "assistant" and not m.get("content") and not m.get("tool_calls"))]
 	_repair_orphan_tool_uses(out)
 	# Strict OpenAI-compatible endpoints reject `name` on tool messages.
 	for msg in out:

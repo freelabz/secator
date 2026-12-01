@@ -212,6 +212,26 @@ def test_call_without_a_result_gets_one_before_the_request(completion):
 	assert [m["tool_call_id"] for m in sent] == ["toolu_orphan"]
 
 
+@pytest.mark.parametrize("name", [None, "", 42])
+def test_tool_call_without_a_name_is_dropped(completion, name):
+	completion.return_value = _response("Both.", [_tool_call("call_1"), _tool_call("call_2", name=name)])
+	assert [tc.id for tc in _call(tools=TOOLS)[0].tool_calls] == ["call_1"]
+
+
+def test_stored_call_without_a_name_and_its_result_are_not_sent(completion):
+	nameless = _assistant_with_tool_calls("call_x", name=None)
+	both = _assistant_with_tool_calls("call_1", "call_2")
+	both["tool_calls"][1]["function"]["name"] = None
+	history = [{"role": "user", "content": "go"}, nameless, {"role": "tool", "tool_call_id": "call_x", "content": "e"},
+	           both, {"role": "tool", "tool_call_id": "call_1", "content": "a"},
+	           {"role": "tool", "tool_call_id": "call_2", "content": "b"}, {"role": "user", "content": "recap"}]
+	_call(history, "claude")
+	sent = completion.call_args.kwargs["messages"]
+	assert [tc["id"] for m in sent for tc in m.get("tool_calls") or []] == ["call_1"]
+	assert [m["tool_call_id"] for m in sent if m["role"] == "tool"] == ["call_1"]
+	assert history[1]["tool_calls"][0]["id"] == "call_x"  # the stored history is left as it is
+
+
 @contextmanager
 def _real_completion():
 	"""litellm.completion for real, answered by its own mock: litellm validates the request; yields the calls."""
