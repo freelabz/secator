@@ -414,11 +414,20 @@ def test_content_filter_finish_reason(scenario):
 	scenario.check()
 
 
-def test_context_overflow(scenario):
+@pytest.fixture
+def short_system_prompt():
+	"""A system prompt of a few tokens. The real one lists the tasks and tools of the machine and is larger
+	than the window of an overflow retry: what the trim then keeps turns on its exact size."""
+	with mock.patch('secator.ai.agent.system_prompt', return_value='You are a security assistant.'):
+		yield
+
+
+def test_context_overflow(scenario, short_system_prompt):
 	import litellm
 	overflow = _raises(lambda: litellm.ContextWindowExceededError(
 		'prompt is too long', model='scripted', llm_provider='openai'))
-	scenario.run([_shell('before', 'seq 1 4000'), overflow, say('Fits now.')], unbilled=1, check_log=False)
+	scenario.run([_shell('long', 'seq 1 4000'), _shell('short', 'echo ok'), overflow, say('Fits now.')],
+	             unbilled=1, check_log=False)
 	scenario.check()
 
 
