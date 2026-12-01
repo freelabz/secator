@@ -58,3 +58,11 @@ class TestDeclinedCall:
 		replies = [Reply(stop='refusal', model=model, error='declined', usage=USAGE) for model in (MODEL, 'other')]
 		[first, second], _ = self.declined(tmp_path, llm, replies, fallback_model='other')
 		assert [i.model for i in responses(first + second)] == [MODEL, 'other']
+
+
+class TestIterationCapItem:
+
+	def test_spent_budget_says_so(self, tmp_path):
+		run = make_run(tmp_path, budget=Budget(3, used=3), announced=True)
+		items, state = step(started(run), State.PREPARE)
+		assert (state, notices(items)) == (State.SETTLE, [('Info', 'Reached max iterations (3/3)')])

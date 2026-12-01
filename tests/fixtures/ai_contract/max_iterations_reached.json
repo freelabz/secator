@@ -536,6 +536,12 @@
     },
     "status": "",
     "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Reached max iterations (6/6)",
+    "stored": "no"
    }
   ],
   "requests": {

@@ -307,6 +307,7 @@ class Agent:
 		self._steers()
 		yield from self._control()
 		if ctx.budget.spent:
+			yield Info(message=f"Reached max iterations ({ctx.budget.used}/{ctx.budget.limit})")
 			return State.SETTLE
 		ctx.budget.used += 1
 		yield from self._compact(force=ctx.compact)
