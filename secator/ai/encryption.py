@@ -2,7 +2,8 @@
 import hashlib
 import ipaddress
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
+from urllib.parse import urlsplit
 
 # Key names whose value is a credential in ``key=value`` / ``key: value`` pairs. The key may
 # carry a prefix (``db_password``, ``client_secret``, ``AWS_SECRET_ACCESS_KEY``, camelCase
@@ -96,6 +97,26 @@ PII_PATTERNS = {
 	# long run with no ``@`` is scanned once instead of once per word boundary. Leading
 	# punctuation is trimmed from the match before encryption.
 	"email": re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+	# IBAN, card and phone numbers, MAC addresses: shapes ports, versions, sizes and timestamps do
+	# not take, then a checksum or table check in _VALID. They run before ipv4 so a dotted phone
+	# number is never half-matched as an address.
+	"iban": re.compile(
+		r"(?<![0-9A-Za-z])[A-Z]{2}[0-9]{2}(?:[A-Z0-9]{11,30}|(?: [A-Z0-9]{4}){2,7}(?: [A-Z0-9]{1,3})?)(?![0-9A-Za-z])"
+	),
+	"card": re.compile(
+		r"(?<![0-9A-Za-z_.,:/+-])(?<![0-9][ -])[0-9](?:[ -]?[0-9]){12,18}(?![0-9A-Za-z_])(?![ .,:-]?[0-9])"
+	),
+	# International form only (``+`` and a country code): local formats look like ports, versions and sizes.
+	"phone": re.compile(
+		r"(?<![0-9A-Za-z_+])\+[1-9][0-9]{0,2}(?:[ .-]?\([0-9]{1,4}\))?[ .-]?[0-9]{1,14}(?:[ .-][0-9]{1,6})*"
+		r"(?![0-9A-Za-z_])(?![ .-]?[0-9])"
+	),
+	# Six hex pairs with one separator throughout, or the dotted ``aabb.ccdd.eeff`` form; not part of a
+	# longer colon/dash/dot run (IPv6 address, certificate fingerprint).
+	"mac": re.compile(
+		r"(?<![0-9A-Za-z:.-])(?:[0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}"
+		r"|[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4})(?![0-9A-Za-z:]|[.-][0-9A-Za-z])"
+	),
 	# IPv6 candidates (incl. compressed `::` and IPv4-embedded forms); each match is checked
 	# with ipaddress before it is encrypted, so times, MACs and the like are left alone.
 	# Runs before ipv4 so `::ffff:10.0.0.1` is encrypted whole.
@@ -104,10 +125,12 @@ PII_PATTERNS = {
 		r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(?:\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}|[0-9A-Fa-f]{0,4})"
 		r"(?![0-9A-Za-z:])"
 	),
-	# Not inside a word or number; ``_`` does not count (``ip_10.0.0.1``), unlike a word boundary.
+	# Not inside a word or a longer dotted number (``06.12.34.56.78``); ``_`` does not count
+	# (``ip_10.0.0.1``), unlike a word boundary. One trailing ``.port`` is allowed (``10.0.0.5.443``,
+	# packet capture logs). An octet has no leading zero.
 	"ipv4": re.compile(
-		r"(?<![0-9A-Za-z])(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
-		r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(?![0-9A-Za-z])"
+		r"(?<![0-9A-Za-z])(?<![0-9]\.)(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}"
+		r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?![0-9A-Za-z])(?!\.[0-9]+\.[0-9])(?!\.[0-9]{6})"
 	),
 	"host": re.compile(r"\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b"),
 }
@@ -149,11 +172,67 @@ def _is_hash_filename(hostname: str) -> bool:
 	return ext in _FAKE_HOST_EXTENSIONS and bool(re.fullmatch(r'[0-9a-f]{8,}', label))
 
 
+# Card schemes: (first digits from, to), lengths. Visa, Mastercard, Amex, Diners Club, Discover, JCB, UnionPay.
+_CARD_SCHEMES = (
+	((4, 4), (13, 16, 19)), ((51, 55), (16,)), ((2221, 2720), (16,)), ((34, 34), (15,)), ((37, 37), (15,)),
+	((300, 305), (14,)), ((36, 36), (14,)), ((38, 39), (14, 16)), ((6011, 6011), (16, 19)), ((644, 649), (16, 19)),
+	((65, 65), (16, 19)), ((3528, 3589), (16, 19)), ((62, 62), (16, 17, 18, 19)),
+)
+
+# IBAN length by country: the SEPA countries and the other common IBAN countries. A country left out
+# is not encrypted; the table keeps the 1-in-97 checksum chance from reaching random upper-case tokens.
+_IBAN_LENGTHS = {
+	"AD": 24, "AE": 23, "AL": 28, "AT": 20, "AZ": 28, "BA": 20, "BE": 16, "BG": 22, "BH": 22, "BR": 29,
+	"CH": 21, "CR": 22, "CY": 28, "CZ": 24, "DE": 22, "DK": 18, "DO": 28, "EE": 20, "EG": 29, "ES": 24,
+	"FI": 18, "FO": 18, "FR": 27, "GB": 22, "GE": 22, "GI": 23, "GL": 18, "GR": 27, "GT": 28, "HR": 21,
+	"HU": 28, "IE": 22, "IL": 23, "IS": 26, "IT": 27, "JO": 30, "KW": 30, "KZ": 20, "LB": 28, "LI": 21,
+	"LT": 20, "LU": 20, "LV": 21, "MC": 27, "MD": 24, "ME": 22, "MK": 19, "MT": 31, "MU": 30, "NL": 18,
+	"NO": 15, "PK": 24, "PL": 28, "PT": 25, "QA": 29, "RO": 24, "RS": 22, "SA": 24, "SE": 24, "SI": 19,
+	"SK": 24, "SM": 27, "TN": 24, "TR": 26, "UA": 29, "VA": 22, "XK": 20,
+}
+
+
+def _is_card(value: str) -> bool:
+	"""Whether ``value`` is a card number: usual grouping, a scheme's prefix and length, Luhn checksum."""
+	groups = re.split(r"[ -]", value)
+	sizes = [len(g) for g in groups]
+	grouped = len(groups) == 1 or sizes in ([4, 6, 4], [4, 6, 5]) or (set(sizes[:-1]) == {4} and sizes[-1] <= 4)
+	if not grouped or len(set(re.findall(r"[ -]", value))) > 1:
+		return False
+	digits = "".join(groups)
+	if not any(lo <= int(digits[:len(str(lo))]) <= hi and len(digits) in lengths for (lo, hi), lengths in _CARD_SCHEMES):
+		return False
+	doubled = (d * 2 - 9 if d > 4 else d * 2 for d in map(int, digits[-2::-2]))
+	return (sum(map(int, digits[::-2])) + sum(doubled)) % 10 == 0
+
+
+def _is_iban(value: str) -> bool:
+	"""Whether ``value`` is an IBAN: the country's length and the mod-97 checksum."""
+	iban = value.replace(" ", "")
+	if _IBAN_LENGTHS.get(iban[:2]) != len(iban):
+		return False
+	return int("".join(str(int(c, 36)) for c in iban[4:] + iban[:4])) % 97 == 1
+
+
+def _is_phone(value: str) -> bool:
+	"""Whether ``value`` has the 8 to 15 digits of an E.164 number, not counting a ``(0)`` trunk prefix."""
+	return 8 <= len(re.sub(r"[^0-9]", "", value.replace("(0)", ""))) <= 15
+
+
+def _is_mac(value: str) -> bool:
+	"""Whether ``value`` is a MAC address: not one byte repeated (null, broadcast), a hex letter unless colon-separated."""
+	octets = re.findall(r"[0-9A-Fa-f]{2}", value)
+	return len(set(map(str.lower, octets))) > 1 and (":" in value or bool(re.search(r"[A-Fa-f]", value)))
+
+
 # Checks a whole match must pass to be encrypted.
-_VALID = {"host": lambda value: not _is_hash_filename(value), "ipv6": _is_ipv6}
+_VALID = {
+	"host": lambda value: not _is_hash_filename(value), "ipv6": _is_ipv6,
+	"card": _is_card, "iban": _is_iban, "phone": _is_phone, "mac": _is_mac,
+}
 
 # Placeholder types: the ones minted today, plus the custom types found in maps of older sessions.
-_PH_TYPES = r"(?:EMAIL|IPV4|IPV6|HOST|SECRET|PASSWORD|CUSTOM_\d+)"
+_PH_TYPES = r"(?:EMAIL|IPV4|IPV6|HOST|SECRET|PASSWORD|IBAN|CARD|PHONE|MAC|CUSTOM_\d+)"
 
 # A placeholder as a model may write it back: ``[HOST:1a2b3c4d5e6f]``, with any alphanumeric hash
 # so a garbled one (``[HOST:shhfurirind]``) is caught too, or bracket-stripped with an exact hash.
@@ -183,7 +262,7 @@ _ESCAPE_RE = re.compile(r"\\(?:u[0-9A-Fa-f]{4}|[bfnrt\\])")
 # on the text and accept an escape right before (``_AFTER_ESCAPE``): key/value secrets keep
 # escapes inside their values (``"a\nb"``), and a token prefix may start with an escape
 # letter (``C:\npm_...``).
-_ESCAPE_SEPARATED = frozenset({"email", "ipv6", "ipv4", "host"})
+_ESCAPE_SEPARATED = frozenset({"email", "iban", "card", "phone", "mac", "ipv6", "ipv4", "host"})
 
 
 def _unescaped_view(text: str) -> str:
@@ -191,6 +270,28 @@ def _unescaped_view(text: str) -> str:
 	if "\\" not in text:
 		return text
 	return _ESCAPE_RE.sub(lambda m: m.group() if m.group() == "\\\\" else " " * len(m.group()), text)
+
+
+# Characters a hostname can hold: a host value is replaced only where none of them touches it.
+_HOSTNAME_CHAR = r"[A-Za-z0-9_-]"
+
+
+def _missed_host(target: str) -> Optional[str]:
+	"""The host of a target (name, ``host:port``, URL) when no pattern would encrypt it (``localhost``), else None."""
+	try:
+		ipaddress.ip_network(target, strict=False)
+		return None
+	except ValueError:
+		pass
+	try:
+		host = urlsplit(target if "://" in target else f"//{target}").hostname
+	except ValueError:
+		return None
+	if not host or not re.fullmatch(_HOSTNAME_CHAR + r"+(?:\." + _HOSTNAME_CHAR + r"+)*", host):
+		return None
+	if PII_PATTERNS["ipv4"].fullmatch(host) or (PII_PATTERNS["host"].fullmatch(host) and _VALID["host"](host)):
+		return None
+	return host
 
 
 # A secret shorter than this is not replaced inside other text: too likely to hit unrelated text.
@@ -214,6 +315,23 @@ class SensitiveDataEncryptor:
 		self.salt = salt
 		self.pii_map: Dict[str, str] = {}  # placeholder -> original
 		self.hash_map: Dict[str, str] = {}  # bare hash -> original
+		self.hosts: set = set()  # host values encrypted wherever they stand alone, whatever the patterns say
+		self._hosts_re: Optional[re.Pattern] = None
+
+	def add_hosts(self, targets: Iterable[str]) -> None:
+		"""Encrypt the hosts of these targets that the patterns miss, as whole host tokens, case-insensitive."""
+		hosts = {host for host in map(_missed_host, map(str, targets)) if host} - self.hosts
+		if not hosts:
+			return
+		for host in hosts:  # minted now, so a subagent gets them with the map
+			self._hash_value(host, "host")
+		self.hosts |= hosts
+		alternation = "|".join(re.escape(h) for h in sorted(self.hosts, key=len, reverse=True))
+		# A name after a single "/" is a path segment ("/api/v1"), not a host; "//" opens an authority.
+		self._hosts_re = re.compile(
+			r"(?<![A-Za-z0-9._-])(?:(?<=//)|(?<!/))(?:" + alternation + r")"
+			r"(?!" + _HOSTNAME_CHAR + r"|\." + _HOSTNAME_CHAR + r")",
+			re.IGNORECASE)
 
 	def _hash_value(self, value: str, pii_type: str) -> str:
 		"""Mint (and record) the placeholder of a value. Stored sessions depend on this exact recipe."""
@@ -265,6 +383,8 @@ class SensitiveDataEncryptor:
 		"""Encrypt all sensitive data in text."""
 		if not text:
 			return text
+		if self._hosts_re:
+			text = self._sub_outside_placeholders(text, self._hosts_re, "host")
 		for pii_type, pattern in PII_PATTERNS.items():
 			text = self._sub_outside_placeholders(text, pattern, pii_type)
 		return text
@@ -337,6 +457,9 @@ class NullEncryptor:
 		return text
 
 	encrypt_known = encrypt_finding = decrypt = encrypt
+
+	def add_hosts(self, targets):
+		pass
 
 
 def _decrypt_dict(d: Dict, encryptor: Any) -> Dict:

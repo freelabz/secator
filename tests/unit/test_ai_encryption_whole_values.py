@@ -91,7 +91,7 @@ class TestEncryptIPv6(unittest.TestCase):
 		self.assertEqual(self.enc.decrypt(out), text)
 
 	def test_not_ipv6_left_alone(self):
-		for text in ("at 12:30:45 today", "mac aa:bb:cc:dd:ee:ff", "std::string", "a :: b", "dead:beef:cafe"):
+		for text in ("at 12:30:45 today", "std::string", "a :: b", "dead:beef:cafe"):
 			with self.subTest(text=text):
 				self.assertEqual(self.enc.encrypt(text), text)
 				self.assertEqual(self.enc.pii_map, {})
@@ -103,6 +103,33 @@ class TestEncryptIPv6(unittest.TestCase):
 		self.assertNotIn("10.0.0.1", _strip(out))
 		self.assertNotIn("192.168", _strip(out))
 		self.assertEqual(self.enc.decrypt(out), text)
+
+
+class TestEncryptIPv4Boundaries(unittest.TestCase):
+
+	def setUp(self):
+		self.enc = SensitiveDataEncryptor(salt="test")
+
+	def test_ipv4_in_common_forms(self):
+		ph = self.enc._hash_value("10.0.0.5", "ipv4")
+		for text in ("http://10.0.0.5:8080/", "10.0.0.5:443", "10.0.0.5/24", "[10.0.0.5]", "a,10.0.0.5,b",
+		             "Nmap scan report for 10.0.0.5", "(10.0.0.5)", "end 10.0.0.5."):
+			with self.subTest(text=text):
+				self.assertEqual(self.enc.encrypt(text), text.replace("10.0.0.5", ph))
+
+	def test_ipv4_with_a_trailing_port_number(self):
+		out = self.enc.encrypt("IP 10.0.0.5.443 > 10.0.0.6.51234: Flags")
+		ph5, ph6 = self.enc._hash_value("10.0.0.5", "ipv4"), self.enc._hash_value("10.0.0.6", "ipv4")
+		self.assertEqual(out, f"IP {ph5}.443 > {ph6}.51234: Flags")
+
+	def test_version_with_four_numbers_is_an_ipv4(self):
+		self.assertEqual(self.enc.encrypt("version 1.2.3.4"), f"version {self.enc._hash_value('1.2.3.4', 'ipv4')}")
+
+	def test_longer_dotted_numbers_left_alone(self):
+		for text in ("phone: 06.12.34.56.78", "oid 1.3.6.1.4.1.311", "010.0.0.1", "1.2.3.4.123456", "v9.1.2.3.4.5"):
+			with self.subTest(text=text):
+				self.assertEqual(self.enc.encrypt(text), text)
+				self.assertEqual(self.enc.pii_map, {})
 
 
 class TestDecryptWholeTokens(unittest.TestCase):
