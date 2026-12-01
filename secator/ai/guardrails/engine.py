@@ -9,7 +9,7 @@ from typing import NamedTuple
 from secator.ai.guardrails import shell, targets
 from secator.ai.guardrails.targets import UNVERIFIED, unverified
 from secator.config import CONFIG
-from secator.scope import as_scope_list, host_in_scope
+from secator.scope import as_scope_list, host_in_scope, target_host
 
 # A fault in a check is a refusal: these are the errors a malformed input can raise in it.
 CHECK_FAULTS = (ValueError, TypeError, AttributeError, LookupError, RecursionError, OSError, re.error)
@@ -251,7 +251,7 @@ class PermissionEngine:
 		self._warn_parser(parsed)
 		approved = command.strip() in self.approved_shell_commands
 		loopback = self.isolated and targets.sandbox_has_private_loopback()
-		found = list(parsed.targets)
+		found = list(parsed.targets) + list(filter(None, map(self._loose_target, parsed.names)))
 		if self.isolated and not approved and (parsed.unknown or not parsed.exact):
 			# The sandbox does not bound egress: a command it cannot read may reach anything.
 			found.append(unverified('targets of a command not fully understood'))
@@ -346,15 +346,20 @@ class PermissionEngine:
 			elif hosts:
 				found.append(targets.arg_target(text, labels=True) or unverified(f'target {text}'))
 			else:
-				found += filter(None, [targets.loose_target(text)])
+				found += filter(None, [self._loose_target(text)])
 		for key, text in _strings(action.get('opts'), ''):
 			if 'proxy' in key.lower() and text.lower() not in _PROXY_KEYWORDS:
 				found.append(targets.arg_target(text, labels=True) or unverified(f'target {text}'))
 				continue
 			for piece in _OPTION_PIECE_RE.findall(text):  # an option value may list several things
-				found += filter(None, [targets.loose_target(piece)])
+				found += filter(None, [self._loose_target(piece)])
 				paths += [(shell.resolve_path(piece), 'read')] if targets.is_path(piece) else []
 		return found, paths, invalid
+
+	def _loose_target(self, text):
+		"""The target a value of unknown role names; a dotted name under a run target or in-scope entry is one."""
+		known = [target_host(entry.removeprefix('*.')) for entry in self.targets + self.in_scope]
+		return targets.loose_target(text, [host for host in known if host])
 
 	# -- runtime rules ------------------------------------------------------------------------
 

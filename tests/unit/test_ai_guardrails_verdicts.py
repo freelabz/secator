@@ -12,6 +12,7 @@ from secator.definitions import ADDONS_ENABLED
 if ADDONS_ENABLED['ai']:
 	from secator.ai.guardrails import PermissionEngine, Rule, parse_rule
 	from secator.ai.guardrails import approvals, shell
+	from secator.ai.guardrails import targets as target_names
 	from secator.ai.guardrails.engine import match_path, match_target
 	from secator.config import AiAddon
 
@@ -826,6 +827,58 @@ class TestRunnerValues(VerdictCase):
 				engine.isolated = isolated
 				verdict = engine.check_action({'action': 'shell', 'command': 'ls'})
 				self.assertEqual((verdict.decision, verdict.kind), ('deny', 'checker_error'))
+
+
+class TestLoosePositions(VerdictCase):
+	"""A dotted name of unknown role is a host under a public or private-use suffix, or at or under a run target."""
+
+	OPEN = {'allow': ['shell(*)', 'task(*)', 'read(*)', 'target(10.0.0.5)'], 'deny': [], 'ask': ['target(*)']}
+
+	def asked_targets(self, action, **kwargs):
+		engine = PermissionEngine(self.OPEN, targets=['shop.zz', '10.0.0.5'], workspace='/ws', **kwargs)
+		return self.asked(engine.check_action(action), 'target')
+
+	def test_item_key_of_a_runner_is_data(self):
+		engine = PermissionEngine(AiAddon.model_fields['permissions'].default, targets=['localhost'], workspace='/ws')
+		verdict = engine.check_action({'action': 'task', 'name': 'zabbix_get', 'targets': ['localhost'],
+		                               'opts': {'key': 'system.uptime', 'zabbix_port': 10050}})
+		self.assertEqual(verdict.decision, 'allow')
+		asked = self.asked_targets({'action': 'shell', 'command': 'zabbix_get -s localhost -k system.uptime'})
+		self.assertNotIn('system.uptime', asked)
+
+	def test_dotted_identifiers_are_not_targets(self):
+		for value in ('org.example.Main', 'os.path', '.data.items', 'http.title', 'system.uptime'):
+			self.assertEqual(self.asked_targets({'action': 'shell', 'command': f'sometool {value}'}), [], value)
+			action = {'action': 'task', 'name': 'nmap', 'targets': ['10.0.0.5'], 'opts': {'x': value}}
+			self.assertEqual(self.asked_targets(action), [], value)
+		self.assertEqual(self.asked_targets({'action': 'shell', 'command': 'java -cp x org.example.Main'}), [])
+
+	def test_host_names_are_targets(self):
+		for value in ('api.example.com', 'dc01.corp', 'foo.internal', 'www.shop.zz'):
+			self.assertEqual(self.asked_targets({'action': 'shell', 'command': f'sometool {value}'}), [value], value)
+			action = {'action': 'task', 'name': 'nmap', 'targets': ['10.0.0.5'], 'opts': {'x': value}}
+			self.assertEqual(self.asked_targets(action), [value], value)
+
+	def test_name_under_an_in_scope_entry_is_a_target(self):
+		permissions = dict(self.OPEN, deny=['target(db.lab.zz)', 'target(db.other.zz)'])
+		engine = PermissionEngine(permissions, targets=['10.0.0.5'], in_scope=['*.lab.zz', '10.0.0.5'], workspace='/ws')
+		for value, kind in (('db.lab.zz', 'rule_deny'), ('db.other.zz', 'rule')):
+			action = {'action': 'task', 'name': 'nmap', 'targets': ['10.0.0.5'], 'opts': {'x': value}}
+			for action in ({'action': 'shell', 'command': f'sometool {value}'}, action):
+				self.assertEqual(engine.check_action(action).kind, kind, action)
+
+	def test_strict_positions_keep_any_name(self):
+		self.assertEqual(self.asked_targets({'action': 'shell', 'command': 'nmap box.zz'}), ['box.zz'])
+		action = {'action': 'task', 'name': 'nmap', 'targets': ['box.zz'], 'opts': {'proxy': 'squid.zz:3128'}}
+		self.assertEqual(self.asked_targets(action), ['box.zz', 'squid.zz:3128'])
+
+	def test_suffix_list_is_never_fetched(self):
+		with mock.patch.object(target_names._PUBLIC_SUFFIXES, '_extractor', None), \
+				mock.patch('socket.getaddrinfo', side_effect=OSError) as lookup, \
+				mock.patch('socket.socket', side_effect=OSError) as connect:
+			self.assertEqual(self.asked_targets({'action': 'shell', 'command': 'sometool api.example.com'}),
+			                 ['api.example.com'])
+		self.assertEqual((lookup.call_count, connect.call_count), (0, 0))
 
 
 class TestScopeAndCodeHosts(VerdictCase):

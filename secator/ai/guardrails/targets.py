@@ -6,6 +6,8 @@ import posixpath
 import re
 from urllib.parse import urlparse
 
+import tldextract
+
 from secator import utils
 from secator.scope import target_host
 
@@ -31,6 +33,14 @@ NON_TARGET_EXTS = (
 	'.min', '.bak', '.tmp', '.swp', '.pyc', '.class', '.so', '.dll', '.bin', '.dat', '.lst', '.list', '.out',
 	'.pcap', '.nmap', '.gnmap', '.db', '.key', '.pem', '.crt', '.cer', '.csr', '.pub', '.nse', '.rc',
 )
+# Suffixes of private networks and test names (RFC 2606, 6761, 6762, 8375, ICANN .internal, common directory
+# domains): no public suffix list has them, yet a name under one is a host.
+PRIVATE_SUFFIXES = frozenset({
+	'local', 'internal', 'lan', 'corp', 'home', 'intranet', 'localdomain', 'localhost', 'test', 'example', 'invalid',
+	'arpa',
+})
+# The public suffix list bundled with the package: a check never fetches it, nor writes a cache.
+_PUBLIC_SUFFIXES = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
 _CODE_MEMBER_RE = re.compile(r'^[A-Z][A-Za-z0-9]*\.[a-z][A-Za-z0-9_]*$')
 _HOST_LABEL_RE = re.compile(r'^(?=.{1,253}$)[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?(?:\.[A-Za-z0-9_-]+)*\.?$')
 _SCHEME_RE = re.compile(r'^([A-Za-z][A-Za-z0-9+.-]*)://')
@@ -243,13 +253,17 @@ def arg_target(text, labels=False):
 	return f'http://{text}' if sep else canon
 
 
-def loose_target(text):
-	"""The target an argument of unknown role names: a URL, an address, or a dotted name that is not a file name."""
+def loose_target(text, known=()):
+	"""The target an argument of unknown role names: a URL, a UNC path, an address, or a dotted name that is not a
+	file name and has a public or private-use suffix, or is a ``known`` host or under one (any suffix when None)."""
 	target = arg_target(text)
-	if target is None or '://' in text:
+	if target is None or '://' in text or text.startswith('\\\\'):
 		return target
 	host = target_host(target) or target.split('/', 1)[0]
 	if normalize_ip(host) is not None or ':' in host:
 		return target
 	last = host.rsplit('.', 1)[-1]
-	return target if last.isalpha() and len(last) > 1 and not is_file_name(text) else None
+	if not last.isalpha() or len(last) < 2 or is_file_name(text):
+		return None
+	named = known is None or last in PRIVATE_SUFFIXES or bool(_PUBLIC_SUFFIXES(host).suffix)
+	return target if named or any(host == name or host.endswith(f'.{name}') for name in known) else None

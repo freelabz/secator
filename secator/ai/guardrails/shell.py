@@ -95,6 +95,7 @@ class Parsed:
 	unknown: list = field(default_factory=list)       # what the check does not fully understand
 	commands: list = field(default_factory=list)      # token lists of the commands run on the host, nested included
 	targets: list = field(default_factory=list)
+	names: list = field(default_factory=list)         # dotted names of unknown role: hosts when the run knows them
 	resolvers: list = field(default_factory=list)     # name servers a lookup is sent to
 	paths: list = field(default_factory=list)         # (resolved path, 'read' | 'write')
 	contents: list = field(default_factory=list)      # the paths whose content is read
@@ -110,7 +111,7 @@ def parse(command):
 	if not script.exact:  # read roughly, a URL may be cut: the ones written in the text are the targets
 		urls = [targets.strip_trailing_delims(match.group()) for match in targets.URL_RE.finditer(command)]
 		parsed.targets = urls + [target for target in parsed.targets if not any(url.startswith(target) for url in urls)]
-	for name in ('unknown', 'targets', 'resolvers', 'paths', 'contents', 'env'):
+	for name in ('unknown', 'targets', 'names', 'resolvers', 'paths', 'contents', 'env'):
 		setattr(parsed, name, list(dict.fromkeys(getattr(parsed, name))))
 	return parsed
 
@@ -184,6 +185,8 @@ def _unfold(cmd, parsed, contained, depth, fed=False):
 	for kind, value in facts:
 		if kind == 'target':
 			parsed.targets.append(value)
+		elif kind == 'name':
+			parsed.names.append(str(value))
 		elif kind == 'resolver':
 			parsed.resolvers.append(value)
 		elif kind in ('read', 'write'):
@@ -300,8 +303,9 @@ def _loose(value, spec, base, unlisted=False):
 		yield from [('target', unverified(f'target {value}'))] if net else []
 	elif base in grammar.UNC_CMDS and targets.is_share(value):
 		yield 'target', targets.normalize_target(value)
-	elif targets.loose_target(value):
-		yield from [('target', targets.loose_target(value))] if net else []
+	elif targets.loose_target(value, None):
+		target = targets.loose_target(value)
+		yield from [('target', target) if target else ('name', value)] if net else []
 	elif targets.is_path(value) and unlisted:
 		yield 'unknown', 'a path given to an option the check does not know'
 	elif targets.is_path(value) or (spec is not None and net and targets.is_file_name(value) and ',' not in value):
