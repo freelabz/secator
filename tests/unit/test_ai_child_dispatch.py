@@ -43,6 +43,7 @@ class TestIsHeavyRunner(unittest.TestCase):
 	def test_heavy_profile_dispatched(self):
 		with self._cfg():
 			self.assertTrue(_is_heavy_runner('task', 'nuclei', {}, ['a']))
+			self.assertTrue(_is_heavy_runner('task', 'nuclei', {'queue_prefix': 'p'}, ['a']))
 			self.assertTrue(_is_heavy_runner('task', 'httpx', {'screenshot': True}, ['a']))
 
 	def test_profile_list_is_configurable(self):
@@ -59,7 +60,8 @@ class TestIsHeavyRunner(unittest.TestCase):
 
 	def test_chunk_size_override_is_honored(self):
 		real = utils.CONFIG
-		cfg = SimpleNamespace(addons=real.addons, tasks=SimpleNamespace(overrides={'httpx': {'input_chunk_size': 2}}))
+		overrides = SimpleNamespace(overrides={'httpx': {'input_chunk_size': 2}})
+		cfg = SimpleNamespace(addons=real.addons, celery=real.celery, tasks=overrides)
 		with self._cfg(), mock.patch.object(utils, 'CONFIG', cfg), mock.patch('secator.runners._helpers.CONFIG', cfg):
 			self.assertFalse(_is_heavy_runner('task', 'httpx', {}, ['a', 'b']))
 			self.assertTrue(_is_heavy_runner('task', 'httpx', {}, ['a', 'b', 'c']))

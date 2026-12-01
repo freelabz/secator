@@ -23,7 +23,7 @@ from secator.output_types import (
 )
 from secator.report import Report
 from secator.rich import console, console_stdout, live_is_active
-from secator.runners._helpers import get_task_folder_id, run_extractors
+from secator.runners._helpers import get_task_folder_id, prefix_queue, run_extractors
 from secator.scope import as_scope_list, host_in_scope
 from secator.query import QueryEngine
 from secator.query._stream import StreamView
@@ -709,7 +709,7 @@ class Runner:
 				'validators': validators,
 				'context': context,
 			},
-			queue='celery',
+			queue=prefix_queue('celery', run_opts),
 		)
 
 	def __iter__(self):

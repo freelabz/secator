@@ -3,7 +3,7 @@ import logging
 
 from secator.config import CONFIG
 from secator.runners import Runner
-from secator.runners._helpers import chunking_needed
+from secator.runners._helpers import chunking_needed, resolve_task_queue
 from secator.template import TemplateLoader
 
 
@@ -105,8 +105,7 @@ class PythonRunner(Runner):
 		# TODO: Move this to TaskBase
 		from secator.celery import run_command
 
-		profile = cls.profile(kwargs) if callable(cls.profile) else cls.profile
-		return run_command.si(results or [], cls.__name__, *args, opts=kwargs).set(queue=profile)
+		return run_command.si(results or [], cls.__name__, *args, opts=kwargs).set(queue=resolve_task_queue(cls, kwargs))
 
 	@staticmethod
 	def _validate_input_nonempty(self, inputs):
@@ -180,12 +179,11 @@ class PythonRunner(Runner):
 		kwargs['sync'] = False
 		return run_command.apply_async(
 			kwargs={'args': args, 'kwargs': kwargs},
-			queue=cls.profile if not callable(cls.profile) else cls.profile(kwargs)
+			queue=resolve_task_queue(cls, kwargs)
 		)
 
 	@classmethod
 	def s(cls, *args, **kwargs):
 		# TODO: Move this to TaskBase
 		from secator.celery import run_command
-		profile = cls.profile(kwargs) if callable(cls.profile) else cls.profile
-		return run_command.s(cls.__name__, *args, opts=kwargs).set(queue=profile)
+		return run_command.s(cls.__name__, *args, opts=kwargs).set(queue=resolve_task_queue(cls, kwargs))
