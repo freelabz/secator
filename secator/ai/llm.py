@@ -112,6 +112,10 @@ def _no_answer(response, model, purpose, usage, finish_reason):
 		return reply('refusal', (
 			f"Model {model} declined the {purpose} call ({why}): no answer was generated.{note} {_REFUSAL_ADVICE} "
 			f"Response: {diag}"), category or '')
+	nameless = sum(not _named(tc.function.name) for c in response.choices for tc in (c.message.tool_calls or []))
+	if nameless:
+		return reply('end', (f"empty response: the endpoint returned {nameless} tool call(s) without a name, which "
+		                     "cannot be run (an endpoint bug, often on parallel tool calls)"))
 	if response.choices:
 		stop, error = _EMPTY.get(finish_reason, (
 			'end', f"empty response from the provider (finish_reason={finish_reason or 'unknown'})"))

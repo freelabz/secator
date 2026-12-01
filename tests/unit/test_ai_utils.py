@@ -218,6 +218,12 @@ def test_tool_call_without_a_name_is_dropped(completion, name):
 	assert [tc.id for tc in _call(tools=TOOLS)[0].tool_calls] == ["call_1"]
 
 
+def test_reply_of_only_nameless_calls_says_so(completion):
+	completion.return_value = _response(None, [_tool_call("call_1", name=None)])
+	reply = _call(tools=TOOLS)[0]
+	assert (reply.tool_calls, reply.stop) == ([], "end") and "without a name" in reply.error
+
+
 def test_stored_call_without_a_name_and_its_result_are_not_sent(completion):
 	nameless = _assistant_with_tool_calls("call_x", name=None)
 	both = _assistant_with_tool_calls("call_1", "call_2")
