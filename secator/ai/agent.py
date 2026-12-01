@@ -30,7 +30,7 @@ LIMITS = {
 	"overflow": 3,            # shrinks of the window for one call
 	"same_answer": 3,         # identical answers with no tool run between
 	"query_extension": 3,     # extra iterations for a turn that ends on a workspace query
-	"answer_extension": 200,  # extensions bought by answers: a channel that re-serves one answer still ends
+	"extension": 200,         # extensions of the budget, whoever asks: a channel that re-serves a message still ends
 }
 NUDGE = "Continue: make the tool calls you announced now, or call `stop` if you are done or need the user's input."
 NO_API_KEY = 'Please set a valid API key with `secator config set addons.ai.api_key <KEY>`'
@@ -56,7 +56,10 @@ class Budget:
 		return self.used >= self.limit
 
 	def extend(self, n=1):
-		self.limit += n
+		"""Add ``n`` iterations; False once the run has used up its extensions."""
+		granted = self.grant("extension")
+		self.limit += n * granted
+		return granted
 
 	def strike(self, name):
 		"""Count one more ``name`` in a row; whether its limit is reached."""
@@ -629,8 +632,9 @@ class Agent:
 		if ctx.budget.strike("same_answer"):
 			yield Warning(message="Stopping: the same answer was provided to repeated follow-ups; the run isn't progressing.")
 			return State.DONE
-		if ctx.budget.grant("answer_extension"):
-			ctx.budget.extend(answer.extend)
+		if not ctx.budget.extend(answer.extend):
+			yield Warning(message=f"Stopping: this run was extended {LIMITS['extension']} times. Start it again to go on.")
+			return State.DONE
 		ctx.budget.clear("nudge")
 		previous, ctx.prompt = (ctx.mode, ctx.mode_is_auto), answer.text
 		turn = self._user_turn(answer.text, content=answer.text)

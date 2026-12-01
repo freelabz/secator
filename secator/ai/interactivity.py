@@ -263,6 +263,7 @@ class Remote(Frontend):
 	def __init__(self, timeout=600):
 		self.timeout = timeout
 		self._raised = set()   # prompt ids of this run: parked when it ends
+		self._read = set()     # steer ids this run read: never served twice, whatever the store says
 		self._mode = None      # mode asked for with the last steer or answer
 
 	def initial_prompt(self):
@@ -353,12 +354,13 @@ class Remote(Frontend):
 		steers = []
 		for doc in self._search(ai_type="steer", status="pending"):
 			text = doc.get("content") or doc.get("answer")
-			if doc.get("_uuid") and text:  # without an id it could never be marked as read
+			if doc.get("_uuid") and text and doc["_uuid"] not in self._read:  # without an id it is never marked as read
 				self._mode = self._mode_of(doc) or self._mode
 				steers.append(Steer(text, doc["_uuid"]))
 		return steers
 
 	def consume(self, steer, message=None):
+		self._read.add(steer.uuid)
 		values = {"status": "consumed", "extra_data.consumed_at": time.time()}
 		self._update({"ai_type": "steer", "_uuid": steer.uuid}, {**values, **({"message": message} if message else {})})
 

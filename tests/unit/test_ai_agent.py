@@ -206,10 +206,16 @@ class TestBudget:
 	def test_spent_and_extend(self):
 		budget = Budget(2, used=2)
 		assert budget.spent
-		budget.extend()
+		assert budget.extend()
 		assert (budget.limit, budget.spent) == (3, False)
 		budget.extend(4)
 		assert budget.limit == 7
+
+	def test_every_extension_is_charged_against_one_ceiling(self):
+		budget = Budget(2)
+		granted = [budget.extend(n) for n in (1, 5) * LIMITS['extension']]
+		assert sum(granted) == LIMITS['extension'] and not any(granted[LIMITS['extension']:])
+		assert budget.limit == 2 + 3 * LIMITS['extension']
 
 	def test_strike_reaches_its_limit_and_clear_starts_over(self):
 		budget = Budget()
@@ -981,6 +987,17 @@ class TestStoreFrontEnd:
 		step(agent, State.PREPARE)
 		assert len(users(run)) == 1
 
+	def test_steer_the_store_cannot_mark_as_read_is_still_read_once(self, tmp_path, llm):
+		store = FakeStore([steer_doc('focus on the login form')])
+		store.update = _DownStore().update
+		run, agent, _ = self.prepare(tmp_path, store, budget=Budget(3))
+		llm.replies = [Reply(content=f'noted {n}', usage=USAGE, model=MODEL) for n in range(20)]
+		state = State.MODEL
+		while state not in (State.WAIT, State.DONE):
+			state = step(agent, state)[1]
+		assert users(run) == [STEER_PREFIX + 'focus on the login form']
+		assert (len(llm.calls), store.docs[0]['status']) == (1, 'pending')
+
 	def test_store_that_cannot_be_read_has_no_steer(self, tmp_path):
 		run, _, (items, state) = self.prepare(tmp_path, _DownStore())
 		assert (state, items, users(run)) == (State.MODEL, [], [])
@@ -1140,11 +1157,19 @@ class TestWait:
 			states.append(step(agent, State.WAIT)[1])
 		assert states == [State.PREPARE] * len(answers)
 
-	def test_answers_stop_buying_iterations(self, tmp_path):
+	def test_run_that_used_up_its_extensions_ends_instead_of_asking_again(self, tmp_path):
 		agent, run, _ = self.agent(tmp_path, Answer('a'), Answer('b'), budget=Budget(10))
-		run.budget.counts['answer_extension'] = LIMITS['answer_extension'] - 1
-		states = [step(agent, State.WAIT)[1] for _ in range(2)]
-		assert (states, run.budget.limit) == ([State.PREPARE] * 2, 11)
+		run.budget.counts['extension'] = LIMITS['extension'] - 1
+		(_, first), (items, second) = [step(agent, State.WAIT) for _ in range(2)]
+		assert (first, second, run.budget.limit, users(run)) == (State.PREPARE, State.DONE, 11, ['a'])
+		assert [kind for kind, _ in notices(items)] == ['Warning']
+
+	def test_steers_do_not_extend_a_run_past_its_extensions(self, tmp_path):
+		frontend = Script(steers=[Steer('one more', 'u1')])
+		run = make_run(tmp_path, frontend, announced=True, budget=Budget(2, used=2))
+		run.budget.counts['extension'] = LIMITS['extension']
+		items, state = step(started(run), State.PREPARE)
+		assert (state, run.budget.limit, users(run)) == (State.SETTLE, 2, [STEER_PREFIX + 'one more'])
 
 
 # --- the driver ---------------------------------------------------------------------------------------------

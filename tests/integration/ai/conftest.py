@@ -57,6 +57,10 @@ def pytest_collection_modifyitems(config, items):
 			item.add_marker(skip)
 
 
+class ScenarioTimeout(BaseException):
+	"""Not an ``Exception``: the task turns those into items, replies and empty store reads, and goes on."""
+
+
 @pytest.fixture(autouse=True)
 def _ai_timeout(request):
 	"""Fail a scenario that runs longer than its timeout (SIGALRM: the ai loop runs in this thread)."""
@@ -64,12 +68,13 @@ def _ai_timeout(request):
 	seconds = int(marker.args[0]) if marker else DEFAULT_TIMEOUT
 
 	def _expired(signum, frame):
-		raise TimeoutError(f'ai e2e scenario exceeded {seconds}s')
+		raise ScenarioTimeout(f'ai e2e scenario exceeded {seconds}s')
 
 	previous = signal.signal(signal.SIGALRM, _expired)
-	signal.alarm(seconds)
+	# Fires again every few seconds: a runner that catches the first one and reads its children on still ends.
+	signal.setitimer(signal.ITIMER_REAL, seconds, 5)
 	yield
-	signal.alarm(0)
+	signal.setitimer(signal.ITIMER_REAL, 0)
 	signal.signal(signal.SIGALRM, previous)
 
 
