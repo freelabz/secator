@@ -511,7 +511,7 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait)
 	if content or tool_calls:
 		stop = 'tools' if tool_calls else 'length' if finish_reason == 'length' else 'end'
 		return Reply(content or '', tool_calls, usage, model, stop)
-	_raise_if_declined(response, model, purpose, {**usage, "cost": None})
+	_raise_if_declined(response, model, purpose, usage)  # a declined call is billed like any other
 	stop, error = _EMPTY.get(finish_reason, (
 		'end', f"empty response from the provider (finish_reason={finish_reason or 'unknown'})"))
 	return Reply(usage=usage, model=model, stop=stop, error=error, category=finish_reason if stop == 'refusal' else '')

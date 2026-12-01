@@ -28,10 +28,48 @@
     "stored": "no"
    },
    {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "'gpt-4o-mini' declined this turn (refusal).",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
     "_type": "warning",
     "context": "",
     "message": "'gpt-4o-mini' declined this turn (refusal); retrying it on 'gpt-4o'.",
     "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "'gpt-4o' declined this turn (refusal).",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "mode": "scan",
+    "model": "gpt-4o",
+    "status": "",
+    "stored": "yes"
    },
    {
     "_type": "warning",
@@ -90,19 +128,21 @@
   "status": "SUCCESS",
   "stored_only": [],
   "stored_order": [
-   "prompt"
+   "prompt",
+   "response",
+   "response"
   ],
   "usage": {
    "ai_completion_tokens": 100,
-   "ai_cost": 0,
+   "ai_cost": 0.002,
    "ai_prompt_tokens": 2000,
    "ai_tokens": 2100,
    "model_calls": 2,
-   "other_billed_calls": 2,
-   "response_docs": 0,
+   "other_billed_calls": 0,
+   "response_docs": 2,
    "subagent_calls": 0,
    "unbilled_calls": 0,
-   "uncosted_calls": 2
+   "uncosted_calls": 0
   }
  }
 }

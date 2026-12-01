@@ -1,0 +1,60 @@
+"""Behaviours of the agent that are pinned one class each, apart from its transition tests."""
+import pytest
+
+from secator.ai import agent as agent_module
+from secator.ai.agent import Budget, State
+from secator.ai.history import STEER_PREFIX, SUMMARY_PREFIX
+from secator.ai.interactivity import Answer, Steer, approve
+from secator.ai.llm import Reply
+from secator.ai.session import Session
+from secator.ai.tools.pipeline import Outcome
+from secator.definitions import ADDONS_ENABLED
+from secator.output_types import Ai
+from tests.unit import test_ai_agent
+from tests.unit.test_ai_agent import (
+	MODEL, USAGE, Agent, Script, batch, make_run, notices, result, started, step, stored)
+
+pytestmark = pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not installed')
+llm, pauses = test_ai_agent.llm, test_ai_agent.pauses   # the scripted model, and no real sleep
+
+
+def responses(items):
+	return [i for i in items if isinstance(i, Ai) and i.ai_type == 'response']
+
+
+class TestDeclinedCall:
+	"""A declined model call is an item like any reply; a reply of the fallback names the fallback."""
+
+	def declined(self, tmp_path, llm, replies, **fields):
+		run = make_run(tmp_path, announced=True, budget=Budget(9, used=2), **fields)
+		agent = started(run)
+		run.history.add_user('do it')
+		llm.replies = list(replies)
+		return [step(agent, State.MODEL)[0] for _ in replies], run
+
+	@pytest.mark.parametrize('fallback', ['', 'other'])
+	def test_declined_call_is_a_response_item_with_its_own_usage(self, tmp_path, llm, fallback):
+		refusal = Reply(stop='refusal', model=MODEL, error='declined', category='safety', usage=USAGE)
+		[items], run = self.declined(tmp_path, llm, [refusal], fallback_model=fallback)
+		[item] = responses(items)
+		assert items[0] is item   # before the warning that says what happens next
+		assert (item.content, item.model, item.mode) == (f"'{MODEL}' declined this turn (safety).", MODEL, 'chat')
+		assert item.extra_data == {'iteration': 2, 'max_iterations': 9, **USAGE}
+		assert not item.message and not item.summary
+		assert [m['role'] for m in run.history.messages] == ['system', 'user']   # a declined call is no turn
+
+	def test_refusal_without_a_category(self, tmp_path, llm):
+		[items], _ = self.declined(tmp_path, llm, [Reply(stop='refusal', model=MODEL, error='declined')])
+		assert responses(items)[0].content == f"'{MODEL}' declined this turn (refusal)."
+
+	def test_reply_of_the_fallback_names_the_fallback(self, tmp_path, llm):
+		refusal = Reply(stop='refusal', model=MODEL, error='declined', category='safety', usage=USAGE)
+		answer = Reply(content='fine', model='other', usage={**USAGE, 'tokens': 99})
+		[first, second], run = self.declined(tmp_path, llm, [refusal, answer], fallback_model='other')
+		assert [(i.model, i.extra_data['tokens']) for i in responses(first + second)] == [(MODEL, 10), ('other', 99)]
+		assert run.context['ai_tokens'] == 109 and run.context['ai_cost'] == 1.0
+
+	def test_fallback_that_declines_too_is_its_own_item(self, tmp_path, llm):
+		replies = [Reply(stop='refusal', model=model, error='declined', usage=USAGE) for model in (MODEL, 'other')]
+		[first, second], _ = self.declined(tmp_path, llm, replies, fallback_model='other')
+		assert [i.model for i in responses(first + second)] == [MODEL, 'other']

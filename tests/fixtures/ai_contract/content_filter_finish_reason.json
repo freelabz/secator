@@ -28,6 +28,25 @@
     "stored": "no"
    },
    {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "'gpt-4o-mini' declined this turn (content_filter).",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
     "_type": "warning",
     "context": "",
     "message": "The model provider's content filter blocked this response (finish_reason=content_filter) — intermittent, route-dependent moderation, not a secator or tool-calling issue. Refine your request (or switch model) and I'll continue.",
@@ -76,7 +95,8 @@
   "status": "SUCCESS",
   "stored_only": [],
   "stored_order": [
-   "prompt"
+   "prompt",
+   "response"
   ],
   "usage": {
    "ai_completion_tokens": 50,
@@ -84,8 +104,8 @@
    "ai_prompt_tokens": 1000,
    "ai_tokens": 1050,
    "model_calls": 1,
-   "other_billed_calls": 1,
-   "response_docs": 0,
+   "other_billed_calls": 0,
+   "response_docs": 1,
    "subagent_calls": 0,
    "unbilled_calls": 0,
    "uncosted_calls": 0

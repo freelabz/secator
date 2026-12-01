@@ -413,7 +413,7 @@ class Agent:
 	def _response(self, reply, content, **fields):
 		"""The ``response`` item of a model call: it carries the call's own model and usage."""
 		budget = self.ctx.budget
-		return Ai(content=content, ai_type="response", mode=self.ctx.mode, model=self.ctx.model, extra_data={
+		return Ai(content=content, ai_type="response", mode=self.ctx.mode, model=reply.model, extra_data={
 			"iteration": budget.used, "max_iterations": budget.limit,
 			**{key: reply.usage.get(key) for key in ("tokens", "prompt_tokens", "completion_tokens", "cost")}}, **fields)
 
@@ -463,6 +463,7 @@ class Agent:
 		"""A declined call is billed and shown; it is tried once on the fallback model, else the user is asked."""
 		ctx = self.ctx
 		category = reply.category or "refusal"
+		yield self._response(reply, f"'{reply.model}' declined this turn ({category}).")
 		fallback = ctx.fallback_model
 		# A refusal to show reasoning is about the request, not the model.
 		if fallback and fallback != reply.model and reply.model == ctx.model and category != "reasoning_extraction":

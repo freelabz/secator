@@ -97,3 +97,37 @@ DECLINED = {
 		stop_details={"type": "refusal", "category": "cyber"}, usage=_usage(9))),
 	"no_stop_reason": ("openai/claude-opus-5-5", _body(usage=_usage(9))),
 }
+
+
+class TestDeclinedCall:
+	"""A declined model call is billed: its usage carries a cost like the usage of any call."""
+
+	@pytest.mark.parametrize("name", DECLINED)
+	def test_usage_of_a_declined_response_has_its_cost(self, name):
+		import httpx
+		import litellm
+		model, body = DECLINED[name]
+		client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(
+			200, text=json.dumps(body), headers={"content-type": "application/json"})))
+		with patch.object(litellm, "client_session", client), patch("litellm.completion_cost", return_value=0.002):
+			reply, _ = _call(HI, model, api_base=f"https://declined-{name.replace('_', '-')}.example.com/v1", api_key="x")
+		assert reply.stop == "refusal"
+		assert reply.usage == {"tokens": 9, "prompt_tokens": 9, "completion_tokens": 0, "cost": 0.002}
+
+	@pytest.mark.parametrize("finish_reason", ["refusal", "content_filter"])
+	def test_usage_of_a_declined_empty_answer_has_its_cost(self, finish_reason):
+		response = _response(None, finish_reason=finish_reason, tokens=(1000, 50))
+		with patch("litellm.completion", return_value=response), patch("litellm.completion_cost", return_value=0.001):
+			reply, _ = _call()
+		assert reply.stop == "refusal"
+		assert reply.usage == {"tokens": 1050, "prompt_tokens": 1000, "completion_tokens": 50, "cost": 0.001}
+
+
+def _long_history(task):
+	history = ChatHistory()
+	history.set_system("You are an AI pentester.")
+	history.add_user(task)
+	for i in range(10):
+		history.add_assistant(f"step {i} " + "x" * 200)
+		history.add_user(f"result {i} " + "y" * 200)
+	return history

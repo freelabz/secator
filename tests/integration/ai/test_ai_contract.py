@@ -392,19 +392,19 @@ def refusals(model):
 
 
 def test_refusal_without_fallback(scenario, refusals):
-	scenario.run([Turn(finish_reason='refusal')], uncosted=1, check_log=False)
+	scenario.run([Turn(finish_reason='refusal')], check_log=False)
 	scenario.check()
 
 
 def test_refusal_with_fallback(scenario, refusals):
 	scenario.run([Turn(finish_reason='refusal'), say('The fallback answers.')], fallback_model='gpt-4o',
-	             uncosted=1, check_log=False)
+	             check_log=False)
 	scenario.check()
 
 
 def test_refusal_declined_by_fallback_too(scenario, refusals):
 	scenario.run([Turn(finish_reason='refusal'), Turn(finish_reason='content_filter')], fallback_model='gpt-4o',
-	             uncosted=2, check_log=False)
+	             check_log=False)
 	scenario.check()
 
 
