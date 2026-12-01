@@ -775,3 +775,46 @@ def test_plugin_tool(scenario, lab, plugin_tool):
 	], extra_tools=[plugin_tool.name])
 	scenario.golden.add('tool_results', tool_rows(run, lab, 'probe'))
 	scenario.check()
+
+
+# ---------------------------------------------------------------------------
+# Mode, repeated answers, placeholders across runs, provider errors
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('how', ['cue', 'intent_model'])
+def test_mode_follows_the_prompt(scenario, model, how):
+	"""No mode given: a plain request is settled by its words, a vague one by the intent model (a billed side call)."""
+	model.side_reply = lambda request: 'scan'
+	scenario.run([say('On it.')], mode='', prompt='scan the lab' if how == 'cue' else 'take care of the lab')
+	scenario.check()
+
+
+def test_mode_alias(scenario):
+	"""``attack`` is the earlier name of the scan mode."""
+	scenario.run([say('On it.')], mode='attack')
+	scenario.check()
+
+
+def test_remote_same_answer_three_times(remote_run):
+	"""The same answer to three prompts in a row, with no tool run between: the run ends."""
+	remote_run([say('What next?')] * 3, [answer('stopped', 'go on')] * 3)
+
+
+def test_remote_respawn_keeps_placeholders(remote_run, mongo, lab):
+	"""A placeholder made in one run still stands for its value in the next run of the session."""
+	def reuse(req):
+		placeholder = req.find(r'\[SECRET:[0-9a-f]{12}\]')
+		assert placeholder, req.text()
+		return _shell('reuse', f'echo {placeholder}')
+
+	remote_run([_shell('leak', f'curl -s {lab.url}/leak'), say('Found a key. Shall I use it?')], label='run_1',
+	           sensitive=True)
+	_answer_in_store(mongo, remote_run.context, 'yes, print it')
+	remote_run([reuse, say('done')], label='run_2_empty_prompt', prompt=None, sensitive=True)
+
+
+def test_provider_rejects_the_key(scenario):
+	import litellm
+	rejected = _raises(lambda: litellm.AuthenticationError('invalid api key', llm_provider='openai', model='scripted'))
+	scenario.run([rejected], unbilled=1, check_log=False)
+	scenario.check()
