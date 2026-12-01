@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from rich.style import Style
+
 from secator.output_types import Ai
 
 SNAPSHOT = Path(__file__).parent.parent / 'fixtures' / 'ai_repr_snapshot.json'
@@ -52,17 +54,28 @@ VARIANTS = {
 }
 
 
+def forget_rendered_styles():
+	"""rich keeps the escape codes of a style from its first render, whatever the terminal was then."""
+	Style.parse.cache_clear()
+	Style._add.cache_clear()
+
+
 def render():
 	"""repr() of every ai_type x variant, with a fixed terminal."""
 	env = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'COLORTERM', 'FORCE_COLOR')}
 	env.update(TERM='xterm-256color', COLUMNS='100', LINES='24')
 	size = os.terminal_size((100, 24))
-	with mock.patch.dict(os.environ, env, clear=True), mock.patch('shutil.get_terminal_size', return_value=size):
-		return {
-			# rich gives each terminal hyperlink a random id
-			f'{ai_type}:{name}': re.sub(r'\x1b]8;id=\d+;', '\x1b]8;id=0;', repr(Ai(ai_type=ai_type, **copy.deepcopy(kw))))
-			for ai_type in AI_TYPES for name, kw in VARIANTS.items()
-		}
+	forget_rendered_styles()
+	try:
+		with mock.patch.dict(os.environ, env, clear=True), mock.patch('shutil.get_terminal_size', return_value=size):
+			return {
+				# rich gives each terminal hyperlink a random id
+				f'{ai_type}:{name}': re.sub(
+					r'\x1b]8;id=\d+;', '\x1b]8;id=0;', repr(Ai(ai_type=ai_type, **copy.deepcopy(kw))))
+				for ai_type in AI_TYPES for name, kw in VARIANTS.items()
+			}
+	finally:
+		forget_rendered_styles()
 
 
 class TestAiReprSnapshot(unittest.TestCase):
