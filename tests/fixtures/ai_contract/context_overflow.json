@@ -54,7 +54,7 @@
    {
     "_type": "ai",
     "ai_type": "shell",
-    "content": "echo before",
+    "content": "seq 1 4000",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -69,7 +69,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "before",
+    "content": "<NUMBERS>\n…(truncated 14892 chars)…\n\n<NUMBERS>",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -96,7 +96,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "before"
+         "content": "<NUMBERS>\n…(truncated 14892 chars)…\n\n<NUMBERS>"
         }
        ],
        "status": "success",
@@ -215,6 +215,17 @@
        "role": "user"
       },
       {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "before"
+      },
+      {
        "content": {
         "continue": {
          "instruction": "<tool_result_analysis>\nAnalyze the tool ",
@@ -230,7 +241,7 @@
       "content": "Fits now."
      },
      "rewritten_from": 0,
-     "roles": "suu"
+     "roles": "suatu"
     }
    ]
   },

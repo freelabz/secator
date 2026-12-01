@@ -418,7 +418,7 @@ def test_context_overflow(scenario):
 	import litellm
 	overflow = _raises(lambda: litellm.ContextWindowExceededError(
 		'prompt is too long', model='scripted', llm_provider='openai'))
-	scenario.run([_shell('before', 'echo before'), overflow, say('Fits now.')], unbilled=1, check_log=False)
+	scenario.run([_shell('before', 'seq 1 4000'), overflow, say('Fits now.')], unbilled=1, check_log=False)
 	scenario.check()
 
 
