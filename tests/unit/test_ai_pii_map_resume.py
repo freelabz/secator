@@ -25,7 +25,8 @@ HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
 	from secator.ai.encryption import SensitiveDataEncryptor, find_placeholders
-	from secator.ai.interactivity import InteractivityBackend
+	from secator.ai.interactivity import Answer, Frontend
+	from secator.ai.llm import Reply
 	from secator.ai.session import list_sessions
 	from secator.config import CONFIG
 	from secator.tasks.ai import ai as AiTask
@@ -38,21 +39,36 @@ def _plan_call(call_id, text):
 	          function=NS(name="update_plan", arguments=json.dumps({"items": [{"text": text}]})))
 
 
+def _reply(content="", tool_calls=()):
+	return Reply(content=content, tool_calls=list(tool_calls), stop="tools" if tool_calls else "end", model="gpt-4o")
+
+
 if HAS_AI:
-	class _Backend(InteractivityBackend):
-		interactive = True
+	class _Backend(Frontend):
+		"""A local user: the first message, the answers to the end-of-turn prompts, every approval allowed."""
+		interactive = local = True
 
 		def __init__(self, first_prompt, answers=()):
 			self.first_prompt = first_prompt
 			self.answers = list(answers)
 
-		def get_initial_prompt(self, inputs, **context):
+		def initial_prompt(self):
 			return self.first_prompt
 
-		def ask_user(self, question, choices, session_id, prompt_type="stopped", **context):
-			if prompt_type == "permission":
-				return {"answer": "allow"}
-			return {"answer": self.answers.pop(0)} if self.answers else None
+		def ask(self, prompt):
+			yield from ()
+			if prompt.kind == "permission":
+				return self._granted(prompt, Answer("allow"))
+			return Answer(self.answers.pop(0)) if self.answers else None
+
+		def pick_session(self, sessions):
+			return sessions[0]
+
+		def replay(self, saved):
+			pass
+
+		def say(self, item):
+			pass
 
 
 @unittest.skipUnless(HAS_AI, "ai addon not installed")
@@ -73,11 +89,9 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 		aimod = sys.modules["secator.tasks.ai"]
 		items = []
 		with contextlib.ExitStack() as stack:
-			stack.enter_context(mock.patch.object(aimod, "call_llm", llm))
-			stack.enter_context(mock.patch.object(aimod, "create_backend", lambda *a, **k: backend))
-			stack.enter_context(mock.patch.object(
-				aimod, "show_session_picker", lambda sessions=None: (sessions or list_sessions())[0]))
-			stack.enter_context(mock.patch.object(aimod.time, "sleep", lambda *a: None))
+			stack.enter_context(mock.patch("secator.ai.agent.call_llm", llm))
+			stack.enter_context(mock.patch.object(aimod, "create_frontend", lambda *a, **k: backend))
+			stack.enter_context(mock.patch("secator.ai.interactivity.pause", lambda *a: None))
 			task = AiTask(
 				[], mode="chat", model="gpt-4o", interactive="local", headless=True, sync=True,
 				print_item=False, print_line=False, print_cmd=False, sensitive=True, resume=resume)
@@ -95,9 +109,9 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 
 		def llm_a(messages, *a, **k):
 			seen_a.append(messages)
-			return {"content": "noted", "tool_calls": [], "usage": {}}
+			return _reply("noted")
 
-		with tempfile.TemporaryDirectory() as tmp, mock.patch.object(CONFIG.dirs, "reports", Path(tmp)):
+		with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(CONFIG.dirs, {"reports": Path(tmp)}):
 			self._run(_Backend(f"look at {HOST}"), llm_a)
 			sent = json.dumps(seen_a[0])
 			self.assertIn(placeholder, sent)
@@ -109,9 +123,9 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 			def llm_b(messages, *a, **k):
 				calls.append(messages)
 				if len(calls) == 1:
-					return {"content": "", "usage": {}, "tool_calls": [
-						_plan_call("c1", f"probe {placeholder}"), _plan_call("c2", f"curl http://{bogus}/")]}
-				return {"content": "done", "tool_calls": [], "usage": {}}
+					return _reply(tool_calls=[
+						_plan_call("c1", f"probe {placeholder}"), _plan_call("c2", f"curl http://{bogus}/")])
+				return _reply("done")
 
 			items = self._run(_Backend("", ["continue"]), llm_b, resume=True)
 
@@ -136,9 +150,9 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 		placeholder = SensitiveDataEncryptor().encrypt(HOST)
 
 		def llm_a(messages, *a, **k):
-			return {"content": "noted", "tool_calls": [], "usage": {}}
+			return _reply("noted")
 
-		with tempfile.TemporaryDirectory() as tmp, mock.patch.object(CONFIG.dirs, "reports", Path(tmp)):
+		with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(CONFIG.dirs, {"reports": Path(tmp)}):
 			self._run(_Backend(f"look at {HOST}"), llm_a)
 			for report in Path(tmp).glob("*/tasks/*/report*.json"):
 				report.unlink()
@@ -149,8 +163,8 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 			def llm_b(messages, *a, **k):
 				calls.append(messages)
 				if len(calls) == 1:
-					return {"content": "", "usage": {}, "tool_calls": [_plan_call("c1", f"probe {placeholder}")]}
-				return {"content": "done", "tool_calls": [], "usage": {}}
+					return _reply(tool_calls=[_plan_call("c1", f"probe {placeholder}")])
+				return _reply("done")
 
 			items = self._run(_Backend("", ["continue"]), llm_b, resume=True)
 
@@ -166,9 +180,9 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 		placeholder = SensitiveDataEncryptor().encrypt(HOST)
 
 		def llm_a(messages, *a, **k):
-			return {"content": "noted", "tool_calls": [], "usage": {}}
+			return _reply("noted")
 
-		with tempfile.TemporaryDirectory() as tmp, mock.patch.object(CONFIG.dirs, "reports", Path(tmp)):
+		with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(CONFIG.dirs, {"reports": Path(tmp)}):
 			self._run(_Backend(f"look at {HOST}"), llm_a)
 			for path in [*Path(tmp).glob("*/tasks/*/report*.json"), *Path(tmp).glob("*/tasks/*/session.json")]:
 				path.unlink()
@@ -179,8 +193,8 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 			def llm_b(messages, *a, **k):
 				calls.append(messages)
 				if len(calls) == 1:
-					return {"content": "", "usage": {}, "tool_calls": [_plan_call("c1", f"probe {placeholder}")]}
-				return {"content": "done", "tool_calls": [], "usage": {}}
+					return _reply(tool_calls=[_plan_call("c1", f"probe {placeholder}")])
+				return _reply("done")
 
 			items = self._run(_Backend("", ["continue"]), llm_b, resume=True)
 
@@ -196,13 +210,13 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 		placeholder = SensitiveDataEncryptor().encrypt(HOST)
 
 		def llm_a(messages, *a, **k):
-			return {"content": "noted", "tool_calls": [], "usage": {}}
+			return _reply("noted")
 
 		def drop_reports(tmp):
 			for report in Path(tmp).glob("*/tasks/*/report*.json"):
 				report.unlink()
 
-		with tempfile.TemporaryDirectory() as tmp, mock.patch.object(CONFIG.dirs, "reports", Path(tmp)):
+		with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(CONFIG.dirs, {"reports": Path(tmp)}):
 			self._run(_Backend(f"look at {HOST}"), llm_a)
 			drop_reports(tmp)
 			first_id = list_sessions()[0]["store_session_id"]
@@ -216,8 +230,8 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 			def llm_b(messages, *a, **k):
 				calls.append(messages)
 				if len(calls) == 1:
-					return {"content": "", "usage": {}, "tool_calls": [_plan_call("c1", f"probe {placeholder}")]}
-				return {"content": "done", "tool_calls": [], "usage": {}}
+					return _reply(tool_calls=[_plan_call("c1", f"probe {placeholder}")])
+				return _reply("done")
 
 			items = self._run(_Backend("", ["continue"]), llm_b, resume=True)
 
@@ -237,10 +251,10 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 		def llm(messages, *a, **k):
 			calls.append(1)
 			if len(calls) == 1:
-				return {"content": "", "usage": {}, "tool_calls": [_plan_call("c1", f"probe {placeholder}")]}
-			return {"content": "done", "tool_calls": [], "usage": {}}
+				return _reply(tool_calls=[_plan_call("c1", f"probe {placeholder}")])
+			return _reply("done")
 
-		with tempfile.TemporaryDirectory() as tmp, mock.patch.object(CONFIG.dirs, "reports", Path(tmp)):
+		with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(CONFIG.dirs, {"reports": Path(tmp)}):
 			with mock.patch("secator.ai.tools.pipeline.debug", lambda msg, *a, **k: logged.append(str(msg))):
 				items = self._run(_Backend(f"look at {HOST}"), llm)
 		# the call did run with the real value...
@@ -258,16 +272,16 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 		email, ip = "admin@example.org", "10.0.0.12"
 		events = []
 
-		def _persist(runner_self):
-			events.append(("persist", dict(runner_self.encryptor.pii_map)))
+		def _persist(engine, session_id, encryptor):
+			events.append(("persist", dict(encryptor.pii_map)))
 
 		def llm(messages, *a, **k):
 			events.append(("call", json.dumps(messages)))
-			return {"content": "done", "tool_calls": [], "usage": {}}
+			return _reply("done")
 
 		prompt = f"Re-check http://{HOST}:8080 and mail {email} about {ip}"
-		with tempfile.TemporaryDirectory() as tmp, mock.patch.object(CONFIG.dirs, "reports", Path(tmp)):
-			with mock.patch.object(AiTask, "_persist_pii_map", _persist):
+		with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(CONFIG.dirs, {"reports": Path(tmp)}):
+			with mock.patch("secator.ai.agent.pii_map_update", _persist):
 				self._run(_Backend(prompt), llm)
 
 		calls = [i for i, e in enumerate(events) if e[0] == "call"]

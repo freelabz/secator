@@ -19,6 +19,8 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai.tools.shell import _MAX_OUTPUT_CHARS, _sandbox_image, _timeout
 	from secator.ai.tools.subagent import _MAX_SUBAGENTS_PER_TURN, _evidence, build_subagent_prompt
 	from secator.ai.encryption import SensitiveDataEncryptor, _decrypt_dict
+	from secator.ai.agent import Budget
+	from secator.ai.interactivity import Answer, Frontend
 	from secator.config import CONFIG
 	from secator.runners import Task
 	from secator.output_types import Ai, Error, Info, Warning, Vulnerability
@@ -653,6 +655,13 @@ class TestRunSubagent(unittest.TestCase):
 		self.assertEqual(run_opts.get('api_key'), 'PARENTKEY')
 		self.assertEqual(run_opts.get('api_base'), 'https://base')
 
+	def test_iteration_limit_is_the_runs(self):
+		"""The child gets the limit the run's budget stands at; a context without a budget gives none."""
+		_, kwargs = self._spawn(self._ctx(budget=Budget(7)), opts={'max_iterations': 99})
+		self.assertEqual(kwargs['run_opts']['max_iterations'], 7)
+		_, kwargs = self._spawn(self._ctx())
+		self.assertNotIn('max_iterations', kwargs['run_opts'])
+
 	def test_forced_flags_over_model_input(self):
 		"""Whatever the call carries, the child is a non-interactive subagent, and it is
 		dangerous only when the operator made the run so."""
@@ -959,32 +968,27 @@ class TestGetQueryEngine(unittest.TestCase):
 		mock_qe_cls.assert_called_once()
 
 	def test_uses_context_driver_backend(self):
-		"""The query engine ALWAYS resolves its backend from the context driver — even for
-		scope='current' — so a run with the mongodb driver queries mongodb, not the json backend."""
+		"""The query engine resolves its backend from the context driver: mongodb there, json without one."""
 		from secator.query.mongodb import MongoDBBackend
 		from secator.query.json import JsonBackend
 
 		results = [{'_type': 'url', 'url': 'http://a.com'}]
 		mongo_ctx = ActionContext(
 			targets=['t.com'], model='m',
-			context={'workspace_id': 'ws1', 'drivers': ['mongodb']},
-			scope='current', results=results,
+			context={'workspace_id': 'ws1', 'drivers': ['mongodb']}, results=results,
 		)
 		self.assertIsInstance(mongo_ctx.get_query_engine().backend, MongoDBBackend)
 
 		# No driver in context -> local json backend (CLI default).
 		local_ctx = ActionContext(
-			targets=['t.com'], model='m', context={'workspace_id': 'ws1'},
-			scope='current', results=results,
+			targets=['t.com'], model='m', context={'workspace_id': 'ws1'}, results=results,
 		)
 		self.assertIsInstance(local_ctx.get_query_engine().backend, JsonBackend)
 
 	def test_passes_context_drivers(self):
-		"""The context drivers ARE passed to the engine (so the backend resolves), even for
-		scope='current'."""
+		"""The context drivers are passed to the engine, so its backend resolves."""
 		ctx = ActionContext(
-			targets=['t.com'], model='m', context={'workspace_id': 'ws1', 'drivers': ['mongodb']},
-			scope='current', results=[])
+			targets=['t.com'], model='m', context={'workspace_id': 'ws1', 'drivers': ['mongodb']}, results=[])
 		engine = ctx.get_query_engine()
 
 		self.assertEqual(engine.context.get('drivers', []), ['mongodb'])
@@ -1131,9 +1135,15 @@ class TestAuthorize(unittest.TestCase):
 		from secator.ai.guardrails import Verdict
 		pending = Verdict("ask", "no_rule", "shell", "somecmd", "needs approval")
 		ask = Verdict("ask", "no_rule", "shell", "somecmd", "needs approval", pending=(pending,))
-		backend = MagicMock()
-		backend.ask_user.return_value = None if answer is None else {"answer": answer}
-		return self._authorize([ask, Verdict("allow", "rule")], backend)
+
+		class Answering(Frontend):
+			interactive = True
+
+			def ask(self, prompt):
+				yield from ()
+				return None if answer is None else Answer(answer)
+
+		return self._authorize([ask, Verdict("allow", "rule")], Answering())
 
 	def test_allow_proceeds(self):
 		self.assertIsNone(self._answer("allow"))

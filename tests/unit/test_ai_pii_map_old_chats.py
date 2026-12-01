@@ -124,33 +124,48 @@ def _resume(store, probes):
 	"""Resume the latest chat; the model calls update_plan once per probe, then stops.
 
 	Returns the plan texts that ran, the rejected calls' reasons, the session id each read of
-	the maps of a saved history asked for, the messages sent to the model and the runner."""
+	the maps of a saved history asked for, the messages sent to the model and the run."""
 	import sys
 	from secator.ai import compat
-	from secator.ai.interactivity import InteractivityBackend
-	from secator.ai.session import list_sessions
+	from secator.ai.agent import Run
+	from secator.ai.interactivity import Answer, Frontend
+	from secator.ai.llm import Reply
 	from secator.tasks.ai import ai as AiTask
 	aimod = sys.modules['secator.tasks.ai']
 
-	class Backend(InteractivityBackend):
-		interactive = True
+	class Backend(Frontend):
+		interactive = local = True
 
 		def __init__(self):
 			self.answers = ['continue']
 
-		def get_initial_prompt(self, inputs, **context):
+		def initial_prompt(self):
 			return ''
 
-		def ask_user(self, question, choices, session_id, prompt_type='stopped', **context):
-			return {'answer': self.answers.pop(0)} if self.answers else None
+		def ask(self, prompt):
+			yield from ()
+			return Answer(self.answers.pop(0)) if self.answers else None
 
-	calls, map_reads = [], []
+		def pick_session(self, sessions):
+			return sessions[0]
+
+		def replay(self, saved):
+			pass
+
+		def say(self, item):
+			pass
+
+	calls, map_reads, runs = [], [], []
 
 	def llm(messages, *a, **k):
 		calls.append(messages)
 		if len(calls) == 1:
-			return {'content': '', 'usage': {}, 'tool_calls': [_plan_call(f'c{i}', p) for i, p in enumerate(probes)]}
-		return {'content': 'done', 'tool_calls': [], 'usage': {}}
+			return Reply(tool_calls=[_plan_call(f'c{i}', p) for i, p in enumerate(probes)], stop='tools', model='gpt-4o')
+		return Reply(content='done', model='gpt-4o')
+
+	def agent(run):
+		runs.append(run)
+		return Agent(run)
 
 	saved_maps = compat.saved_maps
 
@@ -158,13 +173,13 @@ def _resume(store, probes):
 		map_reads.append(session_id)
 		return saved_maps(engine, session_id)
 
+	Agent = aimod.Agent
 	with contextlib.ExitStack() as stack:
-		stack.enter_context(mock.patch.object(aimod, 'call_llm', llm))
-		stack.enter_context(mock.patch.object(aimod, 'create_backend', lambda *a, **k: Backend()))
-		stack.enter_context(mock.patch.object(
-			aimod, 'show_session_picker', lambda sessions=None: (sessions or list_sessions())[0]))
-		stack.enter_context(mock.patch.object(aimod.time, 'sleep', lambda *a: None))
-		stack.enter_context(mock.patch.object(AiTask, '_get_query_engine', lambda runner: store.engine()))
+		stack.enter_context(mock.patch('secator.ai.agent.call_llm', llm))
+		stack.enter_context(mock.patch.object(aimod, 'create_frontend', lambda *a, **k: Backend()))
+		stack.enter_context(mock.patch.object(aimod, 'Agent', agent))
+		stack.enter_context(mock.patch('secator.ai.interactivity.pause', lambda *a: None))
+		stack.enter_context(mock.patch.object(Run, 'get_query_engine', lambda run: store.engine()))
 		stack.enter_context(mock.patch.object(compat, 'saved_maps', spy))
 		task = AiTask(
 			[], mode='chat', model='gpt-4o', interactive='local', headless=True, sync=True,
@@ -181,7 +196,7 @@ def _resume(store, probes):
 	plans = [i['extra_data']['items'][0]['text'] for i in items if isinstance(i, dict) and i.get('ai_type') == 'plan']
 	rejected = [i['extra_data']['reason'] for i in items if isinstance(i, dict)
 	            and i.get('ai_type') == 'tool_result' and (i.get('extra_data') or {}).get('error')]
-	return NS(plans=plans, rejected=rejected, map_reads=map_reads, calls=calls, task=task)
+	return NS(plans=plans, rejected=rejected, map_reads=map_reads, calls=calls, run=runs[0])
 
 
 @pytest.mark.parametrize('driver', ['json', 'sqlite', 'mongodb', 'api'])
@@ -196,13 +211,13 @@ def test_old_chat_resolves_its_map_then_resumes_directly(reports, driver, with_r
 		run = _resume(store, [f'probe {ph_host}', f'probe {ph_ip}'])
 		assert run.plans == [f'probe {HOST}', f'probe {IP}']
 		assert run.rejected == []
-		assert OTHER not in run.task.encryptor.pii_map.values()
+		assert OTHER not in run.run.encryptor.pii_map.values()
 		assert HOST not in json.dumps(run.calls)
 		# a known id (runner info in the report) is read directly, an unknown one from every map
 		assert run.map_reads == ([OLD_SID] if with_report else [''])
 		# the session file now points at the id the map was re-keyed under
 		session_file = reports / WS / 'tasks' / '0' / 'session.json'
-		assert json.loads(session_file.read_text()) == {'session_id': run.task.session_id}
+		assert json.loads(session_file.read_text()) == {'session_id': run.run.session_id}
 
 		again = _resume(store, [f'probe {ph_host}'])
 		assert again.plans == [f'probe {HOST}']
@@ -219,7 +234,8 @@ def test_no_map_stored_degrades_cleanly(reports):
 	assert run.plans == []
 	assert len(run.rejected) == 1 and ph_host in run.rejected[0]
 	assert ph_host in json.dumps(run.calls)
-	assert run.task.encryptor.pii_map == {}
+	# Nothing of the chat was restored: the only placeholders the run knows are the ones it minted itself.
+	assert ph_host not in run.run.encryptor.pii_map and HOST not in run.run.encryptor.pii_map.values()
 
 
 def test_partial_map_stored_resolves_what_it_has(reports):

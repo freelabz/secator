@@ -10,7 +10,7 @@ if ADDONS_ENABLED['ai']:
 	from secator.config import CONFIG
 	from secator.ai.guardrails import PermissionEngine, Rule, approvals, shell
 	from secator.ai.guardrails.targets import normalize_target
-	from secator.ai.interactivity import InteractivityBackend
+	from secator.ai.interactivity import Answer, Frontend
 	from secator.ai.tools import TOOLS_BY_ACTION, TOOLS_BY_NAME
 	from secator.ai.tools.base import ActionContext, Call
 	from secator.ai.tools.pipeline import authorize
@@ -238,17 +238,17 @@ class TestApproveThenRecheck(unittest.TestCase):
 	def _run(self, command, answer='allow'):
 		prompts = []
 
-		class Backend(InteractivityBackend):
-			def ask_user(self, question, choices, session_id, prompt_type='stopped', **ctx):
-				prompts.append((ctx.get('permission_type'), ctx.get('value')))
-				if answer == 'deny':
-					return {'answer': 'deny'}
-				ctx['engine'].add_runtime_allow(approvals.rules_for(
-					ctx['engine'], ctx['permission_type'], ctx['value'], broad=(answer == 'allow_all')))
-				return {'answer': 'allow'}
+		class Answering(Frontend):
+			interactive = True
+
+			def ask(self, prompt):
+				yield from ()
+				prompts.append((prompt.ptype, prompt.value))
+				return self._granted(prompt, Answer(answer))
 
 		engine = PermissionEngine(dict(CONFIG.addons.ai.permissions), targets=['example.com'], workspace='/tmp/ws')
-		ctx = ActionContext(targets=['example.com'], model='x', permission_engine=engine, backend=Backend())
+		ctx = ActionContext(targets=['example.com'], model='x', permission_engine=engine, backend=Answering())
+		ctx.backend.on_session(ctx)
 		denial, _ = authorize_action({'action': 'shell', 'command': command}, ctx)
 		return denial, prompts, engine
 

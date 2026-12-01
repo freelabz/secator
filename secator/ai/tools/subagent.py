@@ -186,7 +186,7 @@ class RunSubagent(BaseTool):
 				f"Subagent spawn denied: target(s) {', '.join(bad_targets)} can't be approved (wildcards or rule syntax).")
 		if not need_commands and not need_targets:
 			return None
-		if ctx.backend is None or ctx.backend.interactive is not True:
+		if ctx.backend is None or not ctx.backend.interactive:
 			# Nobody to ask: an unapproved target would be denied to the child anyway, so the spawn is
 			# refused; unapproved commands are only listed as denied in the child's prompt.
 			from secator.ai.tools.pipeline import UNANSWERED_ASK
@@ -224,8 +224,8 @@ class RunSubagent(BaseTool):
 			if ctx.encryptor.enabled:
 				opts.update(prompt=ctx.encryptor.encrypt_known(opts["prompt"]), sensitive=True,
 				            pii_map=dict(ctx.encryptor.pii_map))
-			if isinstance(ctx.max_iterations, int) and ctx.max_iterations > 0:
-				opts["max_iterations"] = ctx.max_iterations
+			if ctx.budget is not None:
+				opts["max_iterations"] = ctx.budget.limit
 			opts["dangerous"] = bool(ctx.dangerous)
 			if ctx.dry_run:
 				yield Info(message=f"[DRY RUN] Would run task: ai on {targets}")

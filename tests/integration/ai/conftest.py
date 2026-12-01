@@ -488,11 +488,8 @@ class Answerer:
 @pytest.fixture
 def remote(monkeypatch):
 	"""Fast remote prompts: poll every 0.2s, give up after ``remote.timeout`` seconds."""
-	from functools import partial
 	from secator.config import CONFIG
 	from secator.ai import interactivity
-	import importlib
-	ai_module = importlib.import_module('secator.tasks.ai')
 
 	class Remote:
 		timeout = 4
@@ -502,5 +499,5 @@ def remote(monkeypatch):
 
 	r = Remote()
 	r.set_timeout(r.timeout)
-	monkeypatch.setattr(ai_module, 'create_backend', partial(interactivity.create_backend, poll_interval=0.2))
+	monkeypatch.setattr(interactivity.Remote, 'poll_interval', 0.2)
 	return r

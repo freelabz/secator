@@ -172,7 +172,7 @@ class StopRunner(BaseTool):
 			denial = yield from ask(
 				ctx, f"Stop {target} ({stop['id']})? It was not started by this AI run. Reason: {reason or 'none given'}",
 				"stop_runner", stop["id"], f"Not stopped: the user did not approve stopping {target}.",
-				command=f"stop_runner {target} ({stop['id']})", reason=reason)
+				command=f"stop_runner {target} ({stop['id']})")
 			if denial:
 				raise ToolError(denial, "warning")
 		return None

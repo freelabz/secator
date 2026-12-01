@@ -54,6 +54,7 @@ class UpdatePlan(BaseTool):
 class ChangeMode(BaseTool):
 	name = "change_mode"
 	auto_allow = True
+	ends_segment = True
 	schema = _function("change_mode", (
 		"Switch your OWN operating mode when the task needs capabilities your current mode lacks. "
 		"If you are in read-only chat and the user asks you to scan, do recon, attack, or exploit, "
@@ -92,7 +93,7 @@ class Stop(BaseTool):
 	name = "stop"
 	auto_allow = True
 	injected = True
-	ends_turn = True
+	ends_turn = ends_segment = True
 	schema = _function("stop", (
 		"End your turn. Call when the user's request has been fulfilled, or when you hit a blocker "
 		"you cannot resolve without user input. Offer concrete next steps via `choices` (renders as "

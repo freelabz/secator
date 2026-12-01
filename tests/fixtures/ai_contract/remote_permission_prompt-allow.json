@@ -81,6 +81,21 @@
    },
    {
     "_type": "ai",
+    "ai_type": "shell",
+    "content": "curl -s http://localhost:<PORT>/ >/dev/null && echo reached",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell first",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
     "ai_type": "shell_output",
     "content": "reached",
     "context": "+tool_call_id +tool_call_name",
@@ -186,34 +201,6 @@
       "value": "http://localhost:<PORT>/login"
      }
     }
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell",
-    "content": "curl -s http://localhost:<PORT>/ >/dev/null && echo reached",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "description": "Shell first",
-     "runner_id": "<str>",
-     "runner_type": "task"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell_output",
-    "content": "reached",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "runner_id": "<str>"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
    }
   ],
   "requests": {

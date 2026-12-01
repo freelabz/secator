@@ -6,7 +6,7 @@ from typing import Dict, List, Optional, Tuple
 from secator.config import CONFIG
 from secator.output_types import Warning
 from secator.rich import console
-from secator.utils import debug, format_token_count
+from secator.utils import debug
 
 OUTPUT_TOKEN_RESERVATION = 8192  # kept free for the model's reply
 COMPACTION_THRESHOLD_PCT = 85    # of the usable window
@@ -132,11 +132,6 @@ class ChatHistory:
 
 	messages: List[Dict[str, str]] = field(default_factory=list)
 	model: Optional[str] = None
-	# Usage of the model calls made here (compaction), drained by the task into its totals.
-	billed_tokens: int = 0
-	billed_prompt_tokens: int = 0
-	billed_completion_tokens: int = 0
-	billed_cost: float = 0.0
 
 	def set_system(self, content: str) -> None:
 		"""Replace the system message, or insert one first."""
@@ -233,15 +228,6 @@ class ChatHistory:
 		"""Whether the history is above the compaction threshold of the usable window."""
 		return self.count_tokens(model) > _usable_tokens(model) * COMPACTION_THRESHOLD_PCT / 100
 
-	def maybe_summarize(self, model: str, api_base: Optional[str] = None,
-						api_key: Optional[str] = None) -> Tuple[bool, int, int]:
-		"""Compact when above the threshold. Returns ``(compacted, old_tokens, new_tokens)``."""
-		old_tokens = self.count_tokens(model)
-		if not self.should_compact(model):
-			return False, old_tokens, old_tokens
-		self.compact(model, api_base, api_key)
-		return True, old_tokens, self.count_tokens(model)
-
 	def _stub_recoverable_tool_results(self, msgs: List[Dict[str, str]]) -> int:
 		"""Replace the results of child runners (stored in the workspace) by a pointer to re-read them."""
 		stubbed = 0
@@ -263,40 +249,33 @@ class ChatHistory:
 			stubbed += 1
 		return stubbed
 
-	def compact(self, model: str, api_base: Optional[str] = None, api_key: Optional[str] = None) -> None:
-		"""Shrink the history: stub re-readable results, then summarize all but the first and last turns."""
-		from secator.ai.llm import call_llm
-		if len(self.messages) <= 2:
-			return
-		system = [m for m in self.messages if m["role"] == "system"][:1]
-		first_user, *rest = [m for m in self.messages if m["role"] != "system"] or [None]
-		if not rest:
-			return
-		keep = COMPACTION_KEEP_LAST
-		to_summarize, to_keep = (rest[:-keep], rest[-keep:]) if len(rest) > keep else (rest, [])
-		# The tail cut can separate tool results from their call.
-		_repair_orphan_tool_uses(to_keep, complete=False)
+	def compact(self, model: str, summarize, force: bool = False) -> Tuple[Optional[Dict], int, str]:
+		"""Shrink the history: stub the results that can be read again, then put a summary in place of all but
+		the first user turn and the last messages. ``summarize(prompt)`` is the model call.
 
+		Returns ``(summary message, kept, error)``: no message when stubbing was enough or the call failed;
+		``kept`` counts the assistant and tool messages left after the summary.
+		"""
+		first_user, *rest = [m for m in self.messages if m["role"] != "system"] or [None]
+		cut = len(rest) - COMPACTION_KEEP_LAST if len(rest) > COMPACTION_KEEP_LAST else len(rest)
+		while 0 < cut < len(rest) and rest[cut]["role"] == "tool":  # a call stays with its results
+			cut -= 1
+		to_summarize, to_keep = rest[:cut], rest[cut:]
 		# Stubbing is free and lossless, and keeps the prefix stable for prompt caching: when it
 		# is enough, no summary is made.
 		self._stub_recoverable_tool_results(to_summarize)
-		if not self.should_compact(model):
-			return
-
+		if not to_summarize or not (force or self.should_compact(model)):
+			return None, 0, ""
 		max_words = int(_usable_tokens(model) * 0.3) // 2  # 30% of the window, at about two tokens per word
-		prompt = SUMMARIZATION_PROMPT.format(history=json.dumps(to_summarize, indent=None), max_words=max_words)
-		token_str = format_token_count(self.count_tokens(model), icon='arrow_up')
-		with console.status(f"[bold orange3]Compacting chat history...[/] [gray42] • {token_str}[/]", spinner="dots"):
-			result = call_llm(
-				[{"role": "user", "content": prompt}], model, 0.3, api_base, api_key, purpose='compaction')
-
-		usage = result.get("usage") or {}
-		self.billed_tokens += usage.get("tokens") or 0
-		self.billed_prompt_tokens += usage.get("prompt_tokens") or 0
-		self.billed_completion_tokens += usage.get("completion_tokens") or 0
-		self.billed_cost += usage.get("cost") or 0.0
-		summary = {"role": "user", "content": f"{SUMMARY_PREFIX}\n\n{result['content']}"}
+		# The summary call has a window too.
+		history = truncate_to_tokens(json.dumps(to_summarize, indent=None), int(_usable_tokens(model) * 0.8), model)
+		reply = summarize(SUMMARIZATION_PROMPT.format(history=history, max_words=max_words))
+		if not reply.content:
+			return None, 0, reply.error or "empty summary"
+		summary = {"role": "user", "content": f"{SUMMARY_PREFIX}\n\n{reply.content}"}
+		system = [m for m in self.messages if m["role"] == "system"][:1]
 		self.messages = [*system, first_user, summary, *to_keep]
+		return summary, sum(m["role"] in ("assistant", "tool") for m in to_keep), ""
 
 	def get_action_budget(self, model: str) -> int:
 		"""Token budget of one tool result: half of what is left in the window, at most MAX_ACTION_TOKENS."""

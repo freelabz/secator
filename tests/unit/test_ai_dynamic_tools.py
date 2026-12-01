@@ -16,6 +16,11 @@ from unittest import mock
 from secator.config import CONFIG
 from secator.definitions import ADDONS_ENABLED
 
+if ADDONS_ENABLED['ai']:
+	from secator.ai.interactivity import Answer, Frontend
+else:  # the class below is still defined when the ai addon is absent (its tests are skipped)
+	Frontend = object
+
 
 def _unregister(tool):
 	"""Take a tool out of the registry and of each of its views."""
@@ -209,7 +214,7 @@ class TestDynamicAITools(unittest.TestCase):
 		from secator.loader import discover_ai_tools
 		from secator.ai.tools import build_tool_schemas, resolve_extra_tools
 		discover_ai_tools()
-		with mock.patch.object(CONFIG.addons.ai, "extra_tools", ["ping_pong"]):
+		with mock.patch.dict(CONFIG.addons.ai, {"extra_tools": ["ping_pong"]}):
 			self.assertEqual(resolve_extra_tools(), ["ping_pong"])
 			# config ∪ run option, deduplicated
 			self.assertEqual(resolve_extra_tools(["ping_pong"]), ["ping_pong"])
@@ -475,7 +480,7 @@ class TestExtraToolsGlobs(unittest.TestCase):
 
 	def test_config_level_glob(self):
 		from secator.ai.tools import resolve_extra_tools
-		with mock.patch.object(CONFIG.addons.ai, "extra_tools", ["report_*"]):
+		with mock.patch.dict(CONFIG.addons.ai, {"extra_tools": ["report_*"]}):
 			self.assertEqual(resolve_extra_tools(["ping_pong"]), ["report_pull", "report_push", "ping_pong"])
 			names = self._names("chat")
 			self.assertIn("report_push", names)
@@ -571,16 +576,11 @@ class TestExtraToolsConfigSetEndToEnd(unittest.TestCase):
 
 	def test_ai_task_binds_per_run_extra_tools(self):
 		"""The `ai` task's --extra-tools value reaches the tool list it builds."""
-		import contextlib
 		from secator.ai.tools import build_tool_schemas
 		from secator.tasks.ai import ai
-		task = ai(["hi"], extra_tools="foo_a,foo_*", sync=True)
-		with contextlib.ExitStack() as stack:
-			for target in ("PermissionEngine", "create_backend", "SensitiveDataEncryptor"):
-				stack.enter_context(mock.patch(f"secator.tasks.ai.{target}"))
-			task._init_options()
-		self.assertEqual(task.extra_tools, "foo_a,foo_*")
-		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=task.extra_tools)]
+		run, _ = ai(["hi"], extra_tools="foo_a,foo_*", sync=True, interactive=False)._wire()
+		self.assertEqual(run.extra_tools, "foo_a,foo_*")
+		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=run.extra_tools)]
 		self.assertEqual([n for n in names if n.startswith("foo_")], ["foo_a", "foo_b"])
 
 
@@ -690,21 +690,18 @@ class TestCustomToolReusesExtensions(unittest.TestCase):
 		                 [("run_task", "cockpit", ["example.com"], "collect cockpit data")])
 
 
-class _AskBackend:
-	"""Minimal interactive backend that records permission prompts and answers them."""
+class _AskBackend(Frontend):
+	"""A front end that records the prompts and gives each the same answer; an approval grants its rule."""
 	interactive = True
 
 	def __init__(self, answer):
 		self.answer = answer
 		self.asked = []
 
-	def ask_user(self, **kwargs):
-		self.asked.append(kwargs)
-		# Like the real backends: an "allow" persists a runtime rule on the engine so the
-		# guardrail re-check resolves.
-		if self.answer == "allow" and kwargs.get("engine") is not None:
-			kwargs["engine"].add_runtime_allow([(kwargs["permission_type"], kwargs["value"])])
-		return {"answer": self.answer}
+	def ask(self, prompt):
+		yield from ()
+		self.asked.append(prompt)
+		return self._granted(prompt, Answer(self.answer))
 
 
 def _dry_runs(items):
@@ -726,8 +723,11 @@ class TestRunTaskFromToolGuardrails(unittest.TestCase):
 
 	def _ctx(self, engine, backend=None, dangerous=False):
 		from secator.ai.actions import ActionContext
-		return ActionContext(targets=["example.com"], model="m", permission_engine=engine,
-		                     backend=backend, dangerous=dangerous, dry_run=True)
+		ctx = ActionContext(targets=["example.com"], model="m", permission_engine=engine,
+		                    backend=backend, dangerous=dangerous, dry_run=True)
+		if backend is not None:
+			backend.on_session(ctx)
+		return ctx
 
 	def _builtin(self, name, targets, ctx):
 		"""The same task as a model-issued run_task call."""
@@ -786,8 +786,7 @@ class TestRunTaskFromToolGuardrails(unittest.TestCase):
 		backend = _AskBackend(answer="deny")
 		out = list(run_task_from_tool(self._ctx(engine, backend), "httpx", targets=["unlisted.example"]))
 		self.assertTrue(backend.asked, "tool-launched task must raise the same permission prompt")
-		self.assertEqual(backend.asked[0].get("prompt_type"), "permission")
-		self.assertEqual(backend.asked[0].get("permission_type"), "target")
+		self.assertEqual((backend.asked[0].kind, backend.asked[0].ptype), ("permission", "target"))
 		self.assertEqual(_dry_runs(out), [])
 		self.assertEqual(_warnings(out), ["task 'httpx' denied: Action denied: target unlisted.example not approved"])
 		# Approving the same prompt lets it run.
@@ -1008,9 +1007,12 @@ class TestOldStyleExternalTool(unittest.TestCase):
 		from secator.ai.tools import build_tool_schemas
 		engine = PermissionEngine(config=dict(allow=list(allow), deny=list(deny)), targets=["example.com"])
 		offered = {s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=["legacy_*"])}
-		return ActionContext(
+		ctx = ActionContext(
 			targets=["example.com"], model="m", permission_engine=engine, backend=backend, dry_run=True, tools=offered,
 			context={"workspace_id": "ws", "task_id": "parent"}, session_id="sess", **kwargs)
+		if backend is not None:
+			backend.on_session(ctx)
+		return ctx
 
 	def _probe(self, ctx, **args):
 		from secator.ai.tools.base import Call
@@ -1108,7 +1110,7 @@ class TestOldStyleExternalTool(unittest.TestCase):
 	def test_unapproved_target_is_asked_then_denied(self):
 		backend = _AskBackend(answer="deny")
 		items = self._probe(self._ctx(allow=["task(*)"], backend=backend), host="unlisted.example")
-		self.assertEqual([(a["prompt_type"], a["permission_type"], a["value"]) for a in backend.asked],
+		self.assertEqual([(a.kind, a.ptype, a.value) for a in backend.asked],
 		                 [("permission", "target", "unlisted.example")])
 		self.assertEqual(_dry_runs(items), [])
 		self.assertEqual(_warnings(items), ["task 'httpx' denied: Action denied: target unlisted.example not approved"])

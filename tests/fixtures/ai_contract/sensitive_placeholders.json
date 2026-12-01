@@ -53,6 +53,21 @@
    },
    {
     "_type": "ai",
+    "ai_type": "shell",
+    "content": "curl -s http://127.0.0.1:<PORT>/leak",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell leak",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
     "ai_type": "shell_output",
     "content": "aws_access_key_id=AKIAIOSFODNN7EXAMPLE\naws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
     "context": "+tool_call_id +tool_call_name",
@@ -118,6 +133,21 @@
     },
     "mode": "scan",
     "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "echo wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell reuse",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
     "status": "",
     "stored": "yes"
    },
@@ -242,62 +272,6 @@
     "extra_data": {
      "hash_map": "<dict>",
      "pii_map": "<dict>"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell",
-    "content": "curl -s http://127.0.0.1:<PORT>/leak",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "description": "Shell leak",
-     "runner_id": "<str>",
-     "runner_type": "task"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell_output",
-    "content": "aws_access_key_id=AKIAIOSFODNN7EXAMPLE\naws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "runner_id": "<str>"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell",
-    "content": "echo wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "description": "Shell reuse",
-     "runner_id": "<str>",
-     "runner_type": "task"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell_output",
-    "content": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "runner_id": "<str>"
     },
     "message": null,
     "status": "",

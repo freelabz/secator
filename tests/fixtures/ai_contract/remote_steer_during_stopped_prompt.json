@@ -52,46 +52,6 @@
    },
    {
     "_type": "ai",
-    "ai_type": "prompt",
-    "content": "Look at the API instead",
-    "context": "",
-    "extra_data": {
-     "by_role": "<dict>",
-     "context_window": "<int>",
-     "tokens": "<int>"
-    },
-    "message": {
-     "content": "Look at the API instead",
-     "role": "user"
-    },
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "response",
-    "content": "Looking at the API.",
-    "context": "",
-    "extra_data": {
-     "completion_tokens": "<int>",
-     "cost": "<float>",
-     "iteration": 2,
-     "max_iterations": 21,
-     "prompt_tokens": "<int>",
-     "tokens": "<int>"
-    },
-    "message": {
-     "content": "Looking at the API.",
-     "role": "assistant"
-    },
-    "mode": "scan",
-    "model": "gpt-4o-mini",
-    "status": "",
-    "stored": "yes",
-    "summary": true
-   },
-   {
-    "_type": "ai",
     "ai_type": "stopped",
     "content": "What next?",
     "context": "",
@@ -107,6 +67,29 @@
     "stored": {
      "status": "timed_out"
     }
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "Looking at the API.",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "Looking at the API.",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
    },
    {
     "_type": "ai",
@@ -207,7 +190,6 @@
    "response",
    "stopped",
    "steer",
-   "prompt",
    "response",
    "stopped"
   ],

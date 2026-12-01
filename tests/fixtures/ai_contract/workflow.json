@@ -52,6 +52,27 @@
     "stored": "yes"
    },
    {
+    "_type": "ai",
+    "ai_type": "workflow",
+    "content": "ai_contract_probe",
+    "context": "+tool_call_id +tool_call_name +workflow_id",
+    "context.tool_call_name": "run_workflow",
+    "extra_data": {
+     "description": "Probe",
+     "opts": {
+      "dangerous": false
+     },
+     "runner_id": "<str>",
+     "runner_type": "workflow",
+     "targets": [
+      "http://127.0.0.1:<PORT>"
+     ]
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
     "_type": "target",
     "context": "+tool_call_id +tool_call_name +workflow_id",
     "context.tool_call_name": "run_workflow",
@@ -159,62 +180,6 @@
     "status": "",
     "stored": "yes",
     "summary": true
-   },
-   {
-    "_type": "ai",
-    "ai_type": "workflow",
-    "content": "ai_contract_probe",
-    "context": "+tool_call_id +tool_call_name +workflow_id",
-    "context.tool_call_name": "run_workflow",
-    "extra_data": {
-     "description": "Probe",
-     "opts": {
-      "dangerous": false
-     },
-     "runner_id": "<str>",
-     "runner_type": "workflow",
-     "targets": [
-      "http://127.0.0.1:<PORT>"
-     ]
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "target",
-    "context": "+tool_call_id +tool_call_name +workflow_id",
-    "context.tool_call_name": "run_workflow",
-    "name": "http://127.0.0.1:<PORT>",
-    "stored": "no"
-   },
-   {
-    "_type": "target",
-    "context": "+celery_id +tool_call_id +tool_call_name +workflow_id",
-    "context.tool_call_name": "run_workflow",
-    "name": "http://127.0.0.1:<PORT>",
-    "stored": "no"
-   },
-   {
-    "_type": "url",
-    "context": "+celery_id +tool_call_id +tool_call_name +workflow_id",
-    "context.tool_call_name": "run_workflow",
-    "host": "127.0.0.1",
-    "is_false_positive": false,
-    "status_code": 200,
-    "stored": "yes",
-    "title": "Lab home",
-    "url": "http://127.0.0.1:<PORT>"
-   },
-   {
-    "_type": "technology",
-    "context": "+celery_id +tool_call_id +tool_call_name +workflow_id",
-    "context.tool_call_name": "run_workflow",
-    "is_false_positive": false,
-    "match": "http://127.0.0.1:<PORT>",
-    "product": "Python",
-    "stored": "yes",
-    "version": "3.14.9"
    }
   ],
   "requests": {

@@ -716,7 +716,7 @@ class TestScopeInPrompt(unittest.TestCase):
 class TestContributeMode(unittest.TestCase):
 	"""The contribute mode prompt: library-enabled, WORKS in the isolated sandbox (secator is
 	installed there), reproducible-test + lab + memory-handoff + security guidance present, the
-	deliverable branches local-vs-hosted, and the parallel-subagent block strips for subagents."""
+	deliverable depends on where the run is, and the parallel-subagent block strips for subagents."""
 
 	def test_contribute_prompt_builds_fully(self):
 		from secator.ai.prompts import get_system_prompt
@@ -735,15 +735,15 @@ class TestContributeMode(unittest.TestCase):
 		self.assertIn("Memory limit", p)               # memory/OOM hand-off (real run_shell wording)
 		self.assertIn("PUBLIC", p)                     # never leak confidential/org data
 
-	def test_contribute_deliverable_branches_local_vs_hosted(self):
+	def test_contribute_deliverable_depends_on_a_local_front_end(self):
 		from secator.ai.prompts import build_contribute_deliverable
-		from secator.ai.interactivity import CLIBackend, AutoBackend
-		# Local CLI/TUI: can fork + open the PR.
-		self.assertIn("OFFER to fork", build_contribute_deliverable(CLIBackend()))
-		# Non-interactive / hosted: inline files only, no PR attempt.
-		hosted = build_contribute_deliverable(AutoBackend())
-		self.assertNotIn("OFFER to fork", hosted)
-		self.assertIn("CANNOT open a PR", hosted)
+		from secator.ai.interactivity import Auto, Cli
+		# A local front end: can fork + open the PR.
+		self.assertIn("OFFER to fork", build_contribute_deliverable(Cli()))
+		# Not on the user's machine: inline files only, no PR attempt.
+		elsewhere = build_contribute_deliverable(Auto())
+		self.assertNotIn("OFFER to fork", elsewhere)
+		self.assertIn("CANNOT open a PR", elsewhere)
 
 	def test_contribute_subagent_strips_delegation(self):
 		from secator.ai.prompts import get_system_prompt

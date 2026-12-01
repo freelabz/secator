@@ -311,9 +311,14 @@ def test_subagent_declared_grants(scenario, model):
 
 @pytest.fixture
 def fast_backoff():
-	"""Retry backoffs (2s and more) return at once; shorter sleeps (polling) are real."""
-	real = time.sleep
-	with mock.patch('time.sleep', lambda seconds: real(seconds if seconds < 2 else 0.01)):
+	"""Retry backoffs (2s and more) return at once; shorter pauses (polling) are real."""
+	from secator.ai import interactivity
+	real = interactivity.pause
+
+	def pause(seconds, aborted):
+		real(seconds if seconds < 2 else 0.01, aborted)
+
+	with mock.patch.object(interactivity, 'pause', pause):
 		yield
 
 
@@ -641,7 +646,7 @@ def local_frontend():
 		def prompt_user(history, **kwargs):
 			return {'answer': answers.pop(0)} if answers else None
 
-		return mock.patch.multiple('secator.tasks.ai', show_session_picker=pick), \
+		return mock.patch('secator.ai.interactivity.show_session_picker', lambda sessions: pick(sessions)), \
 			mock.patch('secator.ai.interactivity.prompt_user', prompt_user)
 	return install
 

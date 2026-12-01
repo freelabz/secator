@@ -53,6 +53,21 @@
    },
    {
     "_type": "ai",
+    "ai_type": "shell",
+    "content": "echo stored",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell sh",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
     "ai_type": "shell_output",
     "content": "stored",
     "context": "+tool_call_id +tool_call_name",
@@ -118,6 +133,64 @@
     },
     "mode": "scan",
     "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "add_finding",
+    "content": "http://127.0.0.1:<PORT>/admin -> Golden vuln",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "add_finding",
+    "extra_data": {
+     "finding": {
+      "_context": {
+       "ai_mode_is_auto": false,
+       "ai_model": "gpt-4o-mini",
+       "drivers": [
+        "mongodb"
+       ],
+       "session_id": "sess-store_driver-mongodb",
+       "session_name": "[scenario:store_driver-mongodb] run the scenario",
+       "tool_call_id": "add",
+       "tool_call_name": "add_finding",
+       "workspace_id": "ws-store_driver-mongodb",
+       "workspace_name": "ws-store_driver-mongodb"
+      },
+      "_duplicate": false,
+      "_related": [],
+      "_source": "",
+      "_tagged": false,
+      "_timestamp": "<TS>",
+      "_type": "vulnerability",
+      "_uuid": "",
+      "confidence": "high",
+      "confidence_nb": 1,
+      "cvss_score": 0.0,
+      "cvss_vec": "",
+      "description": "",
+      "epss_score": 0.0,
+      "extra_data": {},
+      "id": "",
+      "impact": "",
+      "ip": "",
+      "is_acknowledged": false,
+      "is_false_positive": false,
+      "matched_at": "http://127.0.0.1:<PORT>/admin",
+      "name": "Golden vuln",
+      "poc": "",
+      "provider": "",
+      "reference": "",
+      "references": [],
+      "remediation": "",
+      "severity": "medium",
+      "severity_nb": 2,
+      "status": "",
+      "tags": [],
+      "verified": false
+     }
+    },
+    "message": null,
     "status": "",
     "stored": "yes"
    },
@@ -192,6 +265,22 @@
    },
    {
     "_type": "ai",
+    "ai_type": "query",
+    "content": "{\"_type\":\"vulnerability\",\"name\":\"Golden vuln\"}",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "query_workspace",
+    "extra_data": {
+     "description": "Find it",
+     "limit": 100,
+     "offset": 0,
+     "results": 1
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
     "ai_type": "tool_result",
     "content": "[query_workspace] 1 result(s)",
     "context": "",
@@ -247,118 +336,6 @@
     "status": "",
     "stored": "yes",
     "summary": true
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell",
-    "content": "echo stored",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "description": "Shell sh",
-     "runner_id": "<str>",
-     "runner_type": "task"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell_output",
-    "content": "stored",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "runner_id": "<str>"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "add_finding",
-    "content": "http://127.0.0.1:<PORT>/admin -> Golden vuln",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "add_finding",
-    "extra_data": {
-     "finding": {
-      "_context": {
-       "ai_mode_is_auto": false,
-       "ai_model": "gpt-4o-mini",
-       "drivers": [
-        "mongodb"
-       ],
-       "session_id": "sess-store_driver-mongodb",
-       "session_name": "[scenario:store_driver-mongodb] run the scenario",
-       "tool_call_id": "add",
-       "tool_call_name": "add_finding",
-       "workspace_id": "ws-store_driver-mongodb",
-       "workspace_name": "ws-store_driver-mongodb"
-      },
-      "_duplicate": false,
-      "_related": [],
-      "_source": "",
-      "_tagged": false,
-      "_timestamp": "<TS>",
-      "_type": "vulnerability",
-      "_uuid": "",
-      "confidence": "high",
-      "confidence_nb": 1,
-      "cvss_score": 0.0,
-      "cvss_vec": "",
-      "description": "",
-      "epss_score": 0.0,
-      "extra_data": {},
-      "id": "",
-      "impact": "",
-      "ip": "",
-      "is_acknowledged": false,
-      "is_false_positive": false,
-      "matched_at": "http://127.0.0.1:<PORT>/admin",
-      "name": "Golden vuln",
-      "poc": "",
-      "provider": "",
-      "reference": "",
-      "references": [],
-      "remediation": "",
-      "severity": "medium",
-      "severity_nb": 2,
-      "status": "",
-      "tags": [],
-      "verified": false
-     }
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "vulnerability",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "add_finding",
-    "is_false_positive": false,
-    "matched_at": "http://127.0.0.1:<PORT>/admin",
-    "name": "Golden vuln",
-    "severity": "medium",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "query",
-    "content": "{\"_type\":\"vulnerability\",\"name\":\"Golden vuln\"}",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "query_workspace",
-    "extra_data": {
-     "description": "Find it",
-     "limit": 100,
-     "offset": 0,
-     "results": 1
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
    }
   ],
   "requests": {

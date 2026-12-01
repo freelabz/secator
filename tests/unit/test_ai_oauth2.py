@@ -40,7 +40,6 @@ def oauth2(monkeypatch):
 	monkeypatch.setattr(u, '_oauth2_tokens', u.OAuth2TokenCache())
 	clock = [1000.0]
 	monkeypatch.setattr('time.monotonic', lambda: clock[0])
-	monkeypatch.setattr('time.sleep', lambda s: None)
 	cfg = {
 		'api_base': BASE, 'api_key': '', 'oauth2_endpoint': TOKEN_URL,
 		'oauth2_client_id': 'client-1', 'oauth2_client_secret': SECRET, 'oauth2_scope': '',
@@ -52,7 +51,8 @@ def oauth2(monkeypatch):
 
 
 def _call(api_base=BASE, api_key=None):
-	return u.call_llm([{'role': 'user', 'content': 'hi'}], 'openai/m', api_base=api_base, api_key=api_key)
+	return u.call_llm(
+		[{'role': 'user', 'content': 'hi'}], 'openai/m', api_base=api_base, api_key=api_key, wait=lambda seconds: None)
 
 
 def test_first_fetch_sends_client_credentials(oauth2):
@@ -87,16 +87,16 @@ def test_refresh_before_expiry(oauth2):
 def test_refetch_and_retry_once_on_401(oauth2):
 	oauth2.post.side_effect = [_token_resp('tok-1'), _token_resp('tok-2')]
 	oauth2.completion.side_effect = [_auth_error(), _llm_resp()]
-	assert _call()['content'] == 'ok'
+	assert _call().content == 'ok'
 	assert oauth2.post.call_count == 2
 	assert [c.kwargs['api_key'] for c in oauth2.completion.call_args_list] == ['tok-1', 'tok-2']
 
 
-def test_second_401_raises(oauth2):
+def test_second_401_is_an_auth_reply(oauth2):
 	oauth2.post.side_effect = [_token_resp('tok-1'), _token_resp('tok-2')]
 	oauth2.completion.side_effect = [_auth_error(), _auth_error()]
-	with pytest.raises(litellm.AuthenticationError):
-		_call()
+	reply = _call()
+	assert (reply.stop, '401 invalid token' in reply.error) == ('auth', True)
 	assert oauth2.completion.call_count == 2
 
 
@@ -114,10 +114,10 @@ def test_config_change_refetches(oauth2):
 	_token_resp('tok-1', expires_in='soon'),
 	_token_resp('tok-1', expires_in=0),
 ])
-def test_bad_token_response_raises(oauth2, resp):
+def test_bad_token_response_is_an_error_reply(oauth2, resp):
 	oauth2.post.return_value = resp
-	with pytest.raises(RuntimeError, match='OAuth2'):
-		_call()
+	reply = _call()
+	assert (reply.stop, 'RuntimeError: OAuth2' in reply.error) == ('error', True)
 	oauth2.completion.assert_not_called()
 
 
@@ -140,8 +140,8 @@ def test_token_only_for_configured_base_without_key(oauth2, api_base, api_key):
 
 def test_http_token_endpoint_rejected(oauth2):
 	CONFIG.addons.ai.oauth2_endpoint = 'http://auth.example.com/token'
-	with pytest.raises(ValueError, match='https'):
-		_call()
+	reply = _call()
+	assert (reply.stop, 'oauth2_endpoint must be https' in reply.error) == ('error', True)
 	oauth2.post.assert_not_called()
 
 
@@ -155,8 +155,8 @@ def test_basic_auth_parts_form_encoded(oauth2):
 
 def test_token_never_sent_over_plain_http(oauth2):
 	CONFIG.addons.ai.api_base = 'http://llm.example.com/v1'
-	with pytest.raises(ValueError, match='https'):
-		_call(api_base='http://llm.example.com/v1')
+	reply = _call(api_base='http://llm.example.com/v1')
+	assert (reply.stop, 'api_base must be https' in reply.error) == ('error', True)
 	oauth2.post.assert_not_called()
 	oauth2.completion.assert_not_called()
 
@@ -201,18 +201,12 @@ def test_empty_endpoint_skips_oauth2(oauth2):
 
 
 def _run_start_warnings():
+	"""The warnings about OAuth2 of a real run of the task (one scripted model call, nobody to ask)."""
 	from secator.tasks.ai import ai
-	runner = ai([], prompt='hi', mode='chat')
-
-	reached = []
-
-	def _no_model():
-		reached.append(True)
-		runner.model = ''  # stop the run right after the start-up checks
-		return iter(())
-	with patch.object(runner, '_verify_model', _no_model):
+	runner = ai([], prompt='hi', mode='chat', model='openai/m', interactive='auto')
+	with patch('secator.ai.agent.call_llm', return_value=u.Reply(content='ok', model='openai/m')) as model_call:
 		results = list(runner.yielder())
-	assert reached, 'run stopped before the start-up checks'
+	assert model_call.call_count == 1, 'run stopped before the model call'
 	return [r.message for r in results if r._type == 'warning' and 'oauth2_endpoint' in r.message]
 
 
@@ -234,10 +228,10 @@ def test_secret_and_token_never_logged(oauth2, caplog):
 	oauth2.post.side_effect = [_token_resp('tok-SECRET-1'), _token_resp('tok-SECRET-2'), _token_resp('x', status=401)]
 	oauth2.completion.side_effect = [_auth_error(), _auth_error()]
 	with caplog.at_level(logging.DEBUG), patch.object(u.console, 'print', side_effect=lambda *a, **k: printed.append(a)):
-		with pytest.raises(litellm.AuthenticationError):
-			_call()
+		reply = _call()
 		with pytest.raises(RuntimeError) as exc:
 			u._oauth2_tokens.get(force=True)
-	output = caplog.text + repr(printed) + str(exc.value)
+	assert reply.stop == 'auth'
+	output = caplog.text + repr(printed) + str(exc.value) + reply.error
 	for value in (SECRET, 'tok-SECRET-1', 'tok-SECRET-2'):
 		assert value not in output

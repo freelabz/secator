@@ -81,6 +81,21 @@
    },
    {
     "_type": "ai",
+    "ai_type": "shell",
+    "content": "curl -s http://localhost:<PORT>/ >/dev/null && echo reached",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell first",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
     "ai_type": "shell_output",
     "content": "reached",
     "context": "+tool_call_id +tool_call_name",
@@ -146,6 +161,21 @@
     },
     "mode": "scan",
     "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "curl -s http://localhost:<PORT>/login >/dev/null && echo reached-again",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell second",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
     "status": "",
     "stored": "yes"
    },
@@ -217,62 +247,6 @@
     "status": "",
     "stored": "yes",
     "summary": true
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell",
-    "content": "curl -s http://localhost:<PORT>/ >/dev/null && echo reached",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "description": "Shell first",
-     "runner_id": "<str>",
-     "runner_type": "task"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell_output",
-    "content": "reached",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "runner_id": "<str>"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell",
-    "content": "curl -s http://localhost:<PORT>/login >/dev/null && echo reached-again",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "description": "Shell second",
-     "runner_id": "<str>",
-     "runner_type": "task"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell_output",
-    "content": "reached-again",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "runner_id": "<str>"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
    },
    {
     "_type": "ai",

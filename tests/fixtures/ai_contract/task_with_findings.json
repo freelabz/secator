@@ -52,6 +52,27 @@
     "stored": "yes"
    },
    {
+    "_type": "ai",
+    "ai_type": "task",
+    "content": "httpx",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_task",
+    "extra_data": {
+     "description": "Probe the lab",
+     "opts": {
+      "dangerous": false
+     },
+     "runner_id": "<str>",
+     "runner_type": "task",
+     "targets": [
+      "http://127.0.0.1:<PORT>"
+     ]
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
     "_type": "target",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_task",
@@ -152,59 +173,6 @@
     "status": "",
     "stored": "yes",
     "summary": true
-   },
-   {
-    "_type": "ai",
-    "ai_type": "task",
-    "content": "httpx",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_task",
-    "extra_data": {
-     "description": "Probe the lab",
-     "opts": {
-      "dangerous": false
-     },
-     "runner_id": "<str>",
-     "runner_type": "task",
-     "targets": [
-      "http://127.0.0.1:<PORT>"
-     ]
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "target",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_task",
-    "name": "http://127.0.0.1:<PORT>",
-    "stored": "no"
-   },
-   {
-    "_type": "url",
-    "context": "+celery_id +tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_task",
-    "host": "127.0.0.1",
-    "is_false_positive": false,
-    "status_code": 200,
-    "stored": {
-     "context": "+celery_id +tool_call_id +tool_call_name -ai_completion_tokens -ai_cost -ai_prompt_tokens -ai_tokens"
-    },
-    "title": "Lab home",
-    "url": "http://127.0.0.1:<PORT>"
-   },
-   {
-    "_type": "technology",
-    "context": "+celery_id +tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_task",
-    "is_false_positive": false,
-    "match": "http://127.0.0.1:<PORT>",
-    "product": "Python",
-    "stored": {
-     "context": "+celery_id +tool_call_id +tool_call_name -ai_completion_tokens -ai_cost -ai_prompt_tokens -ai_tokens"
-    },
-    "version": "3.14.9"
    }
   ],
   "requests": {

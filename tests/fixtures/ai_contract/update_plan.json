@@ -53,6 +53,30 @@
    },
    {
     "_type": "ai",
+    "ai_type": "plan",
+    "content": "Probe the lab",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "update_plan",
+    "extra_data": {
+     "done": 0,
+     "items": [
+      {
+       "status": "in_progress",
+       "text": "Probe the lab"
+      },
+      {
+       "status": "pending",
+       "text": "Report"
+      }
+     ],
+     "total": 2
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
     "ai_type": "tool_result",
     "content": "[update_plan] done",
     "context": "",
@@ -87,6 +111,30 @@
     },
     "mode": "scan",
     "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "plan",
+    "content": "1/2 steps done",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "update_plan",
+    "extra_data": {
+     "done": 1,
+     "items": [
+      {
+       "status": "done",
+       "text": "Probe the lab"
+      },
+      {
+       "status": "pending",
+       "text": "Report"
+      }
+     ],
+     "total": 2
+    },
+    "message": null,
     "status": "",
     "stored": "yes"
    },
@@ -190,61 +238,6 @@
     "status": "",
     "stored": "yes",
     "summary": true
-   },
-   {
-    "_type": "ai",
-    "ai_type": "plan",
-    "content": "Probe the lab",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "update_plan",
-    "extra_data": {
-     "done": 0,
-     "items": [
-      {
-       "status": "in_progress",
-       "text": "Probe the lab"
-      },
-      {
-       "status": "pending",
-       "text": "Report"
-      }
-     ],
-     "total": 2
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "plan",
-    "content": "1/2 steps done",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "update_plan",
-    "extra_data": {
-     "done": 1,
-     "items": [
-      {
-       "status": "done",
-       "text": "Probe the lab"
-      },
-      {
-       "status": "pending",
-       "text": "Report"
-      }
-     ],
-     "total": 2
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "error",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "update_plan",
-    "message": "update_plan requires a non-empty `items` list of {text, status}.",
-    "stored": "no"
    }
   ],
   "requests": {

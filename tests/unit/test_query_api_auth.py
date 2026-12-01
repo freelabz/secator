@@ -90,21 +90,28 @@ class TestQueryBackendErrors(unittest.TestCase):
 		with mock.patch('secator.query.api._session.request', return_value=_response(200, items)):
 			self.assertEqual(self._backend('k').list_workspaces(), items)
 
+	def _steers(self, engine):
+		"""What a front end that reads the store hears of its user, and what it printed."""
+		from secator.ai.interactivity import Remote
+		from tests.unit.test_ai_agent import make_run
+		frontend = Remote(timeout=1)
+		make_run('/nonexistent', frontend, _query_engine=engine)
+		with mock.patch("secator.ai.interactivity.console") as console:
+			return frontend.steers(), console.print
+
 	def test_steer_poll_reports_auth_error_without_raising(self):
-		from secator.ai.interactivity import RemoteBackend
 		engine = mock.Mock()
 		engine.search.side_effect = QueryBackendError('rejected key')
-		with mock.patch("secator.ai.interactivity.console") as console:
-			self.assertEqual(RemoteBackend(timeout=1, query_engine=engine).poll_steers('s1'), [])
-		console.print.assert_called_once()
+		steers, printed = self._steers(engine)
+		self.assertEqual(steers, [])
+		printed.assert_called_once()
 
 	def test_steer_poll_stays_quiet_when_empty(self):
-		from secator.ai.interactivity import RemoteBackend
 		engine = mock.Mock()
 		engine.search.return_value = []
-		with mock.patch("secator.ai.interactivity.console") as console:
-			self.assertEqual(RemoteBackend(timeout=1, query_engine=engine).poll_steers('s1'), [])
-		console.print.assert_not_called()
+		steers, printed = self._steers(engine)
+		self.assertEqual(steers, [])
+		printed.assert_not_called()
 
 
 class TestWorkspaceListAuthError(unittest.TestCase):

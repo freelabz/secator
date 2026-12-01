@@ -7,6 +7,7 @@ import random
 import re
 import threading
 import time
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import quote_plus, urlparse
@@ -167,6 +168,18 @@ def _uses_oauth2(api_base, api_key):
 	return bool(cfg.oauth2_endpoint and base and not api_key and (api_base or '').rstrip('/') == base)
 
 
+@dataclass
+class Reply:
+	"""What a model call came to: an answer, or why there is none."""
+	content: str = ''
+	tool_calls: list = field(default_factory=list)
+	usage: dict = field(default_factory=dict)
+	model: str = ''
+	stop: str = 'end'    # end | tools | length | refusal | overflow | rate_limit | auth | connection | error
+	error: str = ''      # why there is no answer
+	category: str = ''   # refusal: what the provider says it declined for
+
+
 class LLMRefusalError(ValueError):
 	"""The model (or the endpoint's moderation) declined the request and generated nothing."""
 
@@ -209,13 +222,10 @@ def _response_shape_hint(text):
 	return ''
 
 
-def _raise_if_declined(response, model, purpose):
+def _raise_if_declined(response, model, purpose, refusal_usage):
 	"""Raise for an empty reply that is a refusal or has no choices, with the response fields that say why."""
 	raw = response.model_dump() if hasattr(response, 'model_dump') else {}
 	usage = raw.get('usage') or {}
-	refusal_usage = {
-		'tokens': usage.get('total_tokens') or 0, 'prompt_tokens': usage.get('prompt_tokens'),
-		'completion_tokens': usage.get('completion_tokens'), 'cost': None}
 	stop_details = raw.get('stop_details') if isinstance(raw.get('stop_details'), dict) else {}
 	reason = (raw.get('choices') or [{}])[-1].get('finish_reason') or raw.get('stop_reason') or raw.get('finish_reason')
 	diag = str(_response_diagnostics(raw))[:1500]
@@ -354,7 +364,7 @@ def _accepted_temperature(model, temperature):
 	return temperature if 'temperature' in sent else 1
 
 
-def _complete(kwargs, purpose, use_oauth2):
+def _complete(kwargs, purpose, use_oauth2, wait):
 	"""litellm.completion with retries: transient errors back off, a fixable transcript is fixed and resent."""
 	import litellm
 	model = kwargs["model"]
@@ -390,20 +400,18 @@ def _complete(kwargs, purpose, use_oauth2):
 				raise _overflow_error(e, model) from e
 			if last:
 				raise
-			wait = 2 ** attempt
+			delay = 2 ** attempt
 			console.print(Warning(
-				message=f"LLM call failed (attempt {attempt}/{MAX_ATTEMPTS}): {e}. Retrying in {wait}s..."))
-			time.sleep(wait)
-		except litellm.AuthenticationError as e:
+				message=f"LLM call failed (attempt {attempt}/{MAX_ATTEMPTS}): {e}. Retrying in {delay}s..."))
+			wait(delay)
+		except litellm.AuthenticationError:
 			if use_oauth2 and not oauth2_retried and not last:
 				# Token revoked or expired early: refetch once and retry.
 				oauth2_retried = True
 				kwargs["api_key"] = _oauth2_tokens.get(force=True)
 				continue
-			console.print(Error(message=e))
-			console.print(Error(message=(
-				'Check addons.ai.oauth2_client_id / oauth2_client_secret / oauth2_scope' if use_oauth2
-				else 'Please set a valid API key with `secator config set addons.ai.api_key <KEY>`')))
+			if use_oauth2:
+				console.print(Error(message='Check addons.ai.oauth2_client_id / oauth2_client_secret / oauth2_scope'))
 			raise
 
 
@@ -432,9 +440,48 @@ def _usage(response, model, messages, content, tool_calls):
 	return {"tokens": prompt + completion, "prompt_tokens": prompt, "completion_tokens": completion, "cost": None}
 
 
+_EMPTY = {
+	'length': ('length', 'response truncated (finish_reason=length) — the model hit its output-token cap'),
+	'refusal': ('refusal', 'The model declined this turn (finish_reason=refusal).'),
+	'content_filter': ('refusal', (
+		"The model provider's content filter blocked this response (finish_reason=content_filter) — intermittent, "
+		"route-dependent moderation, not a secator or tool-calling issue. Refine your request (or switch model) "
+		"and I'll continue.")),
+}
+
+
 def call_llm(messages: List[Dict], model: str, temperature: float = 0.7, api_base: Optional[str] = None,
-             api_key: Optional[str] = None, tools: Optional[List[Dict]] = None, purpose: str = 'main') -> Dict:
-	"""One model call. Returns ``{content, usage, tool_calls, finish_reason}``; ``purpose`` names the call in errors."""
+             api_key: Optional[str] = None, tools: Optional[List[Dict]] = None, purpose: str = 'main',
+             wait=time.sleep) -> Reply:
+	"""One model call. Never raises: a failure is a ``Reply`` whose ``stop`` says which.
+
+	``purpose`` names the call in errors; ``wait(seconds)`` is the pause between the retries of a transient error.
+	"""
+	try:
+		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait)
+	except Exception as e:  # noqa: BLE001
+		return _failure(e, model)
+
+
+def _failure(error, model):
+	"""The reply that stands for a failed call."""
+	import litellm
+	text = str(error)
+	if isinstance(error, LLMRefusalError):
+		return Reply(model=model, stop='refusal', error=text, category=error.category or '', usage=error.usage)
+	kinds = (
+		(litellm.ContextWindowExceededError, 'overflow'), (litellm.RateLimitError, 'rate_limit'),
+		(litellm.AuthenticationError, 'auth'), (litellm.APIConnectionError, 'connection'))
+	stop = next((kind for cls, kind in kinds if isinstance(error, cls)), 'error')
+	# Some litellm versions report a connection failure as a server error.
+	if isinstance(error, litellm.InternalServerError) and 'connection error' in text.lower():
+		stop = 'connection'
+	if stop in ('overflow', 'error'):
+		text = f'{type(error).__name__}: {text}' if text else type(error).__name__
+	return Reply(model=model, stop=stop, error=text)
+
+
+def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait):
 	init_llm(api_key=api_key)
 	kwargs = dict(
 		model=model,
@@ -456,12 +503,18 @@ def call_llm(messages: List[Dict], model: str, temperature: float = 0.7, api_bas
 	if tools is not None:
 		kwargs["tools"] = tools  # tool_choice left unset: "auto" is the default with tools
 
-	response = _complete(kwargs, purpose, use_oauth2)
+	response = _complete(kwargs, purpose, use_oauth2, wait)
 	content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
-	if not (content or tool_calls):
-		_raise_if_declined(response, model, purpose)
 	usage = _usage(response, model, kwargs["messages"], content, tool_calls)
-	return {"content": content, "usage": usage, "tool_calls": tool_calls, "finish_reason": finish_reason}
+	if tools and not tool_calls:
+		tool_calls, content = parse_text_tool_calls(content)
+	if content or tool_calls:
+		stop = 'tools' if tool_calls else 'length' if finish_reason == 'length' else 'end'
+		return Reply(content or '', tool_calls, usage, model, stop)
+	_raise_if_declined(response, model, purpose, {**usage, "cost": None})
+	stop, error = _EMPTY.get(finish_reason, (
+		'end', f"empty response from the provider (finish_reason={finish_reason or 'unknown'})"))
+	return Reply(usage=usage, model=model, stop=stop, error=error, category=finish_reason if stop == 'refusal' else '')
 
 
 # Some models write their tool calls as text (`<tool_call>` blocks) in the reply content.

@@ -19,37 +19,38 @@ HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
 	from secator.ai.guardrails import PermissionEngine
-	from secator.ai.interactivity import CLIBackend, AutoBackend, RemoteBackend, UserInputTimeout
+	from secator.ai.interactivity import Answer, Cli, Frontend, Remote, UserInputTimeout
 	from secator.output_types import Ai
 	from secator.ai.tools import TOOLS_BY_ACTION, TOOLS_BY_NAME
 	from secator.ai.tools.base import ActionContext, Call
 	from secator.ai.tools.pipeline import authorize
 	from secator.scope import resolve_scope_hostnames
 else:  # placeholders so class defs below still import when the ai addon is absent (tests skip)
-	CLIBackend = AutoBackend = RemoteBackend = object
-	UserInputTimeout = Exception
+	Cli = Frontend = object
 
 
-# --- spy backends: count ask_user() / pending prompts, keep isinstance semantics ---
+# --- spy front ends: count the prompts put to them ---
 
-class SpyCLI(CLIBackend):
-	"""Local backend that records prompts and answers with a canned decision."""
+class SpyCLI(Cli):
+	"""A terminal front end that counts the prompts and gives each the same answer."""
 	def __init__(self, answer="deny"):
 		self.ask_calls = 0
 		self._answer = answer
 
-	def ask_user(self, *a, **k):
+	def ask(self, prompt):
+		yield from ()
 		self.ask_calls += 1
-		return {"answer": self._answer}
+		return Answer(self._answer)
 
 
-class SpyAuto(AutoBackend):
+class SpyAuto(Frontend):
 	def __init__(self):
 		self.ask_calls = 0
 
-	def ask_user(self, *a, **k):
+	def ask(self, prompt):
+		yield from ()
 		self.ask_calls += 1
-		return None  # AutoBackend: no human -> not run
+		return None  # nobody answers: not run
 
 
 class _FakeQE:
@@ -107,10 +108,12 @@ def _ctx(engine, backend, isolated):
 	# The engine owns the isolation verdict now, so thread it into the engine (the caller
 	# no longer post-processes). ctx.isolated is still read by the run_shell tool.
 	engine.isolated = isolated
-	return ActionContext(
+	ctx = ActionContext(
 		targets=[], model="m", permission_engine=engine, backend=backend,
-		isolated=isolated, session_id="s", context={"run_id": "r1"},
+		isolated=isolated, session_id="s", context={"run_id": "r1"}, _query_engine=_FakeQE(),
 	)
+	backend.on_session(ctx)
+	return ctx
 
 
 def _guard(action, *, isolated, backend, engine=None, in_scope=None, out_of_scope=None, hard_deny=False):
@@ -125,7 +128,7 @@ def _guard(action, *, isolated, backend, engine=None, in_scope=None, out_of_scop
 
 @unittest.skipUnless(HAS_AI, "ai addon required")
 class TestIsolatedAlwaysAllowsShellAndPath(unittest.TestCase):
-	"""isolated + shell/path -> ALWAYS allow, in EVERY mode, 0 prompts, 0 backend calls."""
+	"""isolated + shell/path -> ALWAYS allow, in EVERY mode, 0 prompts, nothing put to the front end."""
 
 	def _assert_isolated_allow(self, action_key):
 		for backend in (SpyCLI(), SpyAuto()):
@@ -134,8 +137,8 @@ class TestIsolatedAlwaysAllowsShellAndPath(unittest.TestCase):
 			self.assertEqual(backend.ask_calls, 0, f"{action_key}: prompted in isolated mode")
 			self.assertEqual(pending, 0)
 		# remote too
-		rb = RemoteBackend(timeout=0, poll_interval=0, query_engine=_FakeQE())
-		denial, pending = _guard(ACTIONS[action_key], isolated=True, backend=rb)
+		with patch.object(Remote, "poll_interval", 0):
+			denial, pending = _guard(ACTIONS[action_key], isolated=True, backend=Remote(timeout=0))
 		self.assertIsNone(denial)
 		self.assertEqual(pending, 0)
 
@@ -238,19 +241,17 @@ class TestNonIsolatedModes(unittest.TestCase):
 			{"action": "shell", "command": "curl http://9.9.9.9/"},
 			isolated=False, backend=backend, in_scope=["10.0.0.1"], hard_deny=False,
 		)
-		self.assertIsNotNone(denial)          # None from ask_user -> not run
+		self.assertIsNotNone(denial)          # no answer -> not run
 
 	def test_remote_ask_yields_one_pending_then_times_out(self):
 		# 1 pending prompt then timeout: the prompt is LEFT pending (UserInputTimeout
 		# unwinds the loop), never auto-denied.
-		rb = RemoteBackend(timeout=0, poll_interval=0, query_engine=_FakeQE())
-		engine = _engine()
-		ctx = _ctx(engine, rb, isolated=False)
+		ctx = _ctx(_engine(), Remote(timeout=0), isolated=False)
 		gen = authorize(as_call(ACTIONS["shell-simple"]), ctx)
 		first = next(gen)
 		self.assertIsInstance(first, Ai)
-		self.assertEqual(first.status, "pending")
-		with self.assertRaises(UserInputTimeout):
+		self.assertEqual((first.ai_type, first.status), ("permission", "pending"))
+		with patch.object(Remote, "poll_interval", 0), self.assertRaises(UserInputTimeout):
 			next(gen)
 
 

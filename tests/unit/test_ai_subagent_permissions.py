@@ -8,13 +8,12 @@ B. the user is asked ONCE, before the spawn, for the commands/targets it declare
 C. it stops after N denials in a row that nobody could approve, and hands back what was blocked;
 D. its prompt says what it may do.
 
-No network: LLM calls, runners and backends are mocked.
+No network: no model is called, runners and front ends are scripted.
 """
 import contextlib
 import inspect
 import json
 import shlex
-import sys
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
@@ -27,12 +26,12 @@ if HAS_AI:
 	from secator.config import CONFIG
 	from secator.ai.guardrails import PermissionEngine, Rule, Verdict, approvals
 	from secator.ai.guardrails.shell import Parsed
-	from secator.ai.interactivity import AutoBackend, InteractivityBackend
+	from secator.ai.agent import TERMINAL, Agent, Run, State, system_prompt
+	from secator.ai.interactivity import Answer, Cli, Frontend, Prompt
 	from secator.ai.prompts import build_subagent_permissions
 	from secator.ai.tools import TOOLS_BY_NAME, runners, subagent
 	from secator.ai.tools.base import ActionContext, Call
 	from secator.ai.tools.pipeline import UNANSWERED_ASK, ask, authorize, execute
-	from secator.output_types import Ai
 	from secator.runners import Task
 	from secator.tasks.ai import ai as AiTask
 
@@ -62,13 +61,17 @@ def _engine(targets=("10.0.0.5",), **kwargs):
 
 def _returned(step):
 	"""What a pipeline step returns, whether it is a generator (it may yield prompts) or a plain value."""
-	if not inspect.isgenerator(step):
-		return step
-	try:
-		while True:
-			next(step)
-	except StopIteration as stop:
-		return stop.value
+	return _driven(step)[1] if inspect.isgenerator(step) else step
+
+
+def _driven(step):
+	"""The items a generator yields, and what it returns."""
+	items = []
+	while True:
+		try:
+			items.append(next(step))
+		except StopIteration as stop:
+			return items, stop.value
 
 
 def _check(call, ctx):
@@ -77,17 +80,18 @@ def _check(call, ctx):
 
 
 if HAS_AI:
-	class _Backend(InteractivityBackend):
-		"""An interactive backend answering every prompt with ``answer`` and recording them."""
+	class _Backend(Frontend):
+		"""A front end somebody answers: every prompt gets ``answer`` and is recorded."""
 		interactive = True
 
 		def __init__(self, answer="allow"):
 			self.answer = answer
 			self.asked = []
 
-		def ask_user(self, question, choices, session_id, prompt_type="stopped", **context):
-			self.asked.append({"question": question, "prompt_type": prompt_type, **context})
-			return {"answer": self.answer}
+		def ask(self, prompt):
+			yield from ()
+			self.asked.append(prompt)
+			return Answer(self.answer)
 
 
 @unittest.skipUnless(HAS_AI, 'ai addon not installed')
@@ -185,8 +189,7 @@ class TestChildAppliesPermissions(unittest.TestCase):
 			task = AiTask(['10.0.0.5'], subagent=True, prompt='x', mode='scan', model='gpt-4o', sync=True,
 			              print_item=False, print_line=False, print_cmd=False, sensitive=False, isolated=False,
 			              context={'ai_inherited_runtime_allow': live, 'ai_subagent_granted_allow': [Rule('shell', 'perl')]})
-			task._init_options()
-		engine = task.permission_engine
+			engine = task._wire()[0].permission_engine
 		self.assertIs(engine.inherited_allow, live)
 		self.assertEqual(engine.check_value("shell", "perl").decision, "allow")
 		self.assertEqual(engine.check_value("shell", "python3").decision, "ask")
@@ -200,8 +203,8 @@ class TestChildAppliesPermissions(unittest.TestCase):
 			task = AiTask(['10.0.0.5'], prompt='x', mode='scan', model='gpt-4o', sync=True, interactive=False,
 			              print_item=False, print_line=False, print_cmd=False, sensitive=False, isolated=False,
 			              context={'ai_inherited_runtime_allow': ['shell(*)'], 'ai_subagent_granted_allow': ['shell(*)']})
-			task._init_options()
-		self.assertEqual(task.permission_engine.check_value("shell", "python3").decision, "ask")
+			engine = task._wire()[0].permission_engine
+		self.assertEqual(engine.check_value("shell", "python3").decision, "ask")
 
 
 @unittest.skipUnless(HAS_AI, 'ai addon not installed')
@@ -225,8 +228,9 @@ class TestSpawnPreflight(unittest.TestCase):
 		self.assertIsNone(denial)
 		self.assertEqual(len(backend.asked), 1)
 		asked = backend.asked[0]
-		self.assertEqual(asked['permission_type'], 'subagent')
-		self.assertEqual(asked['question'], "Subagent 'Probe' will run: python3, perl on 10.9.9.9. Allow?")
+		self.assertEqual((asked.kind, asked.ptype), ('permission', 'subagent'))
+		self.assertEqual(asked.question, "Subagent 'Probe' will run: python3, perl on 10.9.9.9. Allow?")
+		self.assertEqual(asked.value, "command(s) python3, perl; target(s) 10.9.9.9")
 		self.assertEqual(granted, [Rule("shell", "python3"), Rule("shell", "perl"), Rule("target", "10.9.9.9")])
 		self.assertEqual(engine.runtime_allow, [])  # nothing added to the parent
 		self.assertEqual(engine.check_value("shell", "python3").decision, "ask")
@@ -234,7 +238,7 @@ class TestSpawnPreflight(unittest.TestCase):
 	def test_url_target_is_approved_as_its_exact_host(self):
 		denial, granted, backend, _ = self._check(targets=['https://example.com'])
 		self.assertIsNone(denial)
-		self.assertEqual(backend.asked[0]['question'], "Subagent 'Probe' will target: example.com. Allow?")
+		self.assertEqual(backend.asked[0].question, "Subagent 'Probe' will target: example.com. Allow?")
 		child = _engine()
 		child.add_runtime_allow(granted)
 		self.assertEqual(child.check_value("target", "https://example.com/login").decision, "allow")
@@ -268,7 +272,7 @@ class TestSpawnPreflight(unittest.TestCase):
 	def test_targets_only(self):
 		denial, granted, backend, _ = self._check(targets=['10.9.9.9'])
 		self.assertIsNone(denial)
-		self.assertEqual(backend.asked[0]['question'], "Subagent 'Probe' will target: 10.9.9.9. Allow?")
+		self.assertEqual(backend.asked[0].question, "Subagent 'Probe' will target: 10.9.9.9. Allow?")
 		self.assertEqual(granted, [Rule("target", "10.9.9.9")])
 
 	def test_hard_denied_command_refuses_spawn_without_asking(self):
@@ -301,11 +305,11 @@ class TestSpawnPreflight(unittest.TestCase):
 		self.assertIsNone(denial)
 		self.assertEqual(backend.asked, [])
 		denial, granted, backend, _ = self._check(['python3'], targets=['10.9.9.9'], engine=_engine(isolated=True))
-		self.assertEqual(backend.asked[0]['question'], "Subagent 'Probe' will target: 10.9.9.9. Allow?")
+		self.assertEqual(backend.asked[0].question, "Subagent 'Probe' will target: 10.9.9.9. Allow?")
 		self.assertEqual(granted, [Rule("target", "10.9.9.9")])
 
 	def test_non_interactive_parent(self):
-		auto = AutoBackend()
+		auto = Frontend()
 		denial, granted, _, _ = self._check(['python3'], backend=auto)
 		self.assertIsNone(denial)  # spawned; the child is told python3 is not allowed
 		self.assertEqual(granted, [])
@@ -315,14 +319,16 @@ class TestSpawnPreflight(unittest.TestCase):
 		self.assertEqual(granted, [])
 
 	def test_cli_prompt_is_a_yes_no_that_adds_no_rule(self):
-		from secator.ai.interactivity import CLIBackend
 		engine = _engine()
-		with patch('secator.rich.InteractiveMenu') as menu:
-			menu.return_value.show.return_value = (0, None)
-			res = CLIBackend().ask_user("Subagent 'x' will run: perl. Allow?", [], 's', prompt_type="permission",
-			                            permission_type="subagent", value="perl", engine=engine)
-		self.assertEqual(res, {"answer": "allow"})
-		self.assertEqual(engine.runtime_allow, [])
+		ctx = ActionContext(targets=['10.0.0.5'], model='m', permission_engine=engine, backend=Cli())
+		ctx.backend.on_session(ctx)
+		for picked, answer in (((0, None), "allow"), ((1, None), "deny"), (None, "deny")):
+			with self.subTest(picked=picked), patch('secator.rich.InteractiveMenu') as menu:
+				menu.return_value.show.return_value = picked
+				reply = _returned(ctx.backend.ask(Prompt(
+					"permission", "Subagent 'x' will run: perl. Allow?", ptype="subagent", value="perl")))
+				self.assertEqual(reply, Answer(answer))
+				self.assertEqual(engine.runtime_allow, [])
 
 	def test_remote_answer_adds_no_parent_rule(self):
 		engine = _engine()
@@ -343,15 +349,15 @@ class TestUnansweredAsk(unittest.TestCase):
 		return _returned(ask(ctx, "q", "shell", "python3 x", "Action denied: shell command not approved"))
 
 	def test_marker_only_when_nobody_can_answer(self):
-		self.assertTrue(self._ask(AutoBackend()).unanswered)
-		self.assertIn(UNANSWERED_ASK, self._ask(AutoBackend()))
+		self.assertTrue(self._ask(Frontend()).unanswered)
+		self.assertIn(UNANSWERED_ASK, self._ask(Frontend()))
 		self.assertFalse(self._ask(_Backend("deny")).unanswered)
 		self.assertEqual(self._ask(_Backend("deny")), "Action denied: shell command not approved")
 		self.assertIsNone(self._ask(_Backend("allow")))
 
 	@_SPLIT
 	def test_hard_deny_has_no_marker(self):
-		ctx = ActionContext(targets=['t'], model='m', permission_engine=_engine(), backend=AutoBackend())
+		ctx = ActionContext(targets=['t'], model='m', permission_engine=_engine(), backend=Frontend())
 		denial = _check(Call("run_shell", {'command': 'dd if=/dev/zero'}), ctx)
 		self.assertFalse(denial.unanswered)
 		denial = _check(Call("run_task", {'name': 'httpx', 'targets': ['10.9.9.9']}), ctx)
@@ -379,61 +385,57 @@ def _shell_call(n, command):
 class TestSubagentFailFast(unittest.TestCase):
 	"""C. A subagent stops after N unapprovable denials in a row and hands back what was blocked."""
 
-	def _run(self, commands, subagent=True, limit=3):
-		calls = []
-
-		def fake_llm(messages, *a, **k):
-			calls.append(messages)
-			n = len(calls)
-			if n <= len(commands):
-				return _shell_call(n, commands[n - 1])
-			return {"content": "done", "tool_calls": [], "usage": {}}
-
-		aimod = sys.modules["secator.tasks.ai"]
-		items = []
+	def _turns(self, commands, subagent=True, limit=3):
+		"""The TOOLS state once per command, until the run ends: the state after each turn and the last items."""
+		run = Run(targets=['10.0.0.5'], model='gpt-4o', mode='scan', backend=Frontend(), permission_engine=_engine(),
+		          subagent=subagent, emit=lambda item: None, relocate=lambda folder: None)
+		run.backend.on_session(run)
+		agent, states, items = Agent(run), [], []
 		with contextlib.ExitStack() as stack:
-			stack.enter_context(patch.object(aimod, "call_llm", fake_llm))
 			stack.enter_context(_SPLIT)
-			stack.enter_context(patch.object(aimod.time, "sleep", lambda *a: None))
-			stack.enter_context(_ai_config(permissions=RULES, subagent_max_unapproved=limit))
+			stack.enter_context(_ai_config(subagent_max_unapproved=limit))
+			stack.enter_context(patch('secator.rich.display_denial'))
 			# run_shell itself never runs: only denied commands reach it here, plus `curl`
 			stack.enter_context(patch('secator.ai.tools.shell.RunShell.run', lambda self, call, ctx: iter([])))
-			task = AiTask(['10.0.0.5'], subagent=subagent, interactive=False, prompt='go', mode='scan',
-			              model='gpt-4o', sync=True, print_item=False, print_line=False, print_cmd=False,
-			              sensitive=False, isolated=False, max_iterations=20)
-			for item in task:
-				items.append(item)
-		responses = [i for i in items if isinstance(i, Ai) and i.ai_type == "response" and (i.content or "").strip()]
-		return calls, responses
+			for n, command in enumerate(commands, 1):
+				run.calls = _shell_call(n, command)["tool_calls"]
+				items, state = _driven(agent.steps[State.TOOLS]())
+				states.append(state.name)
+				if state in TERMINAL:
+					break
+		return states, items, run
+
+	# The commands stay literals in the test bodies: the verdict corpus reads its inputs from this file, in order.
 
 	def test_stops_after_three_and_lists_blocked(self):
-		calls, responses = self._run(["python3 -c 1", "perl -e 1", "python3 -c 2", "python3 -c 3"])
-		self.assertEqual(len(calls), 3)  # no 4th turn
-		handback = responses[-1]
+		states, items, run = self._turns(["python3 -c 1", "perl -e 1", "python3 -c 2", "python3 -c 3"])
+		self.assertEqual(states, ["PREPARE", "PREPARE", "DONE"])  # no 4th turn
+		handback = items[-1]
+		self.assertEqual((handback.ai_type, handback.summary), ("response", True))
 		self.assertIn("Stopped early: 3 actions in a row", handback.content)
 		self.assertIn("python3 -c 1", handback.content)
 		self.assertIn("perl -e 1", handback.content)
 		self.assertNotIn(UNANSWERED_ASK, handback.content)
 		self.assertEqual(len(handback.extra_data["blocked_unapproved"]), 3)
+		self.assertEqual(run.history.messages[-1]["role"], "assistant")
 
 	def test_hard_deny_does_not_count_but_is_listed(self):
-		calls, responses = self._run(["python3 -c 1", "dd if=/dev/zero", "perl -e 1", "python3 -c 2"])
-		self.assertEqual(len(calls), 4)
-		handback = responses[-1].content
-		self.assertIn("approval won't change these", handback)
-		self.assertIn("dd if=/dev/zero", handback)
+		states, items, _ = self._turns(["python3 -c 1", "dd if=/dev/zero", "perl -e 1", "python3 -c 2"])
+		self.assertEqual(states, ["PREPARE", "PREPARE", "PREPARE", "DONE"])
+		handback = items[-1]
+		self.assertIn("approval won't change these", handback.content)
+		self.assertIn("dd if=/dev/zero", handback.content)
+		self.assertEqual(handback.extra_data["blocked_denied"], ["dd if=/dev/zero"])
 
 	def test_allowed_action_resets_the_count(self):
-		calls, responses = self._run(["python3 -c 1", "perl -e 1", "curl http://10.0.0.5", "python3 -c 2", "perl -e 2"])
-		self.assertEqual(len(calls), 6)  # ran to the final "done" reply
-		self.assertNotIn("Stopped early", responses[-1].content)
+		states, _, _ = self._turns(["python3 -c 1", "perl -e 1", "curl http://10.0.0.5", "python3 -c 2", "perl -e 2"])
+		self.assertEqual(states, ["PREPARE"] * 5)
 
-	@patch.dict("secator.config.CONFIG.addons.ai", {"text_only_nudges": 0})  # main run: no extra call after "done"
 	def test_main_run_and_zero_limit_never_stop(self):
-		calls, _ = self._run(["python3 -c 1", "perl -e 1", "python3 -c 2"], subagent=False)
-		self.assertEqual(len(calls), 4)
-		calls, _ = self._run(["python3 -c 1", "perl -e 1", "python3 -c 2"], limit=0)
-		self.assertEqual(len(calls), 4)
+		states, _, _ = self._turns(["python3 -c 1", "perl -e 1", "python3 -c 2"], subagent=False)
+		self.assertEqual(states, ["PREPARE"] * 3)
+		states, _, _ = self._turns(["python3 -c 1", "perl -e 1", "python3 -c 2"], limit=0)
+		self.assertEqual(states, ["PREPARE"] * 3)
 
 
 @unittest.skipUnless(HAS_AI, 'ai addon not installed')
@@ -465,11 +467,10 @@ class TestSubagentPermissionsPrompt(unittest.TestCase):
 			sub = AiTask(['10.0.0.5'], subagent=True, **common)
 			main = AiTask(['10.0.0.5'], interactive=False, **common)
 			danger = AiTask(['10.0.0.5'], subagent=True, dangerous=True, **common)
-			for task in (sub, main, danger):
-				task._init_options()
-		self.assertIn("<subagent_permissions>", sub._system_prompt_for("scan"))
-		self.assertNotIn("<subagent_permissions>", main._system_prompt_for("scan"))
-		self.assertNotIn("<subagent_permissions>", danger._system_prompt_for("scan"))
+			sub, main, danger = (system_prompt(task._wire()[0], "scan") for task in (sub, main, danger))
+		self.assertIn("<subagent_permissions>", sub)
+		self.assertNotIn("<subagent_permissions>", main)
+		self.assertNotIn("<subagent_permissions>", danger)
 
 	def test_subagents_constraint_asks_to_declare(self):
 		from secator.ai.prompts import load_prompt

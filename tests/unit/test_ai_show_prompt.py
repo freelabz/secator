@@ -20,22 +20,23 @@ def _plain(text):
 	return re.sub(r'\x1b\[[0-9;]*m', '', text)
 
 
-def _run(run_opts, prompt=PROMPT, credential_error=None):
+def _run(run_opts, prompt=PROMPT, unusable_credentials=False):
+	"""Run the task with `--show-prompt`: (its items, the mode the prompt was rendered for)."""
+	import sys
+	from secator.config import CONFIG
 	from secator.tasks.ai import ai
-	runner = ai([], show_prompt=True, **run_opts)
+	task_module = sys.modules['secator.tasks.ai']   # `secator.tasks.ai` is also the task class
 	seen = {}
-	init_options = runner._init_options
 
-	def _init():
-		init_options()
-		if credential_error:
-			runner._credential_error = credential_error
-
-	def _fake_prompt(mode):
+	def fake_prompt(ctx, mode):
 		seen['mode'] = mode
 		return prompt
-	with patch.object(runner, '_system_prompt_for', _fake_prompt), patch.object(runner, '_init_options', _init), \
-		patch.object(runner, '_verify_model', side_effect=AssertionError('model must not be verified')):
+
+	config = {'api_key': 'CONFIGURED', 'custom_disallow_config_token': True} if unusable_credentials else {}
+	run_opts = {**run_opts, **({'api_base': 'https://custom/v1'} if unusable_credentials else {})}
+	with patch.object(task_module, 'system_prompt', fake_prompt), patch.dict(CONFIG.addons.ai, config), \
+		patch.object(task_module, 'Agent', side_effect=AssertionError('the agent must not start')):
+		runner = ai([], show_prompt=True, **run_opts)
 		results = list(runner.yielder())
 	return results, seen
 
@@ -72,7 +73,7 @@ def test_show_prompt_renders_real_chat_and_scan_prompts(capfd):
 def test_show_prompt_needs_no_llm_credentials(capfd):
 	# Unusable LLM credentials refuse a real run, but rendering the prompt doesn't talk
 	# to the LLM so it must still work.
-	results, _ = _run({'mode': 'chat'}, credential_error='A custom api_base requires you to provide your own api_key.')
+	results, _ = _run({'mode': 'chat'}, unusable_credentials=True)
 	out, _ = capfd.readouterr()
 	assert out == PROMPT + '\n'
 	assert not [r for r in results if r._type == 'error']

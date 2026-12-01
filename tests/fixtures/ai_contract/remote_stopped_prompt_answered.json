@@ -53,6 +53,31 @@
    },
    {
     "_type": "ai",
+    "ai_type": "stopped",
+    "choices": [
+     "Scan more",
+     "Stop here"
+    ],
+    "content": "First pass done.",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "stop",
+    "extra_data": {
+     "choices": [
+      "Scan more",
+      "Stop here"
+     ],
+     "multiple": false,
+     "prompt_uuid": "<str>"
+    },
+    "message": null,
+    "status": "pending",
+    "stored": {
+     "answer": "Scan more",
+     "status": "answered"
+    }
+   },
+   {
+    "_type": "ai",
     "ai_type": "prompt",
     "content": "Scan more",
     "context": "",
@@ -89,6 +114,21 @@
     },
     "mode": "scan",
     "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "echo after-answer",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell after",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
     "status": "",
     "stored": "yes"
    },
@@ -160,59 +200,6 @@
     "status": "",
     "stored": "yes",
     "summary": true
-   },
-   {
-    "_type": "ai",
-    "ai_type": "stopped",
-    "choices": [
-     "Scan more",
-     "Stop here"
-    ],
-    "content": "First pass done.",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "stop",
-    "extra_data": {
-     "choices": [
-      "Scan more",
-      "Stop here"
-     ],
-     "multiple": false,
-     "prompt_uuid": "<str>"
-    },
-    "message": null,
-    "status": "pending",
-    "stored": {
-     "answer": "Scan more",
-     "status": "answered"
-    }
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell",
-    "content": "echo after-answer",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "description": "Shell after",
-     "runner_id": "<str>",
-     "runner_type": "task"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "shell_output",
-    "content": "after-answer",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_shell",
-    "extra_data": {
-     "runner_id": "<str>"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
    },
    {
     "_type": "ai",

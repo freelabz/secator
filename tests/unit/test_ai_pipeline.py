@@ -12,10 +12,10 @@ pytestmark = pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not i
 
 if ADDONS_ENABLED['ai']:
 	from secator.ai.guardrails import PermissionEngine, shell
-	from secator.ai.interactivity import AutoBackend, UserInputTimeout
+	from secator.ai.interactivity import Answer, Frontend, Steer, UserInputTimeout
 	from secator.ai.tools import base
 	from secator.ai.tools.base import ActionContext, BaseTool, Call, Denial, ToolError
-	from secator.ai.tools.pipeline import dispatch, execute
+	from secator.ai.tools.pipeline import ask, dispatch, execute
 	from secator.config import AiAddon
 	from secator.output_types import Ai, Error, Info, Tag, Warning
 
@@ -119,6 +119,85 @@ class Failing(BaseTool):
 		raise ToolError('it failed')
 
 
+class Asking(BaseTool):
+	"""Puts its own approval to the user before it runs."""
+	name = 'asking_test'
+	auto_allow = True
+	schema = schema('asking_test')
+
+	def preflight(self, call, ctx):
+		return (yield from ask(ctx, 'May I?', 'stop_runner', 'it', 'not approved'))
+
+
+class Unlock(BaseTool):
+	"""Changes what the run offers, as a mode change does."""
+	name = 'unlock_test'
+	auto_allow = True
+	ends_segment = True
+	schema = schema('unlock_test')
+
+	def run(self, call, ctx):
+		ctx.tools.add('echo_test')
+		yield Tag(name='unlocked', value='echo_test', match='x', category='info')
+
+
+class Logged(BaseTool):
+	"""Records when each call is admitted and when it runs."""
+	name = 'logged_test'
+	auto_allow = True
+	schema = schema('logged_test', {'text': {'type': 'string'}}, ['text'])
+
+	def __init__(self):
+		self.log = []
+
+	def preflight(self, call, ctx):
+		self.log.append(('admit', call['text']))
+
+	def run(self, call, ctx):
+		self.log.append(('run', call['text']))
+		yield Tag(name='logged', value=call['text'], match='x', category='info')
+
+
+class Stream(BaseTool):
+	"""Yields items until it is stopped; records how far each call got."""
+	name = 'stream_test'
+	auto_allow = True
+	schema = schema('stream_test')
+	limit = 100000
+
+	def __init__(self):
+		self.stopped_at = {}
+
+	def run(self, call, ctx):
+		n = 0
+		try:
+			for n in range(self.limit):
+				yield Tag(name='n', value=str(n), match='x', category='info')
+		finally:
+			self.stopped_at[call.id] = n
+
+
+if ADDONS_ENABLED['ai']:
+	class Scripted(Frontend):
+		"""A front end somebody answers: each prompt gets the next scripted answer; an exception is raised."""
+		interactive = True
+
+		def __init__(self, *answers):
+			self.answers, self.asked = list(answers), []
+
+		def ask(self, prompt):
+			yield from ()
+			self.asked.append(prompt)
+			answer = self.answers.pop(0)
+			if isinstance(answer, Exception):
+				raise answer
+			return answer
+
+
+# A call that asks: (tool, arguments). One is asked by the permission engine, the other by the tool itself.
+ASKING_CALLS = [('run_shell', {'command': 'curl http://other.test/'}), ('asking_test', {})]
+
+
 class TestAdmission:
 
 	def test_unknown_tool_is_answered_not_run(self):
@@ -189,7 +268,7 @@ class TestAdmission:
 class TestPermissions:
 
 	def test_denied_call_is_blocked_with_the_reason(self):
-		ctx = context(permission_engine=engine(), backend=AutoBackend())
+		ctx = context(permission_engine=engine(), backend=Frontend())
 		with mock.patch('secator.rich.display_denial') as shown:
 			items, outcome = run([tool_call('c1', 'run_shell', {'command': 'printenv'})], ctx)
 		[result] = tool_results(items)
@@ -200,7 +279,7 @@ class TestPermissions:
 		shown.assert_called_once()
 
 	def test_an_ask_nobody_can_answer_is_an_unanswered_denial(self):
-		ctx = context(permission_engine=engine(), backend=AutoBackend(), subagent=True)
+		ctx = context(permission_engine=engine(), backend=Frontend(), subagent=True)
 		with mock.patch('secator.rich.display_denial'):
 			_, outcome = run([tool_call('c1', 'run_shell', {'command': 'curl http://other.test/'})], ctx)
 		assert outcome.ran == []
@@ -209,7 +288,7 @@ class TestPermissions:
 
 	def test_subagent_is_blocked_at_its_limit_and_a_pass_resets_it(self, register):
 		register(Echo)
-		ctx = context(permission_engine=engine(), backend=AutoBackend(), subagent=True)
+		ctx = context(permission_engine=engine(), backend=Frontend(), subagent=True)
 		ask = tool_call('c1', 'run_shell', {'command': 'curl http://other.test/'})
 		with mock.patch('secator.rich.display_denial'), mock.patch.dict(
 				'secator.config.CONFIG.addons.ai.__dict__', {'subagent_max_unapproved': 2}):
@@ -227,17 +306,132 @@ class TestPermissions:
 		assert len(outputs) == 1 and outputs[0].startswith('[denied]')
 		assert outcome.ran[0].done is True
 
-	def test_prompt_timeout_parks_the_batch(self, register):
+	@pytest.mark.parametrize('name, args', ASKING_CALLS)
+	def test_prompt_timeout_leaves_execute(self, register, name, args):
 		register(Echo)
-		backend = mock.Mock(interactive=True)
-		backend.ask_user.side_effect = UserInputTimeout('no answer')
-		ctx = context(permission_engine=engine(), backend=backend)
-		items, outcome = run([
-			tool_call('c1', 'no_such_tool', {}), tool_call('c2', 'run_shell', {'command': 'curl http://other.test/'}),
-			tool_call('c3', 'echo_test', {'text': 'never'})], ctx)
-		assert (outcome.kind, outcome.detail, outcome.ran) == ('parked', 'no answer', [])
-		assert [r.call.id for r in outcome.results] == ['c1']
-		assert len(tool_results(items)) == 1
+		register(Asking)
+		frontend = Scripted(UserInputTimeout('no answer'))
+		ctx = context(permission_engine=engine(), backend=frontend)
+		calls = [tool_call('c1', 'no_such_tool', {}), tool_call('c2', 'echo_test', {'text': 'admitted'}),
+		         tool_call('c3', name, args), tool_call('c4', 'echo_test', {'text': 'never'})]
+		items = []
+		with pytest.raises(UserInputTimeout, match='no answer'):
+			for item in execute(calls, ctx):
+				items.append(item)
+		assert [i.message['tool_call_id'] for i in tool_results(items)] == ['c1']
+		assert len(items) == 1 and len(frontend.asked) == 1 and ctx.results == []
+
+	@pytest.mark.parametrize('answer, denied', [('allow', False), ('deny', True), ('allow_all', True), ('', True)])
+	def test_only_allow_approves(self, register, answer, denied):
+		register(Asking)
+		frontend = Scripted(Answer(answer))
+		with mock.patch('secator.rich.display_denial'):
+			_, outcome = run([tool_call('c1', 'asking_test', {})], context(backend=frontend))
+		assert [prompt.kind for prompt in frontend.asked] == ['permission']
+		assert (frontend.asked[0].ptype, frontend.asked[0].value, frontend.asked[0].choices) == (
+			'stop_runner', 'it', ['allow', 'allow_all', 'deny'])
+		assert (outcome.ran == []) is denied and outcome.results[0].kind == ('denied' if denied else 'ok')
+
+
+class TestInterjected:
+
+	@pytest.mark.parametrize('name, args', ASKING_CALLS)
+	def test_a_message_instead_of_an_answer_ends_the_batch(self, register, name, args):
+		register(Echo)
+		register(Asking)
+		steer = Steer('look at the other host first', 'steer-1')
+		frontend = Scripted(Answer('', steers=(steer,)))
+		ctx = context(permission_engine=engine(), backend=frontend)
+		calls = [tool_call('c1', 'echo_test', {'text': 'admitted'}), tool_call('c2', name, args),
+		         tool_call('c3', name, args), tool_call('c4', 'echo_test', {'text': 'never'})]
+		items, outcome = run(calls, ctx)
+		assert (outcome.kind, outcome.steers) == ('interjected', (steer,))
+		assert [call.id for call in outcome.ran] == ['c1']
+		assert {r.call.id: r.kind for r in outcome.results} == {
+			'c1': 'ok', 'c2': 'interjected', 'c3': 'interjected', 'c4': 'interjected'}
+		assert len(frontend.asked) == 1
+		assert [json.loads(i.value)['text'] for i in items if isinstance(i, Tag)] == ['admitted']
+		not_run = [i for i in tool_results(items) if i.extra_data.get('blocked')]
+		assert [i.message['tool_call_id'] for i in not_run] == ['c2', 'c3', 'c4']
+		assert all('error' in json.loads(i.message['content']) and i.extra_data['error'] is True for i in not_run)
+
+	def test_it_does_not_count_toward_a_subagents_limit(self, register):
+		register(Asking)
+		ctx = context(backend=Scripted(Answer('', steers=(Steer('wait'),))), subagent=True)
+		_, outcome = run([tool_call('c1', 'asking_test', {})], ctx)
+		assert (outcome.kind, ctx.unapproved_streak, ctx.blocked) == ('interjected', 0, {'unapproved': {}, 'denied': {}})
+
+
+class TestSegments:
+
+	def test_only_the_tools_that_change_the_run_end_a_segment(self):
+		assert {tool.name for tool in base.TOOLS if tool.ends_segment} == {'change_mode', 'stop'}
+
+	def test_calls_after_a_segment_end_are_admitted_once_it_ran(self, register):
+		register(Echo)
+		register(Unlock)
+		calls = [tool_call('c1', 'echo_test', {'text': 'before'}), tool_call('c2', 'unlock_test', '{}'),
+		         tool_call('c3', 'echo_test', {'text': 'after'})]
+		_, outcome = run(calls, context(tools={'unlock_test'}))
+		assert [call.id for call in outcome.ran] == ['c2', 'c3']
+		assert {r.call.id: r.kind for r in outcome.results} == {'c1': 'unavailable', 'c2': 'ok', 'c3': 'ok'}
+
+	def test_a_segment_end_runs_with_the_calls_admitted_before_it(self, register):
+		logged = register(Logged)
+		register(Unlock)
+		calls = [tool_call('c1', 'logged_test', {'text': 'a'}), tool_call('c2', 'unlock_test', '{}'),
+		         tool_call('c3', 'logged_test', {'text': 'b'}), tool_call('c4', 'logged_test', {'text': 'c'})]
+		with mock.patch('secator.definitions.IN_WORKER', True):
+			_, outcome = run(calls, context(tools={'logged_test', 'unlock_test'}))
+		assert logged.log[:3] == [('admit', 'a'), ('run', 'a'), ('admit', 'b')]
+		assert sorted(logged.log[3:]) == [('admit', 'c'), ('run', 'b'), ('run', 'c')]
+		assert [call.id for call in outcome.ran] == ['c1', 'c2', 'c3', 'c4']
+
+
+# One call runs on the consumer's thread, several in a pool.
+BATCH_SIZES = [['c1'], ['c1', 'c2', 'c3']]
+
+
+class TestStopping:
+
+	@pytest.mark.parametrize('ids', BATCH_SIZES)
+	def test_a_revoked_run_stops_between_two_items(self, register, ids):
+		stream = register(Stream)
+		seen = []
+		ctx = context(aborted=lambda: bool(seen))
+		batch = execute([tool_call(call_id, 'stream_test', '{}') for call_id in ids], ctx)
+		with mock.patch('secator.definitions.IN_WORKER', True), pytest.raises(StopIteration) as done:
+			while True:
+				seen.append(next(batch))
+		outcome = done.value.value
+		assert (outcome.kind, outcome.results, len(seen)) == ('aborted', [], 1)
+		assert [call.id for call in outcome.ran] == ids
+		assert sorted(stream.stopped_at) == ids and max(stream.stopped_at.values()) < stream.limit - 1
+
+	def test_a_revoked_run_admits_nothing_after_a_segment(self, register):
+		register(Echo)
+		stream = register(Stream)
+		register(Unlock)
+		seen = []
+		ctx = context(aborted=lambda: bool(seen), tools={'stream_test', 'unlock_test', 'echo_test'})
+		calls = [tool_call('c1', 'stream_test', '{}'), tool_call('c2', 'unlock_test', '{}'),
+		         tool_call('c3', 'echo_test', {'text': 'never'})]
+		batch = execute(calls, ctx)
+		with mock.patch('secator.definitions.IN_WORKER', True), pytest.raises(StopIteration) as done:
+			while True:
+				seen.append(next(batch))
+		outcome = done.value.value
+		assert (outcome.kind, [call.id for call in outcome.ran], outcome.results) == ('aborted', ['c1', 'c2'], [])
+		assert stream.stopped_at['c1'] < stream.limit - 1
+
+	@pytest.mark.parametrize('ids', BATCH_SIZES)
+	def test_the_tools_stop_when_the_consumer_leaves(self, register, ids):
+		stream = register(Stream)
+		batch = execute([tool_call(call_id, 'stream_test', '{}') for call_id in ids], context())
+		with mock.patch('secator.definitions.IN_WORKER', True):
+			assert isinstance(next(batch), Tag)
+			batch.close()
+		assert sorted(stream.stopped_at) == ids and max(stream.stopped_at.values()) < stream.limit - 1
 
 
 class TestRunning:
@@ -291,17 +485,18 @@ class TestRunning:
 			items, outcome = run([
 				tool_call('c1', 'failing_test', {'how': 'done'}), tool_call('c2', 'failing_test', {'how': 'deny'})], context())
 		assert [call.id for call in outcome.ran] == ['c1']
-		assert {r.call.id: r.kind for r in outcome.results} == {'c1': 'ok', 'c2': 'denied'}
-		assert 'pre' in outcome.results[1].content and not any(isinstance(i, Error) for i in items)
+		by_id = {r.call.id: r for r in outcome.results}
+		assert {call_id: r.kind for call_id, r in by_id.items()} == {'c1': 'ok', 'c2': 'denied'}
+		assert 'pre' in by_id['c1'].content and not any(isinstance(i, Error) for i in items)
 
-	def test_several_calls_each_get_their_result_in_call_order(self, register):
+	def test_several_calls_each_get_their_result(self, register):
 		register(Echo)
 		register(Quiet)
 		calls = [tool_call('c1', 'echo_test', {'text': 'one'}), tool_call('c2', 'quiet_test', '{}'),
 		         tool_call('c3', 'echo_test', {'text': 'three'})]
 		with mock.patch('secator.definitions.IN_WORKER', True):
 			items, outcome = run(calls, context())
-		assert [r.call.id for r in outcome.results] == ['c1', 'c3', 'c2']
+		assert sorted(r.call.id for r in outcome.results) == ['c1', 'c2', 'c3']
 		assert all(i._context['tool_call_id'] == json.loads(i.value)['text'].replace('one', 'c1').replace('three', 'c3')
 		           for i in items if isinstance(i, Tag))
 
@@ -311,7 +506,7 @@ class TestRunning:
 		assert [(type(i), i.message) for i in items] == [(Warning, 'not this one')]
 
 	def test_retry_instruction_when_everything_was_denied(self):
-		ctx = context(permission_engine=engine(), backend=AutoBackend())
+		ctx = context(permission_engine=engine(), backend=Frontend())
 		with mock.patch('secator.rich.display_denial'):
 			_, outcome = run([tool_call('c1', 'run_shell', {'command': 'printenv'})], ctx)
 		assert outcome.retry_instruction().startswith('Some actions were denied by guardrails.')
@@ -341,7 +536,7 @@ class TestShellResult:
 		assert json.loads(outcome.results[0].content.split('\n')[1])['status'] == 'error'
 
 	def test_command_is_read_once_for_the_permission_check_and_the_secret_check(self):
-		ctx = context(permission_engine=engine(), backend=AutoBackend(), dry_run=True)
+		ctx = context(permission_engine=engine(), backend=Frontend(), dry_run=True)
 		with mock.patch.object(shell, 'parse', wraps=shell.parse) as parse:
 			_, outcome = run([tool_call('c1', 'run_shell', {'command': 'echo fine'})], ctx)
 		assert parse.call_count == 1 and [call.name for call in outcome.ran] == ['run_shell']
@@ -352,7 +547,7 @@ def test_retry_instruction_says_what_happened_to_each_call(register):
 	calls = [tool_call('c1', 'no_such_tool', {}), tool_call('c2', 'echo_test', '{"text": '),
 	         tool_call('c3', 'echo_test', '{}'), tool_call('c4', 'run_shell', {'command': 'printenv'})]
 	with mock.patch('secator.rich.display_denial'):
-		_, outcome = run(calls, context(permission_engine=engine(), backend=AutoBackend()))
+		_, outcome = run(calls, context(permission_engine=engine(), backend=Frontend()))
 	assert outcome.retry_instruction() == (
 		'No tool call ran: 2 had malformed or missing arguments; 1 named a tool that does not exist; '
 		'1 were denied by guardrails. Read each tool result, fix the call and retry.')

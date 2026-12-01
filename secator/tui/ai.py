@@ -434,6 +434,8 @@ class AITUI(TUIApp):
 			# console path prints (suppressed under the TUI, which owns the display).
 			await self._append(Static(
 				Text.from_markup(f"[dim]↻ Switched to [b]{escape(content)}[/] mode[/]"), classes="note"))
+		elif at in ("note", "chat_compacted"):
+			await self._append(Static(Text.from_markup(f"[dim]{escape(content)}[/]"), classes="note"))
 		elif at == "token_usage":
 			# a subagent reports its running token count each turn — feed the read-only meta bar
 			# shown while drilled into that subagent's view (compute % of usable context)

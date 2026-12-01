@@ -95,9 +95,9 @@ def test_tool_call_in_a_later_choice_is_kept(gateway):
 	"""A short text and a tool call as two choices: the tool call is not dropped."""
 	gateway.choices.append(TEXT_THEN_CALL)
 	res = _call(gateway, [{'role': 'user', 'content': 'scan'}])
-	assert res['content'] == 'Probing the web server.'
-	assert [tc.id for tc in res['tool_calls']] == ['call_Ab1']
-	assert res['finish_reason'] == 'tool_calls'
+	assert res.content == 'Probing the web server.'
+	assert [tc.id for tc in res.tool_calls] == ['call_Ab1']
+	assert res.stop == 'tools'
 
 
 HISTORY = [
@@ -117,7 +117,7 @@ def test_turn_with_text_and_tool_calls_sent_as_is_by_default(gateway):
 	"""Endpoints that keep such turns get them unchanged (strict chat templates need alternating roles)."""
 	gateway.lossy = False
 	gateway.choices.append(DONE)
-	assert _call(gateway, [dict(m) for m in HISTORY])['content'] == 'Done.'
+	assert _call(gateway, [dict(m) for m in HISTORY]).content == 'Done.'
 	assert _shape(gateway.requests[-1]['messages']) == _shape(HISTORY)
 
 
@@ -125,7 +125,7 @@ def test_split_after_the_endpoint_loses_the_tool_calls(gateway):
 	"""Rejected once, retried split; later calls to the same endpoint are split up front."""
 	history = [dict(m) for m in HISTORY]
 	gateway.choices += [DONE, DONE]
-	assert _call(gateway, history)['content'] == 'Done.'
+	assert _call(gateway, history).content == 'Done.'
 	assert [_shape(r['messages']) for r in gateway.requests] == [_shape(HISTORY), [
 		('user', True, []), ('assistant', True, []), ('assistant', False, ['call_Ab1', 'call_Cd2']),
 		('tool', True, []), ('tool', True, [])]]
@@ -143,8 +143,8 @@ def test_multi_turn_run_through_a_converting_endpoint(gateway):
 			{'finish_reason': 'tool_calls', 'message': {
 				'role': 'assistant', 'content': None, 'tool_calls': [_tc(f'call_T{turn}')]}}])
 		res = _call(gateway, history)
-		assert [tc.id for tc in res['tool_calls']] == [f'call_T{turn}']
-		history.append({'role': 'assistant', 'content': res['content'], 'tool_calls': [_tc(f'call_T{turn}')]})
+		assert [tc.id for tc in res.tool_calls] == [f'call_T{turn}']
+		history.append({'role': 'assistant', 'content': res.content, 'tool_calls': [_tc(f'call_T{turn}')]})
 		history.append({'role': 'tool', 'tool_call_id': f'call_T{turn}', 'content': 'ok'})
 	assert len(gateway.requests) == 5  # one rejected request (turn 2), then every replay is split
 
@@ -155,8 +155,7 @@ def test_two_text_choices_joined_and_repeated_call_kept_once(gateway):
 		{'finish_reason': 'tool_calls', 'message': {'role': 'assistant', 'content': 'Two.', 'tool_calls': [_tc('call_Ab1')]}},
 	])
 	res = _call(gateway, [{'role': 'user', 'content': 'scan'}])
-	assert (res['content'], [tc.id for tc in res['tool_calls']], res['finish_reason']) == (
-		'One.\n\nTwo.', ['call_Ab1'], 'tool_calls')
+	assert (res.content, [tc.id for tc in res.tool_calls], res.stop) == ('One.\n\nTwo.', ['call_Ab1'], 'tools')
 
 
 def test_never_split_on_other_routes(monkeypatch):
@@ -166,7 +165,7 @@ def test_never_split_on_other_routes(monkeypatch):
 		message='No tool call found for function call output with call_id call_Ab1.', model='m', llm_provider='x')
 	with patch('litellm.completion', side_effect=error) as completion:
 		for model in ('anthropic/claude-x', 'gemini/gemini-x', 'openrouter/vendor/model-x'):
-			with pytest.raises(litellm.BadRequestError):
-				u.call_llm([dict(m) for m in HISTORY], model, api_key='k')
+			reply = u.call_llm([dict(m) for m in HISTORY], model, api_key='k')
+			assert (reply.stop, 'No tool call found' in reply.error) == ('error', True)
 			assert len(completion.call_args.kwargs['messages']) == len(HISTORY)
 		assert completion.call_count == 3

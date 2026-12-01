@@ -102,6 +102,7 @@ class BaseTool:
 	runner_type: Optional[str] = None  # the call runs a child runner of this type
 	stored: bool = False        # its results are workspace findings the model can read again by runner id
 	ends_turn: bool = False     # `stop`: its doc is the end of the turn, no tool result follows
+	ends_segment: bool = False  # changes the agent's state: the calls after it are admitted once it ran
 	own_asks: bool = False      # its preflight puts the pending asks to the user in one prompt
 	truncation_hint: str = ""   # how to get the rest of a result cut to the token budget
 
@@ -175,17 +176,16 @@ class ActionContext:
 	dry_run: bool = False
 	verbose: bool = False
 	context: Dict = field(default_factory=dict)
-	scope: str = "workspace"
 	results: Optional[List[Dict]] = None
 	max_workers: int = 3
-	max_iterations: int = 0   # the run's resolved cap, handed to a subagent
+	budget: Any = None        # the run's budget: a subagent gets its iteration limit
 	subagent: bool = False
 	mode: str = ""
 	mode_is_auto: bool = True
 	silent: bool = False
 	sync: bool = True
-	interactive: Any = "local"
-	backend: Any = field(default=None, repr=False)
+	backend: Any = field(default=None, repr=False)   # the front end: who is asked, who is shown
+	aborted: Callable = field(default=lambda: False, repr=False)   # whether the run was revoked
 	session_id: str = ""
 	isolated: bool = False    # shell commands run in a per-run container
 	in_batch: bool = False    # the call runs next to others: the subagent cap of one turn applies
@@ -347,7 +347,7 @@ def build_tool_schemas(mode, is_subagent=False, backend=None, mode_is_auto=True,
 		if not str(pattern).startswith("!") and not any(fnmatch.fnmatchcase(t.name, str(pattern)) for t in TOOLS):
 			_warn_once((lookup, pattern), f"AI mode {lookup!r}: tools pattern {pattern!r} matches no known tool.")
 	extras = set(resolve_extra_tools(extra_tools))
-	excluded = set(backend.get_excluded_tools()) if backend is not None else set()
+	excluded = set()
 	if is_subagent:  # runs at the mode it was given and spawns nothing
 		excluded |= {"change_mode", "run_subagent"}
 	if not mode_is_auto and mode == "chat":  # a chat the user pinned stays read-only
@@ -357,4 +357,4 @@ def build_tool_schemas(mode, is_subagent=False, backend=None, mode_is_auto=True,
 		if not t.injected and t.name not in excluded and (
 			tool_matches_mode(t.name, patterns, external=t.external)
 			or (t.name in extras and not mode_excludes_tool(t.name, patterns)))]
-	return schemas + (backend.get_extra_tools() if backend is not None else [])
+	return schemas + (backend.extra_tools() if backend is not None else [])

@@ -18,7 +18,7 @@ if HAS_AI:
 	from secator.ai.tools.pipeline import authorize, dispatch
 	from secator.ai.tools.runners import _sanitize_child_opts, child_run_opts
 	from secator.ai.guardrails import PermissionEngine
-	from secator.ai.interactivity import create_backend
+	from secator.ai.interactivity import Frontend
 	from secator.output_types import Ai
 
 
@@ -27,11 +27,11 @@ def _config():
 	return {"allow": ["target(10.0.0.1)", "shell(curl,cat,ls)"], "deny": [], "ask": []}
 
 
-def _ctx(isolated, backend="auto", **kwargs):
+def _ctx(isolated, **kwargs):
 	# The engine owns the isolation verdict (isolated shell/path -> allow): it is told at build time.
 	engine = PermissionEngine(_config(), targets=["10.0.0.1"], workspace="/tmp/ws", isolated=isolated)
 	return ActionContext(
-		targets=["10.0.0.1"], model="m", interactive=backend, backend=create_backend(backend),
+		targets=["10.0.0.1"], model="m", backend=Frontend(),
 		session_id="s", permission_engine=engine, isolated=isolated,
 		context={"run_id": "r123"}, **kwargs,
 	)
@@ -58,7 +58,7 @@ def _shell(command, ctx):
 class TestIsolatedGuardrails(unittest.TestCase):
 
 	def test_shell_and_path_asks_dropped_when_isolated(self):
-		# Unknown command + a non-allowed path. Auto backend blocks any ASK.
+		# Unknown command + a non-allowed path. Nobody answers: any ask is a denial.
 		command = "unknowncmd /etc/shadow"
 		# Baseline: not isolated → the shell/path ask is blocked (denied) in auto mode.
 		self.assertIsNotNone(_denial(command, _ctx(isolated=False)))

@@ -119,7 +119,7 @@ class TestToolSchemas(unittest.TestCase):
 		self.assertNotIn("choices", required)
 
 	def test_simple_stop_has_no_choices(self):
-		# The non-interactive (AutoBackend) `stop` is definitive: reason only, no choices.
+		# The `stop` of a run nobody answers is definitive: reason only, no choices.
 		from secator.ai.tools import STOP_TOOL_SCHEMA_SIMPLE
 		props = STOP_TOOL_SCHEMA_SIMPLE["function"]["parameters"]["properties"]
 		self.assertIn("reason", props)
@@ -196,8 +196,8 @@ class TestBuildToolSchemas(unittest.TestCase):
 		and fixes metadata (update_finding) — but never runs tasks/workflows, adds findings, marks
 		exploited, delegates or self-escalates."""
 		from secator.ai.tools import build_tool_schemas
-		from secator.ai.interactivity import CLIBackend
-		names = {s["function"]["name"] for s in build_tool_schemas("monitor", backend=CLIBackend())}
+		from secator.ai.interactivity import Cli
+		names = {s["function"]["name"] for s in build_tool_schemas("monitor", backend=Cli())}
 		for present in ["query_workspace", "run_shell", "mark_vuln_false_positive",
 		                "mark_vuln_fixed", "update_finding", "add_note", "stop"]:
 			self.assertIn(present, names)
@@ -234,12 +234,12 @@ class TestBuildToolSchemas(unittest.TestCase):
 	def test_subagent_excludes_run_subagent(self):
 		"""A subagent has no run_subagent tool (no nested subagents); a non-subagent keeps it."""
 		from secator.ai.tools import build_tool_schemas
-		from secator.ai.interactivity import AutoBackend
+		from secator.ai.interactivity import Frontend
 
 		def names(**kw):
 			return {s["function"]["name"] for s in build_tool_schemas(**kw)}
-		self.assertNotIn("run_subagent", names(mode="scan", is_subagent=True, backend=AutoBackend()))
-		self.assertIn("run_subagent", names(mode="scan", is_subagent=False, backend=AutoBackend()))
+		self.assertNotIn("run_subagent", names(mode="scan", is_subagent=True, backend=Frontend()))
+		self.assertIn("run_subagent", names(mode="scan", is_subagent=False, backend=Frontend()))
 
 	def test_unknown_mode_falls_back_to_chat(self):
 		from secator.ai.tools import build_tool_schemas
@@ -258,16 +258,14 @@ class TestBuildToolSchemas(unittest.TestCase):
 			self.assertEqual(s["type"], "function")
 
 	def test_stop_injected_for_every_backend(self):
-		"""`stop` is the single end-of-turn signal in EVERY mode — every backend injects
-		it via get_extra_tools. Interactive backends inject the choices-capable stop; the
-		AutoBackend a choiceless (definitive) one."""
+		"""Every front end offers `stop`: with choices when someone can pick one, without otherwise."""
 		from secator.ai.tools import build_tool_schemas
-		from secator.ai.interactivity import CLIBackend, RemoteBackend, TUIBackend, AutoBackend
-		for backend in (CLIBackend(), RemoteBackend(), TUIBackend()):
+		from secator.ai.interactivity import Cli, Frontend, Remote, Tui
+		for backend in (Cli(), Remote(), Tui()):
 			stop = next(s for s in build_tool_schemas("scan", backend=backend)
 			            if s["function"]["name"] == "stop")
 			self.assertIn("choices", stop["function"]["parameters"]["properties"])
-		auto_stop = next(s for s in build_tool_schemas("scan", backend=AutoBackend())
+		auto_stop = next(s for s in build_tool_schemas("scan", backend=Frontend())
 		                 if s["function"]["name"] == "stop")
 		self.assertNotIn("choices", auto_stop["function"]["parameters"]["properties"])
 

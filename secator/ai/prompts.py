@@ -387,7 +387,7 @@ def build_contribute_deliverable(backend=None) -> str:
 		"Cover the task/config file, the fixtures, and the test wiring (tests/integration/inputs.py "
 		"+ outputs.py). The user copies these into their own clone and opens the PR."
 	)
-	if backend is None or (backend.interactive and type(backend).__name__ in ("CLIBackend", "TUIBackend")):
+	if backend is None or backend.local:
 		return (
 			"<deliverable>\n"
 			"You are on the user's OWN machine. Write the finished files into their Secator checkout, "

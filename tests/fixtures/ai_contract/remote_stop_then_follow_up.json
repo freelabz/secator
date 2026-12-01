@@ -53,6 +53,20 @@
    },
    {
     "_type": "ai",
+    "ai_type": "stopped",
+    "content": "All done here.",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "stop",
+    "extra_data": {
+     "choices": [],
+     "multiple": false
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
     "ai_type": "response",
     "content": "Here is more.",
     "context": "",
@@ -73,20 +87,6 @@
     "status": "",
     "stored": "yes",
     "summary": true
-   },
-   {
-    "_type": "ai",
-    "ai_type": "stopped",
-    "content": "All done here.",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "stop",
-    "extra_data": {
-     "choices": [],
-     "multiple": false
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
    },
    {
     "_type": "ai",

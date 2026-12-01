@@ -2,16 +2,16 @@
 import inspect
 import json
 import queue
+import threading
 import traceback
-import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 
 from secator.ai.encryption import _decrypt_dict, find_placeholders
 from secator.ai.guardrails.engine import CHECK_FAULTS
 from secator.ai.history import MAX_ACTION_TOKENS, cap_message, truncate_to_tokens
-from secator.ai.interactivity import RemoteBackend, UserInputTimeout
+from secator.ai.interactivity import Prompt, UserInputTimeout
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
 from secator.ai.tools.base import Call, Denial, ExternalTool, ToolError, TOOLS_BY_NAME, clip, result_context
 from secator.config import CONFIG
@@ -43,6 +43,15 @@ _REJECTIONS = {
 }
 _DENIED_RETRY = ("Some actions were denied by guardrails. "
                  "Try alternative approaches that stay within allowed permissions.")
+_SKIPPED = "not run: the user sent a new message instead of answering the approval prompt"
+
+
+class Interjected(Exception):
+	"""The user sent a message instead of answering an approval prompt."""
+
+	def __init__(self, steers):
+		super().__init__(_SKIPPED)
+		self.steers = steers
 
 
 @dataclass
@@ -53,15 +62,16 @@ class Result:
 	kind: str = "ok"          # ok, or the rejection kind
 	runner_id: str = ""       # the runner whose stored findings hold this result, when there is one
 	runner_type: str = ""
+	index: int = 0            # position of the call in the model's reply
 
 
 @dataclass
 class Outcome:
 	"""What a batch of calls came to."""
-	kind: str = "results"     # results | parked | blocked
-	results: list = field(default_factory=list)
-	ran: list = field(default_factory=list)   # the calls that passed admission
-	detail: str = ""
+	kind: str = "results"     # results | blocked | interjected | aborted
+	results: list = field(default_factory=list)   # in call order
+	ran: list = field(default_factory=list)       # the calls that passed admission
+	steers: tuple = ()        # interjected: the messages the user sent instead of an answer
 
 	def retry_instruction(self):
 		"""What to tell the model when no call of the batch ran."""
@@ -73,28 +83,59 @@ class Outcome:
 
 
 def execute(tool_calls, ctx):
-	"""Run one batch of model tool calls: yields their items, returns an ``Outcome``."""
-	out, seen = Outcome(), len(ctx.results or ())
+	"""Run one batch of model tool calls: yields their items, returns an ``Outcome``.
+
+	A prompt nobody answers in time ends the batch with ``UserInputTimeout``: nothing is recorded for it.
+	"""
+	out, seen, segment = Outcome(), len(ctx.results or ()), []
 	try:
-		for tool_call in tool_calls:
-			call = yield from _admit(tool_call, ctx, out)
-			if call is not None:
-				out.ran.append(call)
+		for index, tool_call in enumerate(tool_calls):
+			answered, call = len(out.results), None
+			try:
+				if out.kind == "interjected":
+					raise Interjected(out.steers)
+				call = yield from _admit(tool_call, ctx, out)
+			except Interjected as e:  # this call and the ones after it are not run
+				out.kind, out.steers = "interjected", e.steers
+				yield _answer(out, ctx, Call(tool_call.function.name, id=tool_call.id),
+				              json.dumps({"error": f"Action {_SKIPPED}."}), _SKIPPED, "interjected", blocked=True)
+			for result in out.results[answered:]:
+				result.index = index
+			if call is None:
+				continue
+			call.index = index
+			out.ran.append(call)
+			segment.append(call)
+			if _tool(call.name).ends_segment:
+				yield from _run_segment(segment, ctx, out)
+				segment = []
+			if out.kind == "aborted":
+				return out
 		limit = CONFIG.addons.ai.subagent_max_unapproved
-		if ctx.subagent and 0 < limit <= ctx.unapproved_streak:
+		if out.kind == "results" and ctx.subagent and 0 < limit <= ctx.unapproved_streak:
 			out.kind = "blocked"
-		for call, item in _run_all(out.ran, ctx) if out.ran else ():
-			if _keep(call, item, ctx):
-				yield item
-	except UserInputTimeout as e:
-		out.kind, out.detail = "parked", str(e)
+		yield from _run_segment(segment, ctx, out)
 	finally:
 		# Items are kept as objects while the batch runs: whoever consumes them (a runner) completes them.
 		if ctx.results is not None:
 			ctx.results[seen:] = [r.toDict() if isinstance(r, OutputType) else r for r in ctx.results[seen:]]
-	if out.kind != "parked" and out.ran:
-		yield from _results(out, ctx)
+	out.results.sort(key=lambda result: result.kind == "ok")
 	return out
+
+
+def _run_segment(calls, ctx, out):
+	"""Run admitted calls and record their results; a revoked run stops between two items."""
+	running = _run_all(calls, ctx)
+	try:
+		for call, item in running:
+			if ctx.aborted():
+				out.kind = "aborted"
+				return
+			if _keep(call, item, ctx):
+				yield item
+	finally:
+		running.close()  # a tool that is not read to its end stops what it started
+	yield from _results(calls, out, ctx)
 
 
 def _tool(name):
@@ -189,14 +230,17 @@ def _admit(tool_call, ctx, out):
 
 def _each(items, keep):
 	"""Yield ``keep(item)`` for the items it does not turn into None; returns what ``items`` returned."""
-	while True:
-		try:
-			item = next(items)
-		except StopIteration as stop:
-			return stop.value
-		item = keep(item)
-		if item is not None:
-			yield item
+	try:
+		while True:
+			try:
+				item = next(items)
+			except StopIteration as stop:
+				return stop.value
+			item = keep(item)
+			if item is not None:
+				yield item
+	finally:
+		items.close()
 
 
 def _coerce(args, types, scalars=True):
@@ -262,20 +306,17 @@ def _denial_text(verdict, after_prompt=False):
 	return f"Action denied by guardrails: {verdict.reason}"
 
 
-def ask(ctx, question, permission_type, value, deny_message, command=None, reason=None):
+def ask(ctx, question, permission_type, value, deny_message, command=""):
 	"""Put one approval to the front end; generator returning a ``Denial`` or None. Only "allow" approves."""
-	prompt = dict(
-		question=question, choices=["allow", "allow_all", "deny"], session_id=ctx.session_id, prompt_type="permission",
-		permission_type=permission_type, value=value, engine=ctx.permission_engine, prompt_uuid=str(uuid.uuid4()))
-	prompt.update({k: v for k, v in (("command", command), ("reason", reason)) if v is not None})
-	if isinstance(ctx.backend, RemoteBackend):
-		yield ctx.backend.build_pending_prompt(**prompt)
-	response = ctx.backend.ask_user(**prompt) if ctx.backend else None
-	if response and response.get("answer") == "allow":
-		return None
-	if ctx.backend is not None and ctx.backend.interactive is False:
-		return Denial(f"{deny_message} ({UNANSWERED_ASK})", unanswered=True)
-	return Denial(deny_message)
+	answer = None
+	if ctx.backend is not None:
+		answer = yield from ctx.backend.ask(Prompt(
+			"permission", question, ["allow", "allow_all", "deny"], ptype=permission_type, value=value, command=command))
+		if answer is not None and answer.steers:
+			raise Interjected(answer.steers)
+		if not ctx.backend.interactive:
+			return Denial(f"{deny_message} ({UNANSWERED_ASK})", unanswered=True)
+	return None if answer is not None and answer.text == "allow" else Denial(deny_message)
 
 
 def authorize(call, ctx):
@@ -306,7 +347,7 @@ def authorize(call, ctx):
 				f"Action denied: {pending.ptype} {{v}} not approved")))
 			denial = yield from ask(
 				ctx, pending.reason or question if is_shell else question, pending.ptype, pending.value, deny_message,
-				command=pending.value if is_shell else tool.display(call), reason=pending.reason if is_shell else None)
+				command=pending.value if is_shell else tool.display(call))
 			if denial:
 				return denial
 			if is_shell:
@@ -342,7 +383,7 @@ def _items(step, tool, call, ctx):
 	try:
 		steps = step(call, ctx)
 		return (yield from _each(steps, stamp)) if inspect.isgenerator(steps) else steps
-	except UserInputTimeout:
+	except (UserInputTimeout, Interjected):
 		raise
 	except ToolError as e:
 		yield (Warning if e.level == "warning" else Error)(message=str(e), _context=context)
@@ -355,15 +396,23 @@ def _items(step, tool, call, ctx):
 
 
 def _run(call, ctx):
+	"""The items of one admitted call."""
 	tool = _tool(call.name)
-	return iter(()) if call.done else _items(tool.run, tool, call, ctx)
+	if not call.done:
+		yield from _items(tool.run, tool, call, ctx)
 
 
 def _run_all(calls, ctx):
 	"""(call, item) pairs of the admitted calls: one runs on this thread, several in a pool."""
-	if len(calls) == 1:
-		return ((calls[0], item) for item in _run(calls[0], ctx))
-	return _run_pool(calls, ctx)
+	if len(calls) > 1:
+		yield from _run_pool(calls, ctx)
+	elif calls:
+		items = _run(calls[0], ctx)
+		try:
+			for item in items:
+				yield calls[0], item
+		finally:
+			items.close()
 
 
 def _run_pool(calls, ctx):
@@ -375,13 +424,17 @@ def _run_pool(calls, ctx):
 	quiet = replace(ctx, silent=True, in_batch=True)
 	live = get_tui() is not None or IN_WORKER
 	panel = None if live or ctx.subagent else batch_progress()
-	rows, kept, results = {}, {id(call): [] for call in calls}, queue.Queue()
+	rows, kept, results, stopped = {}, {id(call): [] for call in calls}, queue.Queue(), threading.Event()
 
 	def work(call):
+		items = _run(call, quiet)
 		try:
-			for item in _run(call, quiet):
+			for item in items:
+				if stopped.is_set():
+					break
 				results.put((call, item))
 		finally:
+			items.close()
 			results.put((call, _DONE))
 
 	for call in calls if panel else ():
@@ -389,7 +442,7 @@ def _run_pool(calls, ctx):
 		console.print(Ai(content=call.description, ai_type=tool.action,
 		                 extra_data={"targets": call.get("targets", ctx.targets), "opts": call.get("opts", {})}))
 		rows[id(call)] = panel.add_task("", label=tool.label(call), state="[bold cyan]RUNNING[/]", count="", tokens="")
-	with panel or nullcontext(), ThreadPoolExecutor(max_workers=ctx.max_workers or 3) as pool:
+	with panel or nullcontext(), ThreadPoolExecutor(max_workers=ctx.max_workers or 3) as pool, _set_on_exit(stopped):
 		for call in calls:
 			pool.submit(work, call)
 		running = len(calls)
@@ -414,6 +467,15 @@ def _run_pool(calls, ctx):
 	for call in calls:
 		for item in kept[id(call)]:
 			yield call, item
+
+
+@contextmanager
+def _set_on_exit(event):
+	"""Set ``event`` when the block is left, however: the pool's threads stop at their next item."""
+	try:
+		yield
+	finally:
+		event.set()
 
 
 # --- results ----------------------------------------------------------------------------------------------------
@@ -443,16 +505,16 @@ def _strip_ansi_deep(value):
 	return value
 
 
-def _results(out, ctx):
+def _results(calls, out, ctx):
 	"""Shape each call's result, record it on the outcome and yield its ``tool_result`` item."""
-	shaped = [(call, _shape(call, ctx)) for call in out.ran]
+	shaped = [(call, _shape(call, ctx)) for call in calls]
 	for call, (content, items, runner_id) in sorted(shaped, key=lambda entry: not entry[1][1]):
 		tool = _tool(call.name)
 		if tool.ends_turn and not items:
 			continue
 		content = ctx.encryptor.encrypt(content)
 		out.results.append(Result(call, content, runner_id=runner_id if tool.stored else "",
-		                          runner_type=tool.runner_type if tool.stored else ""))
+		                          runner_type=tool.runner_type if tool.stored else "", index=call.index))
 		yield Ai(
 			content=f"[{call.name}] {len(items)} result(s)" if items else f"[{call.name}] done", ai_type="tool_result",
 			message=cap_message({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": content}),

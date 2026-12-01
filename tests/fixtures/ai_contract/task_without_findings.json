@@ -52,6 +52,27 @@
     "stored": "yes"
    },
    {
+    "_type": "ai",
+    "ai_type": "task",
+    "content": "httpx",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_task",
+    "extra_data": {
+     "description": "Probe a closed port",
+     "opts": {
+      "dangerous": false
+     },
+     "runner_id": "<str>",
+     "runner_type": "task",
+     "targets": [
+      "http://127.0.0.1:1"
+     ]
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
     "_type": "target",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_task",
@@ -112,34 +133,6 @@
     "status": "",
     "stored": "yes",
     "summary": true
-   },
-   {
-    "_type": "ai",
-    "ai_type": "task",
-    "content": "httpx",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_task",
-    "extra_data": {
-     "description": "Probe a closed port",
-     "opts": {
-      "dangerous": false
-     },
-     "runner_id": "<str>",
-     "runner_type": "task",
-     "targets": [
-      "http://127.0.0.1:1"
-     ]
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "target",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_task",
-    "name": "http://127.0.0.1:1",
-    "stored": "no"
    }
   ],
   "requests": {

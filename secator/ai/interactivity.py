@@ -1,697 +1,427 @@
-"""Interactivity backends for AI task user interaction.
-
-All user prompting (permission requests and follow-up questions) flows through
-backend.ask_user().  Callers never branch on interactive mode — the backend
-handles the UX differences.
-"""
+"""Front ends of the ai task: how a run asks its user, hears from them, and shows what it does."""
+import shutil
 import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
 
-from time import sleep
-from typing import Any, Dict, List, Optional
-
-from secator.ai.guardrails.approvals import prompt as permission_prompt, rules_for
+from secator.ai.guardrails.approvals import prompt as permission_menu, rules_for
+from secator.ai.history import OUTPUT_TOKEN_RESERVATION, get_context_window
+from secator.ai.prompts import MODES, format_continue, normalize_mode
+from secator.ai.session import DISMISS_ANSWER, print_session_results, session_choices, show_session_picker  # noqa: F401
 from secator.ai.tools import STOP_TOOL_SCHEMA, STOP_TOOL_SCHEMA_SIMPLE
-from secator.rich import console
-
-
-# Sentinel answer meaning "dismiss this follow-up/stop prompt" — the user declined
-# all offered choices ("none of these work for me") instead of picking one. It
-# resolves the pending prompt cleanly and ends the turn (the worker goes idle); the
-# next typed user message starts a fresh turn via the normal resume/respawn path.
-# Applies to `stopped`/`follow_up` CHOICE prompts ONLY, never to `permission`
-# prompts (those stay a mandatory allow/deny). In the TUI the key is ESC.
-from secator.ai.session import DISMISS_ANSWER  # noqa: E402,F401
+from secator.definitions import IN_WORKER
+from secator.output_types import Ai, Warning
+from secator.rich import console, get_tui, maybe_status
+from secator.utils import debug
 
 
 class UserInputTimeout(Exception):
-	"""Raised by the RemoteBackend when a prompt goes unanswered past the timeout.
-
-	In remote mode a prompt is NOT auto-denied on timeout (that produced weird
-	states — an action silently denied while the user was away). Instead this
-	exception unwinds the AI loop so the worker exits cleanly (saving infra $).
-	The prompt stays ``pending`` (still answerable) and the run stamps it
-	``extra_data.run_ended`` on the way out (see ``RemoteBackend.park_raised_prompts``),
-	so a reader can tell no worker is polling it. Answering it later respawns the
-	`ai` task, which restores the conversation and applies the answer.
-	"""
+	"""A prompt went unanswered. It is not denied: the run ends, the prompt stays pending and answerable."""
 
 
-class InteractivityBackend:
-	"""Base class for AI interactivity backends."""
+class Aborted(BaseException):
+	"""The run was revoked while it waited. Not an ``Exception``: no tool or model call turns it into a result."""
 
-	# Whether there is a user to pause for at end-of-turn. True for CLI/TUI/Remote
-	# (stop pauses and waits/polls), False for AutoBackend (stop ends immediately).
-	# Gates the interactive-vs-autonomous `stop` guidance in the system prompt.
-	interactive = True
 
-	def ask_user(self, question: str, choices: List[str], session_id: str,
-				 prompt_type: str = "stopped", **context) -> Optional[Dict]:
-		"""Ask the user a question.
+@dataclass
+class Prompt:
+	"""One question to the user: the end of a turn (``stopped``) or an approval (``permission``)."""
+	kind: str
+	question: str
+	choices: list = field(default_factory=list)
+	multiple: bool = False
+	ptype: str = ""      # permission: what is asked for (shell, target, read, write, subagent, stop_runner)
+	value: str = ""
+	command: str = ""    # permission: the call it is asked for, as shown to the user
+	doc: Any = None      # the `stopped` item the `stop` tool already yielded for this question
+	solo: bool = False   # shown without the conversation (a list to pick from)
+	uuid: str = field(default_factory=lambda: str(uuid.uuid4()))
 
-		Args:
-			question: The question to ask.
-			choices: List of choice strings.
-			session_id: Session ID for correlating request/response.
-			prompt_type: "stopped" (end-of-turn pause) or "permission".
-			**context: Backend-specific context (engine, history, etc.).
 
-		Returns:
-			dict with at least {"answer": str}, or None (exit/timeout/deny).
-			For a stopped pause: may also include "extra_iters" and "switch_mode".
-		"""
-		raise NotImplementedError
+@dataclass
+class Steer:
+	"""A message the user sent while the agent worked."""
+	text: str
+	uuid: str = ""
 
-	def park_raised_prompts(self, session_id: str) -> int:
-		"""Mark the prompts this backend raised that are still unanswered as parked.
 
-		Called when the run ends (for any reason). No-op for backends that do not
-		persist prompts. Returns the number of prompts parked.
-		"""
-		return 0
+@dataclass
+class Answer:
+	text: str
+	extend: int = 1        # iterations the answer buys
+	mode: str = ""         # mode the user switches to with it
+	steers: tuple = ()     # no answer to the prompt: the messages the user sent instead
+	compact: bool = False  # not an answer: compact the history and ask again
 
-	def get_excluded_tools(self) -> set:
-		"""Return tool names to exclude from the LLM's available tools.
 
-		None by default: `stop` is the single end-of-turn signal in EVERY mode, so
-		it's available everywhere. What `stop` does next (pause/wait vs end) is decided
-		entirely by this backend's ask_user, not by withholding the tool.
-		"""
-		return set()
+def pause(seconds, aborted):
+	"""Sleep, waking every second to see whether the run was revoked."""
+	deadline = time.monotonic() + seconds
+	while True:
+		if aborted():
+			raise Aborted()
+		left = deadline - time.monotonic()
+		if left <= 0:
+			return
+		time.sleep(min(left, 1))
 
-	def get_extra_tools(self) -> list:
-		"""Return additional tool schemas (not in TOOL_SCHEMAS) to inject.
 
-		Interactive backends expose a `stop` that may carry `choices`/`multiple` so the
-		end-of-turn pause can offer the user concrete next steps. AutoBackend overrides
-		this with a choiceless `stop` (a definitive stop — no user to pick a next step)."""
-		return [STOP_TOOL_SCHEMA]
+def approve(engine, ptype, value, broad=False):
+	"""Turn an approval into rules of the engine: for this value, or (``broad``) for what contains it."""
+	engine.add_runtime_allow(rules_for(engine, ptype, value, broad=broad))
+	if ptype == "shell":
+		engine.approved_shell_commands.add(value.strip())
 
-	def poll_steers(self, session_id=None) -> list:
-		"""Drain pending mid-flight steers. No channel by default (CLI/Auto)."""
-		return []
 
-	def poll_control(self) -> dict:
-		"""Drain a pending mid-flight control change (e.g. ``{"mode": "scan"}``). None by default."""
-		return {}
+class Frontend:
+	"""Nobody to talk to: the base of every front end, and the one of an autonomous run (``Auto``)."""
+	interactive = False    # someone can answer
+	persistent = False     # the store is the conversation: read back at start, prompts are docs in it
+	local = False          # on the user's own machine
+	owns_display = False   # draws the items itself: the runner prints nothing
+	run = None
 
-	@property
-	def owns_display(self) -> bool:
-		"""True if this backend owns the terminal (e.g. a full-screen TUI), so the
-		runner should suppress its own console printing."""
-		return False
+	def on_session(self, run):
+		"""Bind to the run (again when it takes over the id of a resumed session)."""
+		self.run = run
 
-	def on_session(self, workspace_id, context, session_id) -> None:
-		"""Called once the ai task has resolved its session. No-op by default; a
-		display backend can use it to wire up session-scoped views."""
+	def ask(self, prompt):
+		"""Put ``prompt`` to the user. A generator: yields the items to store, returns an ``Answer`` or None."""
+		yield from ()
 		return None
 
-	def get_initial_prompt(self, inputs, **context):
-		"""Acquire the first prompt when none was passed. Default: the local
-		terminal full-screen prompt (CLI/Auto); None in a worker / non-interactive
-		backend (remote), which leaves the prompt to be resolved elsewhere."""
-		from secator.definitions import IN_WORKER
+	def steers(self):
+		"""Messages the user sent while the agent worked."""
+		return []
+
+	def consume(self, steer, message=None):
+		"""Record that a steer was read, with the message it became in the conversation."""
+
+	def control(self):
+		"""Changes the user asked for since the last call: ``mode``, ``dangerous``, ``session_name``, ``compact``."""
+		return {}
+
+	def adopt(self, doc):
+		"""Take the ``stopped`` item of a `stop` call as this front end's own prompt."""
+
+	def withdraw(self, doc):
+		"""A prompt the run no longer waits on."""
+
+	def initial_prompt(self):
+		"""The first message, when the run was started without one."""
 		if IN_WORKER:
 			return None
 		from secator.rich import FullScreenPrompt
-		targets_str = ', '.join(inputs) if inputs else 'no target'
+		targets = ', '.join(self.run.targets) if self.run.targets else 'no target'
 		return FullScreenPrompt(
-			title=f"What do you want to do? ({targets_str})",
-			placeholder="e.g. Scan for vulnerabilities on this target...",
-		).show()
+			title=f"What do you want to do? ({targets})",
+			placeholder="e.g. Scan for vulnerabilities on this target...").show()
+
+	def pick_session(self, sessions):
+		return show_session_picker(sessions=sessions)
+
+	def replay(self, saved):
+		"""Show a resumed session to the user."""
+		print_session_results(saved)
+
+	def report(self):
+		"""Show where the run stands (mode, context use)."""
+
+	def extra_tools(self):
+		"""The `stop` tool: it offers choices only when someone can pick one."""
+		return [STOP_TOOL_SCHEMA if self.interactive else STOP_TOOL_SCHEMA_SIMPLE]
+
+	def park(self):
+		"""The run ends: nothing waits on its prompts any more."""
+
+	def say(self, item):
+		"""A notice for whoever watches the run; not part of the conversation."""
+		console.print(item)
+
+	def status(self, text):
+		return maybe_status(text, spinner="dots")
+
+	def _granted(self, prompt, answer):
+		"""The answer to a permission prompt as allow / deny, the rules it grants added to the engine."""
+		if answer.text not in ("allow", "allow_all"):
+			return Answer("deny")
+		approve(self.run.permission_engine, prompt.ptype, prompt.value, broad=answer.text == "allow_all")
+		return Answer("allow")
 
 
-class CLIBackend(InteractivityBackend):
-	"""Local terminal interactive backend."""
+Auto = Frontend
 
-	def ask_user(self, question, choices, session_id, prompt_type="stopped", **context):
-		if prompt_type == "permission":
-			return self._handle_permission(question=question, **context)
-		return self._handle_end_prompt(choices, **context)
 
-	def _handle_permission(self, **context):
-		"""Delegate permission prompts to the PermissionEngine's rich menus."""
-		engine = context.get("engine")
-		ptype = context.get("permission_type")
-		value = context.get("value", "")
-		if ptype in ("stop_runner", "subagent"):
-			# Stopping a runner this run did not start (see the stop_runner tool), or what a
-			# subagent declared before its spawn (its grants go to that child only): a plain
-			# one-shot yes/no, no rule for this engine, so it does not need the permission engine.
+class Cli(Frontend):
+	"""The terminal: menus."""
+	interactive = local = True
+
+	def __init__(self):
+		self._warned = set()
+
+	def ask(self, prompt):
+		yield from ()
+		if prompt.kind == "permission":
+			return Answer(self._permission(prompt))
+		run = self.run
+		picked = prompt_user(
+			run.history, max_iterations=run.budget.limit, choices=prompt.choices, mode=run.mode, model=run.model)
+		if picked is None:
+			return None
+		return Answer(picked.get("answer", ""), picked.get("extra_iters", 1), picked.get("switch_mode") or "",
+		              compact=bool(picked.get("compact")))
+
+	def _permission(self, prompt):
+		if prompt.ptype in ("stop_runner", "subagent"):  # one-shot yes / no: no rule to grant
 			from secator.rich import InteractiveMenu
-			labels = (["Stop it", "Deny (keep it running)"] if ptype == "stop_runner"
+			labels = (["Stop it", "Deny (keep it running)"] if prompt.ptype == "stop_runner"
 			          else ["Allow for this subagent", "Deny (don't spawn it)"])
-			res = InteractiveMenu(
-				context.get("question") or f"Stop runner {value}?",
-				[{"label": label} for label in labels],
-				description=context.get("command") or "").show()
-			return {"answer": "allow" if res is not None and res[0] == 0 else "deny"}
-		if not engine:
+			picked = InteractiveMenu(
+				prompt.question, [{"label": label} for label in labels], description=prompt.command).show()
+			return "allow" if picked is not None and picked[0] == 0 else "deny"
+		return permission_menu(
+			self.run.permission_engine, prompt.ptype, prompt.value, question=prompt.question, command=prompt.command)
+
+	def control(self):
+		"""Offer a compaction when the context passes half, then three quarters, of the window."""
+		run = self.run
+		usable = get_context_window(run.model) - OUTPUT_TOKEN_RESERVATION
+		if not run.context_warnings or usable <= 0:
+			return {}
+		tokens = run.history.count_tokens(run.model)
+		threshold = next((t for t in (50, 75) if tokens / usable * 100 >= t and t not in self._warned), None)
+		if threshold is None:
+			return {}
+		self._warned.add(threshold)
+		from secator.rich import InteractiveMenu
+		picked = InteractiveMenu(
+			f"Context window {threshold}% full ({tokens}/{usable} tokens).",
+			[{"label": "Continue"}, {"label": "Compact"}]).show()
+		return {"compact": True} if picked is not None and picked[0] == 1 else {}
+
+
+class Tui(Frontend):
+	"""The full-screen terminal application: it draws the items, takes the input and holds the controls."""
+	interactive = local = owns_display = True
+
+	def on_session(self, run):
+		self.run = run
+		get_tui().set_findings_source(run.context.get("workspace_id", ""), dict(run.context), run.session_id)
+		get_tui().tui_set_model_source(self._model_view)
+
+	def _model_view(self):
+		"""Copy of the history as the model gets it, for display."""
+		return {"messages": [dict(m) for m in list(self.run.history.messages)], "encrypted": self.run.encryptor.enabled}
+
+	def ask(self, prompt):
+		yield from ()
+		picked = get_tui().tui_ask_user(
+			prompt.question, prompt.choices, prompt.kind, multiple=prompt.multiple,
+			command=prompt.command or prompt.value, solo=prompt.solo)
+		text = (picked or {}).get("answer")
+		if text is None:
 			return None
+		return self._granted(prompt, Answer(text)) if prompt.kind == "permission" else Answer(text)
 
-		return {"answer": permission_prompt(
-			engine, ptype, value, question=context.get("question", ""), command=context.get("command", ""))}
+	def steers(self):
+		return [Steer(text) for text in get_tui().tui_poll_steers()]
 
-	def _handle_end_prompt(self, choices, **context):
-		"""Delegate the end-of-turn pause to the rich interactive menu."""
-		history = context.get("history")
-		if not history:
-			return None
-		return prompt_user(
-			history,
-			max_iterations=context.get("max_iterations", 10),
-			choices=choices,
-			mode=context.get("mode", "chat"),
-			model=context.get("model"),
-		)
+	def control(self):
+		return get_tui().tui_poll_control() or {}
+
+	def initial_prompt(self):
+		picked = get_tui().tui_ask_user("What do you want to do?", [], "stopped")
+		return (picked or {}).get("answer") or ""
+
+	def pick_session(self, sessions):
+		by_choice = session_choices(sessions, max(40, shutil.get_terminal_size().columns - 4))
+		picked = get_tui().tui_ask_user("Resume which session?", list(by_choice), "stopped", solo=True)
+		return by_choice.get((picked or {}).get("answer"))
+
+	def replay(self, saved):
+		get_tui().tui_replay_history(self.run.history.messages, decrypt=self.run.encryptor.decrypt)
+
+	def report(self):
+		run = self.run
+		usable = get_context_window(run.model) - OUTPUT_TOKEN_RESERVATION
+		get_tui().tui_set_meta(
+			dangerous=run.dangerous, mode=run.mode or "auto", mode_is_auto=run.mode_is_auto,
+			ctx_pct=run.history.count_tokens(run.model) / usable * 100 if usable > 0 else None, model=run.model)
+		if run.session_name:
+			get_tui().tui_set_session_name(run.session_name)
+
+	def say(self, item):
+		pass
 
 
-class RemoteBackend(InteractivityBackend):
-	"""Remote DB-polling interactive backend."""
+class Remote(Frontend):
+	"""A client that reads and writes the store: prompts are docs it answers, its messages are ``steer`` docs."""
+	interactive = persistent = True
+	poll_interval = 5
 
-	def __init__(self, timeout: int = 600, query_engine: Any = None, poll_interval: int = 5):
+	def __init__(self, timeout=600):
 		self.timeout = timeout
-		self.query_engine = query_engine
-		self.poll_interval = poll_interval
-		# prompt_uuid of every prompt this backend persisted, so the run can park
-		# the ones still unanswered when it ends (park_raised_prompts).
-		self._raised_prompt_uuids = set()
-		# Mode the user switched to, read off the latest steer / answer doc that carried
-		# a `switch_mode`; drained by poll_control at the next loop checkpoint.
-		self._switch_mode = None
+		self._raised = set()   # prompt ids of this run: parked when it ends
+		self._mode = None      # mode asked for with the last steer or answer
 
-	def poll_control(self):
-		mode, self._switch_mode = self._switch_mode, None
+	def initial_prompt(self):
+		return None
+
+	def on_session(self, run):
+		self.run, self.engine = run, run.get_query_engine()
+
+	def _query(self, **match):
+		return {"_type": "ai", "_context.session_id": self.run.session_id, **match}
+
+	def _search(self, **match):
+		"""Docs of the session; a store that fails has none this time, and is asked again at the next poll."""
+		try:
+			return sorted(self.engine.search(self._query(**match)) or [], key=lambda d: d.get("_timestamp") or 0)
+		except Exception as e:  # noqa: BLE001
+			from secator.query._base import QueryBackendError
+			if isinstance(e, QueryBackendError):  # e.g. rejected credentials: say so instead of waiting in silence
+				console.print(Warning(message=f'Store poll failed: {e.message}'))
+			debug(f'store poll failed: {e}', sub='runner.ai')
+			return []
+
+	def _update(self, match, values):
+		try:
+			self.engine.update(self._query(**match), {"$set": values})
+		except Exception as e:  # noqa: BLE001 - the doc keeps its state: a later update or the next run sets it
+			debug(f'store update failed: {e}', sub='runner.ai')
+
+	@staticmethod
+	def _mode_of(doc):
+		"""The mode a steer or an answer asks to switch to, if any."""
+		mode = normalize_mode(doc.get("switch_mode")) if isinstance(doc.get("switch_mode"), str) else ""
+		return mode if mode == "auto" or mode in MODES else ""
+
+	def _expire(self, kind, **match):
+		"""A new prompt replaces the pending ones of its kind (never another kind: both can be waited on)."""
+		self._update({"ai_type": kind, "status": "pending", **match}, {"status": "timed_out"})
+
+	def adopt(self, doc):
+		if doc.choices:  # without choices a `stop` is a summary: the run waits for a message, not an answer
+			self._expire("stopped")
+			doc.status = "pending"
+			doc.extra_data = {**doc.extra_data, "prompt_uuid": str(uuid.uuid4())}
+			self._raised.add(doc.extra_data["prompt_uuid"])
+
+	def withdraw(self, doc):
+		if doc is not None and doc.status == "pending":
+			self._expire("stopped", **{"extra_data.prompt_uuid": doc.extra_data["prompt_uuid"]})
+
+	def ask(self, prompt):
+		waited = prompt.doc is None or prompt.doc.status == "pending"
+		if prompt.doc is None:
+			self._expire(prompt.kind)
+			self._raised.add(prompt.uuid)
+			yield Ai(
+				content=prompt.question, ai_type=prompt.kind, status="pending", choices=list(prompt.choices),
+				multiple=prompt.multiple, _timestamp=time.time(), extra_data={
+					"permission_type": prompt.ptype, "value": prompt.value, "choices": list(prompt.choices),
+					"multiple": prompt.multiple, "prompt_uuid": prompt.uuid})
+		answer = self._wait(prompt, waited)
+		return self._granted(prompt, answer) if prompt.kind == "permission" and not answer.steers else answer
+
+	def _wait(self, prompt, waited):
+		"""The one wait loop: an answer to the prompt, or a message; else a timeout.
+
+		A prompt that is ``waited`` on stays pending past the timeout (``UserInputTimeout``); after a `stop`
+		without choices only a message is waited for, and its absence ends the run (None).
+		"""
+		answered = {"ai_type": prompt.kind, "status": "answered", "extra_data.prompt_uuid": prompt.uuid}
+		elapsed = 0
+		while True:
+			docs = self._search(**answered) if waited else []
+			if docs and docs[-1].get("answer") is not None:
+				return Answer(docs[-1]["answer"], mode=self._mode_of(docs[-1]))
+			steers = self.steers()
+			if steers:
+				if waited:
+					self._expire(prompt.kind, **{"extra_data.prompt_uuid": prompt.uuid})
+				return Answer("", steers=tuple(steers))
+			if elapsed >= self.timeout:
+				break
+			pause(self.poll_interval, self.run.aborted)
+			elapsed += self.poll_interval
+		if waited:
+			raise UserInputTimeout(f"No answer for {prompt.kind} prompt after {self.timeout}s; worker exiting")
+		return None
+
+	def steers(self):
+		steers = []
+		for doc in self._search(ai_type="steer", status="pending"):
+			text = doc.get("content") or doc.get("answer")
+			if doc.get("_uuid") and text:  # without an id it could never be marked as read
+				self._mode = self._mode_of(doc) or self._mode
+				steers.append(Steer(text, doc["_uuid"]))
+		return steers
+
+	def consume(self, steer, message=None):
+		self._update({"ai_type": "steer", "_uuid": steer.uuid}, {"status": "consumed"})
+
+	def control(self):
+		mode, self._mode = self._mode, None
 		return {"mode": mode} if mode else {}
 
-	def _note_switch_mode(self, doc):
-		"""Remember the mode a steer / answer doc asks to switch to ("auto" or a known mode)."""
-		from secator.ai.prompts import MODES, normalize_mode
-		if not isinstance(doc.get("switch_mode"), str):
-			return
-		mode = normalize_mode(doc["switch_mode"])
-		if mode == "auto" or mode in MODES:
-			self._switch_mode = mode
-
-	def get_initial_prompt(self, inputs, **context):
-		# remote runs in a worker; the first prompt arrives via context/resume, never
-		# an interactive full-screen prompt
-		return None
-
-	def build_pending_prompt(self, question, choices, session_id, prompt_type="stopped", **context):
-		"""Build a pending Ai finding for the remote user to see and answer.
-
-		The caller must yield this item so it gets stored in the workspace
-		(via runner hooks) before calling ask_user(), which will poll for the answer.
-
-		``prompt_uuid`` (from context) is stamped into ``extra_data`` so the poll
-		can match THIS exact prompt, not a stale earlier answer.
-		"""
-		from secator.output_types import Ai
-		multiple = bool(context.get("multiple", False))
-		extra_data = {
-			"permission_type": context.get("permission_type", ""),
-			"value": context.get("value", ""),
-			# Mirror the top-level fields so a `stopped` pause carries its choices the same
-			# way the stop handler's own doc does (clients read either).
-			"choices": list(choices or []),
-			"multiple": multiple,
-		}
-		prompt_uuid = context.get("prompt_uuid")
-		if prompt_uuid:
-			extra_data["prompt_uuid"] = prompt_uuid
-			self._raised_prompt_uuids.add(prompt_uuid)
-		# A new prompt for this session supersedes any older still-pending one OF THE
-		# SAME TYPE (e.g. a worker that died mid-poll re-issuing the same kind of
-		# prompt). Expire them BEFORE this doc is persisted so only the current prompt
-		# stays live. Scope to `prompt_type` only: a permission prompt must NOT expire a
-		# still-pending `stopped` prompt (and vice versa) — the two can be outstanding at
-		# once, and cross-expiring orphaned the other prompt so it stopped awaiting an answer.
-		self._expire_stale_pending(session_id, ai_type=prompt_type)
-		# The conversation id rides on `_context.session_id` (auto-stamped from the
-		# runner context on persist) — the poll + restore + remote server all key on
-		# that, so this pending doc needs no top-level session_id field.
-		return Ai(
-			content=question,
-			ai_type=prompt_type,
-			status="pending",
-			choices=list(choices or []),
-			multiple=multiple,
-			extra_data=extra_data,
-			_timestamp=time.time(),
-		)
-
-	def track_prompt(self, prompt_uuid):
-		"""Record ``prompt_uuid`` as a prompt this run raised, so run end parks it.
-
-		For a pending doc persisted outside ``build_pending_prompt`` (the `stop` tool
-		persists its own).
-		"""
-		if prompt_uuid:
-			self._raised_prompt_uuids.add(prompt_uuid)
-
-	def ask_user(self, question, choices, session_id, prompt_type="stopped", **context):
-		# Record the prompt as this run's own even when its pending doc was persisted
-		# elsewhere (the `stop` tool persists its own doc), so run end can park it.
-		self.track_prompt(context.get("prompt_uuid"))
-		answer = self._poll_for_answer(session_id, prompt_type, prompt_uuid=context.get("prompt_uuid"))
-		if answer is None:
-			return None
-
-		if prompt_type == "permission":
-			engine = context.get("engine")
-			if answer in ("allow", "allow_all"):
-				# BOTH persist a session-scoped rule so the guardrail re-check (which
-				# re-evaluates the whole action after each approval to peel the next
-				# layer) actually passes — a rule-less "one-shot" allow left the target
-				# still unknown, so the re-check looped and re-prompted the same
-				# target/path until it gave up (only allow_all, which persisted, worked).
-				# `allow` = this exact value; `allow_all` = broader (whole host / parent).
-				if engine:
-					ptype = context.get("permission_type")
-					value = context.get("value", "")
-					engine.add_runtime_allow(rules_for(engine, ptype, value, broad=(answer == "allow_all")))
-				return {"answer": "allow"}
-			return {"answer": "deny"}
-
-		# stopped pause: return the answer text
-		return {"answer": answer}
-
-	def poll_steers(self, session_id):
-		"""Drain pending steer docs for ``session_id`` and mark them consumed.
-
-		A "steer" is a mid-flight user message: it's written into the channel
-		(``_type:"ai"``, ``ai_type:"steer"``, ``status:"pending"``) WHILE the agent
-		is running, and the worker picks it up at the next loop checkpoint to
-		redirect the next turn. This is distinct from a follow-up ``answer`` (which
-		the worker is *blocked* waiting on) and from a hard Stop (which revokes the
-		Celery task).
-
-		Returns a list of steer content strings (oldest-first). Each returned doc is
-		flipped to ``status:"consumed"`` so it's injected exactly once. Robust by
-		design: any backend error returns ``[]`` so a steer can never crash the run.
-		"""
-		if self.query_engine is None:
-			return []
-		base = {
-			"_type": "ai",
-			"ai_type": "steer",
-			# Correlate by the runner context's session_id, auto-stamped on every
-			# persisted item (item._context = self.context) — see _poll_for_answer.
-			"_context.session_id": session_id,
-			"status": "pending",
-		}
-		try:
-			results = self.query_engine.search(base, limit=50)
-		except Exception as e:  # noqa: BLE001 - a steer must never crash the run
-			from secator.query._base import QueryBackendError
-			if isinstance(e, QueryBackendError):
-				# Keep a fatal backend error (e.g. rejected credentials) visible instead of silently dropping steers.
-				from secator.output_types import Warning
-				console.print(Warning(message=f'Steer poll failed: {e.message}'))
-			return []
-		if not results:
-			return []
-		# Oldest-first so multiple queued steers are injected in send order. Only inject a
-		# steer we can ALSO mark consumed — i.e. one that carries a `_uuid`. Consume scopes
-		# to the fetched `_uuid`s (below), so returning content for a `_uuid`-less doc would
-		# re-serve the same pending steer on every poll and replay it as the user's answer
-		# each turn until the same-answer loop-breaker trips (the duplicated interjection).
-		# A `_uuid`-less steer is dropped once here instead of replayed forever.
-		results = sorted(results, key=lambda r: r.get("_timestamp", 0))
-		contents = []
-		uuids = []
-		for doc in results:
-			u = doc.get("_uuid")
-			content = doc.get("content") or doc.get("answer") or ""
-			if u and content:
-				contents.append(content)
-				uuids.append(u)
-				self._note_switch_mode(doc)
-		# Consume EXACTLY the docs we fetched (by _uuid), not the broad pending filter: a steer
-		# that arrives between the search and this update would otherwise be flipped to consumed
-		# without ever being injected (lost). Scoping to the fetched uuids also makes every
-		# backend consume the same set.
-		try:
-			if uuids:
-				self.query_engine.update(
-					{**base, "_uuid": {"$in": uuids}},
-					{"$set": {"status": "consumed"}},
-				)
-		except Exception:  # noqa: BLE001 - consume failure must not crash the run
-			pass
-		return contents
-
-	def _poll_for_answer(self, session_id, prompt_type, prompt_uuid=None):
-		"""Poll the DB for the answer to THIS specific prompt until timeout.
-
-		The query MUST be scoped to the exact prompt the worker is currently
-		blocked on — identified by ``prompt_uuid`` (stamped into the pending doc's
-		``extra_data.prompt_uuid`` before it was persisted). Matching only on
-		``{session_id, status:"answered"}`` is a bug: a multi-turn conversation
-		accumulates *previously* answered prompt docs, so an unscoped query
-		returns a STALE answer immediately, the worker re-injects that old answer
-		as a brand-new prompt, re-runs the whole turn, asks again, re-matches the
-		same stale doc — an infinite respawn loop that re-runs scans and burns
-		tokens. Scoping on ``prompt_uuid`` makes the poll resolve only THIS
-		prompt's own answer (and time out only THIS prompt's doc).
-
-		A steer (mid-flight user message) breaks the wait: if a pending steer
-		arrives for this session while we're blocked on a prompt, we return its
-		content as the "answer" so the loop redirects immediately instead of
-		stalling until the prompt is explicitly answered (or times out). This
-		keeps prompt semantics intact for the no-steer case.
-		"""
-		base = {
-			"_type": "ai",
-			"ai_type": prompt_type,
-			# session_id is auto-stamped on every persisted item (item._context)
-			"_context.session_id": session_id,
-		}
-		if prompt_uuid:
-			base["extra_data.prompt_uuid"] = prompt_uuid
-
-		answered_query = {**base, "status": "answered"}
-		elapsed = 0
-		while elapsed < self.timeout:
-			answer = self._resolve_answer(answered_query)
-			if answer is not None:
-				return answer
-			# A steer breaks the wait: treat the steer as the user's answer so the
-			# blocked follow-up resolves and the next turn redirects.
-			steers = self.poll_steers(session_id)
-			if steers:
-				return "\n".join(steers)
-			sleep(self.poll_interval)
-			elapsed += self.poll_interval
-		# One final search before giving up: the user may have answered during
-		# the last sleep (or between the last search and now). Without this the
-		# answer is silently stranded.
-		answer = self._resolve_answer(answered_query)
-		if answer is not None:
-			return answer
-		# Timeout with no answer. Do NOT return None (which the guardrail would
-		# treat as a deny) — that produced the "silently auto-denied while the user
-		# was away" state. Raise instead, so the AI loop unwinds and the worker exits
-		# cleanly (saving infra $). The prompt stays pending (answerable); the run
-		# parks it on its way out (park_raised_prompts), and answering it respawns
-		# the task, which restores the conversation and applies the answer.
-		raise UserInputTimeout(f"No answer for {prompt_type} prompt after {self.timeout}s; worker exiting")
-
-	def park_raised_prompts(self, session_id):
-		"""Stamp the prompts this backend raised that are still pending as parked.
-
-		A run that ends (answer timeout, success, failure, iteration cap) no longer
-		polls for an answer. Its unanswered prompts keep ``status: "pending"`` so a
-		client can still answer them while the task is stopped (answering respawns the
-		task, which restores the conversation and applies the answer, see
-		``restore_history_from_db``), and get ``extra_data.run_ended: True`` so a reader
-		can tell "waiting for an answer, no run live" from "a run is polling".
-		Scoped to this run's own prompt_uuids, so it never touches a prompt raised by
-		another run of the same session. An answer that already landed is left alone
-		(the match is on ``pending``). Best-effort: a backend error never fails the run.
-		"""
-		if self.query_engine is None or not self._raised_prompt_uuids:
-			return 0
-		parked = 0
-		# One update per prompt: some drivers update a single matching doc per call,
-		# so an `$in` over several prompt_uuids would park only one of them.
-		for prompt_uuid in sorted(self._raised_prompt_uuids):
-			try:
-				self.query_engine.update(
-					{
-						"_type": "ai",
-						"_context.session_id": session_id,
-						"status": "pending",
-						"extra_data.prompt_uuid": prompt_uuid,
-					},
-					{"$set": {"extra_data.run_ended": True}},
-				)
-			except Exception:  # noqa: BLE001 - parking prompts must never fail the run
-				continue
-			self._raised_prompt_uuids.discard(prompt_uuid)
-			parked += 1
-		return parked
-
-	def _resolve_answer(self, answered_query):
-		"""Return the newest answered doc's answer, or None if none answered.
-
-		Resolving against the newest by ``_timestamp`` is a backstop against
-		stale answers.
-		"""
-		results = self.query_engine.search(answered_query)
-		if not results:
-			return None
-		newest = max(results, key=lambda r: r.get("_timestamp", 0))
-		if newest.get("answer") is not None:
-			self._note_switch_mode(newest)
-		return newest.get("answer")
-
-	def _expire_stale_pending(self, session_id, ai_type=None):
-		"""Mark older still-pending prompt(s) for this session as timed_out.
-
-		Called when a NEW prompt starts (before it is persisted), so it only
-		affects prior prompts. Stops stale 'pending' docs from accumulating —
-		a worker that dies mid-poll otherwise leaves clients 'thinking' forever
-		and lets crud.answer_ai_prompt's "latest pending" collide.
-
-		``ai_type`` scopes the expiry to a single prompt type (the type of the
-		incoming prompt). A permission prompt must NOT expire a still-pending
-		`stopped` prompt (and vice versa): both can be outstanding at the same time,
-		and expiring across types orphaned the other prompt so it stopped awaiting its
-		answer. When ``ai_type`` is None both prompt types are expired (legacy).
-		FLAG: a DB-layer TTL index on pending Ai docs is the durable follow-up.
-		"""
-		if not self.query_engine:
-			return
-		# Only expire PROMPT-like docs (stopped / permission). A blanket match on every
-		# pending AI doc would also time out mid-flight `steer` interjections before
-		# poll_steers/_drain_steers can consume them.
-		ai_types = (ai_type,) if ai_type else ("stopped", "permission")
-		for ai_type in ai_types:
-			self.query_engine.update(
-				{
-					"_type": "ai",
-					"ai_type": ai_type,
-					"_context.session_id": session_id,
-					"status": "pending",
-				},
-				{"$set": {"status": "timed_out"}},
-			)
+	def park(self):
+		"""Stamp this run's prompts that are still pending: answerable, but no run is waiting."""
+		for prompt_uuid in sorted(self._raised):  # one update per prompt: some drivers update one doc per call
+			self._update({"status": "pending", "extra_data.prompt_uuid": prompt_uuid}, {"extra_data.run_ended": True})
 
 
-class AutoBackend(InteractivityBackend):
-	"""Non-interactive autonomous backend (subagents + autonomous remote workers)."""
-
-	interactive = False
-
-	def get_extra_tools(self) -> list:
-		# A choiceless `stop`: a definitive stop with no user to offer next steps to.
-		return [STOP_TOOL_SCHEMA_SIMPLE]
-
-	def ask_user(self, question, choices, session_id, prompt_type="stopped", **context):
-		# No user to hand control back to: `stop` (and a content-only reply) ends the run.
-		return None
+FRONTENDS = {"local": Cli, "tui": Tui, "auto": Auto}
 
 
-class TUIBackend(InteractivityBackend):
-	"""Interactive backend bridged to an active Textual TUI (secator.rich.get_tui()).
-
-	Steers and user prompts flow through the TUI's thread-safe hooks instead of the
-	rich prompt_toolkit menus (which would collide with Textual's display)."""
-
-	def poll_steers(self, session_id=None):
-		from secator.rich import get_tui
-		tui = get_tui()
-		try:
-			return tui.tui_poll_steers() if tui is not None else []
-		except Exception:  # noqa: BLE001 - a steer must never crash the run
-			return []
-
-	def ask_user(self, question, choices, session_id, prompt_type="stopped", **context):
-		from secator.rich import get_tui
-		tui = get_tui()
-		if tui is None:
-			return None
-		res = tui.tui_ask_user(
-			question, choices or [], prompt_type, multiple=bool(context.get("multiple", False)),
-			command=context.get("command") or context.get("value") or "",
-			solo=bool(context.get("solo", False)))
-		answer = (res or {}).get("answer")
-		if answer is None:
-			return None
-		if prompt_type == "permission":
-			# Mirror RemoteBackend: persist a session-scoped rule so the guardrail
-			# re-check passes — a rule-less one-shot "allow" leaves the value unknown,
-			# so the engine re-prompts the SAME target/path in a loop (the bug).
-			if answer in ("allow", "allow_all"):
-				engine = context.get("engine")
-				if engine:
-					engine.add_runtime_allow(rules_for(
-						engine, context.get("permission_type"), context.get("value", ""), broad=(answer == "allow_all")))
-				return {"answer": "allow"}
-			return {"answer": "deny"}
-		return {"answer": answer}
-
-	@property
-	def owns_display(self) -> bool:
-		return True
-
-	def on_session(self, workspace_id, context, session_id) -> None:
-		from secator.rich import get_tui
-		tui = get_tui()
-		if tui is not None and hasattr(tui, "set_findings_source"):
-			tui.set_findings_source(workspace_id, context, session_id)
-
-	def get_initial_prompt(self, inputs, **context):
-		# a string (possibly "") — NOT None — so the caller treats an empty answer as
-		# "interactive backend, nothing given -> exit" rather than "non-interactive"
-		res = self.ask_user(
-			"What do you want to do?", [], context.get("session_id", ""), prompt_type="stopped")
-		return (res or {}).get("answer") or ""
+def create_frontend(kind, timeout=600):
+	return Remote(timeout) if kind == "remote" else FRONTENDS.get(kind, Auto)()
 
 
-def create_backend(mode: str, timeout: int = 600, query_engine: Any = None, poll_interval: int = 5):
-	"""Factory function to create the appropriate backend."""
-	if mode == "local":
-		return CLIBackend()
-	elif mode == "remote":
-		return RemoteBackend(timeout=timeout, query_engine=query_engine, poll_interval=poll_interval)
-	elif mode == "tui":
-		return TUIBackend()
-	else:
-		return AutoBackend()
-
-
-def prompt_user(history, max_iterations=10, choices=None,
-				mode="chat", model=None):
-	"""Prompt user for follow-up input via interactive menu.
-
-	Builds a unified menu with optional LLM-provided choices, plus Continue,
-	Summarize, and Exit. Does NOT mutate history — the caller is responsible
-	for adding the returned answer to history.
-
-	Args:
-		history: ChatHistory instance (read-only, used for token counts and compaction).
-		max_iterations: Current max iterations (used for continue message).
-		choices: Optional list of choice strings from the LLM's stop action.
-		model: Optional LLM model name for token count display.
-
-	Returns:
-		dict: {"answer": str, "extra_iters": int, "switch_mode": str|None}
-		None: to exit.
-	"""
-	from secator.definitions import IN_WORKER
+def prompt_user(history, max_iterations=10, choices=None, mode="chat", *, model):
+	"""The end-of-turn menu of the terminal: ``{"answer", "extra_iters", "switch_mode"}``, ``{"compact"}`` or None."""
 	if IN_WORKER:
 		return None
-	from secator.rich import InteractiveMenu
 	from secator.ai.llm import _format_token_breakdown
-	from secator.ai.prompts import format_continue
-
-	# Build title with token recap
-	title = "What's next?"
-	if model:
-		try:
-			from secator.ai.history import get_context_window
-			by_role = history.count_tokens_by_role(model)
-			ctx_window = get_context_window(model)
-			token_str, ctx_str, role_str = _format_token_breakdown(by_role['total'], ctx_window, by_role)
-			title += f" [gray42]• {token_str}/[dim red]{ctx_str}[/] ({role_str})[/]"
-		except Exception:
-			pass
-
+	from secator.rich import InteractiveMenu
+	choices = list(choices or [])
+	by_role = history.count_tokens_by_role(model)
+	window = get_context_window(model)
+	token_str, ctx_str, role_str = _format_token_breakdown(by_role['total'], window, by_role)
+	title = f"What's next? [gray42]• {token_str}/[dim red]{ctx_str}[/] ({role_str})[/]"
+	options = [{"label": choice, "input": True, "action": "choice", "selectable": True} for choice in choices]
+	if len(choices) >= 2:
+		options.append({"label": "All of the above", "input": True, "action": "all_choices"})
+	options += [
+		{"label": f"Continue to {mode}", "input": True, "action": "continue"},
+		{"label": "Summarize", "input": True, "action": "summarize", "default": "Summarize all findings so far"}]
+	used = by_role["total"] / (window - OUTPUT_TOKEN_RESERVATION) * 100 if window > OUTPUT_TOKEN_RESERVATION else 0
+	if used >= 25:
+		options.append({"label": f"Compact context ({used:.0f}% full)", "action": "compact"})
+	options.append({"label": "Exit", "action": "exit"})
 	try:
-		options = []
-
-		# Insert LLM-provided choices first (selectable for multi-select via Space)
-		if choices:
-			for choice in choices:
-				options.append({
-					"label": choice,
-					"input": True,
-					"action": "choice",
-					"selectable": True,
-				})
-
-			# Add "All of the above" when 2+ choices
-			if len(choices) >= 2:
-				options.append({
-					"label": "All of the above",
-					"input": True,
-					"action": "all_choices",
-				})
-
-		# Default options (always present)
-		continue_label = f"Continue to {mode}"
-		default_options = [
-			{"label": continue_label, "input": True, "action": "continue"},
-			{"label": "Summarize", "input": True, "action": "summarize", "default": "Summarize all findings so far"},
-		]
-
-		# Add "Compact context" when context is >50% full
-		if model:
-			try:
-				from secator.ai.history import get_context_window, OUTPUT_TOKEN_RESERVATION
-				by_role = history.count_tokens_by_role(model)
-				ctx_window = get_context_window(model)
-				usable = ctx_window - OUTPUT_TOKEN_RESERVATION
-				pct_used = (by_role["total"] / usable * 100) if usable > 0 else 0
-				if pct_used >= 25:
-					default_options.append({"label": f"Compact context ({pct_used:.0f}% full)", "action": "compact"})
-			except Exception:
-				pass
-
-		default_options.append({"label": "Exit", "action": "exit"})
-		options.extend(default_options)
-
-		result = InteractiveMenu(title, options).show()
-		if result is None:
-			return None
-
-		idx_or_indices, value = result
-
-		# Multi-select: Space-toggled multiple choices
-		if isinstance(idx_or_indices, list):
-			selected_choices = [options[i]["label"] for i in idx_or_indices if options[i].get("selectable")]
-			if selected_choices:
-				numbered = [f"{i}) {c}" for i, c in enumerate(selected_choices, 1)]
-				msg = f"Do all of the following: {', '.join(numbered)}"
-				if value:
-					msg += f". Additional instructions: {value}"
-				return {"answer": msg, "extra_iters": max_iterations}
-
-		idx = idx_or_indices
-		action = options[idx].get("action")
-
-		if action == "continue":
-			msg = value if value else format_continue(0, max_iterations)
-			return {"answer": msg, "extra_iters": max_iterations}
-
-		if action == "summarize":
-			summary_msg = value if value else "Summarize all findings so far and provide a final report."
-			return {"answer": summary_msg, "extra_iters": 1, "switch_mode": "chat"}
-
-		if action == "choice":
-			choice_label = options[idx].get("label", "")
-			msg = choice_label
-			if value:
-				msg = f"{choice_label}: {value}"
-			return {"answer": msg, "extra_iters": 1}
-
-		if action == "all_choices":
-			numbered = [f"{i}) {c}" for i, c in enumerate(choices, 1)]
-			msg = f"Do all of the following: {', '.join(numbered)}"
-			if value:
-				msg += f". Additional instructions: {value}"
-			return {"answer": msg, "extra_iters": max_iterations}
-
-		if action == "compact":
-			old_tokens = history.count_tokens(model)
-			history.compact(model)
-			new_tokens = history.count_tokens(model)
-			console.print(f"[bold green]Compacted context: {old_tokens} -> {new_tokens} tokens[/]")
-			return prompt_user(history, max_iterations, choices, mode, model)
-
-		# exit
-		return None
+		picked = InteractiveMenu(title, options).show()
 	except (KeyboardInterrupt, EOFError):
 		return None
+	if picked is None:
+		return None
+	index, value = picked
+	action = "all_choices" if isinstance(index, list) else options[index].get("action")
+	selected = [options[i]["label"] for i in index if options[i].get("selectable")] if isinstance(index, list) \
+		else choices
+	if action == "all_choices" and selected:
+		numbered = ', '.join(f"{i}) {c}" for i, c in enumerate(selected, 1))
+		more = f". Additional instructions: {value}" if value else ""
+		return {"answer": f"Do all of the following: {numbered}{more}", "extra_iters": max_iterations}
+	if action == "continue":
+		return {"answer": value or format_continue(0, max_iterations), "extra_iters": max_iterations}
+	if action == "summarize":
+		return {"answer": value or "Summarize all findings so far and provide a final report.", "extra_iters": 1,
+		        "switch_mode": "chat"}
+	if action == "choice":
+		label = options[index]["label"]
+		return {"answer": f"{label}: {value}" if value else label, "extra_iters": 1}
+	if action == "compact":
+		return {"compact": True}
+	return None

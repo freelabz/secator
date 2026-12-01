@@ -53,6 +53,32 @@
    },
    {
     "_type": "ai",
+    "ai_type": "stopped",
+    "choices": [
+     "Scan more",
+     "Report"
+    ],
+    "content": "Pick the next steps.",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "stop",
+    "extra_data": {
+     "choices": [
+      "Scan more",
+      "Report"
+     ],
+     "multiple": true,
+     "prompt_uuid": "<str>"
+    },
+    "message": null,
+    "multiple": true,
+    "status": "pending",
+    "stored": {
+     "answer": "Do all of the following: 1) Scan more, 2) Report",
+     "status": "answered"
+    }
+   },
+   {
+    "_type": "ai",
     "ai_type": "prompt",
     "content": "Do all of the following: 1) Scan more, 2) Report",
     "context": "",
@@ -90,32 +116,6 @@
     "status": "",
     "stored": "yes",
     "summary": true
-   },
-   {
-    "_type": "ai",
-    "ai_type": "stopped",
-    "choices": [
-     "Scan more",
-     "Report"
-    ],
-    "content": "Pick the next steps.",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "stop",
-    "extra_data": {
-     "choices": [
-      "Scan more",
-      "Report"
-     ],
-     "multiple": true,
-     "prompt_uuid": "<str>"
-    },
-    "message": null,
-    "multiple": true,
-    "status": "pending",
-    "stored": {
-     "answer": "Do all of the following: 1) Scan more, 2) Report",
-     "status": "answered"
-    }
    },
    {
     "_type": "ai",

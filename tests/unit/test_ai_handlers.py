@@ -21,7 +21,6 @@ class TestActionContext(unittest.TestCase):
         self.assertIn('encryptor', field_names)
         self.assertIn('dry_run', field_names)
         self.assertIn('context', field_names)
-        self.assertIn('scope', field_names)
         self.assertIn('results', field_names)
 
     def test_action_context_defaults(self):
@@ -35,7 +34,6 @@ class TestActionContext(unittest.TestCase):
         self.assertFalse(ctx.dry_run)
         self.assertFalse(ctx.verbose)
         self.assertEqual(ctx.context, {})
-        self.assertEqual(ctx.scope, 'workspace')
         self.assertIsNone(ctx.results)
 
     def test_action_context_with_all_params(self):
@@ -50,7 +48,6 @@ class TestActionContext(unittest.TestCase):
             dry_run=True,
             verbose=True,
             context={'workspace_id': 'ws123'},
-            scope='current',
             results=[{'_type': 'url', 'url': 'http://a.com'}],
         )
 
@@ -60,7 +57,6 @@ class TestActionContext(unittest.TestCase):
         self.assertTrue(ctx.dry_run)
         self.assertTrue(ctx.verbose)
         self.assertEqual(ctx.context['workspace_id'], 'ws123')
-        self.assertEqual(ctx.scope, 'current')
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')

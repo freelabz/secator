@@ -12,7 +12,7 @@ pytestmark = pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not i
 
 if ADDONS_ENABLED['ai']:
 	from secator.ai.guardrails import PermissionEngine
-	from secator.ai.interactivity import AutoBackend
+	from secator.ai.interactivity import Frontend
 	from secator.ai.tools.base import ActionContext
 	from secator.ai.tools.pipeline import execute
 	from secator.config import CONFIG, AiAddon
@@ -38,7 +38,7 @@ def fetch(url, redirect_to=None, deny=(), **ctx_args):
 	permissions['deny'] = permissions.get('deny', []) + list(deny)
 	scope = {key: ctx_args.pop(key) for key in ('in_scope', 'out_of_scope') if key in ctx_args}
 	engine = PermissionEngine(permissions, targets=['in.test'], workspace='/srv/ws', **scope)
-	ctx = ActionContext(targets=['in.test'], model='m', results=[], permission_engine=engine, backend=AutoBackend(),
+	ctx = ActionContext(targets=['in.test'], model='m', results=[], permission_engine=engine, backend=Frontend(),
 	                    **ctx_args)
 	requested = []
 

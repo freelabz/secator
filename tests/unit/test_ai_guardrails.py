@@ -11,6 +11,7 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai.guardrails import PermissionEngine, Rule, approvals, parse_rule, shell
 	from secator.ai.guardrails import targets as target_utils
 	from secator.ai.guardrails.engine import match_path, match_target
+	from secator.ai.interactivity import Cli
 	from secator.ai.tools import TOOLS_BY_ACTION, TOOLS_BY_NAME
 	from secator.ai.tools.base import ActionContext, Call
 	from secator.ai.tools.pipeline import authorize, dispatch
@@ -871,12 +872,8 @@ class TestGuardrailsIntegration(unittest.TestCase):
 			ask=["target(*)", "read(*)", "write(*)"],
 			workspace="/tmp/workspace"
 		)
-		from secator.ai.interactivity import CLIBackend
-		backend = CLIBackend()
-		ctx = ActionContext(
-			targets=["10.0.0.1"], model="test", permission_engine=engine, interactive=True,
-			backend=backend,
-		)
+		ctx = ActionContext(targets=["10.0.0.1"], model="test", permission_engine=engine, backend=Cli())
+		ctx.backend.on_session(ctx)
 		action = {"action": "shell", "command": "cd /tmp && git clone https://scanme.nmap.org/x/y.git 2>&1 | head -20"}
 
 		# First check_action returns ask for target (the URL)
@@ -896,12 +893,8 @@ class TestGuardrailsIntegration(unittest.TestCase):
 			allow=["shell(cd,git,head)"],
 			ask=["target(*)", "read(*)"],
 		)
-		from secator.ai.interactivity import CLIBackend
-		backend = CLIBackend()
-		ctx = ActionContext(
-			targets=["10.0.0.1"], model="test", permission_engine=engine, interactive=True,
-			backend=backend,
-		)
+		ctx = ActionContext(targets=["10.0.0.1"], model="test", permission_engine=engine, backend=Cli())
+		ctx.backend.on_session(ctx)
 		action = {"action": "shell", "command": "cd /tmp && git clone https://scanme.nmap.org/x/y.git 2>&1 | head -20"}
 
 		with patch(MENU, side_effect=pick_menu(-1)) as menu:  # Deny

@@ -52,6 +52,26 @@
    },
    {
     "_type": "ai",
+    "ai_type": "stopped",
+    "content": "What next?",
+    "context": "",
+    "extra_data": {
+     "choices": [],
+     "multiple": false,
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "value": ""
+    },
+    "message": null,
+    "status": "pending",
+    "stored": {
+     "answer": "exploit the login page",
+     "status": "answered",
+     "switch_mode": "exploit"
+    }
+   },
+   {
+    "_type": "ai",
     "ai_type": "prompt",
     "content": "exploit the login page",
     "context": "",
@@ -99,26 +119,6 @@
     "status": "",
     "stored": "yes",
     "summary": true
-   },
-   {
-    "_type": "ai",
-    "ai_type": "stopped",
-    "content": "What next?",
-    "context": "",
-    "extra_data": {
-     "choices": [],
-     "multiple": false,
-     "permission_type": "",
-     "prompt_uuid": "<str>",
-     "value": ""
-    },
-    "message": null,
-    "status": "pending",
-    "stored": {
-     "answer": "exploit the login page",
-     "status": "answered",
-     "switch_mode": "exploit"
-    }
    },
    {
     "_type": "ai",

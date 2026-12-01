@@ -7,16 +7,16 @@ change the history, the encryptor's placeholder map, or anything the runner is s
 import asyncio
 import copy
 import json
-from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("textual")
 
-from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor  # noqa: E402
+from secator.ai.agent import Run  # noqa: E402
+from secator.ai.encryption import SensitiveDataEncryptor  # noqa: E402
 from secator.ai.history import ChatHistory  # noqa: E402
+from secator.ai.interactivity import Tui  # noqa: E402
 from secator.ai.prompts import format_continue  # noqa: E402
-from secator.tasks.ai import ai as AiTask  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
 from secator.tui.app import TUIApp  # noqa: E402
 from secator.tui.model_view import (  # noqa: E402
@@ -44,7 +44,10 @@ def _history(enc):
 
 
 def _source(h, enc):
-	return lambda: AiTask._model_view_snapshot(SimpleNamespace(history=h, encryptor=enc))
+	"""The model source the front end of a run registers with the application."""
+	frontend = Tui()
+	frontend.run = Run(targets=[], model="gpt-4o-mini", history=h, encryptor=enc)
+	return frontend._model_view
 
 
 def _clear_values_absent(text):

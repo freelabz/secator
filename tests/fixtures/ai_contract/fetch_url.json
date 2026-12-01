@@ -53,6 +53,24 @@
    },
    {
     "_type": "ai",
+    "ai_type": "fetch_url",
+    "content": "Lab guide\nGuide\nStep one.\nStep two.",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "fetch_url",
+    "extra_data": {
+     "ai_query_result": true,
+     "content_type": "text/html; charset=utf-8",
+     "status": 200,
+     "title": "Lab guide",
+     "truncated": false,
+     "url": "http://docs.lab.example/guide"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
     "ai_type": "tool_result",
     "content": "[fetch_url] 1 result(s)",
     "context": "",
@@ -233,38 +251,6 @@
     "status": "",
     "stored": "yes",
     "summary": true
-   },
-   {
-    "_type": "ai",
-    "ai_type": "fetch_url",
-    "content": "Lab guide\nGuide\nStep one.\nStep two.",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "fetch_url",
-    "extra_data": {
-     "ai_query_result": true,
-     "content_type": "text/html; charset=utf-8",
-     "status": 200,
-     "title": "Lab guide",
-     "truncated": false,
-     "url": "http://docs.lab.example/guide"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "error",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "fetch_url",
-    "message": "fetch_url: content-type 'image/png' is not text; not fetching binary content",
-    "stored": "no"
-   },
-   {
-    "_type": "error",
-    "context": "+tool_call_id +tool_call_name",
-    "context.tool_call_name": "fetch_url",
-    "message": "fetch_url: refused to fetch 'file:///etc/hostname': scheme 'file' not allowed (http/https only)",
-    "stored": "no"
    }
   ],
   "requests": {

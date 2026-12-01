@@ -52,6 +52,35 @@
     "stored": "yes"
    },
    {
+    "_type": "ai",
+    "ai_type": "task",
+    "content": "ai",
+    "context": "+ai_inherited_runtime_allow +ai_subagent_granted_allow +tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "description": "Subagent",
+     "opts": {
+      "dangerous": false,
+      "interactive": false,
+      "max_iterations": 20,
+      "mode": "scan",
+      "model": "gpt-4o-mini",
+      "prompt": "## Objective\n[scenario:subagent_handback-finding-child] Check the lab home page.\n\n## Scope\nWork ONLY within these target(s): 127.0.0.1\n\n## Already known (do not re-run tools that would re-discover these)\n(none — no prior findings for this scope)\n\n## Expected output\n1. Do the work needed to meet the objective, within scope.\n2. PERSIST your result — it's REQUIRED and is the ONLY output that survives (your prose is NOT saved and the parent CANNOT read your transcript). On an EXISTING vulnerability (`_uuid` from query_workspace), call `mark_vuln_exploited` with that `_uuid` (working PoC), `mark_vuln_false_positive` (disproved), or `mark_vuln_exploit_failed` (exploit attempt failed but the vuln may still be real). For a NEW finding, call `add_finding`. You MUST persist before finishing if you confirmed OR disproved anything.\n3. Finish with a 2-4 line HANDBACK: what you did, the verdict (confirmed / false-positive / inconclusive), and the `_uuid`(s) you persisted.",
+      "subagent": true
+     },
+     "runner_id": "<str>",
+     "runner_type": "task",
+     "subagent": "Subagent",
+     "subagent_session_id": "<str>",
+     "targets": [
+      "127.0.0.1"
+     ]
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
     "_type": "vulnerability",
     "context": "+ai_inherited_runtime_allow +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name",
     "context.subagent": "## Objective\n[scenario:subagent_handback-finding-child] Check the lab home page....",
@@ -133,62 +162,6 @@
     "status": "",
     "stored": "yes",
     "summary": true
-   },
-   {
-    "_type": "ai",
-    "ai_type": "task",
-    "content": "ai",
-    "context": "+ai_inherited_runtime_allow +ai_subagent_granted_allow +tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_subagent",
-    "extra_data": {
-     "description": "Subagent",
-     "opts": {
-      "dangerous": false,
-      "interactive": false,
-      "max_iterations": 20,
-      "mode": "scan",
-      "model": "gpt-4o-mini",
-      "prompt": "## Objective\n[scenario:subagent_handback-finding-child] Check the lab home page.\n\n## Scope\nWork ONLY within these target(s): 127.0.0.1\n\n## Already known (do not re-run tools that would re-discover these)\n(none — no prior findings for this scope)\n\n## Expected output\n1. Do the work needed to meet the objective, within scope.\n2. PERSIST your result — it's REQUIRED and is the ONLY output that survives (your prose is NOT saved and the parent CANNOT read your transcript). On an EXISTING vulnerability (`_uuid` from query_workspace), call `mark_vuln_exploited` with that `_uuid` (working PoC), `mark_vuln_false_positive` (disproved), or `mark_vuln_exploit_failed` (exploit attempt failed but the vuln may still be real). For a NEW finding, call `add_finding`. You MUST persist before finishing if you confirmed OR disproved anything.\n3. Finish with a 2-4 line HANDBACK: what you did, the verdict (confirmed / false-positive / inconclusive), and the `_uuid`(s) you persisted.",
-      "subagent": true
-     },
-     "runner_id": "<str>",
-     "runner_type": "task",
-     "subagent": "Subagent",
-     "subagent_session_id": "<str>",
-     "targets": [
-      "127.0.0.1"
-     ]
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
-   },
-   {
-    "_type": "vulnerability",
-    "context": "+ai_inherited_runtime_allow +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name",
-    "context.subagent": "## Objective\n[scenario:subagent_handback-finding-child] Check the lab home page....",
-    "context.tool_call_name": "add_finding",
-    "is_false_positive": false,
-    "matched_at": "http://127.0.0.1:<PORT>/admin",
-    "name": "Child vuln",
-    "severity": "medium",
-    "stored": {
-     "context": "+ai_inherited_runtime_allow +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count"
-    }
-   },
-   {
-    "_type": "ai",
-    "ai_type": "response",
-    "content": "Lab home checked.\n[subagent handback] Persisted: add_finding.",
-    "context": "+ai_inherited_runtime_allow +ai_subagent_granted_allow +tool_call_id +tool_call_name",
-    "context.tool_call_name": "run_subagent",
-    "extra_data": {
-     "subagent_session_id": "<str>",
-     "usage": "<dict>"
-    },
-    "message": null,
-    "status": "",
-    "stored": "yes"
    }
   ],
   "requests": {

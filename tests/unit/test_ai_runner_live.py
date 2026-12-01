@@ -12,11 +12,25 @@ from unittest.mock import MagicMock, patch
 from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
-	from secator.ai.interactivity import AutoBackend
+	from secator.ai.interactivity import Answer, Cli, Frontend, Prompt
 	from secator.ai.tools.base import ActionContext, Call
 	from secator.ai.tools.pipeline import dispatch
 	from secator.output_types import Error, Warning
 	from secator.query import QueryEngine
+
+
+if ADDONS_ENABLED['ai']:
+	class _Answering(Frontend):
+		"""A front end somebody answers: every prompt gets ``answer`` and is recorded."""
+		interactive = True
+
+		def __init__(self, answer="deny"):
+			self.answer, self.asked = answer, []
+
+		def ask(self, prompt):
+			yield from ()
+			self.asked.append(prompt)
+			return Answer(self.answer)
 
 
 def _runner(rtype="task", name="httpx", sync=True, celery_ids=None, **ctx):
@@ -188,10 +202,10 @@ class TestStopRunner(unittest.TestCase):
 		runner.process = object()  # a command process is running
 		self.ctx.record_runner(runner, "tid-1")
 		self._doc("tid-1")
-		backend = MagicMock()
+		backend = _Answering()
 		dicts, errors = self._stop("tid-1", backend)
 		self.assertEqual(errors, [])
-		backend.ask_user.assert_not_called()
+		self.assertEqual(backend.asked, [])
 		self.assertTrue(dicts[0]["stopped"])
 		self.assertIn("killed its running command", dicts[0]["message"])
 		runner.stop_process.assert_called()
@@ -200,7 +214,7 @@ class TestStopRunner(unittest.TestCase):
 		runner = _runner(task_id="tid-1")  # sync, no process right now
 		self.ctx.record_runner(runner, "tid-1")
 		self._doc("tid-1")
-		dicts, _ = self._stop("tid-1", MagicMock())
+		dicts, _ = self._stop("tid-1", _Answering())
 		self.assertFalse(dicts[0]["stopped"])
 		self.assertIn("Could not stop", dicts[0]["message"])
 		self.assertIn("runs synchronously in this turn and cannot be stopped from here yet", dicts[0]["message"])
@@ -212,7 +226,7 @@ class TestStopRunner(unittest.TestCase):
 		runner = _runner(sync=False, task_id="tid-1")  # no Celery task yet
 		self.ctx.record_runner(runner, "tid-1")
 		self._doc("tid-1")
-		dicts, _ = self._stop("tid-1", MagicMock())
+		dicts, _ = self._stop("tid-1", _Answering())
 		self.assertFalse(dicts[0]["stopped"])
 		self.assertIn("no command or Celery task to stop right now", dicts[0]["refused_reason"])
 
@@ -221,7 +235,7 @@ class TestStopRunner(unittest.TestCase):
 		self.ctx.record_runner(runner, "tid-1")
 		self._doc("tid-1")
 		self.docs[("tid-1", "task")]["status"] = "RUNNING"
-		dicts, _ = self._stop("tid-1", MagicMock())
+		dicts, _ = self._stop("tid-1", _Answering())
 		runner.stop_celery_tasks.assert_called_once()
 		self.assertEqual(dicts[0]["revoked_celery_ids"], ["cel-1", "cel-2"])
 		self.assertIn("still reads RUNNING", dicts[0]["message"])  # what the store says after the stop
@@ -233,10 +247,9 @@ class TestStopRunner(unittest.TestCase):
 	@patch("secator.celery.revoke_task")
 	def test_foreign_runner_asks_and_deny_keeps_it(self, revoke):
 		self._foreign()
-		backend = MagicMock()
-		backend.ask_user.return_value = {"answer": "deny"}
+		backend = _Answering("deny")
 		dicts, warnings = self._stop("scan-9", backend)
-		self.assertEqual(backend.ask_user.call_args.kwargs["permission_type"], "stop_runner")
+		self.assertEqual([(p.kind, p.ptype, p.value) for p in backend.asked], [("permission", "stop_runner", "scan-9")])
 		self.assertEqual(dicts, [])
 		self.assertIn("did not approve", warnings[0].message)
 		revoke.assert_not_called()
@@ -244,8 +257,7 @@ class TestStopRunner(unittest.TestCase):
 	@patch("secator.celery.revoke_task")
 	def test_foreign_runner_approved_revokes_its_tasks_only(self, revoke):
 		self._foreign(celery_id="cel-top")
-		backend = MagicMock()
-		backend.ask_user.return_value = {"answer": "allow"}
+		backend = _Answering("allow")
 		dicts, _ = self._stop("scan-9", backend)
 		# Its dispatched tasks + its own task id (top-level runner); never the ai task's own id.
 		self.assertEqual([c.args for c in revoke.call_args_list], [("cel-9", "big-scan"), ("cel-top", "big-scan")])
@@ -256,15 +268,14 @@ class TestStopRunner(unittest.TestCase):
 	def test_child_runner_inherited_celery_id_is_not_revoked(self, revoke):
 		self._foreign(celery_id="parent-celery")
 		self.docs[("scan-9", "scan")]["has_parent"] = True
-		backend = MagicMock()
-		backend.ask_user.return_value = {"answer": "allow"}
+		backend = _Answering("allow")
 		self._stop("scan-9", backend)
 		self.assertEqual([c.args[0] for c in revoke.call_args_list], ["cel-9"])
 
 	@patch("secator.celery.revoke_task")
 	def test_foreign_runner_non_interactive_is_denied(self, revoke):
 		self._foreign()
-		_, warnings = self._stop("scan-9", AutoBackend())
+		_, warnings = self._stop("scan-9", Frontend())
 		self.assertIn("did not approve", warnings[0].message)
 		revoke.assert_not_called()
 
@@ -272,53 +283,52 @@ class TestStopRunner(unittest.TestCase):
 	def test_subagent_runner_is_owned(self, revoke):
 		self.ctx.subagent_sessions.add("sub-1")
 		self._foreign(session_id="sub-1")
-		backend = MagicMock()
+		backend = _Answering()
 		dicts, _ = self._stop("scan-9", backend)
-		backend.ask_user.assert_not_called()
+		self.assertEqual(backend.asked, [])
 		self.assertTrue(dicts[0]["stopped"])
 
 	@patch("secator.celery.revoke_task")
 	def test_runner_of_another_runs_subagent_asks(self, revoke):
 		"""Same conversation, but a subagent this ai task did not spawn: not ours."""
 		self._foreign(session_id="sub-old", parent_session_id="sess-1")
-		backend = MagicMock()
-		backend.ask_user.return_value = {"answer": "deny"}
+		backend = _Answering("deny")
 		self._stop("scan-9", backend)
-		backend.ask_user.assert_called_once()
+		self.assertEqual(len(backend.asked), 1)
 		revoke.assert_not_called()
 
 	def test_other_workspace_runner_is_not_found(self):
 		self._doc("scan-9", "scan")
 		self.docs[("scan-9", "scan")]["context"]["workspace_id"] = "other-ws"
-		_, errors = self._stop("scan-9", MagicMock())
+		_, errors = self._stop("scan-9", _Answering())
 		self.assertIn("not found", errors[0].message)
 		del self.docs[("scan-9", "scan")]["context"]["workspace_id"]  # no owner: not ours either
-		_, errors = self._stop("scan-9", MagicMock())
+		_, errors = self._stop("scan-9", _Answering())
 		self.assertIn("not found", errors[0].message)
 
 	def test_unknown_runner(self):
-		_, errors = self._stop("nope", MagicMock())
+		_, errors = self._stop("nope", _Answering())
 		self.assertIn("not found", errors[0].message)
 
 	def test_finished_runner_is_a_no_op(self):
 		self._doc("tid-5", status="SUCCESS")
-		backend = MagicMock()
+		backend = _Answering()
 		dicts, _ = self._stop("tid-5", backend)
 		self.assertFalse(dicts[0]["stopped"])
 		self.assertIn("already finished", dicts[0]["message"])
-		backend.ask_user.assert_not_called()
+		self.assertEqual(backend.asked, [])
 
 	def test_cannot_stop_itself_or_its_parent(self):
-		_, errors = self._stop("ai-task", MagicMock())
+		_, errors = self._stop("ai-task", _Answering())
 		self.assertIn("this AI run itself", errors[0].message)
 		# Reached by another id: its doc names the ai task's id.
 		self._doc("doc-7")
 		self.docs[("doc-7", "task")]["context"]["task_id"] = "ai-task"
-		_, errors = self._stop("doc-7", MagicMock())
+		_, errors = self._stop("doc-7", _Answering())
 		self.assertIn("this AI run itself", errors[0].message)
 		# A runner whose own Celery task is the ai task's (top-level doc of the run).
 		self._doc("doc-8", celery_id="ai-celery")
-		_, errors = self._stop("doc-8", MagicMock())
+		_, errors = self._stop("doc-8", _Answering())
 		self.assertIn("this AI run itself", errors[0].message)
 
 
@@ -327,18 +337,18 @@ class TestStopRunnerCliPrompt(unittest.TestCase):
 	"""The local terminal asks a plain yes/no for stopping a runner this run did not start."""
 
 	def _ask(self, choice):
-		from secator.ai.interactivity import CLIBackend
-		with patch("secator.rich.InteractiveMenu") as menu:
+		asking = Cli().ask(Prompt(
+			"permission", "Stop scan big-scan?", ["allow", "deny"], ptype="stop_runner", value="scan-9"))
+		with patch("secator.rich.InteractiveMenu") as menu, self.assertRaises(StopIteration) as answered:
 			menu.return_value.show.return_value = choice
-			res = CLIBackend().ask_user("Stop scan big-scan?", ["allow", "deny"], "s", prompt_type="permission",
-			                            permission_type="stop_runner", value="scan-9", engine=None)
+			next(asking)
 		self.assertEqual(menu.call_args.args[0], "Stop scan big-scan?")
-		return res
+		return answered.exception.value
 
 	def test_choices(self):
-		self.assertEqual(self._ask((0, None)), {"answer": "allow"})
-		self.assertEqual(self._ask((1, None)), {"answer": "deny"})
-		self.assertEqual(self._ask(None), {"answer": "deny"})
+		self.assertEqual(self._ask((0, None)), Answer("allow"))
+		self.assertEqual(self._ask((1, None)), Answer("deny"))
+		self.assertEqual(self._ask(None), Answer("deny"))
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')

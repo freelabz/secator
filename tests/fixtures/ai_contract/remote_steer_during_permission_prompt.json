@@ -75,33 +75,22 @@
     "message": null,
     "status": "pending",
     "stored": {
-     "extra_data": {
-      "choices": [
-       "allow",
-       "allow_all",
-       "deny"
-      ],
-      "multiple": false,
-      "permission_type": "target",
-      "prompt_uuid": "<str>",
-      "run_ended": true,
-      "value": "http://localhost:<PORT>/"
-     }
+     "status": "timed_out"
     }
    },
    {
     "_type": "ai",
     "ai_type": "tool_result",
-    "content": "[run_shell] Action denied: target http://localhost:<PORT>/ not approved",
+    "content": "[run_shell] not run: the user sent a new message instead of answering the approval prompt",
     "context": "",
     "extra_data": {
      "blocked": true,
      "error": true,
-     "reason": "Action denied: target http://localhost:<PORT>/ not approved",
+     "reason": "not run: the user sent a new message instead of answering the approval prompt",
      "tool_name": "run_shell"
     },
     "message": {
-     "content": "{\"error\":\"Action denied: target http://localhost:<PORT>/ not approved\"}",
+     "content": "{\"error\": \"Action not run: the user sent a new message instead of answering the approval prompt.\"}",
      "name": "run_shell",
      "role": "tool",
      "tool_call_id": "ask"
@@ -211,13 +200,7 @@
        "tool_call_id": "ask"
       },
       {
-       "content": {
-        "continue": {
-         "instruction": "Some actions were denied by guardrails. ",
-         "iteration": 1,
-         "max": 20
-        }
-       },
+       "content": "[User interjected]: Leave that host alone",
        "role": "user"
       }
      ],
