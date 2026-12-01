@@ -205,14 +205,23 @@ class ChatHistory:
 		first = next((m for m in trimmed if m.get("role") == "user"), None)
 		room = litellm.token_counter(model=self.model or "", messages=[first]) if first else max_tokens
 		pinned = [first] if room <= max_tokens // 2 else []
-		trimmed = [m for m in trimmed if not (pinned and m is first)]
+		# The newest message is what the model is asked: it stays whatever the room (results with their call).
+		# A request it makes too large is refused by the provider, which is said, instead of answering an older turn.
+		cut = len(trimmed) - 1
+		while cut > 0 and trimmed[cut].get("role") == "tool":
+			cut -= 1
+		tail = [m for m in trimmed[cut:] if m is not first and m.get("role") != "system"]
+		trimmed = [m for m in trimmed if not (pinned and m is first) and not any(m is t for t in tail)]
+		room = (room if pinned else 0) + (litellm.token_counter(model=self.model or "", messages=tail) if tail else 0)
 		try:
-			trimmed = trim_messages(trimmed, max_tokens=max_tokens - (room if pinned else 0))
+			trimmed = trim_messages(trimmed, max_tokens=max_tokens - room) if max_tokens > room else [
+				m for m in trimmed if m.get("role") == "system"]
 		except Exception as e:  # noqa: BLE001 - a trimming error must not end the run
 			console.print(Warning(
 				message=f'Chat history trim failed ({type(e).__name__}: {e}); using untrimmed history.'))
 		lead = next((i for i, m in enumerate(trimmed) if m.get("role") != "system"), len(trimmed))
 		trimmed[lead:lead] = pinned
+		trimmed += tail
 		# The cut ignores tool pairing: the window can start with results whose call was dropped.
 		_repair_orphan_tool_uses(trimmed, complete=False)
 		# Some Chat-to-Responses converters read a tool-call turn with content "" as text and drop

@@ -147,6 +147,21 @@ class TestOverflowKeepsFirstUserTurn:
 		assert [m["content"].split("x")[0].split("y")[0] for m in trimmed[2:]] == [
 			m["content"].split("x")[0].split("y")[0] for m in before[-len(trimmed[2:]):]]
 
+	def test_newest_message_is_never_trimmed_away(self):
+		"""Whatever the room: the model is asked what the user said last, not an older turn."""
+		history = _long_history("Scan scanme.example.com for exposed admin panels.")
+		history.add_user("and now the admin page " + "z" * 400)
+		trimmed = history.trim(max_tokens=60)
+		assert trimmed[-1] == history.messages[-1] and trimmed[-1]["content"].endswith("z" * 400)
+
+	def test_newest_results_stay_with_their_call(self):
+		history = _long_history("Scan scanme.example.com for exposed admin panels.")
+		call = {"id": "c1", "type": "function", "function": {"name": "run_shell", "arguments": "{}"}}
+		history.messages.append({"role": "assistant", "tool_calls": [call]})
+		history.add_tool_result("run_shell", "c1", "out " + "o" * 400)
+		trimmed = history.trim(max_tokens=60)
+		assert [m["role"] for m in trimmed[-2:]] == ["assistant", "tool"] and trimmed[-1]["content"].endswith("o" * 400)
+
 	def test_to_messages_keeps_it_too(self):
 		history = _long_history("Scan scanme.example.com for exposed admin panels.")
 		task = history.messages[1]
