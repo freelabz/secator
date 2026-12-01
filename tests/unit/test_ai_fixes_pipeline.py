@@ -87,3 +87,22 @@ class TestOnePromptShape:
 		ids = {run([tool_call('c1', 'stop', {'reason': 'done'})], context())[0][0].extra_data['prompt_uuid']
 		       for _ in range(3)}
 		assert len(ids) == 3
+
+
+class TestSubagentSensitive:
+
+	@pytest.mark.parametrize('masking', [False, True])
+	def test_the_child_gets_the_state_of_the_parents_encryptor(self, masking):
+		ctx = ActionContext(targets=['t'], model='m', context={'workspace_id': 'ws1'})
+		if masking:
+			ctx.encryptor = SensitiveDataEncryptor()
+		with _children() as task_cls:
+			_run('run_subagent', {'objective': 'obj', 'targets': ['t'], 'description': 'Probe'}, ctx)
+		run_opts = task_cls.call_args.kwargs['run_opts']
+		assert run_opts['sensitive'] is masking and ('pii_map' in run_opts) is masking
+
+	@pytest.mark.parametrize('masking', [False, True])
+	def test_the_child_masks_only_when_told_to(self, masking):
+		child = AiTask(['t'], subagent=True, sensitive=masking, prompt='x', mode='scan', model='gpt-4o', sync=True,
+		               print_item=False, print_line=False, print_cmd=False)
+		assert child._wire()[0].encryptor.enabled is masking

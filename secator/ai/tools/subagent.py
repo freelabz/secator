@@ -221,9 +221,9 @@ class RunSubagent(BaseTool):
 			# The child runs on the parent's model and credentials, whatever it was told.
 			opts.update({
 				key: value for key in ("model", "fallback_model", "api_key", "api_base") if (value := getattr(ctx, key))})
+			opts["sensitive"] = ctx.encryptor.enabled
 			if ctx.encryptor.enabled:
-				opts.update(prompt=ctx.encryptor.encrypt_known(opts["prompt"]), sensitive=True,
-				            pii_map=dict(ctx.encryptor.pii_map))
+				opts.update(prompt=ctx.encryptor.encrypt_known(opts["prompt"]), pii_map=dict(ctx.encryptor.pii_map))
 			if ctx.budget is not None:
 				opts["max_iterations"] = ctx.budget.limit
 			opts["dangerous"] = bool(ctx.dangerous)
