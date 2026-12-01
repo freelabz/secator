@@ -4,11 +4,26 @@ background subagents; a model that polls in a loop.
 Runs in-process (sync). The same jobs run in a real Celery worker in test_ai_worker_background.py.
 """
 import uuid
+from unittest import mock
 
 import pytest
 
-from tests.integration.ai.conftest import FINAL_STATUSES
+from secator.ai.tools import pipeline
+from tests.integration.ai.conftest import FINAL_STATUSES, install_workflow
 from tests.integration.ai.scripted import Turn, call, say, tools
+
+# What a tool result says when our code, not the tool's target, failed.
+_OUR_ERRORS = ('has no attribute', 'Action failed with error', 'Traceback')
+PROBE = """type: workflow
+name: ai_e2e_probe
+description: Probe local URLs
+input_types:
+  - url
+tasks:
+  httpx:
+    description: Probe URLs
+"""
+
 
 def _records(run, status=None):
 	"""The background_job records the run stored."""
@@ -82,6 +97,61 @@ def test_a_job_read_before_it_is_passed_on_is_queried_once(run_ai):
 	], context={'drivers': ['json']})
 	assert marker in run.tool_result('chk')
 	assert [r['content'] for r in run.tool_json('q')['results']] == [marker]
+
+
+@pytest.mark.slow
+def test_mixed_jobs_checks_and_queries_over_many_turns_on_the_json_driver(run_ai, model, lab):
+	"""Rounds of background shells, tasks, workflows and subagents, checked and queried while they run."""
+	install_workflow('ai_e2e_probe', PROBE)
+	marker, rounds, dirty = uuid.uuid4().hex[:8], 3, []
+
+	def execute(tool_calls, ctx):
+		outcome = yield from pipeline.execute(tool_calls, ctx)
+		dirty.extend(type(r).__name__ for r in ctx.results if not isinstance(r, dict))
+		return outcome
+
+	turns, shells, urls = [], [], []
+	for k in range(rounds):
+		url = f'{lab.url2}/slow?s=1&id={marker}-{k}'
+		urls.append(url)
+		shells += [f'{marker}-bg-{k}', f'{marker}-fg-{k}']
+		if k % 2:
+			urls.append(f'{lab.url}/slow?s=1&id={marker}-wf-{k}')
+			third = call('run_workflow', id=f'wf{k}', name='ai_e2e_probe', targets=[urls[-1]], description='Probe',
+			             background=True)
+		else:
+			shells.append(f'{marker}-child-{k}')
+			model.script([tools(call('run_shell', command=f'echo {marker}-child-{k}', description='Child work')),
+			              say(f'child {k} done')], tag=f'bg_stress.child{k}')
+			third = call('run_subagent', id=f'sub{k}', objective=f'[scenario:bg_stress.child{k}] go',
+			             targets=['127.0.0.1'], description='Subagent')
+		query = call('query_workspace', id=f'q{k}a', query={'_type': {'$in': ['url', 'ai']}})
+		turns += [
+			tools(call('run_shell', id=f'sh{k}', command=f'sleep 1; echo {marker}-bg-{k}', description='Bg', background=True),
+			      call('run_task', id=f'task{k}', name='httpx', targets=[url], description='Probe', background=True),
+			      third, query),
+			Turn(calls=[call('check_background_jobs', id=f'chk{k}a'), call('query_workspace', id=f'q{k}b', query={}),
+			            call('run_shell', id=f'fg{k}', command=f'echo {marker}-fg-{k}', description='Fg')], delay=1),
+			Turn(calls=[call('check_background_jobs', id=f'chk{k}b'), call('change_mode', id=f'mode{k}', mode='exploit'),
+			            call('query_workspace', id=f'q{k}c', query={'_type': 'ai'})], delay=2),
+			Turn(calls=[call('check_background_jobs', id=f'chk{k}c'), call('query_workspace', id=f'q{k}d', query={
+				'_type': 'url'})], delay=4),
+		]
+	turns += [
+		tools(call('query_workspace', id='urls', query={'_type': 'url', 'url': {'$regex': marker}}),
+		      call('query_workspace', id='shells', query={'_type': 'ai', 'ai_type': 'shell_output',
+		                                                   'content': {'$regex': marker}})),
+		say('done'),
+	]
+	with mock.patch('secator.ai.agent.execute', execute):
+		run = run_ai('bg_stress', turns, context={'drivers': ['json']}, max_iterations=40)
+	for request in run.requests:
+		for message in request.messages:
+			if message.get('role') == 'tool':
+				assert not any(e in str(message.get('content')) for e in _OUR_ERRORS), message
+	assert not dirty, dirty
+	assert sorted(r['url'] for r in run.tool_json('urls')['results']) == sorted(urls)
+	assert sorted(r['content'].strip() for r in run.tool_json('shells')['results']) == sorted(shells)
 
 
 def test_two_background_and_one_foreground_in_one_turn(run_ai):
