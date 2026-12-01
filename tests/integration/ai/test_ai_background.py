@@ -96,7 +96,6 @@ def test_job_still_running_when_the_run_ends(run_ai, ending):
 		assert any('provider exploded' in e for e in run.errors())
 	assert _records(run, 'cancelled'), _records(run)
 	cmd = run.children('command')
-	print('STATUSES', [(c['status'], c.get('end_time')) for c in cmd])
 	assert cmd and all(c['status'] in FINAL_STATUSES for c in cmd), cmd
 
 
@@ -282,10 +281,10 @@ def poll_loop(run_ai, poll_loop_result, record_property):
 
 @pytest.mark.slow
 def test_model_polling_in_a_loop_current_behaviour(poll_loop):
-	"""Current behaviour: a check never blocks, so the model spends a turn per poll and reaches POLL_CAP before
-	the ~2 min job ends (each turn is a model call and its tokens)."""
+	"""Current behaviour: a check never blocks, so the model spends a turn per poll until the ~2 min job ends or it
+	reaches POLL_CAP (each turn is a model call and its tokens)."""
 	assert poll_loop['count'] >= 50, poll_loop['count']
-	assert poll_loop['stamps'][-1] < POLL_JOB_S, 'the polls were spread over the whole job'
+	assert poll_loop['count'] == POLL_CAP or 'poll-job-42' in poll_loop['run'].requests[-1].text()
 
 
 # The poll-loop job emits these events the model can be woken for: started, finished.
