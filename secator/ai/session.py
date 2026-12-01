@@ -29,12 +29,13 @@ class Session:
 	history: ChatHistory = field(default_factory=ChatHistory)
 	found: bool = False       # an earlier conversation was read
 	completed: bool = False   # this delivery already ran to its end: nothing to do
+	delivered: bool = False   # this delivery already recorded its prompt: it is no new turn
 	mode: str = ''            # the mode the conversation was last in
 	pinned: bool = False      # the user chose that mode: it is not detected again
 	pii_map: dict = field(default_factory=dict)
 	hash_map: dict = field(default_factory=dict)
 	approvals: list = field(default_factory=list)   # (permission type, value, answer) the user allowed
-	answer: str = ''          # answer given to the last prompt after its run ended: now the last user turn
+	answer: str = ''          # answer given to the last prompt after its run ended: the last user turn, not stored yet
 
 
 # --- saving -------------------------------------------------------------------------------------------------
@@ -75,9 +76,34 @@ def pii_map_update(engine, session_id, encryptor):
 	return Ai(content="", ai_type="pii_map", extra_data=payload)
 
 
-def turn_marker(celery_id):
-	"""The item that records a delivery as done, so the same delivery is not run again."""
-	return Ai(content="", ai_type="turn_completed", status="completed", extra_data={"turn_uuid": celery_id})
+def turn_marker(celery_id, status="completed", **extra):
+	"""The item that records a delivery as taken (``running``) or done, so the same delivery is not run twice."""
+	return Ai(content="", ai_type="turn_completed", status=status, extra_data={"turn_uuid": celery_id, **extra})
+
+
+def claim_turn(engine, session_id, celery_id, claim, emit):
+	"""Record that this run took a delivery; False when another run took it first.
+
+	The store has no insert-if-absent: the claim is written, then read back, and the oldest claim wins.
+	"""
+	emit(turn_marker(celery_id, "running", claim=claim))
+	marker = _query(session_id, **{"ai_type": "turn_completed", "extra_data.turn_uuid": celery_id})
+	won = False
+	try:
+		claims = sorted((d.get("_timestamp") or 0, d["extra_data"].get("claim", ""))
+		                for d in engine.search({**marker, "status": "running"}))
+		won = not claims or claims[0][1] == claim
+	finally:
+		if not won:
+			_update(engine, {**marker, "extra_data.claim": claim}, status="aborted")
+	return won
+
+
+def release_turn(engine, session_id, celery_id, claim, completed, emit):
+	"""Record how the delivery this run claimed ended. One that did not complete can be delivered again."""
+	marker = _query(session_id, **{"ai_type": "turn_completed", "extra_data.claim": claim})
+	if not _update(engine, marker, status="completed" if completed else "aborted") and completed:
+		emit(turn_marker(celery_id))  # the claim never reached the store
 
 
 # --- loading ------------------------------------------------------------------------------------------------
@@ -86,24 +112,37 @@ def _query(session_id, **match):
 	return {"_type": "ai", "_context.session_id": session_id, **match}
 
 
-def _search(engine, query, **kwargs):
-	"""Docs of the store; a store that fails is a store without them."""
+class StoreError(Exception):
+	"""The store could not be read: what the run would start from is unknown."""
+
+
+def _search(engine, query, tolerant=False, **kwargs):
+	"""Docs of the store. A failed read is an error: it is never a session without docs, unless ``tolerant``."""
 	try:
 		return engine.search(query, **kwargs) or []
-	except Exception as e:  # noqa: BLE001 - a run starts fresh rather than not at all
+	except Exception as e:  # noqa: BLE001
+		if not tolerant:
+			raise StoreError(f'Failed to restore session from DB: {e}') from e
 		console.print(Warning(message=f'Failed to restore session from DB: {e}'))
 		return []
 
 
-def _expire_parked(engine, session_id):
+def _update(engine, query, **values):
+	"""Set ``values`` on the docs of ``query``; how many it reached. A failed write leaves them as they are."""
+	try:
+		return engine.update(query, {"$set": values})
+	except Exception as e:  # noqa: BLE001
+		debug(f'store update failed: {e}', sub='runner.ai.session')
+		return 0
+
+
+def _expire_parked(engine, session_id, tolerant):
 	"""Prompts an ended run left unanswered are superseded by the message that starts this one."""
 	parked = _query(session_id, **{"status": "pending", "extra_data.run_ended": True})
+	found = _search(engine, parked, tolerant)
 	# One update per prompt: some drivers update a single matching doc per call.
-	for prompt_uuid in sorted({(d.get("extra_data") or {}).get("prompt_uuid") for d in _search(engine, parked)} - {None}):
-		try:
-			engine.update({**parked, "extra_data.prompt_uuid": prompt_uuid}, {"$set": {"status": "timed_out"}})
-		except Exception as e:  # noqa: BLE001 - the prompt stays pending
-			debug(f'could not expire parked prompt {prompt_uuid}: {e}', sub='runner.ai.session')
+	for prompt_uuid in sorted({(d.get("extra_data") or {}).get("prompt_uuid") for d in found} - {None}):
+		_update(engine, {**parked, "extra_data.prompt_uuid": prompt_uuid}, status="timed_out")
 
 
 def _order(doc):
@@ -111,11 +150,26 @@ def _order(doc):
 	return (doc.get("extra_data") or {}).get("consumed_at") or doc.get("_timestamp") or 0
 
 
+def _entries(docs, encryptor):
+	"""``(doc, message)`` of the docs that are a message of the conversation, in the order the model got them."""
+	entries, anchor = [], 0
+	for doc in docs:
+		message, stored = doc.get("message"), True
+		if not (isinstance(message, dict) and message.get("role")):
+			message, stored = compat.message(doc, encryptor), False
+		if message is None:
+			continue
+		# A turn read from a doc without a message (a steer) reached the model after the results of the calls
+		# that were running: those results go before it.
+		at = anchor if message["role"] == "tool" else len(entries)
+		entries.insert(at, (doc, compat.repaired(message)))
+		anchor = anchor + 1 if message["role"] == "tool" else len(entries) if stored else anchor
+	return entries
+
+
 def _transcript(docs, encryptor):
 	"""Messages of the stored docs: the first user turn, the last compaction summary, and what follows it."""
-	entries = [(d, d["message"]) for d in docs if isinstance(d.get("message"), dict) and d["message"].get("role")]
-	if not entries:
-		return compat.transcript(docs, encryptor)
+	entries = _entries(docs, encryptor)
 
 	def turns(part):
 		return [dict(msg) for doc, msg in part if doc.get("ai_type") != "chat_compacted"]
@@ -148,19 +202,21 @@ def _answered_tail(docs):
 
 def load(session_id, engine, encryptor=NullEncryptor(), celery_id='', saved=None):
 	"""What a run starts from: the store docs of ``session_id``, or of a ``saved`` session, else its history file."""
-	session = Session()
+	session, tolerant = Session(), saved is not None  # a saved session also has its history file
 	if celery_id and _search(engine, _query(session_id, **{
-			"ai_type": "turn_completed", "extra_data.turn_uuid": celery_id}), limit=1):
+			"ai_type": "turn_completed", "status": "completed", "extra_data.turn_uuid": celery_id}), limit=1):
 		session.completed = True
 		return session
 	if saved is not None:
 		session_id = saved.get("session_id") or ''
 	docs = []
 	if session_id:
-		_expire_parked(engine, session_id)
-		docs = sorted(_search(engine, _query(session_id), include_internal=True), key=_order)
-	# A subagent stores its own conversation under the same workspace: it is not this one.
-	docs = [d for d in docs if not (d.get("_context") or {}).get("subagent")]
+		_expire_parked(engine, session_id, tolerant)
+		docs = sorted(_search(engine, _query(session_id), tolerant, include_internal=True), key=_order)
+	# A subagent stores its own conversation under the same workspace: it is not this one. Nor is a turn marker.
+	docs = [d for d in docs if not (d.get("_context") or {}).get("subagent") and d.get("ai_type") != "turn_completed"]
+	session.delivered = bool(celery_id) and any(
+		d.get("ai_type") == "prompt" and (d.get("_context") or {}).get("celery_id") == celery_id for d in docs)
 	maps = [d for d in docs if d.get("ai_type") == "pii_map"]
 	docs = [d for d in docs if d.get("ai_type") != "pii_map"]
 	session.found = bool(docs)

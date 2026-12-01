@@ -31,7 +31,7 @@ CONTEXT_KEYS = {
 # extra_data values that change from run to run: only their presence and type are pinned.
 VOLATILE_EXTRA = {
 	'tokens', 'prompt_tokens', 'completion_tokens', 'cost', 'context_window', 'by_role', 'usage', 'runner_id',
-	'prompt_uuid', 'turn_uuid', 'subagent_session_id', 'pii_map', 'hash_map',
+	'prompt_uuid', 'turn_uuid', 'claim', 'subagent_session_id', 'pii_map', 'hash_map',
 }
 WORDED_DURATIONS = {'elapsed_human'}  # "a moment", "a second": depends on how long a child ran
 SKIPPED_TYPES = {'stat', 'progress', 'state'}  # timing-dependent execution metadata

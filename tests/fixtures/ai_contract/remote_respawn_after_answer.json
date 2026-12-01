@@ -145,6 +145,19 @@
     "stored": "no"
    },
    {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "yes, probe it",
+    "context": "-session_name",
+    "extra_data": {},
+    "message": {
+     "content": "yes, probe it",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
     "_type": "info",
     "context": "",
     "message": "Resumed session from DB (4 messages), model: gpt-4o-mini, mode: scan",
@@ -421,6 +434,7 @@
    "prompt",
    "response",
    "stopped",
+   "prompt",
    "response",
    "shell",
    "shell_output",

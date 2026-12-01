@@ -109,9 +109,11 @@ def make_run(workspace, frontend=None, **fields):
 	context = fields.setdefault('context', {})
 	for _, key, cast in USAGE_COUNTERS:
 		context.setdefault(key, cast(0))
+	store = fields.setdefault('_query_engine', FakeStore())
 	defaults = dict(
 		targets=['example.com'], model=MODEL, mode='chat', mode_is_auto=False, session_id='sess',
-		emit=[].append, relocate=[].append, workspace=str(workspace), _query_engine=FakeStore(),
+		emit=lambda item: store.docs.append({**item.toDict(), '_context': {'session_id': 'sess', **context}}),
+		relocate=[].append, workspace=str(workspace),
 		permission_engine=PermissionEngine(
 			copy.deepcopy(AiAddon.model_fields['permissions'].default), targets=['example.com'], workspace=str(workspace)))
 	run = Run(backend=frontend, **{**defaults, **fields})
@@ -135,6 +137,12 @@ def step(agent, state):
 
 def tool_call(call_id='c1', name='run_shell', **args):
 	return SimpleNamespace(id=call_id, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+
+
+def markers(run):
+	"""The delivery markers of the run's store, as (status, delivery id)."""
+	return [(d['status'], d['extra_data']['turn_uuid']) for d in run.get_query_engine().docs
+	        if d['ai_type'] == 'turn_completed']
 
 
 def notices(items):
@@ -388,22 +396,68 @@ class TestStart:
 		assert state is State.DONE and not agent.live
 		assert ai_types(items) == [] and run.history.messages == []
 
-	@pytest.mark.parametrize('prompt, new', [
-		('first', False),      # sent again with a respawn
-		(' last \n', False),
-		('middle', True),      # only the first and the last turn are looked at
-		('other', True),
-		('', False),
+	@pytest.mark.parametrize('prompt, delivered, new, state', [
+		('other', False, True, State.PREPARE),
+		('last', False, True, State.PREPARE),    # a user who repeats a message gets a turn
+		('first', False, True, State.PREPARE),
+		('last', True, False, State.SETTLE),     # this delivery already recorded its prompt: it ran before
+		('', False, False, State.SETTLE),        # nothing new to answer: no model call, the user is waited for
 	])
-	def test_stored_session_and_what_counts_as_a_new_turn(self, tmp_path, monkeypatch, prompt, new):
-		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: stored('first', 'middle', 'last'))
+	def test_stored_session_and_what_counts_as_a_new_turn(self, tmp_path, monkeypatch, prompt, delivered, new, state):
+		session = stored('first', 'middle', 'last', delivered=delivered)
+		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: session)
 		frontend = Script(persistent=True, first='never asked')
 		run = make_run(tmp_path, frontend, prompt=prompt)
-		items, state = step(Agent(run), State.START)
-		assert state is State.PREPARE and run.resumed
+		items, next_state = step(Agent(run), State.START)
+		assert next_state is state and run.resumed
 		assert ai_types(items) == (['prompt'] if new else [])
 		assert users(run) == ['first', 'middle', 'last'] + ([prompt] if new else [])
 		assert run.history.messages[0]['role'] == 'system'
+
+	@pytest.mark.parametrize('tail', [
+		{'role': 'user', 'content': 'never answered'},
+		{'role': 'tool', 'tool_call_id': 'c1', 'content': '{}'},
+		{'role': 'assistant', 'tool_calls': [{'id': 'c1', 'function': {'name': 'run_shell', 'arguments': '{}'}}]},
+	])
+	def test_run_without_a_message_goes_on_with_a_turn_that_did_not_end(self, tmp_path, monkeypatch, tail):
+		session = stored('first')
+		session.history.messages.append(tail)
+		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: session)
+		assert step(Agent(make_run(tmp_path, Script(persistent=True))), State.START) == ([], State.PREPARE)
+
+	def test_answer_given_after_the_run_ended_is_recorded_as_a_turn(self, tmp_path, monkeypatch):
+		session = stored('first', answer='yes, go on')
+		session.history.add_user('yes, go on')
+		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: session)
+		run = make_run(tmp_path, Script(persistent=True))
+		[item], state = step(Agent(run), State.START)
+		assert (state, item.ai_type, item.content, item.message) == (
+			State.PREPARE, 'prompt', 'yes, go on', {'role': 'user', 'content': 'yes, go on'})
+		assert users(run) == ['first', 'yes, go on']
+
+	def test_store_that_cannot_be_read_fails_the_run(self, tmp_path, llm):
+		run = make_run(tmp_path, Script(persistent=True), prompt='exploit it', _query_engine=_DownStore())
+		agent = Agent(run)
+		items = list(agent.run())
+		assert (agent.state, llm.calls, run.history.messages) == (State.FAILED, [], [])
+		assert [kind for kind, _ in notices(items)] == ['Error'] and 'store down' in notices(items)[0][1]
+
+	def test_delivery_is_claimed_before_anything_runs(self, tmp_path):
+		run = make_run(tmp_path, Script(persistent=True), prompt='hi', context={'celery_id': 'd1'})
+		agent = Agent(run)
+		assert step(agent, State.START)[1] is State.PREPARE
+		assert markers(run) == [('running', 'd1')] and agent.claim
+
+	def test_delivery_another_run_took_is_not_run(self, tmp_path):
+		store = FakeStore()
+		first = make_run(tmp_path, Script(persistent=True), prompt='hi', context={'celery_id': 'd1'}, _query_engine=store)
+		second = make_run(tmp_path, Script(persistent=True), prompt='hi', context={'celery_id': 'd1'}, _query_engine=store)
+		step(Agent(first), State.START)
+		agent = Agent(second)
+		items, state = step(agent, State.START)
+		assert (state, agent.live, agent.claim) == (State.DONE, False, '')
+		assert notices(items) == [('Info', 'This turn is already being run: nothing to do.')]
+		assert markers(first) == [('running', 'd1'), ('aborted', 'd1')] and second.history.messages == []
 
 	@pytest.mark.parametrize('mode, auto, session, expected', [
 		('', True, dict(mode='scan'), ('scan', True)),
@@ -420,8 +474,8 @@ class TestStart:
 		if session.get('mode') and auto:
 			assert run.context['ai_mode_is_auto'] is expected[1]
 
-	def test_respawn_with_the_first_prompt_keeps_the_mode_the_conversation_reached(self, tmp_path, monkeypatch):
-		session = stored('scan the target', 'exploit it', mode='exploit')
+	def test_delivery_that_ran_before_keeps_the_mode_the_conversation_reached(self, tmp_path, monkeypatch):
+		session = stored('scan the target', 'exploit it', mode='exploit', delivered=True)
 		monkeypatch.setattr(agent_module, 'load', lambda *args, **kwargs: session)
 		run = make_run(tmp_path, Script(persistent=True), mode='', mode_is_auto=True, prompt='scan the target')
 		items, _ = step(Agent(run), State.START)
@@ -440,7 +494,7 @@ class TestStart:
 	@pytest.mark.parametrize('auto, prompt, session, detected', [
 		(True, 'scan the target', None, True),
 		(False, 'scan the target', None, False),      # a mode the user chose is never detected again
-		(True, 'first', stored('first'), False),   # no new turn
+		(True, 'first', stored('first', delivered=True), False),   # no new turn
 		(True, 'scan the target', stored('first', mode='chat', pinned=True), False),
 	])
 	def test_mode_is_detected_only_for_an_auto_run_with_a_new_turn(
@@ -1201,7 +1255,7 @@ class TestDriver:
 
 	def test_run_that_never_started_leaves_nothing(self, tmp_path):
 		frontend, out = Script(persistent=True), []
-		run = make_run(tmp_path, frontend, context={'celery_id': 'd1'}, emit=out.append)
+		run = make_run(tmp_path, frontend, context={'celery_id': 'd1'})
 		agent = Agent(run)
 		assert notices(list(agent.run())) == [('Info', 'No prompt provided. Exiting.')]
 		assert (agent.state, frontend.heard('park'), out, list(tmp_path.iterdir())) == (State.DONE, [], [], [])
@@ -1209,8 +1263,7 @@ class TestDriver:
 	def test_revoked_run_stops_at_the_next_state(self, tmp_path, llm):
 		revoked, out = [], []
 		frontend = Script(persistent=True)
-		run = make_run(tmp_path, frontend, prompt='hi', aborted=lambda: bool(revoked), context={'celery_id': 'd1'},
-		               emit=out.append)
+		run = make_run(tmp_path, frontend, prompt='hi', aborted=lambda: bool(revoked), context={'celery_id': 'd1'})
 		llm.replies = [Reply(tool_calls=[tool_call()], stop='tools', model=MODEL)]
 		agent = Agent(run)
 		items = []
@@ -1220,7 +1273,8 @@ class TestDriver:
 				revoked.append(True)
 		assert agent.state is State.ABORTED and len(llm.calls) == 1
 		assert ai_types(items) == ['prompt', 'response']
-		assert frontend.heard('park') == [('park',)] and out == []   # no marker: the turn can be delivered again
+		assert frontend.heard('park') == [('park',)] and out == []
+		assert markers(run) == [('aborted', 'd1')]   # the turn can be delivered again
 
 	def test_run_revoked_before_it_started(self, tmp_path, llm):
 		agent = Agent(make_run(tmp_path, prompt='hi', aborted=lambda: True))
@@ -1234,48 +1288,46 @@ class TestDriver:
 	])
 	def test_what_ends_a_run_early(self, tmp_path, llm, raised, state, yielded, said, marked):
 		frontend, out = Script(persistent=True, interactive=True), []
-		run = make_run(tmp_path, frontend, prompt='hi', context={'celery_id': 'd1'}, emit=out.append)
+		run = make_run(tmp_path, frontend, prompt='hi', context={'celery_id': 'd1'})
 		llm.replies = [raised]
 		agent = Agent(run)
 		items = list(agent.run())
 		assert agent.state is State[state]
 		assert notices(items)[1:] == yielded and notices(frontend.said) == said
 		assert frontend.heard('park') == [('park',)]
-		assert [(i.ai_type, i.status, i.extra_data) for i in out] == (
-			[('turn_completed', 'completed', {'turn_uuid': 'd1'})] if marked else [])
+		assert markers(run) == [('completed' if marked else 'aborted', 'd1')]
 
 	@pytest.mark.parametrize('persistent, celery_id, marked', [
 		(True, 'd1', True), (True, '', False), (False, 'd1', False)])
 	def test_delivery_is_marked_done_for_a_persistent_front_end(self, tmp_path, llm, persistent, celery_id, marked):
 		out = []
-		run = make_run(tmp_path, Script(persistent=persistent), prompt='hi', context={'celery_id': celery_id},
-		               emit=out.append)
+		run = make_run(tmp_path, Script(persistent=persistent), prompt='hi', context={'celery_id': celery_id})
 		llm.replies = [Reply(content='hello', model=MODEL)]
 		agent = Agent(run)
 		list(agent.run())
 		assert agent.state is State.DONE
-		assert [i.ai_type for i in out] == (['turn_completed'] if marked else [])
+		assert markers(run) == ([('completed', 'd1')] if marked else [])
 		assert (tmp_path / 'history.json').exists() is not persistent
 
 	def test_failing_step_of_the_end_does_not_skip_the_others(self, tmp_path, llm, monkeypatch):
 		frontend, out, torn = Script(persistent=True), [], []
-		run = make_run(tmp_path, frontend, prompt='hi', context={'celery_id': 'd1'}, emit=out.append, isolated=True)
+		run = make_run(tmp_path, frontend, prompt='hi', context={'celery_id': 'd1'}, isolated=True)
 		monkeypatch.setattr(frontend, 'park', mock.Mock(side_effect=RuntimeError('store down')))
 		monkeypatch.setattr('secator.ai.tools.shell._teardown_sandbox_container', torn.append)
 		llm.replies = [Reply(content='hello', model=MODEL)]
 		list(Agent(run).run())
 		frontend.park.assert_called_once_with()
-		assert torn == [run] and [i.ai_type for i in out] == ['turn_completed']
+		assert torn == [run] and markers(run) == [('completed', 'd1')]
 
 	def test_closed_generator_still_ends_the_run(self, tmp_path, llm):
 		frontend, out = Script(persistent=True), []
-		run = make_run(tmp_path, frontend, prompt='hi', context={'celery_id': 'd1'}, emit=out.append)
+		run = make_run(tmp_path, frontend, prompt='hi', context={'celery_id': 'd1'})
 		agent = Agent(run)
 		gen = agent.run()
 		assert next(gen).ai_type == 'prompt'
 		assert isinstance(next(gen), Info)
 		gen.close()
-		assert (agent.state, frontend.heard('park'), out) == (State.ABORTED, [('park',)], [])
+		assert (agent.state, frontend.heard('park'), markers(run)) == (State.ABORTED, [('park',)], [('aborted', 'd1')])
 
 	def test_interactive_run_goes_on_until_the_user_leaves(self, tmp_path, llm):
 		frontend = Script(answers=[Answer('and port 80?'), None], interactive=True)

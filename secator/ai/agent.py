@@ -1,5 +1,6 @@
 """The agent of the ai task: a state machine over one model and one tool pipeline."""
 import sys
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
@@ -11,7 +12,8 @@ from secator.ai.llm import call_llm, format_llm_status
 from secator.ai.mode import detect_mode
 from secator.ai.prompts import (
 	MODES, build_subagent_permissions, format_continue, get_mode_config, get_system_prompt, load_prompt, normalize_mode)
-from secator.ai.session import DISMISS_ANSWER, Session, list_sessions, load, pii_map_update, save, turn_marker
+from secator.ai.session import (
+	DISMISS_ANSWER, Session, claim_turn, list_sessions, load, pii_map_update, release_turn, save)
 from secator.ai.tools.base import USAGE_COUNTERS, ActionContext, build_tool_schemas
 from secator.ai.tools.pipeline import execute
 from secator.config import CONFIG
@@ -133,6 +135,7 @@ class Agent:
 	def __init__(self, ctx):
 		self.ctx, self.frontend = ctx, ctx.backend
 		self.state, self.live = State.START, False
+		self.claim = ""  # the delivery this run took: how it ended is recorded when the run ends
 		self.steps = {
 			State.START: self.start, State.PREPARE: self.prepare, State.MODEL: self.model,
 			State.TOOLS: self.tools, State.SETTLE: self.settle, State.WAIT: self.wait}
@@ -168,9 +171,10 @@ class Agent:
 		if ctx.isolated:
 			from secator.ai.tools.shell import _teardown_sandbox_container
 			steps.append(lambda: _teardown_sandbox_container(ctx))
-		# The same delivery is not run twice. An aborted run left no marker: its turn can be delivered again.
-		if self.frontend.persistent and ctx.context.get("celery_id") and self.state is not State.ABORTED:
-			steps.append(lambda: ctx.emit(turn_marker(ctx.context["celery_id"])))
+		if self.claim:  # an aborted run did not complete its delivery: it can be delivered again
+			steps.append(lambda: release_turn(
+				ctx.get_query_engine(), ctx.session_id, ctx.context["celery_id"], self.claim,
+				self.state is not State.ABORTED, ctx.emit))
 		for step in steps if self.live else ():
 			try:
 				step()
@@ -190,9 +194,9 @@ class Agent:
 		ctx = self.ctx
 		if ctx.resume:
 			return (yield from self._resume())
-		session = Session()
+		session, delivery = Session(), ctx.context.get("celery_id") if self.frontend.persistent else None
 		if self.frontend.persistent:
-			session = load(ctx.session_id, ctx.get_query_engine(), ctx.encryptor, ctx.context.get("celery_id"))
+			session = load(ctx.session_id, ctx.get_query_engine(), ctx.encryptor, delivery)
 		if session.completed:
 			yield Info(message="This turn already ran to its end: nothing to do.")
 			return State.DONE
@@ -201,10 +205,15 @@ class Agent:
 			if not ctx.prompt:
 				yield Info(message="No prompt provided. Exiting.")
 				return State.DONE
+		claim = uuid.uuid4().hex
+		if delivery and not claim_turn(ctx.get_query_engine(), ctx.session_id, delivery, claim, ctx.emit):
+			yield Info(message="This turn is already being run: nothing to do.")
+			return State.DONE
+		self.claim, self.live = claim if delivery else "", True
 		self._restore(session)
-		turns = [ctx.encryptor.decrypt(m.get("content") or "").strip() for m in ctx.history.messages if m["role"] == "user"]
-		# A client may send the first or the last message again with a respawn: it is no new turn.
-		new = bool(ctx.prompt) and ctx.prompt.strip() not in turns[:1] + turns[-1:]
+		if session.answer:  # given after the run that asked ended: recorded now, as a run that got it would have
+			yield Ai(content=session.answer, ai_type="prompt", message=dict(ctx.history.messages[-1]))
+		new = bool(ctx.prompt) and not session.delivered  # a delivery that recorded its prompt has it in the store
 		ctx.session_name = ctx.session_name or (ctx.prompt[:80] + '...' if len(ctx.prompt) > 80 else ctx.prompt)
 		if not session.found:
 			ctx.session_name = ctx.encryptor.decrypt(ctx.session_name)
@@ -216,8 +225,10 @@ class Agent:
 		self.set_mode(ctx.mode or "chat")
 		if new:
 			yield self._user_turn(ctx.prompt, content=ctx.encryptor.decrypt(ctx.prompt))
-		self.live = True
-		return State.PREPARE
+		last = ctx.history.messages[-1]
+		# A run started without a message after a turn that ended has nothing to answer: the user is waited for.
+		idle = not new and not session.answer and last["role"] == "assistant" and not last.get("tool_calls")
+		return State.SETTLE if idle else State.PREPARE
 
 	def _restore(self, session):
 		"""Take over a loaded session: its history, placeholders, approvals and mode."""

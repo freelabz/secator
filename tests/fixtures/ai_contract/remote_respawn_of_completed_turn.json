@@ -79,13 +79,16 @@
     "_type": "ai",
     "ai_type": "turn_completed",
     "content": "",
-    "context": "",
+    "context": "-session_name",
     "extra_data": {
+     "claim": "<str>",
      "turn_uuid": "<str>"
     },
     "message": null,
-    "status": "completed",
-    "stored": "yes"
+    "status": "running",
+    "stored": {
+     "status": "completed"
+    }
    }
   ],
   "requests": {
@@ -130,10 +133,10 @@
   "status": "SUCCESS",
   "stored_only": [],
   "stored_order": [
+   "turn_completed",
    "prompt",
    "response",
-   "stopped",
-   "turn_completed"
+   "stopped"
   ],
   "usage": {
    "ai_completion_tokens": 50,
@@ -167,6 +170,18 @@
   "requests": {},
   "status": "SUCCESS",
   "stored_only": [
+   {
+    "_type": "ai",
+    "ai_type": "turn_completed",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "claim": "<str>",
+     "turn_uuid": "<str>"
+    },
+    "message": null,
+    "status": "completed"
+   },
    {
     "_type": "ai",
     "ai_type": "prompt",
@@ -216,24 +231,13 @@
     },
     "message": null,
     "status": "pending"
-   },
-   {
-    "_type": "ai",
-    "ai_type": "turn_completed",
-    "content": "",
-    "context": "+session_name",
-    "extra_data": {
-     "turn_uuid": "<str>"
-    },
-    "message": null,
-    "status": "completed"
    }
   ],
   "stored_order": [
+   "turn_completed",
    "prompt",
    "response",
-   "stopped",
-   "turn_completed"
+   "stopped"
   ],
   "usage": {
    "ai_completion_tokens": 0,

@@ -1,4 +1,6 @@
 """Read-side conversion of sessions stored by earlier versions. Nothing else knows their shapes."""
+import json
+
 from secator.ai.history import STEER_PREFIX
 
 # The end-of-turn prompt was a `follow_up` doc before it became `stopped`.
@@ -7,15 +9,38 @@ END_PROMPT_TYPES = ("stopped", "follow_up")
 _TEXT_TURNS = {"prompt": ("user", ""), "response": ("assistant", ""), "steer": ("user", STEER_PREFIX)}
 
 
-def transcript(docs, encryptor):
-	"""Messages of a session whose docs carry no ``message``: its prompts, replies and steers, as text."""
-	messages = []
-	for doc in docs:
-		role, prefix = _TEXT_TURNS.get(doc.get("ai_type"), (None, ""))
-		# A subagent's handback is a reply to its parent's tool call, not a turn of the conversation.
-		if role and doc.get("content") and "subagent_session_id" not in (doc.get("extra_data") or {}):
-			messages.append({"role": role, "content": encryptor.encrypt(prefix + doc["content"])})
-	return messages
+def message(doc, encryptor):
+	"""The message of a doc stored without one (no ``message`` field at all): a prompt, a reply or a steer the
+	run read, as text. None for any other doc."""
+	role, prefix = _TEXT_TURNS.get(doc.get("ai_type"), (None, ""))
+	if not role or doc.get("message") is not None or not doc.get("content"):
+		return None
+	# A subagent's handback is a reply to its parent's tool call, not a turn of the conversation; a steer nobody
+	# read yet is read by the run.
+	unread = doc["ai_type"] == "steer" and doc.get("status") != "consumed"
+	if unread or "subagent_session_id" in (doc.get("extra_data") or {}):
+		return None
+	return {"role": role, "content": encryptor.encrypt(prefix + doc["content"])}
+
+
+def repaired(message):
+	"""A copy of a stored message a provider accepts: tool-call arguments that are not JSON (cut to the size
+	limit by an earlier version) become a JSON object that holds them as text."""
+	message = dict(message)
+	if message.get("tool_calls"):
+		message["tool_calls"] = [_with_json_arguments(call) for call in message["tool_calls"]]
+	return message
+
+
+def _with_json_arguments(call):
+	arguments = (call.get("function") or {}).get("arguments")
+	try:
+		json.loads(arguments)
+	except TypeError:
+		return call
+	except ValueError:
+		return {**call, "function": {**call["function"], "arguments": json.dumps({"capped_arguments": arguments})}}
+	return call
 
 
 def report_path(folder):

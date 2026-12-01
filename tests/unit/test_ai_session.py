@@ -139,11 +139,12 @@ class TestLoadTranscript(unittest.TestCase):
 		self.assertEqual(session.history.messages, [])
 		self.assertEqual((session.mode, session.pinned, session.answer, session.approvals), ('', False, '', []))
 
-	def test_unreachable_store_is_a_store_without_the_session(self):
-		from secator.ai.session import load
-		session = load("s", _DownStore())
-		self.assertFalse(session.found)
-		self.assertEqual(session.history.messages, [])
+	def test_unreachable_store_is_an_error_not_an_empty_session(self):
+		from secator.ai.session import StoreError, load
+		with self.assertRaises(StoreError):
+			load("s", _DownStore())
+		with self.assertRaises(StoreError):
+			load("s", _DownStore(), celery_id="d1")
 
 	def test_subagent_docs_are_not_this_conversation(self):
 		"""A subagent stores its own conversation under the session id of its parent."""
@@ -352,7 +353,8 @@ class TestLoadEarlierVersions(unittest.TestCase):
 			_doc("prompt", 1, content="Hello"),
 			_doc("shell", 3, content="nmap -p- host"),
 			_doc("prompt", 4, content="Scan the target"),
-			_doc("steer", 4.5, content="only port 80"),
+			_doc("steer", 4.5, content="only port 80", status="consumed"),
+			_doc("steer", 4.6, content="not read yet", status="pending"),   # the run reads it
 			_doc("stopped", 5, content="What next?"),
 			_doc("response", 6, content="Found 2 open ports."),
 		])
@@ -381,13 +383,39 @@ class TestLoadEarlierVersions(unittest.TestCase):
 		])
 		self.assertEqual(_contents(session), ["exploit it", "done"])
 
-	def test_text_of_a_doc_is_not_read_once_any_doc_carries_a_message(self):
+	def test_each_doc_is_read_on_its_own_in_a_session_two_versions_wrote(self):
 		session = _load([
 			_doc("prompt", 1, content="shown text"),
-			_user(2, "stored message"),
-			_doc("response", 3, content="shown reply"),
+			_doc("response", 2, content="shown reply"),
+			_user(3, "stored message"),
+			_assistant(4, "stored reply"),
+		], encryptor=_TaggingEncryptor())
+		self.assertEqual(_contents(session), ["ENC(shown text)", "ENC(shown reply)", "stored message", "stored reply"])
+
+	def test_doc_stored_with_an_empty_message_is_no_turn(self):
+		"""A reply that is no message of the conversation (a handback, a declined call) is stored with `message: {}`."""
+		session = _load([_user(1, "go"), _doc("response", 2, content="'m' declined this turn (safety).", message={})])
+		self.assertEqual(_contents(session), ["go"])
+
+	def test_steer_read_by_an_earlier_version_follows_the_results_of_the_calls_then_running(self):
+		session = _load([
+			_user(1, "scan it"),
+			_assistant(2, calls=[("c1", "run_shell"), ("c2", "run_shell")]),
+			_doc("steer", 3, content="only port 443", status="consumed"),
+			_tool(4, "c1"), _tool(5, "c2"),
+			_assistant(6, "Done."),
 		])
-		self.assertEqual(_contents(session), ["stored message"])
+		self.assertEqual([m["role"] for m in session.history.messages], ["user", "assistant", "tool", "tool", "user", "assistant"])
+		self.assertEqual(session.history.messages[4]["content"], "[User interjected]: only port 443")
+
+	def test_arguments_cut_by_an_earlier_version_are_read_back_as_json(self):
+		cut = '{"command": "echo ' + "A" * 50 + "…[capped]"
+		calls = [{"id": "c1", "type": "function", "function": {"name": "run_shell", "arguments": cut}},
+		         {"id": "c2", "type": "function", "function": {"name": "run_shell", "arguments": '{"command": "id"}'}}]
+		stored = _doc("response", 2, message={"role": "assistant", "tool_calls": calls})
+		session = _load([_user(1, "go"), stored, _tool(3, "c1"), _tool(4, "c2")])
+		first, second = (call["function"]["arguments"] for call in session.history.messages[1]["tool_calls"])
+		self.assertEqual((json.loads(first), second), ({"capped_arguments": cut}, '{"command": "id"}'))
 
 	def test_follow_up_is_the_earlier_name_of_stopped(self):
 		session = _load([
@@ -615,7 +643,7 @@ class TestLoadDelivery(unittest.TestCase):
 		self.assertFalse(session.found)
 		self.assertEqual(session.history.messages, [])
 		self.assertEqual(store.ops, [("search", {
-			"_type": "ai", "_context.session_id": "s", "ai_type": "turn_completed",
+			"_type": "ai", "_context.session_id": "s", "ai_type": "turn_completed", "status": "completed",
 			"extra_data.turn_uuid": "delivery-1"})])
 		self.assertEqual(store.docs[1]["status"], "pending")
 
@@ -629,6 +657,49 @@ class TestLoadDelivery(unittest.TestCase):
 		session = load("s", FakeStore(docs), celery_id="delivery-1")
 		self.assertFalse(session.completed)
 		self.assertEqual(_contents(session), ["hi"])
+
+	def test_delivery_that_did_not_complete_runs_again_without_its_prompt_being_new(self):
+		from secator.ai.session import load, turn_marker
+		docs = [
+			_user(1, "hi", _context={"celery_id": "delivery-1"}),
+			{**turn_marker("delivery-1", "aborted", claim="c1").toDict(), "_context": {"session_id": "s"}},
+		]
+		session = load("s", FakeStore(docs), celery_id="delivery-1")
+		self.assertEqual((session.completed, session.delivered, _contents(session)), (False, True, ["hi"]))
+		self.assertFalse(load("s", FakeStore(docs), celery_id="delivery-2").delivered)
+
+	def test_first_claim_of_a_delivery_wins(self):
+		from secator.ai.session import claim_turn, release_turn
+		store = FakeStore()
+
+		def emit(item):
+			store.docs.append({**item.toDict(), "_context": {"session_id": "s"}})
+		self.assertTrue(claim_turn(store, "s", "d1", "first", emit))
+		self.assertFalse(claim_turn(store, "s", "d1", "second", emit))
+		self.assertTrue(claim_turn(store, "s", "d2", "other", emit))
+		statuses = lambda: {d["extra_data"]["claim"]: d["status"] for d in store.docs}  # noqa: E731
+		self.assertEqual(statuses(), {"first": "running", "second": "aborted", "other": "running"})
+		release_turn(store, "s", "d1", "first", False, emit)
+		self.assertTrue(claim_turn(store, "s", "d1", "third", emit))   # an aborted delivery can be taken again
+		release_turn(store, "s", "d1", "third", True, emit)
+		self.assertEqual(statuses(), {"first": "aborted", "second": "aborted", "other": "running", "third": "completed"})
+
+	def test_two_claims_written_at_once_have_one_winner(self):
+		from secator.ai.session import claim_turn, turn_marker
+		store = FakeStore()
+		for claim in ("b", "a"):
+			store.docs.append({**turn_marker("d1", "running", claim=claim).toDict(), "_timestamp": 5,
+			                   "_context": {"session_id": "s"}})
+		won = [claim_turn(store, "s", "d1", claim, lambda item: None) for claim in ("b", "a")]
+		self.assertEqual(won, [False, True])
+
+	def test_claim_that_never_reached_the_store_still_records_the_end(self):
+		from secator.ai.session import claim_turn, release_turn
+		store, out = FakeStore(), []
+		self.assertTrue(claim_turn(store, "s", "d1", "c1", out.append))
+		release_turn(store, "s", "d1", "c1", True, out.append)
+		self.assertEqual([(i.status, i.extra_data) for i in out], [
+			("running", {"turn_uuid": "d1", "claim": "c1"}), ("completed", {"turn_uuid": "d1"})])
 
 	def test_no_delivery_id_never_looks_for_a_marker(self):
 		store = FakeStore([_user(1, "hi"), _doc("turn_completed", 2, content="", extra_data={"turn_uuid": ""})])
