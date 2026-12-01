@@ -1049,6 +1049,11 @@ def _is_context_overflow(error):
 	return bool(ExceptionCheckers.is_error_str_context_window_exceeded(text) or _CONTEXT_OVERFLOW_RE.search(text))
 
 
+def _named(name):
+	"""Whether a tool call has a name a provider accepts."""
+	return isinstance(name, str) and bool(name)
+
+
 def _merge_choices(choices):
 	"""(content, tool_calls, finish_reason) of all ``choices`` (we never ask for ``n`` > 1).
 
@@ -1059,6 +1064,8 @@ def _merge_choices(choices):
 	content = '\n\n'.join(c.message.content for c in choices if c.message.content)
 	tool_calls, seen = [], set()
 	for tc in (tc for c in choices for tc in (getattr(c.message, 'tool_calls', None) or [])):
+		if not _named(tc.function.name):  # nothing can run it, and providers reject it in every later request
+			continue
 		tc_id = getattr(tc, 'id', None)
 		if tc_id is None or tc_id not in seen:  # an endpoint ignoring `n` could repeat a call
 			seen.add(tc_id)
@@ -1167,6 +1174,19 @@ def call_llm(
 	for msg in kwargs["messages"]:
 		if msg.get("role") == "assistant" and ("content" not in msg or (msg.get("tool_calls") and msg["content"] == "")):
 			msg["content"] = None
+
+	# A call without a name (stored before it was dropped on receipt) fails every request: leave it
+	# out, and its result with it (below).
+	messages = []
+	for msg in kwargs["messages"]:
+		if msg.get("role") == "assistant" and msg.get("tool_calls"):
+			calls = [tc for tc in msg["tool_calls"] if _named((tc.get("function") or {}).get("name"))]
+			if len(calls) < len(msg["tool_calls"]):
+				msg = {k: v for k, v in msg.items() if k != "tool_calls"} | ({"tool_calls": calls} if calls else {})
+				if not calls and not msg.get("content"):
+					continue
+		messages.append(msg)
+	kwargs["messages"] = messages
 
 	# Sanitize orphan tool_use blocks (Anthropic requires every tool_use to have
 	# a matching tool_result). Safety net in case the caller bypassed ChatHistory.

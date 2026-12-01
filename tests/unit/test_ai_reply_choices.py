@@ -170,3 +170,34 @@ def test_never_split_on_other_routes(monkeypatch):
 				u.call_llm([dict(m) for m in HISTORY], model, api_key='k')
 			assert len(completion.call_args.kwargs['messages']) == len(HISTORY)
 		assert completion.call_count == 3
+
+
+def _nameless(id):
+	return {'id': id, 'type': 'function', 'function': {'name': None, 'arguments': '{"name": "nmap"}'}}
+
+
+def test_tool_call_without_a_name_is_dropped(gateway):
+	"""An endpoint returning a parallel call without a name: the named calls are kept, it is not."""
+	gateway.lossy = False
+	gateway.choices.append([{'finish_reason': 'tool_calls', 'message': {
+		'role': 'assistant', 'content': 'Both at once.', 'tool_calls': [_tc('call_Ab1'), _nameless('call_Cd2')]}}])
+	res = _call(gateway, [{'role': 'user', 'content': 'scan'}])
+	assert [tc.id for tc in res['tool_calls']] == ['call_Ab1']
+
+
+def test_stored_call_without_a_name_is_not_sent_with_its_result(gateway):
+	"""A history that already holds a nameless call (and its result) recovers instead of failing every request."""
+	gateway.lossy = False
+	gateway.choices.append(DONE)
+	history = [
+		{'role': 'user', 'content': 'scan'},
+		{'role': 'assistant', 'content': None, 'tool_calls': [_tc('call_Ab1'), _nameless('call_Cd2')]},
+		{'role': 'tool', 'tool_call_id': 'call_Ab1', 'content': 'ok'},
+		{'role': 'tool', 'tool_call_id': 'call_Cd2', 'content': 'unknown tool'},
+		{'role': 'assistant', 'content': None, 'tool_calls': [_nameless('call_Ef3')]},
+		{'role': 'tool', 'tool_call_id': 'call_Ef3', 'content': 'unknown tool'},
+		{'role': 'user', 'content': 'recap'},
+	]
+	assert _call(gateway, history)['content'] == 'Done.'
+	assert _shape(gateway.requests[-1]['messages']) == [
+		('user', True, []), ('assistant', False, ['call_Ab1']), ('tool', True, []), ('user', True, [])]
