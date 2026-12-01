@@ -56,7 +56,7 @@ class ScriptedModel:
 			ph = self.parent_ph
 			return _call(self.calls, "run_subagent", {
 				"objective": f"Log in to http://{ph['HOST']}:8080/admin as admin with {ph['PASSWORD']}",
-				"targets": [ph["HOST"]], "description": "Check admin login", "mode": "exploit"})
+				"targets": [ph["HOST"]], "description": "Check admin login", "mode": "exploit", "background": False})
 		return _call(self.calls, "stop", {"reason": "parent done"})
 
 
