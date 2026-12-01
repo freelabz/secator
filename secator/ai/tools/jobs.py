@@ -55,6 +55,7 @@ class Jobs:
 		self.limit = CONFIG.addons.ai.background_max_jobs
 		self.jobs = {}
 		self.lost = ""        # note about the jobs of an earlier run that never ended, for the next turn
+		self.lock = threading.Lock()   # the calls of a batch submit and read from their own threads
 
 	def running(self):
 		return [job for job in self.jobs.values() if job.running]
@@ -68,13 +69,14 @@ class Jobs:
 
 	def submit(self, call, ctx):
 		"""Start an admitted call as a job; yields its first record, which is the call's result."""
-		if len(self.running()) >= self.limit:
-			raise ToolError(
-				f"Too many background jobs running ({len(self.running())}/{self.limit}). Cancel one you no longer need "
-				"with cancel_background_job, run this call in the foreground (background=false), or start it once a "
-				"job has ended.")
-		job_id = f"bg-{len(self.jobs) + 1}"
-		job = self.jobs[job_id] = Job(job_id, call, recorded=RUNNING)
+		with self.lock:
+			if len(self.running()) >= self.limit:
+				raise ToolError(
+					f"Too many background jobs running ({len(self.running())}/{self.limit}). Cancel one you no longer "
+					"need with cancel_background_job, run this call in the foreground (background=false), or start it "
+					"once a job has ended.")
+			job_id = f"bg-{len(self.jobs) + 1}"
+			job = self.jobs[job_id] = Job(job_id, call, recorded=RUNNING)
 		started = job.record(result_context(call, ctx), (
 			f"Started background job {job.id}: {lookup(call.name).label(call)}. It runs while you go on; read its "
 			f"results with check_background_jobs(job_ids=['{job.id}'])."))
@@ -114,10 +116,11 @@ class Jobs:
 	def read(self, job, ctx):
 		"""What the model has not read of a job; a job read after it ended leaves the status block."""
 		from secator.ai.tools.pipeline import _reads
-		ended = not job.running  # before the items: a job ends after its last item
-		new = job.items[job.read:]
-		job.read += len(new)
-		job.seen = job.seen or ended
+		with self.lock:
+			ended = not job.running  # before the items: a job ends after its last item
+			new = job.items[job.read:]
+			job.read += len(new)
+			job.seen = job.seen or ended
 		return [item for item in new if _reads(item, ctx)]
 
 	def drain(self, ctx):

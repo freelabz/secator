@@ -16,7 +16,7 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai.session import load
 	from secator.ai.tools import base
 	from secator.ai.tools.base import BaseTool, Call
-	from secator.ai.tools.jobs import ENDED, Jobs
+	from secator.ai.tools.jobs import ENDED, Job, Jobs
 	from secator.config import CONFIG
 	from secator.output_types import Ai, Error, Info, Tag
 	from tests.unit.test_ai_agent import make_run, pauses, started, step  # noqa: F401
@@ -67,6 +67,19 @@ def ended(job, timeout=5):
 	job.thread.join(timeout)
 	assert not job.thread.is_alive()
 	return job
+
+
+def first_waits_for_second(seconds=1):
+	"""A hook whose first call waits for a second, concurrent one (or ``seconds``, when a lock keeps it out)."""
+	calls, second = [], threading.Event()
+
+	def hook():
+		calls.append(1)
+		if len(calls) == 1:
+			second.wait(seconds)
+		else:
+			second.set()
+	return hook
 
 
 def check(ctx, call_id='chk', **args):
@@ -125,6 +138,19 @@ class TestSubmit:
 		assert 'Too many background jobs running (1/1)' in outcome.results[1].content
 		assert list(ctx.jobs.jobs) == ['bg-1']
 
+	def test_the_calls_of_a_batch_get_one_job_each(self, slow):
+		"""Two background calls of one batch submit from two threads at once."""
+		ctx, hook = jobs_context(), first_waits_for_second()
+
+		def job(*args, **kwargs):  # after the job id is taken, before the job is registered
+			hook()
+			return Job(*args, **kwargs)
+		with mock.patch('secator.ai.tools.jobs.Job', job):
+			run([tool_call(f'c{i}', 'slow_test', {'background': True}) for i in (1, 2)], ctx)
+		slow.set()
+		assert sorted(ctx.jobs.jobs) == ['bg-1', 'bg-2']
+		assert sorted(job.call.id for job in ctx.jobs.jobs.values()) == ['c1', 'c2']
+
 	def test_admission_is_the_same_as_in_the_foreground(self, slow):
 		"""A denied background call is never submitted."""
 		ctx = jobs_context(permission_engine=None)
@@ -159,6 +185,24 @@ class TestRead:
 		assert [r.get('name') for r in check(ctx)['results']] == [None, 'first']
 		assert 'bg-1 [running' in ctx.jobs.status()
 		slow.set()
+
+	def test_two_checks_of_one_batch_read_each_item_once(self, slow):
+		"""Two checks of one batch read the same job from two threads at once."""
+		ctx = jobs_context()
+		run([tool_call('c1', 'slow_test', {'text': 'v', 'background': True})], ctx)
+		slow.set()
+		job, hook = ended(ctx.jobs.jobs['bg-1']), first_waits_for_second()
+
+		class Items(list):
+			def __getitem__(self, key):  # the slice of what is unread
+				hook()
+				return super().__getitem__(key)
+		job.items = Items(job.items)
+		_, outcome = run([tool_call(f'chk{i}', 'check_background_jobs', {'job_ids': ['bg-1']}) for i in (1, 2)], ctx)
+		read = [r.get('name') for result in outcome.results for r in json.loads(
+			result.content.split('\n', 1)[1].rsplit('\n', 1)[0])['results'] if r.get('name')]
+		assert sorted(read) == ['first', 'last']
+		assert job.read == len(job.items)
 
 	@pytest.mark.parametrize('args, expected', [
 		({'job_ids': ['bg-9']}, "Unknown background job(s): ['bg-9']"),
