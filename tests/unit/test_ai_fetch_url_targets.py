@@ -90,7 +90,8 @@ def test_redirect_to_a_denied_host_is_not_followed():
 	assert requested == ['https://docs.test/go']
 	[error] = [i for i in items if isinstance(i, Error)]
 	assert 'meta.test' in error.message and 'Denied by rule: target(meta.test)' in error.message
-	assert json.loads(outcome.results[0].content)['status'] == 'error'
+	body = outcome.results[0].content.removeprefix('<workspace_data>').removesuffix('</workspace_data>')
+	assert json.loads(body)['status'] == 'error'
 
 
 @pytest.mark.parametrize('fault', [ValueError('bad'), OSError('no answer')])

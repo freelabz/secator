@@ -316,6 +316,7 @@ class TestResults:
 
 	@pytest.mark.parametrize('name, args, fenced', [
 		('query_workspace', {'query': {'_type': 'vulnerability'}}, True),
+		('fetch_url', {'url': 'https://example.com'}, True),
 		('add_finding', {'_type': 'vulnerability', 'name': 'X'}, False),
 	])
 	def test_stored_data_is_fenced_as_data(self, context, name, args, fenced):
