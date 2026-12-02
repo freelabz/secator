@@ -26,7 +26,7 @@ from textual.widgets.option_list import Option
 from secator.ai.interactivity import DISMISS_ANSWER
 from secator.tui.render import finding_text, message_text
 from secator.tui.widgets import (
-	BackBar, BlockPanel, ChoicePrompt, ConversationScroll, Grip, LevelLine, PermissionPrompt, PromptInput,
+	BackBar, BlockPanel, ChoicePrompt, ConversationScroll, Grip, LevelLine, MetaBar, PermissionPrompt, PromptInput,
 	RunnerPanel, SelectableStatic, SlashCommand, slash_command_help, slash_help)
 
 
@@ -334,7 +334,7 @@ class TUIApp(App):
 		# meta bar: left = guardrail setting + current mode (cyclable via Shift+Tab /
 		# Ctrl+T on the main conversation; read-only in a subagent drill-in);
 		# right = main-loop model + % of its context window used.
-		yield Horizontal(
+		yield MetaBar(
 			Static("", id="meta-left"),
 			Static("", id="meta-right"),
 			id="meta-bar",
@@ -927,6 +927,7 @@ class TUIApp(App):
 	@staticmethod
 	def _workspace_text(name, max_len=24) -> str:
 		"""Workspace segment for the meta bar, shown after the mode: long names truncated."""
+		name = str(name or "")
 		if not name:
 			return ""
 		if len(name) > max_len:
@@ -968,7 +969,7 @@ class TUIApp(App):
 		for hints in ((" [#5b6070](shift+tab)[/]", " [#5b6070](ctrl+t)[/]"), ("", "")):
 			left_text = Text.from_markup(
 				f"{danger}{hints[0]}   [#3a4150]·[/]   {mode_seg}{hints[1]}{workspace}{extra}")
-			if left_text.cell_len < self.size.width - 2 - right_text.cell_len:
+			if left_text.cell_len <= left.parent.content_size.width - right_text.cell_len:
 				break
 		left.update(left_text)
 		right.update(right_text)
@@ -978,12 +979,9 @@ class TUIApp(App):
 		"""Extra markup appended to the main meta bar (frontend-specific indicators)."""
 		return ""
 
-	def on_resize(self, _event) -> None:
-		self.call_after_refresh(self._render_meta)   # the meta bar adapts to the width
-
 	def tui_set_meta(self, dangerous=None, mode=None, mode_is_auto=None, ctx_pct=None,
 	                 is_subagent=False, sid=None, model=None, workspace=None) -> None:
-		"""Thread-safe: the runner reports its live guardrail/mode/context/model state each turn."""
+		"""Thread-safe: the runner reports its live guardrail/mode/context/model/workspace state."""
 		self.call_from_thread(
 			self._set_meta, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model, workspace)
 

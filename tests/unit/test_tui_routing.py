@@ -901,6 +901,11 @@ async def _meta_bar_narrow_body():
 		await pilot.resize_terminal(160, 24)
 		await pilot.pause(0.02)
 		assert "(shift+tab)" in str(left.render()) and "(ctrl+t)   ·   workspace: acme-demo" in str(left.render())
+		# a side panel narrows the bar the same way
+		await pilot.resize_terminal(130, 24)
+		app.query_one("#findings-panel").display = True
+		await pilot.pause(0.05)
+		assert str(left.render()) == "▶▶ guardrails enforced   ·   mode: scan   ·   workspace: acme-demo"
 
 
 def test_meta_bar_drops_key_hints_when_narrow():
