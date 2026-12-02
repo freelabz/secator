@@ -37,6 +37,7 @@ class FakeApi:
 	def __init__(self, states=(SUCCESS,), items=(), create=(200, {'id': RUN_ID, 'type': 'task', 'celery_id': 'c1'})):
 		self.states, self.items, self.create = list(states), list(items), create
 		self.calls = []
+		self.search_status = 200
 
 	def request(self, method, url, data=None, **kwargs):
 		path = url[len(API) + 1:]
@@ -45,6 +46,8 @@ class FakeApi:
 			return _response(200, [{'_id': WS_ID, 'name': 'ws'}])
 		if (method, path) == ('POST', 'runners'):
 			self.created = json.loads(data)
+			if self.create is KeyboardInterrupt:
+				raise KeyboardInterrupt
 			return _response(*self.create)
 		if (method, path) == ('GET', f'runner/{RUN_ID}?type=task'):
 			state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
@@ -53,6 +56,8 @@ class FakeApi:
 			return _response(200, {'_id': RUN_ID, **state})
 		if method == 'POST' and path.startswith('findings/_search?'):
 			self.query = json.loads(data)
+			if self.search_status != 200:
+				return _response(self.search_status, {'detail': 'search failed'})
 			params = dict(p.split('=') for p in path.split('?')[1].split('&'))
 			skip, limit = int(params['skip']), int(params['limit'])
 			# Items are stored while the run is not done: none is visible on its first read.
@@ -80,6 +85,7 @@ def run():
 			mock.patch('secator.query.api._session.request', side_effect=fake.request),
 			mock.patch.object(api, 'console', Console(file=err)),
 			mock.patch.object(remote, 'console', Console(file=err, width=500)),
+			mock.patch.object(remote, 'console_stdout', Console(file=out, width=500)),
 			mock.patch.object(remote, 'sleep', side_effect=sleep),
 			mock.patch('sys.stdout', out),
 		]
@@ -106,7 +112,7 @@ def test_run_is_created_then_followed_to_success(run):
 	assert (fake.created['config']['name'], fake.created['config']['type']) == ('httpx', 'task')
 	# Followed through the API: the run's items are read by its id and printed once.
 	assert fake.query['_context.task_id'] == RUN_ID
-	assert err.count('http://example.com') == 1
+	assert out.count('http://example.com') == 1 and 'http://example.com' not in err
 	assert 'runs remotely' in err and 'may consume remote quota' in err
 	assert 'finished with status SUCCESS' in err
 	assert fake.count('GET', f'runner/{RUN_ID}/stop') == 0
@@ -116,6 +122,46 @@ def test_items_are_printed_as_json_lines(run):
 	code, out, err = run(FakeApi(states=[RUNNING, SUCCESS], items=[URL]), opts={'print_json': True})
 	assert code == 0
 	assert [json.loads(line) for line in out.splitlines()] == [URL]
+
+
+def test_every_page_of_items_is_read(run):
+	items = [{**URL, '_uuid': f'u{i}', 'url': f'http://example.com/{i}'} for i in range(250)]
+	code, out, err = run(FakeApi(states=[RUNNING, RUNNING, SUCCESS], items=items), opts={'print_raw': True})
+	assert code == 0
+	assert out.splitlines() == [item['url'] for item in items]
+	assert 'returned 250 items' in err
+
+
+def test_items_hidden_by_print_options_are_not_printed(run):
+	stat = {'_type': 'stat', '_uuid': 's1', 'name': 'httpx', 'pid': 1, 'cpu': 1, 'memory': 1}
+	code, out, err = run(FakeApi(states=[RUNNING, SUCCESS], items=[stat, URL]), opts={'print_stat': False})
+	assert code == 0
+	assert 'http://example.com' in out and 'pid' not in out
+
+
+def test_run_ends_on_a_final_status(run):
+	code, out, err = run(FakeApi(states=[RUNNING, {'status': 'REVOKED', 'done': False}]))
+	assert code == 1
+	assert 'finished with status REVOKED' in err
+
+
+def test_failed_read_of_the_final_items_is_not_a_success(run):
+	fake = FakeApi(states=[SUCCESS], items=[URL])
+	fake.search_status = 500
+	code, out, err = run(fake)
+	assert code == 1
+	assert 'no longer followed' in err and 'may still be running' in err
+
+
+def test_markup_sent_by_the_api_is_printed_literally(run):
+	failure = {'status': 'FAILURE', 'done': True, 'errors': [{'message': 'boom [/x] [bold red]'}]}
+	title = {**URL, 'title': 'page [/oops]'}
+	code, out, err = run(FakeApi(states=[RUNNING, failure], items=[title]))
+	assert code == 1
+	assert 'boom [/x] [bold red]' in err
+	assert 'http://example.com' in out
+	code, out, err = run(FakeApi(create=(400, {'detail': 'bad [/target]'})))
+	assert code == 1 and 'bad [/target]' in err
 
 
 def test_failed_run_exits_non_zero(run):
@@ -138,6 +184,14 @@ def test_interrupt_asks_the_api_to_stop_the_run(run):
 	code, out, err = run(fake, sleep=KeyboardInterrupt)
 	assert code == remote.EXIT_INTERRUPTED
 	assert fake.calls[-1] == ('GET', f'runner/{RUN_ID}/stop?type=task')
+
+
+def test_interrupt_while_creating_the_run_is_reported(run):
+	fake = FakeApi(create=KeyboardInterrupt)
+	code, out, err = run(fake)
+	assert code == remote.EXIT_INTERRUPTED
+	assert 'may have been created' in err
+	assert fake.count('GET', 'runner/') == 0
 
 
 def test_api_refusal_is_reported(run):
@@ -164,7 +218,7 @@ def test_unreadable_run_is_given_up(run):
 	assert fake.count('GET', f'runner/{RUN_ID}?') == remote.MAX_READ_FAILURES
 
 
-@pytest.mark.parametrize('case', ['option', 'target', 'output', 'sync', 'dry_run', 'ai'])
+@pytest.mark.parametrize('case', ['option', 'target', 'output', 'fmt', 'sync', 'dry_run', 'ai'])
 def test_what_cannot_travel_is_refused(run, tmp_path, case):
 	local = tmp_path / 'local.txt'
 	local.write_text('admin\n')
@@ -172,6 +226,7 @@ def test_what_cannot_travel_is_refused(run, tmp_path, case):
 		'option': {'run_opts': {'wordlist': str(local)}},
 		'target': {'inputs': [str(tmp_path)]},
 		'output': {'opts': {'output': 'json'}},
+		'fmt': {'opts': {'print_format': '{url}'}},
 		'sync': {'opts': {'sync': True}},
 		'dry_run': {'opts': {'dry_run': True}},
 		'ai': {'name': 'ai'},
@@ -183,6 +238,16 @@ def test_what_cannot_travel_is_refused(run, tmp_path, case):
 	if case in ('option', 'target'):
 		assert tmp_path.name in err.replace('\n', '')
 	assert fake.calls == []
+
+
+def test_option_values_that_are_not_strings_are_never_paths(run, tmp_path, monkeypatch):
+	(tmp_path / '5').write_text('')
+	(tmp_path / 'True').write_text('')
+	monkeypatch.chdir(tmp_path)
+	fake = FakeApi()
+	code, out, err = run(fake, run_opts={'rate_limit': 5, 'follow_redirect': True})
+	assert code == 0
+	assert fake.created['run_opts'] == {'rate_limit': 5, 'follow_redirect': True}
 
 
 def test_api_addon_must_be_configured(run):
