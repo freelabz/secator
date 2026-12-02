@@ -10,6 +10,7 @@ from secator.decorators import task
 from secator.definitions import URL
 from secator.output_types import Info
 from secator.runners import PythonRunner
+from secator.tasks import nmap
 
 
 @task()
@@ -32,6 +33,11 @@ class TestMultipleInvalidTargets(unittest.TestCase):
             runner.inputs, [],
             f"Both invalid targets should be ignored, got leftover: {runner.inputs}"
         )
+
+    def test_leading_dash_target_ignored(self):
+        """A target starting with '-' would be read as an option by the tool, even if its type is supported."""
+        runner = nmap(['-x', '127.0.0.1'])
+        self.assertEqual(runner.inputs, ['127.0.0.1'])
 
 
 if __name__ == '__main__':

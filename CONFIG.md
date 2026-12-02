@@ -172,6 +172,7 @@ Celery distributed task queue settings.
 | `celery.result_backend` | `string` | `file://{dirs.celery_results}` | Result backend URL |
 | `celery.result_backend_transport_options` | `string` | `''` | JSON backend transport options |
 | `celery.result_expires` | `int` | `86400` | Result TTL in seconds (1 day) |
+| `celery.result_extended` | `bool` | `false` | Also store each task's name, args, kwargs, worker, retries and queue in the result backend |
 | `celery.override_default_logging` | `bool` | `true` | Override Celery logging |
 
 ### Task Behavior
@@ -572,7 +573,6 @@ Optional integrations and addon configurations.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `addons.mongodb.enabled` | `bool` | `false` | Enable MongoDB integration |
 | `addons.mongodb.url` | `string` | `mongodb://localhost` | Connection URL |
 | `addons.mongodb.max_pool_size` | `int` | `10` | Max connection pool size |
 | `addons.mongodb.server_selection_timeout_ms` | `int` | `5000` | Server selection timeout (ms) |
@@ -708,7 +708,6 @@ addons:
 ```yaml
 addons:
   mongodb:
-    enabled: true
     url: mongodb://localhost:27017/secator
     max_items: 10000
   discord:
@@ -946,7 +945,6 @@ providers:
 
 addons:
   mongodb:
-    enabled: true
     url: mongodb://localhost:27017/secator
     max_items: 10000
   discord:
@@ -975,4 +973,9 @@ loading: the key is ignored with a one-time notice, and `secator config` drops i
 `wordlists.lists`, `addons.gdrive.enabled`, `addons.gcs.enabled`, `addons.worker` (the whole section),
 `addons.mongodb.update_frequency` (use `runners.backend_update_frequency`), `addons.sqlite.enabled`,
 `addons.ai.enabled`, `addons.ai.max_tokens`, `addons.ai.max_results`, `addons.discord.enabled`,
-`addons.api.enabled`. Drivers and exporters are selected with `--driver` / `-o` or `drivers.defaults`.
+`addons.api.enabled`, `addons.mongodb.enabled` (use `celery.result_extended` to store extended task results).
+Drivers and exporters are selected with `--driver` / `-o` or `drivers.defaults`.
+
+`addons.mongodb.enabled` used to turn Celery's extended results **off** when set (they were on by default).
+Extended results are now off by default: set `celery.result_extended: true` to keep the old default behaviour.
+A config that had `addons.mongodb.enabled: true` needs no change.

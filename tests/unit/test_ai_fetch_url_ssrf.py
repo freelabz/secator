@@ -1,6 +1,9 @@
 """fetch_url: optional strict SSRF mode, clearer errors, dedicated web proxy."""
+import ipaddress
 import socket
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from secator.definitions import ADDONS_ENABLED
@@ -15,6 +18,7 @@ class _Resp:
 	"""Minimal streamed response stand-in for session.get()."""
 	status_code = 200
 	is_redirect = False
+	url = 'https://example.com/'
 	encoding = 'utf-8'
 
 	def __init__(self, body=b'<html><title>T</title><body>hello</body></html>'):
@@ -130,11 +134,36 @@ class TestStrictOn(unittest.TestCase):
 		self.assertIn('could not resolve host github.com', reason)
 		self.assertIn('addons.ai.web_proxy_url', reason)
 
-	def test_unresolvable_host_with_proxy_message(self):
-		with mock.patch('socket.getaddrinfo', side_effect=socket.gaierror(-2, 'nope')):
-			ok, reason = is_safe_public_url('https://github.com/', strict=True, proxied=True)
-		self.assertFalse(ok)
-		self.assertIn('requires local DNS', reason)
+	def test_proxied_hostname_not_resolved_locally(self):
+		with mock.patch('socket.getaddrinfo', side_effect=AssertionError('no DNS expected')), \
+			mock.patch('requests.Session.get', autospec=True, return_value=_Resp()) as get:
+			result, err = fetch_url('https://github.com/', strict=True, proxy_url='http://10.0.0.1:3128')
+		self.assertIsNone(err)
+		self.assertEqual(get.call_args.args[0].proxies['https'], 'http://10.0.0.1:3128')
+
+	def test_proxied_private_literal_blocked(self):
+		with mock.patch('requests.Session.get') as get:
+			for url in ('http://169.254.169.254/', 'http://127.0.0.1/'):
+				result, err = fetch_url(url, strict=True, proxy_url='http://10.0.0.1:3128')
+				self.assertIn('blocked to prevent SSRF', err)
+		get.assert_not_called()
+
+	def test_redirect_to_private_address_blocked(self):
+		redirect = _Resp()
+		redirect.status_code, redirect.headers, redirect.close = 302, {'location': 'http://127.0.0.1/'}, mock.Mock()
+		redirect.is_redirect = True
+		with mock.patch('requests.Session.get', return_value=redirect) as get:
+			result, err = fetch_url('http://140.82.112.3/', strict=True, proxy_url='http://10.0.0.1:3128')
+		self.assertIn("refused to fetch 'http://127.0.0.1/'", err)
+		self.assertEqual(get.call_count, 1)
+		redirect.close.assert_called_once()
+
+	def test_local_resolving_socks_proxy_still_checked(self):
+		with mock.patch.object(fu, 'check_proxy_url', return_value=None), \
+			mock.patch('socket.getaddrinfo', return_value=_gai('10.1.2.3')), mock.patch('requests.Session.get') as get:
+			result, err = fetch_url('https://evil.example/', strict=True, proxy_url='socks5://10.0.0.1:1080')
+		self.assertIn('resolves to a private/non-public address 10.1.2.3', err)
+		get.assert_not_called()
 
 	def test_peer_validation_adapter_without_proxy(self):
 		s = _build_session(strict=True)
@@ -144,11 +173,107 @@ class TestStrictOn(unittest.TestCase):
 		s = _build_session(strict=True, proxy_url='http://10.0.0.1:3128')
 		self.assertNotIsInstance(s.get_adapter('https://x/'), fu._PeerValidatingHTTPAdapter)
 
-	def test_strict_proxy_fetch_when_resolvable(self):
-		with mock.patch('socket.getaddrinfo', return_value=_gai('140.82.112.3')), \
-			mock.patch('requests.Session.get', return_value=_Resp()):
-			result, err = fetch_url('https://github.com/', strict=True, proxy_url='http://10.0.0.1:3128')
+
+class _Handler(BaseHTTPRequestHandler):
+	def do_GET(self):
+		self.server.hits.append((self.path, self.headers.get('Host')))
+		body = b'<html><title>Local</title><body>ok</body></html>'
+		self.send_response(200)
+		self.send_header('Content-Type', 'text/html')
+		self.send_header('Content-Length', str(len(body)))
+		self.end_headers()
+		self.wfile.write(body)
+
+	def log_message(self, *args):
+		pass
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestPinnedAddress(unittest.TestCase):
+	"""Strict mode connects to the address it checked, never to a later lookup's answer."""
+
+	# Used only as a lookup answer that passes the public check; never contacted.
+	PUBLIC = '93.184.215.14'
+
+	def setUp(self):
+		self.server = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+		self.server.hits = []
+		self.port = self.server.server_address[1]
+		threading.Thread(target=self.server.serve_forever, daemon=True).start()
+		self.addCleanup(self.server.server_close)
+		self.addCleanup(self.server.shutdown)
+
+	def _lookups(self, *answers):
+		"""Patch getaddrinfo: hostname lookups get ``answers`` in order (last one repeats);
+		IP literals resolve to themselves. Returns the patcher and the list of looked-up hostnames."""
+		names = []
+
+		def fake(host, port, *args, **kwargs):
+			try:
+				ipaddress.ip_address(host)
+				addr = host
+			except ValueError:
+				names.append(host)
+				addr = answers[min(len(names), len(answers)) - 1]
+			return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (addr, port or 0))]
+		return mock.patch('socket.getaddrinfo', side_effect=fake), names
+
+	def test_later_lookup_to_loopback_refused_before_connect(self):
+		lookups, _ = self._lookups(self.PUBLIC, '127.0.0.1')
+		with lookups, mock.patch('urllib3.util.connection.create_connection') as connect:
+			result, err = fetch_url(f'http://example.com:{self.port}/', strict=True, proxy_url='')
+		self.assertIsNone(result)
+		self.assertEqual(
+			err, f"refused to fetch 'http://example.com:{self.port}/': "
+			'host example.com resolves to a non-public address (blocked to prevent SSRF)')
+		connect.assert_not_called()
+		self.assertEqual(self.server.hits, [])
+
+	def test_connects_to_checked_address_keeping_host(self):
+		# Treat the local test server as public so the full strict path runs without network.
+		from urllib3.util import connection
+		lookups, names = self._lookups('127.0.0.1')
+		with lookups, mock.patch.object(fu, '_ip_is_public', return_value=True), \
+			mock.patch('urllib3.util.connection.create_connection', wraps=connection.create_connection) as connect:
+			result, err = fetch_url(f'http://example.com:{self.port}/page', strict=True, proxy_url='')
 		self.assertIsNone(err)
+		self.assertEqual(result['title'], 'Local')
+		self.assertEqual(connect.call_args.args[0], ('127.0.0.1', self.port))
+		self.assertEqual(names, ['example.com', 'example.com'])  # pre-check + connection, nothing after
+		self.assertEqual(self.server.hits, [('/page', f'example.com:{self.port}')])
+
+	def test_strict_off_not_pinned(self):
+		lookups, _ = self._lookups('127.0.0.1')
+		with lookups:
+			result, err = fetch_url(f'http://example.com:{self.port}/', strict=False, proxy_url='')
+		self.assertIsNone(err)
+		self.assertEqual(result['title'], 'Local')
+
+	def test_https_refused_before_tls(self):
+		lookups, _ = self._lookups('10.0.0.5')
+		conn = fu._PinnedHTTPSConnection('example.com', 443)
+		with lookups, mock.patch('urllib3.util.connection.create_connection') as connect:
+			with self.assertRaises(fu._NonPublicAddress):
+				conn.connect()
+		connect.assert_not_called()
+
+	def test_unresolvable_at_connect(self):
+		conn = fu._PinnedHTTPConnection('example.com', 80)
+		with mock.patch('socket.getaddrinfo', side_effect=socket.gaierror(-2, 'nope')), \
+			mock.patch('urllib3.util.connection.create_connection') as connect:
+			with self.assertRaises(socket.gaierror):
+				conn.connect()
+		connect.assert_not_called()
+
+	def test_pools_use_pinned_connections(self):
+		pm = _build_session(strict=True).get_adapter('https://x/').poolmanager
+		self.assertIs(pm.connection_from_url('https://example.com/').ConnectionCls, fu._PinnedHTTPSConnection)
+		self.assertIs(pm.connection_from_url('http://example.com/').ConnectionCls, fu._PinnedHTTPConnection)
+
+	def test_addresses_tried_in_resolver_order(self):
+		infos = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (a, 0)) for a in ('198.51.100.9', '192.0.2.1', '198.51.100.9')]
+		with mock.patch('socket.getaddrinfo', return_value=infos):
+			self.assertEqual(fu._resolve('example.com'), ['198.51.100.9', '192.0.2.1'])
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -217,3 +342,137 @@ class TestConfigKeys(unittest.TestCase):
 		cfg = SecatorConfig()
 		self.assertFalse(cfg.addons.ai.fetch_url_ssrf_protection)
 		self.assertEqual(cfg.addons.ai.web_proxy_url, '')
+
+
+def _cert_verify_error():
+	"""A requests SSLError shaped like a real certificate failure behind a TLS-intercepting proxy:
+	requests SSLError -> urllib3 MaxRetryError -> urllib3 SSLError -> ssl.SSLCertVerificationError
+	(whose ``reason`` is the str 'CERTIFICATE_VERIFY_FAILED')."""
+	import ssl
+	from urllib3.exceptions import MaxRetryError, SSLError as Urllib3SSLError
+	cert_err = ssl.SSLCertVerificationError(
+		1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate')
+	cert_err.reason = 'CERTIFICATE_VERIFY_FAILED'
+	u3 = Urllib3SSLError(cert_err)
+	u3.__cause__ = cert_err
+	retry = MaxRetryError(None, '/security/vulnerabilities_24.html', reason=u3)
+	return requests.exceptions.SSLError(retry), cert_err
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestTlsErrors(unittest.TestCase):
+
+	def test_exc_chain_skips_str_reason(self):
+		exc, cert_err = _cert_verify_error()
+		self.assertIsInstance(cert_err.reason, str)
+		chain = list(fu._exc_chain(exc))
+		self.assertIn(cert_err, chain)
+		self.assertTrue(all(isinstance(e, BaseException) for e in chain))
+
+	def test_is_dns_failure_false_for_cert_error(self):
+		exc, _ = _cert_verify_error()
+		self.assertFalse(fu._is_dns_failure(exc))
+
+	def test_fetch_url_cert_error_message(self):
+		exc, _ = _cert_verify_error()
+		for proxy in ('', 'http://corp-proxy:3128'):
+			with mock.patch('requests.Session.get', side_effect=exc):
+				result, err = fetch_url('https://example.com/', strict=False, proxy_url=proxy)
+			self.assertIsNone(result)
+			self.assertIn("failed to fetch 'https://example.com/'", err)
+			self.assertIn('TLS certificate verification failed', err)
+			self.assertIn('SSL_VERIFY=False', err)
+			self.assertIn('REQUESTS_CA_BUNDLE', err)
+
+	def test_fetch_url_other_ssl_error_str_reason(self):
+		import ssl
+		from urllib3.exceptions import MaxRetryError
+		inner = ssl.SSLError(1, '[SSL: WRONG_VERSION_NUMBER] wrong version number')
+		inner.reason = 'WRONG_VERSION_NUMBER'
+		exc = requests.exceptions.SSLError(MaxRetryError(None, '/', reason=inner))
+		with mock.patch('requests.Session.get', side_effect=exc):
+			result, err = fetch_url('https://example.com/', strict=False, proxy_url='')
+		self.assertIsNone(result)
+		self.assertTrue(err.startswith("failed to fetch 'https://example.com/'"))
+		self.assertNotIn('verification failed', err)
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestSslVerify(unittest.TestCase):
+
+	def _env(self, **env):
+		"""Set ``env``; SSL_VERIFY / REQUESTS_CA_BUNDLE are unset unless given. Restored on cleanup."""
+		import os
+		patcher = mock.patch.dict('os.environ', env)
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		for k in ('SSL_VERIFY', 'REQUESTS_CA_BUNDLE'):
+			if k not in env:
+				os.environ.pop(k, None)
+
+	def test_verify_on_by_default(self):
+		self._env()
+		self.assertIs(fu.ai_web_verify(), True)
+		self.assertIs(_build_session(strict=False).verify, True)
+
+	def test_ssl_verify_false_disables(self):
+		for val in ('False', 'false', '0', 'no', 'off'):
+			self._env(SSL_VERIFY=val)
+			self.assertIs(_build_session(strict=False).verify, False)
+
+	def test_empty_ssl_verify_keeps_verification(self):
+		for val in ('', '  '):
+			self._env(SSL_VERIFY=val)
+			self.assertIs(_build_session(strict=False).verify, True)
+
+	def test_ssl_verify_true_keeps_verification(self):
+		self._env(SSL_VERIFY='True')
+		self.assertIs(_build_session(strict=False).verify, True)
+
+	def test_ca_bundle_env(self):
+		self._env(REQUESTS_CA_BUNDLE='/etc/proxy-ca.pem')
+		self.assertEqual(_build_session(strict=False).verify, '/etc/proxy-ca.pem')
+
+	def test_verify_sent_and_env_proxy_not_used(self):
+		seen = {}
+
+		def fake_send(adapter, request, **kwargs):
+			seen.update(kwargs)
+			raise requests.ConnectionError('stop')
+
+		self._env(SSL_VERIFY='False', HTTPS_PROXY='http://env-proxy:9999')
+		with mock.patch('requests.adapters.HTTPAdapter.send', autospec=True, side_effect=fake_send):
+			result, err = fetch_url('https://example.com/', strict=False, proxy_url='')
+		self.assertIsNone(result)
+		self.assertIs(seen['verify'], False)
+		self.assertFalse(seen['proxies'].get('https'))
+
+	def test_web_search_engines_follow_ssl_verify(self):
+		from secator.ai.tools import web as ws
+		for env, expected in (({}, True), ({'SSL_VERIFY': 'False'}, False)):
+			self._env(**env)
+			with mock.patch.object(ws.requests, 'post') as post:
+				post.return_value.json.return_value = {'exploits': []}
+				ws.sploitus_search('log4j')
+			self.assertIs(post.call_args.kwargs['verify'], expected)
+
+	def test_urllib_engine_follows_ssl_verify(self):
+		import ssl
+		from secator.ai.tools import web as ws
+		for env, mode in (({}, ssl.CERT_REQUIRED), ({'SSL_VERIFY': 'False'}, ssl.CERT_NONE)):
+			self._env(**env)
+			with mock.patch.object(fu, '_ai_web_settings', return_value=(False, '')), \
+				mock.patch('urllib.request.urlopen') as urlopen:
+				ws._urlopen(mock.Mock(), timeout=1)
+			self.assertEqual(urlopen.call_args.kwargs['context'].verify_mode, mode)
+
+	def test_urllib_engine_proxy_keeps_ssl_verify(self):
+		import ssl
+		import urllib.request
+		from secator.ai.tools import web as ws
+		self._env(SSL_VERIFY='False')
+		with mock.patch.object(fu, '_ai_web_settings', return_value=(False, 'http://corp-proxy:3128')), \
+			mock.patch('urllib.request.build_opener') as build:
+			ws._urlopen(mock.Mock(), timeout=1)
+		https = [h for h in build.call_args.args if isinstance(h, urllib.request.HTTPSHandler)]
+		self.assertEqual(https[0]._context.verify_mode, ssl.CERT_NONE)

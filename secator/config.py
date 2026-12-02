@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import os
 import re
 from collections.abc import MutableMapping
@@ -15,7 +16,7 @@ from dotenv import find_dotenv, load_dotenv
 from dotmap import DotMap
 from pydantic import AfterValidator, BaseModel, Field, model_validator, ValidationError
 
-from secator.requests import requests
+from secator.requests import fetch, get_session, requests
 from secator.rich import console, console_stdout
 
 load_dotenv(find_dotenv(usecwd=True), override=False)
@@ -71,6 +72,7 @@ DEPRECATED_KEYS = {
 	'addons.ai.max_results': 'unused',
 	'addons.discord.enabled': 'unused, the discord driver is selected with --driver discord or drivers.defaults',
 	'addons.api.enabled': 'unused, the api driver is selected with --driver api or drivers.defaults',
+	'addons.mongodb.enabled': 'unused, extended Celery task results are stored with celery.result_extended',
 }
 DEPRECATED_ENV_VARS = {'SECATOR_' + key.upper().replace('.', '_'): key for key in DEPRECATED_KEYS}
 DEPRECATED_ENV_VARS['SECATOR_ADDONS_WORKER_ENABLED'] = 'addons.worker'
@@ -267,6 +269,8 @@ class Celery(StrictModel):
 	result_backend: StrExpandHome = ''
 	result_backend_transport_options: str = ''
 	result_expires: int = 86400  # 1 day
+	# Store task name, args, kwargs, worker, retries and queue alongside each result. Nothing in secator reads them.
+	result_extended: bool = False
 	# Interval (seconds) for the redis result-backend health check; 0 disables it.
 	# MUST stay 0: Celery's redis ResultConsumer drives a single pubsub connection and
 	# issues a SUBSCRIBE/UNSUBSCRIBE on it per task result. When redis-py's health check
@@ -404,7 +408,6 @@ class GoogleCloudStorageAddon(StrictModel):
 
 
 class MongodbAddon(StrictModel):
-	enabled: bool = False
 	url: str = 'mongodb://localhost'
 	max_pool_size: int = 10
 	server_selection_timeout_ms: int = 5000
@@ -487,6 +490,9 @@ class AiAddon(StrictModel):
 	# (a comma-separated value sets several). Env: SECATOR_ADDONS_AI_EXTRA_TOOLS.
 	extra_tools: List[str] = []
 	temperature: float = 0.7
+	# Model a turn the main model declines (safety refusal) is retried on once, with a notice.
+	# Empty: no fallback. Uses the same api_base / credentials as the main model.
+	fallback_model: str = ''
 	max_tokens_total: int = 100000
 	# Max agent loop iterations for an AI run. Env-overridable via
 	# SECATOR_ADDONS_AI_MAX_ITERATIONS (autonomous exploitation needs many steps —
@@ -504,6 +510,11 @@ class AiAddon(StrictModel):
 	inline_max_targets: int = Field(default=10, ge=1)
 	context_window: int = Field(default=128_000, ge=1)
 	user_response_timeout: int = 600
+	# Times a reply with text but no tool call is sent back once to the model ("make the tool
+	# calls you announced, or call `stop`") before it ends the turn. Some models announce work
+	# in text and stop there. Each nudge is one more LLM call, also after a real final answer.
+	# Not applied in chat mode or to subagents. 0 disables. Env: SECATOR_ADDONS_AI_TEXT_ONLY_NUDGES.
+	text_only_nudges: int = Field(default=1, ge=0)
 	encrypt_pii: bool = True  # default of the ai task's --sensitive option
 	# Extra exec wrappers (e.g. `firejail`) whose wrapped command the AI shell guardrails
 	# unwrap and re-check, on top of the built-in ones (sudo, timeout, env, ...).
@@ -513,6 +524,11 @@ class AiAddon(StrictModel):
 	# per-turn fan-out cap). Past it, `run_subagent` is refused and the model is told to
 	# do the remaining work itself. 0 disables subagents. Env: SECATOR_ADDONS_AI_MAX_SUBAGENTS.
 	max_subagents: int = Field(default=10, ge=0)
+	# A subagent runs non-interactively: an action needing approval is denied there. After this
+	# many such denials in a row it stops and hands back what was blocked, so its parent can get
+	# them approved (or do the work) instead of the subagent spending turns on actions that can
+	# never pass. 0 never stops it. Env: SECATOR_ADDONS_AI_SUBAGENT_MAX_UNAPPROVED.
+	subagent_max_unapproved: int = Field(default=3, ge=0)
 	# --isolated sandbox container image. `{version}` is replaced at runtime with the running
 	# secator version so the sandbox matches the client. Default is the release-published lite
 	# tag (`freelabz/secator:<version>-lite`, see publish.yml). Env:
@@ -1492,8 +1508,8 @@ def download_file(url_or_path, target_folder: Path, offline_mode: bool, type: st
 	elif validators.url(url_or_path):
 		# Download file from URL
 		ext = url_or_path.split('.')[-1]
-		if not name:
-			name = url_or_path.split('/')[-1]
+		if not name:  # prefixed with a hash of the URL: URLs ending alike must not share a cache file
+			name = f"{hashlib.sha256(url_or_path.encode()).hexdigest()[:12]}_{url_or_path.split('/')[-1]}"
 		filename = f'{name}.{ext}' if not name.endswith(ext) else name
 		target_path = target_folder / filename
 		try:
@@ -1502,12 +1518,13 @@ def download_file(url_or_path, target_folder: Path, offline_mode: bool, type: st
 			if target_path.exists():
 				return target_path.resolve()
 			console.print(repr(Info(message=f'[bold turquoise4]Downloading {type} [bold magenta]{filename}[/] ...[/] ')), highlight=False, end='')  # noqa: E501
-			resp = requests.get(url_or_path, timeout=3)
-			resp.raise_for_status()
+			with fetch(url_or_path, session=get_session(), timeout=3) as resp:
+				resp.raise_for_status()
+				content = resp.content
 			with open(target_path, 'wb') as f:
-				f.write(resp.content)
+				f.write(content)
 			console.print('[bold green]ok.[/]')
-		except requests.RequestException as e:
+		except (requests.RequestException, ValueError) as e:
 			console.print(f'[bold red]failed ({str(e)}).[/]')
 			return
 		return target_path.resolve()

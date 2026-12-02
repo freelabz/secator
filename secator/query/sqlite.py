@@ -45,6 +45,16 @@ def _col_expr(field: str) -> str:
 	return f"json_extract(data, '$.{field}')"
 
 
+def _regex_clause(field: str, expr: str) -> str:
+	"""`field REGEXP ?`, matching a list field element by element like Mongo does. Any other
+	value (scalar, object as JSON text, missing as NULL) is matched whole, as before."""
+	if field in MIRRORED_COLUMNS:
+		return f'{expr} REGEXP ?'
+	path = f"'$.{field}'"
+	values = f"CASE json_type(data, {path}) WHEN 'array' THEN {expr} ELSE json_array({expr}) END"
+	return f'EXISTS (SELECT 1 FROM json_each({values}) WHERE value REGEXP ?)'
+
+
 def _build_where(query: dict):
 	"""Translate a MongoDB-style query dict into a parameterized SQL WHERE fragment.
 
@@ -110,11 +120,11 @@ def _build_where(query: dict):
 					clauses.append(f'{expr} REGEXP ?')
 					params.append('(?i)' + re.escape(str(val)))
 				elif op == '$regex':
-					clauses.append(f'{expr} REGEXP ?')
+					clauses.append(_regex_clause(key, expr))
 					params.append(str(val))
 				elif op == '$not' and isinstance(val, dict) and '$regex' in val:
 					# Negated regex from '!~='.
-					clauses.append(f'{expr} NOT REGEXP ?')
+					clauses.append('NOT ' + _regex_clause(key, expr))
 					params.append(str(val['$regex']))
 				# unknown operators are ignored, matching the json backend
 		else:
@@ -290,6 +300,19 @@ class SqliteBackend(QueryBackend):
 		except Exception as e:
 			console.print(Warning(message=f'SQLite create_note failed: {e}'))
 			return 0
+
+	def list_notes(self):
+		"""Notes of the workspace from the ``notes`` table (none until a note was created; None if
+		the read fails: an empty list would claim the workspace has none)."""
+		try:
+			conn = self._get_conn()
+			if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes'").fetchone():
+				return []
+			rows = conn.execute("SELECT uuid, data FROM notes WHERE workspace_id = ?", (self.workspace_id,))
+			return [{**json.loads(data), '_uuid': uid} for uid, data in rows.fetchall()]
+		except Exception as e:
+			console.print(Warning(message=f'SQLite list_notes failed: {e}'))
+			return None
 
 	def get_runner(self, runner_id: str, runner_type: str):
 		"""Get a single runner by id from its runner table (live: written by update_runner).

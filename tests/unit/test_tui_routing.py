@@ -809,6 +809,20 @@ async def _meta_bar_body():
 		assert "42% context" in str(app.query_one("#meta-right").render())
 		assert "bypass guardrails" in str(app.query_one("#meta-left").render())
 
+		# the main-loop model shows (provider prefix dropped) just BEFORE the context indicator,
+		# full id in the tooltip; a later turn on another model updates it
+		app._set_meta(None, None, None, None, False, None, model="openai/claude-opus-5-5")
+		await pilot.pause(0.02)
+		right = str(app.query_one("#meta-right").render())
+		assert "openai/" not in right
+		assert 0 <= right.index("claude-opus-5-5") < right.index("42% context")
+		assert str(app.query_one("#meta-right").tooltip) == "openai/claude-opus-5-5"
+		app._set_meta(None, None, None, None, False, None, model="anthropic/" + "x" * 60)
+		await pilot.pause(0.02)
+		right = str(app.query_one("#meta-right").render())
+		assert "x" * 31 + "…" in right and "x" * 32 not in right
+		assert right.index("…") < right.index("42% context")
+
 		# Shift+Tab toggles the guardrail setting; a control change is queued for the runner
 		app.on_prompt_input_cycle_dangerous(None)
 		assert app._meta["dangerous"] is False
@@ -827,6 +841,8 @@ async def _meta_bar_body():
 		assert "shift+tab" not in left and "ctrl+t" not in left
 		assert "guardrails enforced" in left
 		assert "7% context" in str(app.query_one("#meta-right").render())
+		assert "xxx" not in str(app.query_one("#meta-right").render())   # main-loop model only
+		assert app.query_one("#meta-right").tooltip is None
 
 
 def test_meta_bar_reports_cycles_and_subagent_readonly():
@@ -1067,3 +1083,32 @@ async def _focus_restyle_body():
 
 def test_conversation_focus_restyles_container_only():
 	_run(_focus_restyle_body())
+
+
+async def _batch_last_task_done_body():
+	app = AITUI(None, session="ai", mode="scan")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		# a parallel batch: two task cards render; the second is the last of the batch
+		await app._render(_card("task", "httpx", "HTTP probe"))
+		await app._render(_card("task", "nmap", "Port scan"))
+		await pilot.pause(0.05)
+		httpx = _by_desc(app, "HTTP probe")
+		nmap = _by_desc(app, "Port scan")
+		assert httpx.done and not nmap.done
+		# a subagent's own tool result arrives while the batch still runs: no change
+		await app._render({"_type": "ai", "ai_type": "tool_result", "content": "[run_task] 0 result(s)",
+		                   "extra_data": {}, "_context": {"subagent": True, "session_id": "sub-1"}})
+		await pilot.pause(0.05)
+		assert not nmap.done
+		# the batch ended: its tool results stream in before the next model call
+		for _ in range(2):
+			await app._render({"_type": "ai", "ai_type": "tool_result", "content": "[run_task] 0 result(s)",
+			                   "extra_data": {"runner_id": "", "runner_type": "task"}, "_context": {}})
+		await pilot.pause(0.05)
+		# the last task is marked done now, not when the next model response arrives
+		assert nmap.done
+
+
+def test_batch_last_task_done_on_tool_results():
+	_run(_batch_last_task_done_body())

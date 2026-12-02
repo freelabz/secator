@@ -26,8 +26,8 @@ from textual.widgets.option_list import Option
 from secator.ai.interactivity import DISMISS_ANSWER
 from secator.tui.render import finding_text, message_text
 from secator.tui.widgets import (
-	BackBar, BlockPanel, ChoicePrompt, ConversationScroll, Grip, PermissionPrompt, PromptInput, RunnerPanel,
-	SelectableStatic, SlashCommand, slash_command_help, slash_help)
+	BackBar, BlockPanel, ChoicePrompt, ConversationScroll, Grip, LevelLine, PermissionPrompt, PromptInput,
+	RunnerPanel, SelectableStatic, SlashCommand, slash_command_help, slash_help)
 
 
 class TUIApp(App):
@@ -75,6 +75,13 @@ class TUIApp(App):
 	.runner-out { height: auto; }
 	.out-line { color: #cdd6e4; }
 	.out-raw { color: #9aa3b8; }
+	.level-line:focus { background: #20262f; }   /* an error line with a folded traceback */
+	/* a conversation-level info/warning/error gets a blank line above and below; a run of them
+	   stays grouped (one gap around the group). Lines inside a runner panel stay compact. */
+	.level-line.ai, .level-line.err { margin: 1 0; }
+	.level-line.level-grouped-above { margin: 0 0 1 0; }   /* full margins: margin-top alone zeroes the rest */
+	.level-line.level-grouped-below { margin: 1 0 0 0; }
+	.level-line.level-grouped-above.level-grouped-below { margin: 0; }
 
 	/* follow-up / permission suggestion list */
 	.choice { height: auto; margin: 1 0; }
@@ -269,6 +276,7 @@ class TUIApp(App):
 			"dangerous": bool(initial_dangerous),
 			"mode": initial_mode or "auto",
 			"ctx_pct": None,
+			"model": None,
 		}
 		# Pending user-requested control changes (Shift+Tab / Ctrl+T), drained by the
 		# runner via tui_poll_control at its loop boundary and applied to the live run.
@@ -324,7 +332,7 @@ class TUIApp(App):
 		)
 		# meta bar: left = guardrail setting + current mode (cyclable via Shift+Tab /
 		# Ctrl+T on the main conversation; read-only in a subagent drill-in);
-		# right = % of the model context window used.
+		# right = main-loop model + % of its context window used.
 		yield Horizontal(
 			Static("", id="meta-left"),
 			Static("", id="meta-right"),
@@ -905,6 +913,16 @@ class TUIApp(App):
 		color = "#6b7187" if pct < 50 else ("#d7a93b" if pct < 85 else "#ff6b6b")
 		return f"[{color}]{pct}% context[/]"
 
+	@staticmethod
+	def _model_text(model, max_len=32) -> str:
+		"""Short model label for the meta bar: provider prefix dropped, long ids truncated."""
+		if not model:
+			return ""
+		name = model.rsplit("/", 1)[-1] or model
+		if len(name) > max_len:
+			name = name[:max_len - 1] + "…"
+		return f"[#6b7187]{escape(name)}[/]   [#3a4150]·[/]   "
+
 	def _render_meta(self) -> None:
 		"""Redraw the meta bar. Interactive (cyclable) on the main conversation; read-only
 		while drilled into a subagent view (its mode/guardrails can't be changed)."""
@@ -923,6 +941,7 @@ class TUIApp(App):
 			mode_seg = f"[#6b7187]mode:[/] [#7fd1e0]{escape(mode)}[/]"
 			left.update(Text.from_markup(f"{danger}   [#3a4150]·[/]   {mode_seg}"))
 			right.update(Text.from_markup(self._pct_text(sm.get("ctx_pct"))))
+			right.tooltip = None
 			return
 		m = self._meta
 		if m.get("dangerous"):
@@ -934,18 +953,19 @@ class TUIApp(App):
 		extra = self._meta_extra()
 		extra = f"   [#3a4150]·[/]   {extra}" if extra else ""
 		left.update(Text.from_markup(f"{danger}   [#3a4150]·[/]   {mode_seg}{extra}"))
-		right.update(Text.from_markup(self._pct_text(m.get("ctx_pct"))))
+		right.update(Text.from_markup(self._model_text(m.get("model")) + self._pct_text(m.get("ctx_pct"))))
+		right.tooltip = Text(m["model"]) if m.get("model") else None
 
 	def _meta_extra(self) -> str:
 		"""Extra markup appended to the main meta bar (frontend-specific indicators)."""
 		return ""
 
 	def tui_set_meta(self, dangerous=None, mode=None, mode_is_auto=None, ctx_pct=None,
-	                 is_subagent=False, sid=None) -> None:
-		"""Thread-safe: the runner reports its live guardrail/mode/context state each turn."""
-		self.call_from_thread(self._set_meta, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid)
+	                 is_subagent=False, sid=None, model=None) -> None:
+		"""Thread-safe: the runner reports its live guardrail/mode/context/model state each turn."""
+		self.call_from_thread(self._set_meta, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model)
 
-	def _set_meta(self, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid) -> None:
+	def _set_meta(self, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model=None) -> None:
 		if is_subagent and sid:
 			sm = self._subagent_meta.setdefault(sid, {})
 			if mode is not None:
@@ -964,6 +984,8 @@ class TUIApp(App):
 				self._meta["mode"] = "auto" if mode_is_auto else (mode or "auto")
 			if ctx_pct is not None:
 				self._meta["ctx_pct"] = ctx_pct
+			if model:
+				self._meta["model"] = model
 		self._render_meta()
 
 	def tui_poll_control(self) -> dict:
@@ -1015,15 +1037,19 @@ class TUIApp(App):
 			return
 		t = d.get("_type")
 		if t in ("info", "warning", "error"):
-			renderable = message_text(item, d)
 			src = d.get("_source") or ""
+			own = bool(src) and src == self._parent_source
+			# one compact level line; an error's traceback folds under it (click / Enter)
+			tb, tb_title = (str(d.get("traceback") or ""), str(d.get("traceback_title") or "")) if t == "error" else ("", "")
+			renderable = LevelLine(message_text(item, d, show_source=not own), tb, tb_title,
+			                       classes=("err" if t == "error" else "ai") if own else "out-line")
 			# The parent (ai) task's OWN note/error must show in the conversation — checked
 			# FIRST, before any container/sink route. No card ever renders with the parent's
 			# source, so routing it to a sink (e.g. a query panel, which _sink_for_source
 			# matches for ANY source) or buffering it would hide it forever (e.g. a model
 			# NotFoundError showing nothing).
-			if src and src == self._parent_source:
-				await self._append(Static(renderable, classes="err" if t == "error" else "ai"))
+			if own:
+				await self._append(renderable)
 				return
 			is_err = t == "error"   # an error flips the runner's status icon to a red cross
 			container = self._container_for(d)
@@ -1069,7 +1095,8 @@ class TUIApp(App):
 				if is_err:
 					self._current.mark_failed()
 			else:
-				await self._append(Static(renderable, classes="ai"))
+				renderable.set_classes("ai level-line")   # source-less, no runner: a conversation line
+				await self._append(renderable)
 			return
 		if t in ("progress", "stat", "state", "target"):  # execution / plumbing types
 			return

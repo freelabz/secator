@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import requests
 
 from secator.hooks import api
+from secator.output_types import Info, Target
 
 
 class _Cfg:
@@ -81,6 +82,32 @@ class TestApiRunnerId(unittest.TestCase):
 		self.assertEqual(req.call_args.kwargs['method'], 'PUT')
 		self.assertTrue(req.call_args.kwargs['url'].endswith('/runner/' + 'c' * 24))
 		self.assertEqual(runner.context['task_id'], 'c' * 24)
+
+
+@patch.object(api, 'resolve_workspace', return_value=('a' * 24, 'ws'))
+class TestApiExecutionResults(unittest.TestCase):
+
+	def test_run_skips_execution_results(self, _ws):
+		runner = _FakeRunner({'task_id': 'c' * 24, 'workspace_id': 'a' * 24})
+		with patch.object(api._session, 'request') as req:
+			api.update_finding(runner, Info(message='done', _context={'workspace_id': 'a' * 24}))
+		req.assert_not_called()
+
+	def test_run_skips_execution_results_of_a_copied_context(self, _ws):
+		runner = _FakeRunner({'task_id': 'c' * 24, 'workspace_id': 'a' * 24, 'migrated_from': 'src-1'})
+		with patch.object(api._session, 'request') as req:
+			api.update_finding(runner, Target(name='192.0.2.10', _context=dict(runner.context)))
+		req.assert_not_called()
+
+	def test_migration_stores_execution_results(self, _ws):
+		runner = _FakeRunner({'task_id': 'c' * 24, 'workspace_id': 'a' * 24})
+		runner.copies_execution_results = True
+		item = Target(name='192.0.2.10', _context={'workspace_id': 'a' * 24, 'migrated_from': 'src-1'})
+		with patch.object(api._session, 'request', return_value=_resp({'id': 'e' * 24})) as req:
+			api.update_finding(runner, item)
+		self.assertEqual(req.call_args.kwargs['method'], 'POST')
+		self.assertTrue(req.call_args.kwargs['url'].endswith('/findings'))
+		self.assertEqual(item._uuid, 'e' * 24)
 
 
 class TestApiMakeRequestErrors(unittest.TestCase):

@@ -298,7 +298,11 @@ class TestHandleShell(unittest.TestCase):
 		# The shell Ai must carry the runner-linking extra_data (runner_type + runner_id)
 		# so a future regression in that wiring is caught.
 		self.assertEqual(results[0].extra_data.get('runner_type'), 'task')
-		self.assertTrue(results[0].extra_data.get('runner_id'))
+		# The command's run is keyed on its own task_id, which both items name.
+		self.assertTrue(captured_context.get('task_id'))
+		self.assertNotIn('task_chunk_id', captured_context)
+		self.assertEqual(results[0].extra_data.get('runner_id'), captured_context['task_id'])
+		self.assertEqual(results[-1].extra_data.get('runner_id'), captured_context['task_id'])
 		self.assertEqual(results[-1].ai_type, 'shell_output')
 		self.assertIn('hello', results[-1].content)
 
@@ -681,6 +685,61 @@ class TestHandleQuery(unittest.TestCase):
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestShellCommandTasks(unittest.TestCase):
+	"""Tasks that run free-form commands are refused from run_task / run_workflow (run_shell is used)."""
+
+	def _errors(self, action, runner_type):
+		ctx = ActionContext(targets=['192.0.2.1'], model='m', dry_run=True)
+		results = list(_run_runner(action, ctx, runner_type))
+		return [r for r in results if isinstance(r, Error)], results
+
+	def test_run_task_refused(self):
+		for name in ('command', 'command/list', 'msfconsole'):
+			with self.subTest(name=name):
+				errors, results = self._errors({'action': 'task', 'name': name, 'targets': ['echo hello']}, 'task')
+				self.assertEqual(len(results), 1)
+				self.assertIn('run_shell', errors[0].message)
+
+	def _workflow_errors(self, tasks):
+		from secator.template import TemplateLoader as RealLoader
+		config = {'type': 'workflow', 'name': 'custom', 'tasks': tasks}
+		with patch('secator.ai.tools._runner.TemplateLoader', side_effect=lambda **kw: RealLoader(input=config)):
+			return self._errors({'action': 'workflow', 'name': 'custom', 'targets': ['192.0.2.1']}, 'workflow')
+
+	def test_workflow_with_shell_command_step_refused(self):
+		for tasks in ({'httpx': {}, '_group/g': {'command': {}}}, {'command/list': {}}, {'msfconsole': {}}, {'httpx': 'x'}):
+			with self.subTest(tasks=tasks):
+				errors, results = self._workflow_errors(tasks)
+				self.assertEqual(len(results), 1)
+				self.assertIn('run_shell', errors[0].message)
+
+	def test_task_built_on_command_refused(self):
+		from secator.tasks.command import command
+
+		class shell_alias(command):
+			pass
+		real = Task.get_task_class
+		with patch.object(Task, 'get_task_class', side_effect=lambda n: shell_alias if n == 'shell_alias' else real(n)):
+			errors, _ = self._errors({'action': 'task', 'name': 'shell_alias', 'targets': ['echo hello']}, 'task')
+		self.assertIn('run_shell', errors[0].message)
+
+	def test_other_tasks_and_workflows_unaffected(self):
+		cases = (({'action': 'task', 'name': 'nmap'}, 'task'), ({'action': 'workflow', 'name': 'host_recon'}, 'workflow'))
+		for action, runner_type in cases:
+			with self.subTest(name=action['name']):
+				errors, results = self._errors(action, runner_type)
+				self.assertEqual(errors, [])
+				self.assertIn('DRY RUN', results[0].message)
+		errors, results = self._workflow_errors({'httpx': {}})
+		self.assertEqual(errors, [])
+
+	def test_command_task_builds_outside_the_ai_task(self):
+		from secator.tasks.command import command
+		task = command('echo hello', sync=True)
+		self.assertEqual(task.cmd, 'echo hello')
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestRunRunner(unittest.TestCase):
 	"""Tests for the _run_runner function."""
 
@@ -751,14 +810,15 @@ class TestRunRunner(unittest.TestCase):
 		self.assertEqual(kwargs.get('hooks'), sentinel_hooks)
 		self.assertEqual(kwargs.get('context', {}).get('workspace_id'), 'ws1')
 
-		# Action Ai item carries runner_id + runner_type. The child is a CHUNK of the
-		# parent ai task, so runner_id is its own task_chunk_id (the chunk doc's _id),
-		# NOT the internal runner.id — this is what consumers resolve the runner by.
+		# Action Ai item carries runner_id + runner_type. runner_id is the child's own
+		# task_id (the id every driver keys its run on), NOT the internal runner.id —
+		# this is what consumers resolve the runner by.
 		ai_items = [r for r in results if isinstance(r, Ai) and r.ai_type == 'task']
 		self.assertEqual(len(ai_items), 1)
 		child_ctx = kwargs.get('context', {})
-		self.assertEqual(ai_items[0].extra_data.get('runner_id'), child_ctx.get('task_chunk_id'))
-		self.assertTrue(child_ctx.get('task_chunk_id'))
+		self.assertTrue(child_ctx.get('task_id'))
+		self.assertEqual(ai_items[0].extra_data.get('runner_id'), child_ctx.get('task_id'))
+		self.assertNotIn('task_chunk_id', child_ctx)
 		self.assertEqual(ai_items[0].extra_data.get('runner_type'), 'task')
 
 	@patch('secator.ai.tools._runner.TemplateLoader')
@@ -795,11 +855,11 @@ class TestRunRunner(unittest.TestCase):
 	@patch('secator.ai.tools._runner.TemplateLoader')
 	@patch('secator.ai.tools._runner.Task')
 	@patch('secator.ai.tools._runner._build_hooks_from_context')
-	def test_run_runner_child_gets_own_chunk_id_and_has_parent(self, mock_build_hooks, mock_task_cls, _mock_tpl):
-		"""AI child runners get their OWN task_chunk_id (the hook keys the child doc's
-		_id on it) and run_opts.has_parent = True so they drop out of the root runners
-		list. They do NOT inherit the parent's task_id — that collides with the async
-		celery dispatch of heavy tasks (see _child_preamble). description flows to run_opts."""
+	def test_run_runner_child_gets_own_task_id_and_has_parent(self, mock_build_hooks, mock_task_cls, _mock_tpl):
+		"""AI child runners get their OWN fresh task_id (every driver keys the child's run
+		on it) and run_opts.has_parent = True so they drop out of the root runners list.
+		They do NOT inherit the parent's task_id — that collides with the async celery
+		dispatch of heavy tasks (see _child_preamble). description flows to run_opts."""
 		mock_build_hooks.return_value = {'fake': ['hook']}
 		mock_runner = MagicMock()
 		mock_runner.id = 'runner123'
@@ -819,9 +879,10 @@ class TestRunRunner(unittest.TestCase):
 		_, kwargs = mock_task_cls.call_args
 		sub_context = kwargs.get('context', {})
 		run_opts = kwargs.get('run_opts', {})
-		# Own chunk id, and it must NOT be the parent's task_id (would collide async dispatch)
-		self.assertTrue(sub_context.get('task_chunk_id'))
+		# Own task_id, and it must NOT be the parent's (would collide async dispatch)
+		self.assertTrue(sub_context.get('task_id'))
 		self.assertNotEqual(sub_context.get('task_id'), 'PARENT_AI_ID')
+		self.assertNotIn('task_chunk_id', sub_context)
 		# has_parent rides on run_opts (single source of truth), not context
 		self.assertTrue(run_opts.get('has_parent'))
 		self.assertNotIn('has_parent', sub_context)
@@ -949,6 +1010,30 @@ class TestRunRunner(unittest.TestCase):
 		# The card is the PARENT's record of the spawn, NOT subagent-internal, so it must
 		# NOT carry the `_context.subagent` marker (else restore/UI filters would drop it).
 		self.assertNotIn('subagent', card._context)
+		# Nor the child's parent link: the parent conversation is not a subagent of itself.
+		self.assertNotIn('parent_session_id', card._context)
+
+	@patch('secator.ai.tools._runner.TemplateLoader')
+	@patch('secator.ai.tools._runner.Task')
+	@patch('secator.ai.tools._runner._build_hooks_from_context')
+	def test_nested_subagent_card_keeps_own_parent_link(self, mock_build_hooks, mock_task_cls, _tpl):
+		"""A subagent spawning a subagent: its card and handback carry the spawning
+		conversation's OWN parent link, not the link to itself."""
+		mock_build_hooks.return_value = {}
+		mock_runner = MagicMock(); mock_runner.id = 'r1'; mock_runner.reports_folder = None  # noqa: E702
+		mock_runner.__iter__.return_value = iter([]); mock_task_cls.return_value = mock_runner  # noqa: E702
+		ctx = ActionContext(targets=['t'], model='m', session_id='sub-sess',
+							context={'workspace_id': 'ws1', 'session_id': 'sub-sess',
+									 'parent_session_id': 'root-sess', 'subagent': 'X'})
+		with patch('secator.ai.tools._runner._gather_subagent_evidence', return_value=""):
+			results = list(_run_runner({'action': 'task', 'name': 'ai', 'targets': ['t'],
+										'opts': {'prompt': 'obj'}, 'tool_call_id': 'tc-1'}, ctx, 'task'))
+		self.assertEqual(mock_task_cls.call_args[1]['context'].get('parent_session_id'), 'sub-sess')
+		docs = [r for r in results if isinstance(r, Ai) and r.ai_type in ('task', 'response')]
+		self.assertEqual(len(docs), 2)
+		for doc in docs:
+			self.assertEqual(doc._context.get('session_id'), 'sub-sess')
+			self.assertEqual(doc._context.get('parent_session_id'), 'root-sess')
 
 	@patch('secator.ai.tools._runner.TemplateLoader')
 	@patch('secator.ai.tools._runner.Task')
@@ -1096,6 +1181,8 @@ class TestSanitizeChildOpts(unittest.TestCase):
 			'dangerous': True, 'interactive': 'local', 'hooks': {'x': 1},
 			'sync': False, 'subagent': True, 'tty': True, 'dry_run': True,
 			'exporters': ['csv'], 'enable_reports': False,
+			'in_scope': ['*'], 'out_of_scope': [], 'env': {'PATH': '/tmp'},
+			'pii_map': {'[HOST:aaaaaaaaaaaa]': 'x.example.com'},
 		}
 		clean = _sanitize_child_opts(opts)
 		self.assertEqual(clean, {})
@@ -1107,6 +1194,34 @@ class TestSanitizeChildOpts(unittest.TestCase):
 	def test_keeps_benign_task_opts(self):
 		clean = _sanitize_child_opts({'ports': '80,443', 'rate_limit': 100, 'mode': 'scan'})
 		self.assertEqual(clean, {'ports': '80,443', 'rate_limit': 100, 'mode': 'scan'})
+
+	def test_strips_output_location_opts(self):
+		opts = {
+			'output_path': '/tmp/out.xml', 'nmap_output_path': '/tmp/out.xml', 'nmap.output_path': '/tmp/out.xml',
+			'oX': '/tmp/out.xml', 'oJ': '/tmp/out.json', 'reports_folder': '/tmp/reports', 'cwd': '/tmp',
+			'ports': '80',
+		}
+		self.assertEqual(_sanitize_child_opts(opts), {'ports': '80'})
+
+	@patch('secator.ai.tools._runner.TemplateLoader')
+	@patch('secator.ai.tools._runner.Task')
+	@patch('secator.ai.tools._runner._build_hooks_from_context')
+	def test_run_runner_keeps_parent_scope(self, mock_build_hooks, mock_task_cls, _mock_tpl):
+		mock_build_hooks.return_value = {}
+		mock_task_cls.return_value = MagicMock(reports_folder=None)
+		ctx = ActionContext(targets=['t.com'], model='m', in_scope=['t.com'], out_of_scope=['u.t.com'])
+		action = {'action': 'task', 'name': 'nmap', 'targets': ['t.com'], 'opts': {'in_scope': ['*'], 'out_of_scope': []}}
+		list(_run_runner(action, ctx, 'task'))
+		run_opts = mock_task_cls.call_args.kwargs['run_opts']
+		self.assertEqual(run_opts['in_scope'], ['t.com'])
+		self.assertEqual(run_opts['out_of_scope'], ['u.t.com'])
+
+	def test_output_path_still_set_on_direct_runs(self):
+		import shlex
+		from secator.tasks.nmap import nmap
+		task = nmap('192.0.2.1', output_path='/tmp/out.xml', sync=True)
+		args = shlex.split(task.cmd)
+		self.assertEqual(args[args.index('-oX') + 1], '/tmp/out.xml')
 
 	def test_clamps_max_iterations(self):
 		clean = _sanitize_child_opts({'max_iterations': 9999})
@@ -2050,8 +2165,7 @@ class TestChildContextParenting(unittest.TestCase):
 		# has_parent now rides on run_opts (single source of truth), NOT context
 		self.assertNotIn('has_parent', child)
 		# _get_result_context STRIPS the parent's runner-doc identity; _child_preamble
-		# then stamps the child's OWN id (task_chunk_id for a task, {type}_id for a
-		# workflow/scan) — tested below.
+		# then stamps the child's OWN {type}_id — tested below.
 		self.assertNotIn('task_id', child)
 		self.assertNotIn('workflow_id', child)
 		self.assertNotIn('scan_id', child)
@@ -2313,15 +2427,14 @@ class TestRunRunnerNameValidation(unittest.TestCase):
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
-class TestChildPreambleChunkId(unittest.TestCase):
+class TestChildPreambleRunId(unittest.TestCase):
 	"""An AI child's own doc key must match its runner type.
 
-	The mongo hook keys a task doc on `task_chunk_id` (falling back to `task_id`), and a
-	workflow/scan doc on `{type}_id`. A task child gets a `task_chunk_id`; a workflow/scan
-	child is a STANDALONE runner (not a chunk) and gets a `{type}_id` — both the mongo and
-	api hooks key on that, so the AI runner card points at the persisted id. (Pre-fix, a
-	workflow/scan child stamped a `task_chunk_id`, leaving it with no valid doc id — it
-	minted a fresh doc every update and stayed PENDING forever; see #452.)
+	Every child (task, workflow, scan) is a STANDALONE runner, not a chunk, and gets a
+	fresh `{type}_id` — the id every store keys a non-chunk run on and the id the run-end
+	event names, so the AI runner card points at the persisted id. (A `task_chunk_id` on
+	a workflow/scan child left it with no valid doc id — a fresh doc every update, stuck
+	PENDING; a `task_chunk_id` on a task child keyed its mongodb doc off the event's id.)
 	"""
 
 	def _ctx(self):
@@ -2329,12 +2442,12 @@ class TestChildPreambleChunkId(unittest.TestCase):
 		# preamble runs cleanly without a mongo/api backend.
 		return ActionContext(targets=['t.com'], model='m', context={})
 
-	def test_task_child_keyed_on_task_chunk_id(self):
+	def test_task_child_keyed_on_task_id(self):
 		context = {}
 		_hooks, denial = _child_preamble(self._ctx(), context, 'task')
 		self.assertIsNone(denial)
-		self.assertIn('task_chunk_id', context)
-		self.assertNotIn('workflow_chunk_id', context)
+		self.assertTrue(context.get('task_id'))
+		self.assertNotIn('task_chunk_id', context)
 
 	def test_workflow_child_keyed_on_workflow_id(self):
 		context = {}
@@ -2356,7 +2469,64 @@ class TestChildPreambleChunkId(unittest.TestCase):
 		# _handle_shell relies on the default: a shell command persists as a `task`.
 		context = {}
 		_child_preamble(self._ctx(), context)
-		self.assertIn('task_chunk_id', context)
+		self.assertTrue(context.get('task_id'))
+		self.assertNotIn('task_chunk_id', context)
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'] and ADDONS_ENABLED['mongodb'], 'ai + mongodb addons required')
+class TestChildTaskRunIdAlignment(unittest.TestCase):
+	"""A task the ai task spawns: the mongodb doc key, the run-end event's runner_id and
+	the runner card's runner_id must all be the same id."""
+
+	@patch('secator.ai.tools._runner.TemplateLoader')
+	@patch('secator.ai.tools._runner.Task')
+	@patch('secator.ai.tools._runner._build_hooks_from_context')
+	def test_store_key_event_id_and_card_id_match(self, mock_build_hooks, mock_task_cls, _mock_tpl):
+		import importlib
+		from bson import ObjectId
+		import secator.hooks.mongodb as mongo_hooks
+		from secator.hooks.celery_events import run_end_payload
+		from secator.runners._base import Runner
+
+		mock_build_hooks.return_value = {'fake': ['hook']}
+		built = {}
+
+		def _make_wrapper(*args, context=None, **kwargs):
+			# The Task wrapper's on_init update_runner coerces the run id in place.
+			mongo_hooks.ensure_mongo_run_id(context)
+			built['context'] = context
+			wrapper = MagicMock()
+			wrapper.id = 'runner123'
+			wrapper.reports_folder = None
+			wrapper.__iter__.return_value = iter([])
+			return wrapper
+		mock_task_cls.side_effect = _make_wrapper
+
+		ctx = ActionContext(targets=['t.com'], model='m',
+		                    context={'workspace_id': 'ws1', 'drivers': ['mongodb'], 'task_id': 'PARENT'})
+		results = list(_run_runner({'action': 'task', 'name': 'httpx', 'targets': ['http://localhost']}, ctx, 'task'))
+		card = next(r for r in results if isinstance(r, Ai) and r.ai_type == 'task')
+
+		# The inner command gets a copy of the wrapper's context (Task.build_celery_workflow)
+		# and runs as a top-level run (has_parent=False), so it fires on_run_end.
+		httpx_mod = importlib.import_module('secator.tasks.httpx')
+		with patch.object(Runner, 'run_hooks', lambda self, h, *a, **k: a[0] if a else None):
+			command = httpx_mod.httpx(['http://localhost'], context=built['context'].copy(), has_parent=False)
+
+		filters = []
+		collection = MagicMock()
+		collection.update_one.side_effect = lambda flt, *a, **k: filters.append(flt)
+		client = MagicMock()
+		client.main.__getitem__.return_value = collection
+		with patch.object(mongo_hooks, 'get_mongodb_client', return_value=client):
+			mongo_hooks.update_runner(command)
+
+		self.assertNotIn('task_chunk_id', command.context)
+		doc_id = str(filters[0]['_id'])
+		self.assertTrue(ObjectId.is_valid(doc_id))
+		self.assertNotEqual(doc_id, 'PARENT')
+		self.assertEqual(run_end_payload(command)['runner_id'], doc_id)
+		self.assertEqual(card.extra_data['runner_id'], doc_id)
 
 
 class TestEnsureMongoRunIdCoercion(unittest.TestCase):

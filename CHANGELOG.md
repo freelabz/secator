@@ -1,5 +1,75 @@
 # Changelog
 
+## [0.59.0](https://github.com/freelabz/secator/compare/v0.58.1...v0.59.0) (2026-11-30)
+
+
+### Features
+
+* **ai:** show the current model in the TUI status bar ([#1818](https://github.com/freelabz/secator/issues/1818)) ([b58dfbe](https://github.com/freelabz/secator/commit/b58dfbefc1167713452b4a48ad80e8375fd0d6f7))
+* **ai:** subagent permissions under guardrails (live inheritance, spawn approval, fail fast) ([#1816](https://github.com/freelabz/secator/issues/1816)) ([2b13fba](https://github.com/freelabz/secator/commit/2b13fba7fc850b0010fe4445e7bd1d65a68efcf8))
+* **query:** search terms in the query language (field:value, free text, -exclude) ([#1791](https://github.com/freelabz/secator/issues/1791)) ([622f403](https://github.com/freelabz/secator/commit/622f403a0d614695ae736bd827f344f1f13ba68a))
+* secator workspace migrate between drivers ([#1770](https://github.com/freelabz/secator/issues/1770)) ([073e7c4](https://github.com/freelabz/secator/commit/073e7c48f06ced74f7ac97f1b3019f0c264052da))
+* **tui:** clearer info, warning and error items with a collapsible traceback ([#1824](https://github.com/freelabz/secator/issues/1824)) ([0403d39](https://github.com/freelabz/secator/commit/0403d391ac12ddc6f0b5366b68851bb8bbed778e))
+
+
+### Bug Fixes
+
+* **ai:** always send max_tokens and retry with a trimmed history on context overflow ([#1812](https://github.com/freelabz/secator/issues/1812)) ([9190bea](https://github.com/freelabz/secator/commit/9190beac841338479456f29bbefe0d314b550eec))
+* **ai:** connect fetch_url to the address it checked ([#1795](https://github.com/freelabz/secator/issues/1795)) ([b0f19a4](https://github.com/freelabz/secator/commit/b0f19a46001a21994884a69a942330c4168f39df))
+* **ai:** flag shell-expanded and integer-IPv4 hosts in network commands ([#1808](https://github.com/freelabz/secator/issues/1808)) ([b3862ef](https://github.com/freelabz/secator/commit/b3862ef47f8f705fc476182b14e174ca459e5b8f))
+* **ai:** honour SSL_VERIFY in fetch_url and web search; don't crash on TLS errors ([#1826](https://github.com/freelabz/secator/issues/1826)) ([189515f](https://github.com/freelabz/secator/commit/189515f579276c544d0b2bf96c269009572ebd71))
+* **ai:** keep child runs' output locations at their defaults ([#1806](https://github.com/freelabz/secator/issues/1806)) ([fff9fbc](https://github.com/freelabz/secator/commit/fff9fbcbfe899451bdfcff6ca09b4fe7857404ec))
+* **ai:** keep the parent's scope and environment on child runs ([#1821](https://github.com/freelabz/secator/issues/1821)) ([05d8daa](https://github.com/freelabz/secator/commit/05d8daaf3aed17bcc5e4c475ac61dd5c50b518be))
+* **ai:** keep the subagent card out of its own parent link ([#1802](https://github.com/freelabz/secator/issues/1802)) ([4ec11f1](https://github.com/freelabz/secator/commit/4ec11f15f98fca405b2a176cf5982c1f53c22f17))
+* **ai:** keep tool calls from every reply choice; replay text and tool calls apart ([#1825](https://github.com/freelabz/secator/issues/1825)) ([1f85841](https://github.com/freelabz/secator/commit/1f85841128c78fe548a1a283b90e14338ac5914a))
+* **ai:** key tasks the ai task spawns on task_id in every store ([#1790](https://github.com/freelabz/secator/issues/1790)) ([664c6d9](https://github.com/freelabz/secator/commit/664c6d94a67a3bde5a032dd9f2982a610cc83060))
+* **ai:** let a subagent resolve its parent's placeholders ([#1815](https://github.com/freelabz/secator/issues/1815)) ([2fed52f](https://github.com/freelabz/secator/commit/2fed52fe7d82f968c1dd3f79b2ecaef3280c408d))
+* **ai:** let the model test a local lab on the machine running secator ([#1823](https://github.com/freelabz/secator/issues/1823)) ([88c3c05](https://github.com/freelabz/secator/commit/88c3c054675666985c965aa24e584cfdb704579c))
+* **ai:** let the web proxy resolve hostnames in fetch_url strict mode ([#1814](https://github.com/freelabz/secator/issues/1814)) ([c168cfe](https://github.com/freelabz/secator/commit/c168cfee3fa618486036e3982646f31ec1bee366))
+* **ai:** mask sensitive values next to escapes in serialized text ([#1799](https://github.com/freelabz/secator/issues/1799)) ([3c844ac](https://github.com/freelabz/secator/commit/3c844ac8c847881048ecca7dbd626a611972fb6b))
+* **ai:** nudge once when a reply announces work without calling a tool ([#1819](https://github.com/freelabz/secator/issues/1819)) ([85da3a6](https://github.com/freelabz/secator/commit/85da3a695468a7b8a36e49a4e4e0fd57f2b2d034))
+* **ai:** require a one-line progress note with every tool call ([#1817](https://github.com/freelabz/secator/issues/1817)) ([9618871](https://github.com/freelabz/secator/commit/9618871277181932a06e1f47875ebbc51dcd7986))
+* **ai:** run shell commands through run_shell only ([#1797](https://github.com/freelabz/secator/issues/1797)) ([7e9fe30](https://github.com/freelabz/secator/commit/7e9fe30fb0b1a3c142b703a61504096c0222dfd7))
+* **ai:** show the model how to write shell targets literally ([#1809](https://github.com/freelabz/secator/issues/1809)) ([793de9a](https://github.com/freelabz/secator/commit/793de9a0b6851ab476207f4b769ffa989c3321e4))
+* **ai:** surface model refusals and empty responses, add an opt-in fallback model ([#1810](https://github.com/freelabz/secator/issues/1810)) ([d74b527](https://github.com/freelabz/secator/commit/d74b5279f9c8da1c383ea2de95e55b64130cfd1d))
+* **celery:** replace addons.mongodb.enabled with celery.result_extended ([#1786](https://github.com/freelabz/secator/issues/1786)) ([137e6af](https://github.com/freelabz/secator/commit/137e6afe8142399254f6ecdd5f23b2274a824e14))
+* **runners:** keep has_parent when a child task runs in a worker ([#1793](https://github.com/freelabz/secator/issues/1793)) ([830c3c7](https://github.com/freelabz/secator/commit/830c3c753ad1464add2f8640c4d76fce39772e69))
+* **runners:** quote {target} when substituted into option values ([#1796](https://github.com/freelabz/secator/issues/1796)) ([3b94b6f](https://github.com/freelabz/secator/commit/3b94b6f6cfeeb320b129318de9fcc57b996b6f17))
+* **runners:** skip targets that start with '-' ([#1798](https://github.com/freelabz/secator/issues/1798)) ([0f01471](https://github.com/freelabz/secator/commit/0f01471d4c9337a25c1b86848f455d2e0118481d))
+* **search_vulns:** name GitHub exploits by user/repo ([#1794](https://github.com/freelabz/secator/issues/1794)) ([f9f98e4](https://github.com/freelabz/secator/commit/f9f98e4be7d286a99c8c4412945dc50e8ca884fd))
+* share one remote fetch helper and key URL wordlist caches by URL ([#1800](https://github.com/freelabz/secator/issues/1800)) ([c907ac3](https://github.com/freelabz/secator/commit/c907ac36ede1e4cb250c93e5b56292933666b6b6))
+* **tasks:** keep secret scanner inputs inside the run folder ([#1804](https://github.com/freelabz/secator/issues/1804)) ([78894cd](https://github.com/freelabz/secator/commit/78894cdb7cf154ebe9a223e3ad3a08428d838f96))
+* **tui:** mark the last task of a batch done before the next model call ([#1827](https://github.com/freelabz/secator/issues/1827)) ([e3d4e01](https://github.com/freelabz/secator/commit/e3d4e014fb943224d607eef44b5d0adf5b104c34))
+* **tui:** space info, warning and error lines from surrounding output ([#1828](https://github.com/freelabz/secator/issues/1828)) ([55d682f](https://github.com/freelabz/secator/commit/55d682f0cb1dddbcef0543984a0c579731a113e7))
+
+## [0.58.1](https://github.com/freelabz/secator/compare/v0.58.0...v0.58.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **ai:** apply a mode switch sent with a steer or answer to the live run ([#1792](https://github.com/freelabz/secator/issues/1792)) ([4756b11](https://github.com/freelabz/secator/commit/4756b11ae10c1f8ea554dc3e51daf05bb28b4ec1))
+* **ai:** stop warning on every run when litellm has no model info ([#1785](https://github.com/freelabz/secator/issues/1785)) ([ce01bf1](https://github.com/freelabz/secator/commit/ce01bf1a65fbddfae8d511ee240f783561dc0171))
+* **runners:** tolerate runner state missing from older-release pickles ([#1789](https://github.com/freelabz/secator/issues/1789)) ([d13728b](https://github.com/freelabz/secator/commit/d13728b93232c4be2b389f68ca6ea06615e8fc94))
+
+## [0.58.0](https://github.com/freelabz/secator/compare/v0.57.1...v0.58.0) (2026-11-28)
+
+
+### Features
+
+* **ai:** add OAuth2 authentication ([#1774](https://github.com/freelabz/secator/issues/1774)) ([74d0ff8](https://github.com/freelabz/secator/commit/74d0ff8420e9b4f61441360984c0d2553858963b))
+* **ai:** show every model, quick re-runs and OAuth2 sign-in in ai setup ([#1776](https://github.com/freelabz/secator/issues/1776)) ([f60c13f](https://github.com/freelabz/secator/commit/f60c13fe249d1200ba7dcc45b86d7c006044f466))
+
+
+### Bug Fixes
+
+* **ai:** do not send name on tool messages ([#1777](https://github.com/freelabz/secator/issues/1777)) ([3b3e2a4](https://github.com/freelabz/secator/commit/3b3e2a429662578a7b5075082407779a33de00af))
+* **ai:** drop unsupported temperature, clear empty-choices error, verify before saving setup ([#1772](https://github.com/freelabz/secator/issues/1772)) ([67dd16e](https://github.com/freelabz/secator/commit/67dd16eb32525f956c2eb8eeeba0211cd1216755))
+* **ai:** harden OAuth2 token flow and default the token URL ([#1779](https://github.com/freelabz/secator/issues/1779)) ([e7dd8eb](https://github.com/freelabz/secator/commit/e7dd8eb6312bb94855511f870893019d66197ee3))
+* **ai:** keep tool-call turns free of empty content ([#1778](https://github.com/freelabz/secator/issues/1778)) ([40d8953](https://github.com/freelabz/secator/commit/40d8953bb62316b22d740244c3675b2936814d81))
+* **ai:** raise the last error when call_llm retries run out ([#1783](https://github.com/freelabz/secator/issues/1783)) ([1aa7255](https://github.com/freelabz/secator/commit/1aa72552d285439a999cff3eccb9f71efd9f9632))
+* **ai:** require an explicit OAuth2 token URL ([#1780](https://github.com/freelabz/secator/issues/1780)) ([bf6ed0c](https://github.com/freelabz/secator/commit/bf6ed0c666c72c90716474618b2ca25de057efcb))
+* **tui:** show external AI tool calls as tool cards ([#1782](https://github.com/freelabz/secator/issues/1782)) ([e870b03](https://github.com/freelabz/secator/commit/e870b037e7bee789c3a118b86097ffca7bcead31))
+
 ## [0.57.1](https://github.com/freelabz/secator/compare/v0.57.0...v0.57.1) (2026-11-26)
 
 

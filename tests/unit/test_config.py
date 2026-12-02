@@ -1,5 +1,6 @@
 import os
 import shutil
+import tempfile
 import unittest
 import yaml
 
@@ -16,10 +17,10 @@ class TestConfig(unittest.TestCase):
 		del os.environ['SECATOR_DIRS_DATA']
 		self.home = Path.home()
 		self.valid_config = {
-			'addons': {'mongodb': {'enabled': True}}
+			'celery': {'result_extended': True}
 		}
 		self.invalid_config = {
-			'addons': {'mongodb': {'enabled': 'non-boolean'}}
+			'celery': {'result_extended': 'non-boolean'}
 		}
 		self.config_home_dir = {
 			'dirs': {'data': '~/test'}
@@ -39,14 +40,14 @@ class TestConfig(unittest.TestCase):
 		config = Config.parse()
 		self.assertIsNotNone(config)
 		self.assertIsInstance(config, Config)
-		self.assertIsInstance(config.addons.mongodb.enabled, bool)
+		self.assertIsInstance(config.celery.result_extended, bool)
 
 	def test_parse_valid_config(self):
 		from secator.config import Config
 		config = Config.parse(self.valid_config)
 		self.assertIsNotNone(config)
 		self.assertIsInstance(config, Config)
-		self.assertEqual(config.addons.mongodb.enabled, True)
+		self.assertEqual(config.celery.result_extended, True)
 
 	def test_parse_invalid_config(self):
 		from secator.config import Config
@@ -65,14 +66,14 @@ class TestConfig(unittest.TestCase):
 	def test_set_config_key(self):
 		from secator.config import Config
 		config = Config.parse(path=self.config_test)
-		config.set('addons.mongodb.enabled', True)
+		config.set('celery.result_extended', True)
 		config.save()
 		yaml_data = Config.read_yaml(self.config_test)
-		self.assertEqual(yaml_data['addons']['mongodb']['enabled'], True)
-		self.assertEqual(config.get('addons.mongodb.enabled'), True)
+		self.assertEqual(yaml_data['celery']['result_extended'], True)
+		self.assertEqual(config.get('celery.result_extended'), True)
 		config = Config.parse(path=self.config_test)
-		self.assertEqual(config.addons.mongodb.enabled, True)
-		self.assertEqual(config._partial.addons.mongodb.enabled, True)
+		self.assertEqual(config.celery.result_extended, True)
+		self.assertEqual(config._partial.celery.result_extended, True)
 
 	def test_set_dict_subkey_tasks_overrides(self):
 		"""Test that setting a sub-key within an empty dict field works."""
@@ -506,3 +507,18 @@ class TestConfigMigration(unittest.TestCase):
 			self.assertEqual(saved['workspaces']['current'], 'from-file')
 		finally:
 			tmp_path.unlink(missing_ok=True)
+
+
+class TestDownloadFileCache(unittest.TestCase):
+
+	def test_urls_ending_alike_get_distinct_cache_files(self):
+		from secator.config import download_file
+		resp = mock.MagicMock(content=b'admin\n')
+		resp.__enter__.return_value = resp
+		urls = ('https://a.example/x/common.txt', 'https://b.example/y/common.txt', 'https://a.example/x/common.txt')
+		with tempfile.TemporaryDirectory() as tmp, mock.patch('secator.config.fetch', return_value=resp) as fetch:
+			paths = [download_file(url, Path(tmp), False, 'wordlist') for url in urls]
+			self.assertEqual(fetch.call_count, 2)  # the third URL is served from the cache
+		self.assertNotEqual(paths[0], paths[1])
+		self.assertEqual(paths[0], paths[2])
+		self.assertTrue(paths[0].name.endswith('_common.txt'))

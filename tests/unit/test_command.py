@@ -10,7 +10,7 @@ import unittest.mock
 from secator.definitions import (DEBUG, HOST, OPT_NOT_SUPPORTED, OPT_PIPE_INPUT, OPT_SPACE_SEPARATED)
 from secator.output_types import Url
 from secator.runners import Command
-from secator.tasks import httpx
+from secator.tasks import httpx, ph
 from secator.utils import setup_logging
 from secator.utils_test import (FIXTURES_TASKS, FIXTURES_DIR, INPUTS_TASKS,
 							  TEST_TASKS, load_fixture, mock_subprocess_popen)
@@ -409,3 +409,7 @@ class TestCommandInputFileQuoting(unittest.TestCase):
 	def test_space_separated_inputs_are_quoted(self):
 		cmd = self._build(OPT_SPACE_SEPARATED)
 		self.assertEqual(shlex.split(cmd.cmd)[-2:], ['example.com', 'scanme.nmap.org'])
+
+	def test_target_placeholder_in_opt_is_quoted(self):
+		cmd = ph(self.FOLDER_NAME, p='pre-{target}', reports_folder=self.folder, sync=True)
+		self.assertEqual(shlex.split(cmd.cmd)[-2:], ['-p', f'pre-{self.FOLDER_NAME}'])

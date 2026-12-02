@@ -13,6 +13,7 @@ from secator.runners.task import TaskNotFoundError
 from secator.output_types import Ai, Error, FINDING_TYPES, Info, Warning
 from secator.config import CONFIG
 from secator.template import TemplateLoader
+from secator.tree import build_runner_tree, get_flat_node_list
 from secator.ai.utils import _PERSIST_AI_TYPES, _is_heavy_runner, _sanitize_child_opts, build_subagent_prompt
 from secator.ai.actions import ActionContext, _get_result_context
 
@@ -27,6 +28,27 @@ _MAX_SUBAGENTS_PER_TURN = 5
 
 
 _SUBAGENT_TURN_LOCK = threading.Lock()
+
+# Tasks running free-form shell / console commands: the ai task uses run_shell for these.
+_SHELL_COMMAND_TASKS = frozenset({"command", "msfconsole"})
+
+
+def _workflow_task_classes(tpl) -> Optional[list]:
+	"""Task classes a workflow template runs, or None if its task tree cannot be built."""
+	try:
+		tree = build_runner_tree(tpl)
+	except Exception:  # malformed template (e.g. a task entry that is not a mapping)
+		return None
+	if isinstance(tree, str):
+		return None
+	classes = []
+	for node in get_flat_node_list(tree):
+		if node.type == "task":
+			try:
+				classes.append(Task.get_task_class(node.name))
+			except TaskNotFoundError:
+				pass
+	return classes
 
 
 def _build_hooks_from_context(context: Dict) -> Dict:
@@ -260,7 +282,7 @@ def _child_run_opts(ctx: ActionContext) -> Dict:
 def _child_preamble(
 	ctx: ActionContext, context: Dict, runner_type: str = "task"
 ) -> Tuple[Dict, Optional["Warning"]]:
-	"""Shared child-runner prelude: stamp the child's own chunk id + subagent flag,
+	"""Shared child-runner prelude: stamp the child's own runner id + subagent flag,
 	then rebuild persistence hooks (or return a denial).
 
 	Propagates driver hooks (mongodb/api): a sync sub-runner skips the pickle path
@@ -272,16 +294,15 @@ def _child_preamble(
 	"""
 	# Give the child its own fresh runner id so the driver hooks key its OWN doc.
 	# _get_result_context already stripped the parent's task_id/workflow_id/scan_id, so
-	# there's no parent id to collide with. A task legitimately CHUNKS, so a task child
-	# keeps a `task_chunk_id` (the mongo hook keys a task doc on `task_chunk_id` when
-	# present, else `task_id`). A workflow/scan child is a STANDALONE runner, not a chunk
-	# — key it on `{type}_id`, which BOTH the mongo hook (no chunk id -> `{type}_id`) and
-	# the api hook (`Runner.chunk` unset -> `{type}_id`) agree on, so the AI runner card
-	# points at the id the active driver actually persisted. (Stamping a `task_chunk_id`
-	# on a workflow/scan left it with no valid doc id -> `ObjectId(None)` minted a fresh
-	# doc on every update -> stuck PENDING; see #452.) has_parent (run_opts, see
-	# _child_run_opts) already drops these children from the root runners list.
-	id_key = "task_chunk_id" if runner_type == "task" else f"{runner_type}_id"
+	# there's no parent id to collide with. Every child (task, workflow or scan) is a
+	# STANDALONE runner, not a chunk: key it on `{type}_id`, the id every store keys a
+	# non-chunk run on and the id the run-end event names. The Task wrapper keeps a
+	# pre-set task_id and its inner command copies it, so both write the same run, as for
+	# any task; a real chunked task still gives its chunks their own `task_chunk_id`.
+	# (A `task_chunk_id` here made the mongodb store key the doc on an id that no other
+	# store, nor the run-end event, used.) has_parent (run_opts, see _child_run_opts)
+	# already drops these children from the root runners list.
+	id_key = f"{runner_type}_id"
 	context[id_key] = str(uuid.uuid4())
 	if ctx.subagent:
 		context["subagent"] = ctx.context.get("subagent", True)
@@ -299,7 +320,7 @@ def _record_spawn(ctx, runner, *ids, subagent_session=None) -> None:
 		sessions.add(subagent_session)
 
 
-def _run_runner(action: Dict, ctx: ActionContext, runner_type: str) -> Generator:
+def _run_runner(action: Dict, ctx: ActionContext, runner_type: str, granted: Optional[list] = None) -> Generator:
 	"""Execute a secator task or workflow (see ``_run_runner_steps``).
 
 	Owns the subagent slot: one admitted by ``_guard_subagent_fanout`` but never turned
@@ -309,13 +330,14 @@ def _run_runner(action: Dict, ctx: ActionContext, runner_type: str) -> Generator
 	"""
 	spawn = {"slot_held": False}
 	try:
-		yield from _run_runner_steps(action, ctx, runner_type, spawn)
+		yield from _run_runner_steps(action, ctx, runner_type, spawn, granted)
 	finally:
 		if spawn["slot_held"]:
 			_release_subagent_slot(ctx)
 
 
-def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn: Dict) -> Generator:
+def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn: Dict,
+                      granted: Optional[list] = None) -> Generator:
 	"""Execute a secator task or workflow.
 
 	Args:
@@ -324,6 +346,8 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		runner_type: Either "task" or "workflow"
 		spawn: Shared with ``_run_runner``; ``slot_held`` is True while an admitted
 			subagent slot has no child yet.
+		granted: For an AI subagent, the rules the user approved for it at spawn (taken by
+			``RunSubagent.run`` from ``ctx.subagent_grants``).
 	"""
 	name = action.get("name", "")
 	targets = action.get("targets", ctx.targets)
@@ -364,6 +388,9 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		opts.pop("model", None)
 		if ctx.model:
 			opts["model"] = ctx.model
+		opts.pop("fallback_model", None)
+		if ctx.fallback_model:
+			opts["fallback_model"] = ctx.fallback_model
 		opts.pop("api_key", None)
 		opts.pop("api_base", None)
 		if ctx.api_key:
@@ -374,6 +401,13 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		# scope so it doesn't re-run work already done.
 		_objective = opts.get("prompt", "")
 		opts["prompt"] = build_subagent_prompt(_objective, targets, _gather_subagent_evidence(ctx, targets))
+		# The objective was decrypted on its way in: mask it again with the parent's map and
+		# hand the child that map (a sensitive opt: redacted from stored runner docs), so the
+		# child's model sees the parent's placeholders and the child resolves them.
+		if ctx.encryptor:
+			opts["prompt"] = ctx.encryptor.encrypt_known(opts["prompt"])
+			opts["sensitive"] = True
+			opts["pii_map"] = dict(ctx.encryptor.pii_map)
 		# Give the subagent its OWN conversation id: its transcript (prompt/responses/tool
 		# calls) and its own child runners persist under this id, keeping the parent
 		# conversation clean. The parent link is preserved for correlation, and the card
@@ -388,11 +422,15 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		# would normally ask (subpaths of an approved host, an approved command, etc.)
 		# auto-denies. Scope (in_scope/out_of_scope) already flows via opts; hand down the
 		# human-granted runtime allow-list too so the child operates within the SAME
-		# envelope the user vetted for the parent.
-		if ctx.permission_engine is not None:
-			inherited = ctx.permission_engine.export_runtime_allow()
-			if inherited:
-				context["ai_inherited_runtime_allow"] = inherited
+		# envelope the user vetted for the parent. It is the parent engine's LIVE list: an
+		# in-process child (the subagent runs in this process) shares it by reference, so a
+		# grant made in the parent after the spawn applies to it too; a child sent to a worker
+		# gets a copy. Plus what the user approved for THIS child at spawn (its declared
+		# commands/targets, see _subagent_preflight): the child's own, never the parent's.
+		# Both keys are always set, so nothing else in the copied context can stand in for them.
+		context["ai_inherited_runtime_allow"] = (
+			ctx.permission_engine.live_runtime_allow() if ctx.permission_engine is not None else [])
+		context["ai_subagent_granted_allow"] = list(granted or [])
 		# Give the subagent the SAME turn budget as the parent (else the exploit/scan
 		# mode floor of 5 iterations starves it). setdefault so an explicit per-subagent
 		# max_iterations the LLM supplied (already clamped to _MAX_CHILD_ITERATIONS by
@@ -417,7 +455,7 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 			task_cls = Task.get_task_class(name)
 		except TaskNotFoundError:
 			from secator.loader import discover_tasks, find_templates
-			available = sorted(t.__name__ for t in discover_tasks())
+			available = sorted(t.__name__ for t in discover_tasks() if t.__name__ not in _SHELL_COMMAND_TASKS)
 			# The most common miss is a real WORKFLOW name called via run_task (the
 			# model confuses the two tools — e.g. `url_crawl`, `code_scan`). Point it
 			# at the right tool instead of only listing tasks.
@@ -454,6 +492,16 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 			return
 		runner_cls = Workflow
 
+	# Tasks that run free-form shell / console commands (and tasks built on them) are not run
+	# from here: the model uses run_shell for those, which goes through the shell guardrails.
+	task_classes = [task_cls] if runner_type == "task" else _workflow_task_classes(tpl)
+	shell_classes = tuple(Task.get_task_class(n) for n in sorted(_SHELL_COMMAND_TASKS))
+	if task_classes is None or any(isinstance(cls, type) and issubclass(cls, shell_classes) for cls in task_classes):
+		yield Error(message=(
+			f"'{name}' cannot run via run_{runner_type}: use run_shell to run shell or msfconsole commands."
+		), _context=context)
+		return
+
 	# Decrypt targets
 	if ctx.encryptor:
 		targets = [ctx.encryptor.decrypt(str(t)) for t in targets]
@@ -469,12 +517,6 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		"tty": not ctx.subagent and ctx.sync,
 		**opts,
 	}
-	# `dangerous` runs free: the LLM-supplied `opts` is merged AFTER _child_run_opts, so it
-	# could re-add in_scope/out_of_scope that _child_run_opts dropped and re-enable the child
-	# scope-gate. Strip them so bypass genuinely means no scope filtering.
-	if ctx.dangerous:
-		run_opts.pop("in_scope", None)
-		run_opts.pop("out_of_scope", None)
 	# Human-readable description the LLM supplied for this action (Runner maps
 	# run_opts['description'] -> self.description -> persisted `descr`, shown by clients
 	# instead of the bare task name). Only set when non-empty so it never blanks out a
@@ -514,18 +556,16 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 
 	# Emit the action Ai item now the runner exists (on_init stamped the runner id) so
 	# clients can render a RunnerCard; always emitted, even when silent. Use the id the
-	# driver keyed the child's doc on: a task child on its own `task_chunk_id`, a
-	# workflow/scan child on its `{type}_id` (see _child_preamble). Fall back through
-	# both, then `runner.id`.
-	runner_id = (context.get(f"{runner_type}_chunk_id")
-	             or context.get(f"{runner_type}_id", "") or runner.id)
-	# Record the spawn (stop_runner's ownership check): doc key + run-scope id.
-	_record_spawn(ctx, runner, runner_id, context.get(f"{runner_type}_id"),
+	# drivers keyed the child's run on: its `{type}_id` (see _child_preamble; the mongodb
+	# hook coerced it to an ObjectId in place on init), else `runner.id`.
+	runner_id = context.get(f"{runner_type}_id", "") or runner.id
+	# Record the spawn (stop_runner's ownership check) under its run id.
+	_record_spawn(ctx, runner, runner_id,
 	              subagent_session=sub_session if is_ai_subagent else None)
 	extra_data = {
 		"targets": targets,
 		# Never persist transport credentials into the (DB-stored, client-rendered) action item.
-		"opts": {k: v for k, v in opts.items() if k not in ("api_key", "api_base")},
+		"opts": {k: v for k, v in opts.items() if k not in ("api_key", "api_base", "pii_map")},
 		"runner_id": runner_id,
 		"runner_type": runner_type,
 		# LLM-supplied human-readable description, rendered in the AI chat row.
@@ -540,14 +580,19 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 	# parent's record of the spawn, NOT internal, so it must not carry it (a nested
 	# subagent's context DOES set it — `_child_preamble` — which would otherwise drop the
 	# card from the very conversation it belongs to). The label rides on extra_data.subagent.
+	# Likewise drop the child's `parent_session_id` (= this conversation): on a card it
+	# would mark the parent conversation as a subagent of itself. A nested subagent's card
+	# keeps its own conversation's parent link.
 	card_context = context
 	if is_ai_subagent:
 		extra_data["subagent"] = subagent_label
 		extra_data["subagent_session_id"] = sub_session
 		card_context = {
-			**{k: v for k, v in context.items() if k != "subagent"},
+			**{k: v for k, v in context.items() if k not in ("subagent", "parent_session_id")},
 			"session_id": parent_session,
 		}
+		if ctx.context.get("parent_session_id"):
+			card_context["parent_session_id"] = ctx.context["parent_session_id"]
 	yield Ai(
 		content=name,
 		ai_type=runner_type,

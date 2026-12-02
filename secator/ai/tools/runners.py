@@ -30,6 +30,7 @@ class RunTask(BaseTool):
 		"function": {
 			"name": "run_task",
 			"description": "Run a secator security task (e.g. nmap, httpx, nuclei) against targets. To spawn an AI subagent use run_subagent (NOT name='ai'). "  # noqa: E501
+			               "Shell and Metasploit console commands go through run_shell (the command and msfconsole tasks are refused here). "  # noqa: E501
 			               "Example (good): run_task(name='nmap', targets=['10.0.0.1'], opts={'ports':'1-1000'}, description='Scan common ports'). "  # noqa: E501
 			               "Bad: run_task(name='nmap') — no targets; run_task() — no args.",
 			"parameters": {
@@ -259,7 +260,7 @@ class RunShell(BaseTool):
 			# (would nest and drop `env`); import locally to avoid a circular import.
 			from secator.tasks.command import command as CommandTask
 			runner = CommandTask([exec_command], hooks=hooks, context=context, **run_opts)
-			_record_spawn(ctx, runner, context.get("task_chunk_id"), context.get("task_id"))
+			_record_spawn(ctx, runner, context.get("task_id"))
 
 			# Per-command timeout. max_timeout is NOT run_opts-settable (Command.__init__ resolves
 			# it from CONFIG.tasks.overrides); setting the instance attribute here is honored by
@@ -279,9 +280,8 @@ class RunShell(BaseTool):
 				content=command,
 				ai_type="shell",
 				extra_data={
-					# Chunk doc `_id` is keyed on task_chunk_id (task_id now points at the
-					# parent ai task for grouping). See _run_runner for the same ordering.
-					"runner_id": context.get("task_chunk_id") or context.get("task_id", "") or runner.id,
+					# The command's run is keyed on its own task_id (see _child_preamble).
+					"runner_id": context.get("task_id", "") or runner.id,
 					"runner_type": "task",
 					# LLM-supplied human-readable description, rendered in the AI chat row.
 					"description": action.get("description", ""),
@@ -316,7 +316,7 @@ class RunShell(BaseTool):
 				# the command's OWN panel by id — NOT to whatever panel is "current" (in a parallel
 				# batch several actions stream at once, so `current` may be a sibling task's panel).
 				extra_data={
-					"runner_id": context.get("task_chunk_id") or context.get("task_id", "") or runner.id,
+					"runner_id": context.get("task_id", "") or runner.id,
 				},
 				_context=context,
 			)
@@ -343,7 +343,7 @@ class RunSubagent(BaseTool):
 				"(e.g. hand a confirmed vuln to an `exploit` subagent). In a user-PINNED read-only `chat` "
 				"session the subagent is forced to `chat`; do NOT set a different `mode` there.\n"
 				"Example (good): run_subagent(objective='Validate and exploit CVE-2021-41773 on "
-				"10.0.0.9, record a PoC', targets=['10.0.0.9'], "
+				"10.0.0.9, record a PoC', targets=['10.0.0.9'], commands=['curl', 'python3'], "
 				"description='Exploit the Apache path traversal', mode='exploit'). "
 				"Bad: run_subagent(objective='do stuff') — no targets, vague objective."
 			),
@@ -357,6 +357,14 @@ class RunSubagent(BaseTool):
 						               "context window and sees only what you pass here."
 					},
 					"targets": _TARGETS_SCHEMA,
+					"commands": {
+						"type": "array",
+						"items": {"type": "string"},
+						"description": "Shell commands (plain binary names, e.g. ['nmap', 'curl']) the subagent will "
+						               "run with run_shell. The subagent can't ask the user for approval: the user is "
+						               "asked ONCE, before the spawn, for the declared commands and targets that need "
+						               "it; anything not declared and not already allowed is denied to the subagent."
+					},
 					"description": _DESCRIPTION_SCHEMA,
 					"mode": {
 						"type": "string",
@@ -382,6 +390,9 @@ class RunSubagent(BaseTool):
 		  to an ``exploit`` subagent); omitted means inherit the parent's current mode.
 		``exploit`` mode isn't given this tool at all (see MODES), so a focused exploit run
 		can't fan out."""
+		# What the user approved for this subagent before its spawn (see _subagent_preflight):
+		# taken out first, so a refused spawn can't leave it for another call to pick up.
+		granted = ctx.subagent_grants.pop(action.get("tool_call_id"), None)
 		requested_mode = normalize_mode(action.get("mode") or "") or None
 		pinned_chat = (not getattr(ctx, "mode_is_auto", True)) and ctx.mode == "chat"
 		if pinned_chat:
@@ -410,7 +421,7 @@ class RunSubagent(BaseTool):
 			"tool_call_id": action.get("tool_call_id"),
 			"tool_call_name": action.get("tool_call_name"),
 		}
-		yield from _run_runner(task_action, ctx, "task")
+		yield from _run_runner(task_action, ctx, "task", granted=granted)
 
 
 # ---------- list_runners ----------

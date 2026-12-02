@@ -102,24 +102,28 @@ class trufflehog(Command):
 
     @staticmethod
     def before_init(self):
-        blob_folder = f'{self.reports_folder}/.inputs'
+        blob_folder = Path(self.reports_folder, '.inputs').resolve()
         del_indexes = []
         gcs_objects = False
         for i, input in enumerate(self.inputs):
             if input.startswith('gs://'):
                 if not ADDONS_ENABLED['gcs']:
                     raise Exception('GCS addon is not installed. Please install it using `secator install addons gcs`.')
-                gcs_objects = True
+                del_indexes.append(i)
                 from secator.hooks.gcs import download_blob
                 split_input = input.split('/')
                 bucket_name, source_blob_name = split_input[2], '/'.join(split_input[3:])
-                destination_file_name = f'{blob_folder}/{source_blob_name}'
-                download_blob(bucket_name, source_blob_name, destination_file_name)
-                del_indexes.append(i)
+                destination = (blob_folder / source_blob_name).resolve()
+                if blob_folder not in destination.parents:
+                    self.add_result(Warning(message=f'Skipping {input}: object name resolves outside of {blob_folder}'))
+                    continue
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                download_blob(bucket_name, source_blob_name, str(destination))
+                gcs_objects = True
         for i in reversed(del_indexes):
             del self.inputs[i]
         if gcs_objects:
-            self.inputs.append(blob_folder)
+            self.inputs.append(str(blob_folder))
 
     @staticmethod
     def on_cmd(self):

@@ -418,6 +418,12 @@ class AITUI(TUIApp):
 			# guardrail denial (blocked) already renders a "Blocked <desc>" panel, so skip the
 			# redundant "tool call failed" line for those.
 			ed = d.get("extra_data") or {}
+			# Tool results are yielded once the whole dispatch (a single action or a parallel
+			# batch) has ended, before the next model call: finish the runner cards now, so the
+			# last card of a batch stops spinning instead of waiting for the next response.
+			# A subagent's own tool results arrive while its siblings still run: skip those.
+			if not (d.get("_context") or {}).get("subagent"):
+				self._finish_current()
 			if ed.get("error") and not ed.get("blocked"):
 				reason = ed.get("reason") or content
 				tool = ed.get("tool_name") or ""

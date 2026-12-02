@@ -164,6 +164,34 @@ class TestShellTargetDecisions(unittest.TestCase):
 				self.assertEqual(self._decide('ssh root@2001:db8::1', scope).decision, 'allow')
 		self.assertEqual(self._decide('ssh root@2001:db8::99').decision, 'ask')
 
+	def test_literal_targets_against_scope(self):
+		self.assertEqual(self._decide('curl http://example.com/', ['example.com']).decision, 'allow')
+		self.assertEqual(self._decide('curl http://example.org/', ['example.com']).decision, 'ask')
+		self.assertEqual(self._decide('curl -T /tmp/README.md http://example.com/', ['example.com']).decision, 'allow')
+		self.assertEqual(extract_command_targets('ping -c 60 -p 8080'), [])
+
+	def test_host_from_shell_expansion_is_unverified(self):
+		for command in ('curl $u', 'curl -s "${u}/x"', 'curl $(cat hosts.txt)', 'curl `cat hosts.txt`',
+				'curl http://$u/', 'curl http://example.com/ $u', 'curl "${u:-http://example.com/}"'):
+			with self.subTest(command=command):
+				self.assertEqual(self._decide(command, ['example.com']).decision, 'ask')
+				with patch.object(CONFIG.security, 'scope_hard_deny', True):
+					self.assertEqual(self._decide(command, ['example.com']).decision, 'deny')
+		# option values next to a literal host are not the host
+		for command in ('curl -A $UA http://10.0.0.5/', 'curl -H "Authorization: Bearer $T" http://10.0.0.5/',
+				'curl -u "$U:$P" http://10.0.0.5/; curl -u "$U:$P" http://10.0.0.5/', 'curl "http://10.0.0.5/x?k=$K"',
+				'curl "http://u:$P@10.0.0.5/"', 'ssh "$login@10.0.0.5"'):
+			with self.subTest(command=command):
+				self.assertEqual(self._decide(command, ['10.0.0.5']).decision, 'allow')
+
+	def test_integer_ipv4_is_a_target(self):
+		# 167772167 and 0x0a000007 are 10.0.0.7
+		for command in ('curl 167772167', 'curl 0x0a000007'):
+			with self.subTest(command=command):
+				self.assertEqual(self._decide(command, ['10.0.0.7']).decision, 'allow')
+				self.assertEqual(self._decide(command, ['10.0.0.8']).decision, 'ask')
+		self.assertEqual(extract_command_targets('nmap --max-rate 20000000 10.0.0.5'), ['10.0.0.5'])
+
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestApproveThenRecheck(unittest.TestCase):

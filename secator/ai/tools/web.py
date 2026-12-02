@@ -20,16 +20,25 @@ enable on shared or server-side deployments) additionally:
 is resolved locally and every A/AAAA record must be global. This blocks the cloud metadata
 endpoints (169.254.169.254, 100.100.100.200), loopback (incl. ``localhost``), RFC 1918 and
 other internal addresses;
-- connects through :class:`_PeerValidatingHTTPAdapter`, which re-validates the *connected*
-peer IP and tears the socket down if it is not public (defeats DNS rebinding).
+- connects through :class:`_PeerValidatingHTTPAdapter`, whose connections resolve the host
+once, refuse it unless every address is public, and connect to that checked address only
+(no second lookup that could answer differently).
 
 With strict mode off, fetch_url is open: no host/address filtering at all.
 
 Proxy: ``addons.ai.web_proxy_url`` (http/https/socks) is the ONLY proxy ever used — ambient
 ``HTTP(S)_PROXY`` env vars are ignored (``trust_env=False``) so the proxy that secator tasks
 see never changes how the AI reaches the web, and vice-versa. With a proxy, the connected peer
-is the proxy itself, so peer validation does not apply; in strict mode the host must still
-resolve locally (see :func:`is_safe_public_url`).
+is the proxy itself, so peer validation does not apply. A proxy that resolves hostnames (http,
+https, socks5h, socks4a) is responsible for blocking private destinations: strict mode only
+checks IP literals locally (socks4/socks5 resolve locally, so the host is still checked).
+
+TLS: certificates are verified by default. ``trust_env=False`` also makes ``requests`` skip the
+CA env vars, so :func:`ai_web_verify` reads them explicitly: the ``SSL_VERIFY`` env knob (the
+one the AI model calls use) turns verification off ONLY when set to a false value
+(``SSL_VERIFY=False``), and ``REQUESTS_CA_BUNDLE`` points it at another CA file. A proxy that
+re-signs TLS needs one of the two, else every https fetch fails with "TLS certificate verification
+failed".
 
 Redirects are followed manually so each hop is re-validated; cookies/auth are never sent;
 the response is size-capped and only text-like content types are read. All failures are
@@ -60,27 +69,34 @@ comes back as an empty list, never an exception that aborts the AI loop.
 When ``addons.ai.web_proxy_url`` is set, every engine goes through that proxy (the same one
 ``fetch_url`` uses). The DuckDuckGo HTML engine uses stdlib ``urllib``, which only speaks
 http(s) proxies: with a socks proxy it is skipped and the Instant-Answer fallback is used.
+Every engine verifies TLS like ``fetch_url`` (:func:`ai_web_verify`).
 
 Design mirrors Pentagi's ``web_search`` (unified query + intent ``mode``, keyless
 DuckDuckGo/Sploitus as the always-available engines), trimmed to what secator
 needs and to zero new dependencies.
 """
 import ipaddress
+import os
 import re
 import socket
+import ssl
+import urllib3
 import requests as _requests_lib
 import html
 import urllib.request
-from urllib.parse import urlparse, urljoin, parse_qs, urlencode
+from urllib.parse import urlparse, parse_qs, urlencode
 from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 from typing import Dict, Generator
 from secator.utils import debug
 from secator.output_types import Ai, Error, Info
-from secator.ai.utils import _decrypt_dict
+from secator.ai.utils import _decrypt_dict, _ssl_verify
 from secator.ai.actions import ActionContext, _get_result_context
 from secator.ai.tools.base import BaseTool
 from secator.config import CONFIG
-from secator.requests import requests
+from secator.requests import fetch, requests
 
 
 # ---------- fetch_url ----------
@@ -110,12 +126,12 @@ def _parse_ip_literal(host):
 
 
 def _resolve(host):
-	"""Resolve ``host`` locally. Returns the set of address strings, or None if it doesn't resolve."""
+	"""Resolve ``host`` locally. Returns its address strings in resolver order, or None if it doesn't resolve."""
 	try:
 		infos = socket.getaddrinfo(host, None)
 	except (socket.gaierror, UnicodeError, OSError):
 		return None
-	return {info[4][0] for info in infos} or None
+	return list(dict.fromkeys(info[4][0] for info in infos)) or None
 
 
 def _host_is_public(host):
@@ -138,13 +154,10 @@ def _check_host(host, strict, proxied=False):
 		if not _ip_is_public(ip):
 			return f'host {host} is a private/non-public address (blocked to prevent SSRF)'
 		return None
+	if proxied:  # the proxy resolves the hostname
+		return None
 	addrs = _resolve(host)
 	if addrs is None:
-		if proxied:
-			return (
-				f'could not resolve host {host} locally: addons.ai.fetch_url_ssrf_protection requires '
-				'local DNS to verify the target, even with addons.ai.web_proxy_url set '
-				'(disable strict mode or provide a local resolver)')
 		return f'could not resolve host {host} ({_NO_DNS_HINT})'
 	for a in addrs:
 		try:
@@ -179,8 +192,8 @@ def is_safe_public_url(url, strict=True, proxied=False):
 	"""Return (ok, reason). reason explains a rejection (for the model).
 
 	Always: http(s) only. strict=True additionally: an IP-literal host must be public, and a
-	hostname must resolve locally, entirely to public addresses (when ``proxied``, an
-	unresolvable host gets a strict-mode-specific error)."""
+	hostname must resolve locally, entirely to public addresses (not checked when ``proxied``:
+	the proxy resolves it)."""
 	try:
 		p = urlparse(url)
 		hostname = p.hostname
@@ -194,39 +207,72 @@ def is_safe_public_url(url, strict=True, proxied=False):
 	return True, ''
 
 
-class _PeerValidatingHTTPAdapter(HTTPAdapter):
-	"""HTTPAdapter that re-validates the *connected* peer IP, defeating DNS rebinding.
+class _NonPublicAddress(NewConnectionError):
+	"""Raised by :class:`_PinnedAddressMixin` when the host resolves to a non-public address."""
 
-	The pre-flight :func:`is_safe_public_url` resolves the host and checks the records,
-	but ``requests`` resolves the host again when it opens the socket, so a TTL-0 domain
-	could answer with a public IP for the check and an internal IP for the connection
-	(169.254.169.254, an RFC-1918 host, …). This adapter inspects the actual socket's
-	peer address after connect and tears the connection down if it is not public."""
 
-	def send(self, request, *args, **kwargs):
-		resp = super().send(request, *args, **kwargs)
-		sock = getattr(getattr(resp, 'raw', None), '_connection', None)
-		# urllib3 keeps the underlying socket on the connection object (.sock).
-		real_sock = getattr(getattr(resp.raw, '_fp', None), 'fp', None)
-		peer = None
-		for candidate in (getattr(sock, 'sock', None), real_sock):
-			getpeername = getattr(candidate, 'getpeername', None) if candidate else None
-			if getpeername:
-				try:
-					peer = getpeername()[0]
-					break
-				except OSError:
-					continue
-		if peer is not None:
+class _PinnedAddressMixin:
+	"""urllib3 connection mixin: resolve the host once, check it, connect to that address only.
+
+	The pre-flight :func:`is_safe_public_url` checks the host's records, but urllib3 would
+	resolve the host again when opening the socket and could get a different answer. Here the
+	connection does its own lookup, refuses it unless every address is public, and connects to
+	one of those IP literals, so no other lookup happens. ``Host`` and TLS SNI / certificate
+	checks still use the hostname: only the address passed to the socket changes."""
+
+	def _new_conn(self):
+		host = self._dns_host
+		addrs = _resolve(host)
+		if addrs is None:
+			raise socket.gaierror(socket.EAI_NONAME, f'could not resolve host {host}')
+		for addr in addrs:
 			try:
-				if not _ip_is_public(ipaddress.ip_address(peer.split('%')[0])):
-					resp.close()
-					raise _requests_lib.RequestException(
-						f'connection peer {peer} is not a public address (SSRF/DNS-rebinding blocked)')
+				public = _ip_is_public(ipaddress.ip_address(addr.split('%')[0]))
 			except ValueError:
-				resp.close()
-				raise _requests_lib.RequestException(f'connection peer {peer!r} is not a valid IP')
-		return resp
+				public = False
+			if not public:
+				raise _NonPublicAddress(self, f'host {host} resolves to a non-public address')
+		error = None
+		for addr in addrs:
+			self._dns_host = addr
+			try:
+				return super()._new_conn()
+			except ConnectTimeoutError as e:  # also NewConnectionError: try the next address
+				error = e
+			finally:
+				self._dns_host = host
+		raise error
+
+
+class _PinnedHTTPConnection(_PinnedAddressMixin, HTTPConnection):
+	pass
+
+
+class _PinnedHTTPSConnection(_PinnedAddressMixin, HTTPSConnection):
+	pass
+
+
+class _PinnedHTTPConnectionPool(HTTPConnectionPool):
+	ConnectionCls = _PinnedHTTPConnection
+
+
+class _PinnedHTTPSConnectionPool(HTTPSConnectionPool):
+	ConnectionCls = _PinnedHTTPSConnection
+
+
+class _PeerValidatingHTTPAdapter(HTTPAdapter):
+	"""HTTPAdapter whose connections only connect to a checked public address (see
+	:class:`_PinnedAddressMixin`). Only used without a proxy: through a proxy the socket
+	goes to the proxy, which resolves the target itself, so there is nothing to pin here."""
+
+	def init_poolmanager(self, *args, **kwargs):
+		super().init_poolmanager(*args, **kwargs)
+		# pool_classes_by_scheme is urllib3's per-manager hook for the pool (and so connection) class.
+		self.poolmanager.pool_classes_by_scheme = {
+			**self.poolmanager.pool_classes_by_scheme,
+			'http': _PinnedHTTPConnectionPool,
+			'https': _PinnedHTTPSConnectionPool,
+		}
 
 
 def _ai_web_settings():
@@ -236,6 +282,18 @@ def _ai_web_settings():
 	strict = bool(getattr(ai, 'fetch_url_ssrf_protection', False))
 	proxy = str(getattr(ai, 'web_proxy_url', '') or '').strip()
 	return strict, proxy
+
+
+def ai_web_verify():
+	"""``requests`` ``verify`` value for AI outbound web calls (never from config, never a retry).
+
+	True by default; False only when ``SSL_VERIFY`` is explicitly set to a false value (see
+	:func:`secator.ai.utils._ssl_verify`; an empty value keeps verification on); the
+	``REQUESTS_CA_BUNDLE`` path when that env var is set."""
+	if os.environ.get('SSL_VERIFY', '').strip() and not _ssl_verify():
+		urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+		return False
+	return os.environ.get('REQUESTS_CA_BUNDLE') or True
 
 
 def check_proxy_url(proxy_url):
@@ -268,12 +326,14 @@ def _build_session(strict=True, proxy_url=''):
 
 	Ambient proxies are always ignored (``trust_env=False``): ``HTTP(S)_PROXY`` / ``NO_PROXY``
 	may be set for secator tasks and must not change how the AI reaches the web. The only
-	proxy used is the explicit ``proxy_url`` (``addons.ai.web_proxy_url``).
+	proxy used is the explicit ``proxy_url`` (``addons.ai.web_proxy_url``). TLS follows
+	:func:`ai_web_verify`.
 
-	Strict mode without a proxy mounts the peer-validating adapter (DNS-rebinding guard).
-	With a proxy the connected peer is the proxy (often a private IP), so it is not validated."""
+	Strict mode without a proxy mounts the address-pinning adapter (connects only to a checked
+	public address). With a proxy the socket goes to the proxy (often a private IP), so it is not pinned."""
 	session = _requests_lib.Session()
 	session.trust_env = False
+	session.verify = ai_web_verify()
 	session.proxies = {'http': proxy_url, 'https': proxy_url} if proxy_url else {}
 	adapter = _PeerValidatingHTTPAdapter() if (strict and not proxy_url) else HTTPAdapter()
 	session.mount('http://', adapter)
@@ -281,8 +341,8 @@ def _build_session(strict=True, proxy_url=''):
 	return session
 
 
-def _is_dns_failure(exc):
-	"""True if a requests/urllib3 error was caused by local name resolution failing."""
+def _exc_chain(exc):
+	"""Yield ``exc`` and every exception it wraps (cause, context, urllib3 ``reason``, args)."""
 	seen = set()
 	stack = [exc]
 	while stack:
@@ -290,11 +350,17 @@ def _is_dns_failure(exc):
 		if e is None or id(e) in seen:
 			continue
 		seen.add(id(e))
-		if isinstance(e, socket.gaierror) or type(e).__name__ == 'NameResolutionError':
-			return True
-		stack.extend([e.__cause__, e.__context__, getattr(e, 'reason', None)])
-		stack.extend(a for a in getattr(e, 'args', ()) if isinstance(a, BaseException))
-	return False
+		yield e
+		# urllib3 ``reason`` is usually an exception, but can be a str (ssl.SSLError.reason too)
+		stack.extend(x for x in (e.__cause__, e.__context__, getattr(e, 'reason', None), *getattr(e, 'args', ()))
+			if isinstance(x, BaseException))
+
+
+def _is_dns_failure(exc):
+	"""True if a requests/urllib3 error was caused by local name resolution failing."""
+	return any(
+		isinstance(e, socket.gaierror) or type(e).__name__ == 'NameResolutionError'
+		for e in _exc_chain(exc))
 
 
 def _extract_text(body, content_type):
@@ -350,63 +416,61 @@ def fetch_url(url, max_chars=_MAX_CHARS_DEFAULT, timeout=_TIMEOUT, strict=None, 
 			return None, err
 
 	session = _build_session(strict=strict, proxy_url=proxy_url)
-	for _hop in range(_MAX_REDIRECTS + 1):
-		ok, reason = is_safe_public_url(current, strict=strict, proxied=bool(proxy_url))
-		if not ok:
-			return None, f'refused to fetch {current!r}: {reason}'
-		try:
-			# allow_redirects=False so we re-validate every hop against the SSRF guard;
-			# in strict mode the peer-validating adapter also re-checks the connected IP
-			# (DNS rebinding); ambient proxies are ignored, and no cookies/auth are attached.
-			resp = session.get(
-				current,
-				headers={'User-Agent': _UA, 'Accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8'},
-				timeout=timeout,
-				allow_redirects=False,
-				stream=True,
-			)
-		except Exception as e:  # noqa: BLE001 - network error is data for the model
-			debug(f'fetch_url error for {current}: {e}', sub='ai.fetch_url')
-			if not proxy_url and _is_dns_failure(e):
-				return None, f'failed to fetch {current!r}: could not resolve host {urlparse(current).hostname} ({_NO_DNS_HINT})'
-			return None, f'failed to fetch {current!r}: {e}'
+	# socks4:// and socks5:// resolve hostnames locally, so the host is still checked locally
+	proxied = bool(proxy_url) and not proxy_url.lower().startswith(('socks4://', 'socks5://'))
+	try:
+		# every redirect hop is re-checked; in strict mode the adapter also connects only to a
+		# checked public address; ambient proxies are ignored, and no cookies/auth are attached.
+		resp = fetch(
+			current,
+			session=session,
+			check=lambda hop: is_safe_public_url(hop, strict=strict, proxied=proxied)[1],  # reason, '' when ok
+			max_redirects=_MAX_REDIRECTS,
+			headers={'User-Agent': _UA, 'Accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8'},
+			timeout=timeout,
+		)
+	except Exception as e:  # noqa: BLE001 - network error is data for the model
+		if type(e) is ValueError:  # refused hop or bad redirect
+			return None, str(e)
+		current = getattr(getattr(e, 'request', None), 'url', None) or current
+		debug(f'fetch_url error for {current}: {e}', sub='ai.fetch_url')
+		if any(isinstance(x, _NonPublicAddress) for x in _exc_chain(e)):
+			host = urlparse(current).hostname
+			return None, f'refused to fetch {current!r}: host {host} resolves to a non-public address (blocked to prevent SSRF)'
+		if any(isinstance(x, ssl.SSLCertVerificationError) for x in _exc_chain(e)):
+			return None, (
+				f'failed to fetch {current!r}: TLS certificate verification failed (if a proxy re-signs TLS, '
+				'set REQUESTS_CA_BUNDLE to its CA file, or SSL_VERIFY=False)')
+		if not proxy_url and _is_dns_failure(e):
+			return None, f'failed to fetch {current!r}: could not resolve host {urlparse(current).hostname} ({_NO_DNS_HINT})'
+		return None, f'failed to fetch {current!r}: {e}'
+	current = resp.url
 
-		if resp.is_redirect or resp.status_code in (301, 302, 303, 307, 308):
-			loc = resp.headers.get('Location', '')
-			resp.close()
-			if not loc:
-				return None, f'redirect from {current!r} with no Location'
-			current = urljoin(current, loc)
-			continue
+	content_type = (resp.headers.get('Content-Type') or '').lower()
+	if not any(t in content_type for t in _TEXT_CT):
+		resp.close()
+		return None, f'content-type {content_type or "(unknown)"!r} is not text; not fetching binary content'
 
-		content_type = (resp.headers.get('Content-Type') or '').lower()
-		if not any(t in content_type for t in _TEXT_CT):
-			resp.close()
-			return None, f'content-type {content_type or "(unknown)"!r} is not text; not fetching binary content'
+	try:
+		raw = resp.raw.read(_MAX_BYTES + 1, decode_content=True)
+	except Exception as e:  # noqa: BLE001
+		return None, f'failed reading body of {current!r}: {e}'
+	finally:
+		resp.close()
+	body = raw[:_MAX_BYTES].decode(resp.encoding or 'utf-8', 'replace')
 
-		try:
-			raw = resp.raw.read(_MAX_BYTES + 1, decode_content=True)
-		except Exception as e:  # noqa: BLE001
-			resp.close()
-			return None, f'failed reading body of {current!r}: {e}'
-		finally:
-			resp.close()
-		body = raw[:_MAX_BYTES].decode(resp.encoding or 'utf-8', 'replace')
-
-		title, text = _extract_text(body, content_type)
-		truncated = len(text) > max_chars
-		if truncated:
-			text = text[:max_chars] + '\n... [truncated]'
-		return {
-			'url': current,
-			'status': resp.status_code,
-			'content_type': content_type,
-			'title': title,
-			'text': text,
-			'truncated': truncated,
-		}, None
-
-	return None, f'too many redirects (>{_MAX_REDIRECTS})'
+	title, text = _extract_text(body, content_type)
+	truncated = len(text) > max_chars
+	if truncated:
+		text = text[:max_chars] + '\n... [truncated]'
+	return {
+		'url': current,
+		'status': resp.status_code,
+		'content_type': content_type,
+		'title': title,
+		'text': text,
+		'truncated': truncated,
+	}, None
 
 
 class FetchUrl(BaseTool):
@@ -534,13 +598,20 @@ def _proxies():
 
 
 def _urlopen(req, timeout):
-	"""``urllib`` open honoring ``addons.ai.web_proxy_url`` (http/https proxies only)."""
+	"""``urllib`` open honoring ``addons.ai.web_proxy_url`` (http/https proxies only) and
+	:func:`ai_web_verify`."""
+	verify = ai_web_verify()
+	context = ssl.create_default_context(cafile=verify if isinstance(verify, str) else None)
+	if not verify:
+		context.check_hostname = False
+		context.verify_mode = ssl.CERT_NONE
 	proxies = _proxies()
 	if not proxies:
-		return urllib.request.urlopen(req, timeout=timeout)
+		return urllib.request.urlopen(req, timeout=timeout, context=context)
 	if not urlparse(proxies['https']).scheme.startswith('http'):
 		raise ValueError('socks web_proxy_url is not supported by the urllib engine')
-	opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+	opener = urllib.request.build_opener(
+		urllib.request.ProxyHandler(proxies), urllib.request.HTTPSHandler(context=context))
 	return opener.open(req, timeout=timeout)
 
 
@@ -646,6 +717,7 @@ def ddg_instant_answer(query, max_results=5):
 			headers={'User-Agent': _UA, 'Accept': 'application/json'},
 			timeout=_TIMEOUT,
 			proxies=_proxies(),
+			verify=ai_web_verify(),
 		)
 		resp.raise_for_status()
 		data = resp.json()
@@ -699,6 +771,7 @@ def sploitus_search(query, max_results=10, sort='default', exploit_type='exploit
 			headers={'User-Agent': _UA, 'Accept': 'application/json'},
 			timeout=_TIMEOUT,
 			proxies=_proxies(),
+			verify=ai_web_verify(),
 		)
 		resp.raise_for_status()
 		data = resp.json()
@@ -738,6 +811,7 @@ def tavily_search(query, max_results=5, api_key=''):
 			headers={'User-Agent': _UA, 'Authorization': f'Bearer {api_key}'},
 			timeout=_TIMEOUT,
 			proxies=_proxies(),
+			verify=ai_web_verify(),
 		)
 		resp.raise_for_status()
 		data = resp.json()

@@ -11,10 +11,15 @@ from typing import Dict, List, Optional
 # not matched. The match starts at the key word itself (no prefix scan), which keeps it linear.
 _KV_PASSWORD_KEYS = r"(?:password|passwd)"
 _KV_SECRET_KEYS = r"(?:secret[_-]?key|secret|token|api[_-]?key|access[_-]?key)"
-# Key start: not inside a word, or a camelCase hump (``dbPassword``, ``clientSecret``).
-_KV_START = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z])(?=[A-Z])))"
+# An escape of serialized (JSON) text right before: ``\npassword=``, ``\u00e9password=``.
+_AFTER_ESCAPE = r"(?:(?<=\\[bfnrt])|(?<=\\u[0-9A-Fa-f]{4}))"
+# Key start: not inside a word, after an escape, or a camelCase hump (``dbPassword``).
+_KV_START = r"(?:(?<![A-Za-z0-9])|" + _AFTER_ESCAPE + r"|(?-i:(?<=[a-z])(?=[A-Z])))"
 # A quoted value, honouring backslash escapes; the closing quote must match the opening one.
-_KV_QUOTED = r"(?:\"(?P<{0}>(?:[^\"\\\r\n]|\\.)+)\"|'(?P<{1}>(?:[^'\\\r\n]|\\.)+)')"
+# ``\"...\"`` is a value quoted inside serialized (JSON) text, e.g. JSON in a tool result; a
+# quote inside it is ``\\\"``.
+_KV_QUOTED = (r"(?:\"(?P<{0}>(?:[^\"\\\r\n]|\\.)+)\"|'(?P<{1}>(?:[^'\\\r\n]|\\.)+)'"
+	r"|\\\"(?P<{2}>(?:[^\"\\\r\n]|\\\\\\\"|\\[^\"\r\n])+)\\\")")
 
 
 # Short password labels, ``key=value`` form only (``user=x&pass=y``, ``mysql_pwd=x``). The bare
@@ -29,20 +34,20 @@ def _kv_pattern(keys: str, eq_only_keys: Optional[str] = None) -> re.Pattern:
 	``eq_only_keys`` are matched in the ``key=value`` form only (labels too short or common to
 	trust after a colon, e.g. ``pass: 3 tests``).
 	"""
-	def _eq(a, b, c):
+	def _eq(a, b, c, d):
 		# key=value (query strings, env files, CLI flags); `==` is a comparison, not a value
-		return (r"[ \t]*=(?!=)[ \t]*(?:" + _KV_QUOTED.format(a, b)
+		return (r"[ \t]*=(?!=)[ \t]*(?:" + _KV_QUOTED.format(a, b, d)
 			+ r"|(?P<" + c + r">[^\s\"'&;,<>=][^\s\"'&;<>]*))")
 	body = (
-		keys + r"(?:" + _eq("v1", "v2", "v3")
+		keys + r"(?:" + _eq("v1", "v2", "v3", "v10")
 		# key: value / "key": "value" (JSON, YAML, headers, tool output like `login: x password: y`).
 		# A bare 12-hex value is a bracket-stripped placeholder hash, never re-encrypted.
-		+ r"|[\"']?[ \t]*:[ \t]*(?:" + _KV_QUOTED.format("v4", "v5")
+		+ r"|(?:\\?[\"'])?[ \t]*:[ \t]*(?:" + _KV_QUOTED.format("v4", "v5", "v11")
 		+ r"|(?![0-9a-f]{12}(?![0-9A-Za-z]))(?P<v6>[^\s\"'&;,<>]+))"
 		r")"
 	)
 	if eq_only_keys:
-		body = r"(?:" + body + r"|" + eq_only_keys + _eq("v7", "v8", "v9") + r")"
+		body = r"(?:" + body + r"|" + eq_only_keys + _eq("v7", "v8", "v9", "v12") + r")"
 	return re.compile(_KV_START + body, re.IGNORECASE)
 
 
@@ -59,10 +64,11 @@ PII_PATTERNS = {
 		r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?P<v>(?:[^-]|-(?!----)){16,16384})"
 	),
 	# Authorization / Proxy-Authorization header values, with or without a scheme (Bearer, Basic,
-	# ...): the rest of the header up to the end of line or closing quote.
+	# ...): the rest of the header up to the end of line or closing quote (``\"`` in serialized text).
 	"auth_header": re.compile(
-		r"\bauthorization[\"']?[ \t]*[:=][ \t]*[\"']?(?:(?:bearer|basic|token|negotiate|ntlm)[ \t]+)?"
-		r"(?P<v>[^\s\"'](?:[^\r\n\"']*[^\s\"'])?)",
+		r"(?:\b|" + _AFTER_ESCAPE + r")authorization(?:\\?[\"'])?[ \t]*[:=][ \t]*(?:\\?[\"'])?"
+		r"(?:(?:bearer|basic|token|negotiate|ntlm)[ \t]+)?"
+		r"(?P<v>[^\s\"'](?:[^\r\n\"']*[^\s\"'\\])?)",
 		re.IGNORECASE,
 	),
 	# Password in a URL userinfo: scheme://[user]:PASS@host (an `@` in the password is kept with
@@ -73,7 +79,7 @@ PII_PATTERNS = {
 	# Well-known API key / token formats. Fixed prefixes only, so hashes, UUIDs and random
 	# base64 blobs are never matched.
 	"token": re.compile(
-		r"(?<![A-Za-z0-9_-])(?:"
+		r"(?:(?<![A-Za-z0-9_-])|" + _AFTER_ESCAPE + r")(?:"
 		r"(?:AKIA|ASIA)[0-9A-Z]{16}"                   # AWS access key id
 		r"|gh[opsur]_[A-Za-z0-9]{36,}"                  # GitHub tokens
 		r"|github_pat_[A-Za-z0-9_]{22,}"                # GitHub fine-grained PAT
@@ -104,8 +110,10 @@ PII_PATTERNS = {
 		r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(?:\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}|[0-9A-Fa-f]{0,4})"
 		r"(?![0-9A-Za-z:])"
 	),
+	# Not inside a word or number; ``_`` does not count (``ip_10.0.0.1``), unlike a word boundary.
 	"ipv4": re.compile(
-		r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b"
+		r"(?<![0-9A-Za-z])(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
+		r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(?![0-9A-Za-z])"
 	),
 	"host": re.compile(
 		r"\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b"
@@ -190,6 +198,28 @@ _DECRYPT_TOKEN_RE = re.compile(
 	r"|(?<![0-9A-Za-z])" + _PH_TYPES + r":[0-9a-f]{12}(?![0-9A-Za-z])"
 	r"|(?<![0-9A-Za-z])[0-9a-f]{12}(?![0-9A-Za-z])"
 )
+
+
+# Backslash escapes as JSON serialization writes them (tool results are serialized before they
+# are encrypted). ``\\`` is matched first so ``\\n`` stays a backslash plus ``n``.
+_ESCAPE_RE = re.compile(r"\\(?:u[0-9A-Fa-f]{4}|[bfnrt\\])")
+# Patterns whose values never hold a backslash: they match on _unescaped_view, so the letter
+# of an escape (``n`` of ``\n``) is never read as part of the value after it. The others match
+# on the text and accept an escape right before (``_AFTER_ESCAPE``): key/value secrets keep
+# escapes inside their values (``"a\nb"``), and a token prefix may start with an escape
+# letter (``C:\npm_...``).
+_ESCAPE_SEPARATED = frozenset({"email", "ipv6", "ipv4", "host"})
+
+
+def _unescaped_view(text: str) -> str:
+	"""Return ``text`` with each backslash escape (but ``\\\\``) replaced by same-length spaces.
+
+	Match positions in the view are the same as in ``text``, so a match found on the view is
+	replaced in ``text`` by its span.
+	"""
+	if "\\" not in text:
+		return text
+	return _ESCAPE_RE.sub(lambda m: m.group() if m.group() == "\\\\" else " " * len(m.group()), text)
 
 
 # A secret finding's value shorter than this is not replaced inside other fields (too likely
@@ -282,7 +312,7 @@ class SensitiveDataEncryptor:
 			g for g in pattern.groupindex if g == "v" or (g[:1] == "v" and g[1:].isdigit())]
 
 		def _repl(match):
-			original = match.group()
+			original = text[match.start():match.end()]
 			if not original:
 				return original
 			if pii_type == "host" and _is_hash_filename(original):
@@ -306,12 +336,13 @@ class SensitiveDataEncryptor:
 			# Match on the full string bounded by pos/endpos (not a slice), so anchors and
 			# lookbehinds still see the real surrounding text.
 			last = start
-			for match in pattern.finditer(text, start, end):
+			for match in pattern.finditer(view, start, end):
 				out.append(text[last:match.start()])
 				out.append(_repl(match))
 				last = match.end()
 			out.append(text[last:end])
 
+		view = _unescaped_view(text) if pii_type in _ESCAPE_SEPARATED else text
 		out = []
 		last = 0
 		for ph in _MINTED_PLACEHOLDER_RE.finditer(text):
@@ -369,6 +400,29 @@ class SensitiveDataEncryptor:
 		out = {k: (v if k.startswith("_") else _replace(v)) for k, v in item.items()}
 		out["value"] = placeholder
 		return out
+
+	def encrypt_known(self, text: str) -> str:
+		"""Encrypt ``text``, also masking the known secret and password values the patterns miss.
+
+		For text rebuilt from decrypted tool arguments and handed to another model: a password
+		in prose or a secret from a finding has no pattern to catch it again. Those values are
+		masked first, whole (never inside a longer word, host or email), longest first and in
+		one pass, then the patterns run on the rest.
+		"""
+		known = {}  # value -> placeholder type
+		for ph, value in list(self.pii_map.items()):  # copy: another thread may mint meanwhile
+			ph_type = ph[1:].split(":", 1)[0].lower()
+			if ph_type in ("secret", "password") and len(value) >= _MIN_INLINE_SECRET_LEN:
+				known[value] = ph_type
+		if text and known:
+			alternation = "|".join(re.escape(v) for v in sorted(known, key=len, reverse=True))
+			pattern = re.compile(
+				_MINTED_PLACEHOLDER_RE.pattern
+				+ r"|(?<![\w.@-])(?:" + alternation + r")(?![\w@-]|\.\w)")
+			text = pattern.sub(
+				lambda m: m.group() if m.group() not in known else self._hash_value(m.group(), known[m.group()]),
+				text)
+		return self.encrypt(text)
 
 	def decrypt(self, text: str) -> str:
 		"""Restore original sensitive values from placeholders.

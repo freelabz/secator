@@ -1396,6 +1396,8 @@ class Command(Runner):
 					continue
 				if conf.get('requires_sudo', False):
 					self.requires_sudo = True
+				if isinstance(opt_conf['value'], str) and '{target}' in opt_conf['value']:
+					opt_conf['value'] = opt_conf['value'].replace('{target}', self.inputs[0])
 				opt_str = ' ' + Command._build_opt_str(opt_conf)
 				opts_str += opt_str
 				if conf.get('sensitive', False):
@@ -1403,9 +1405,6 @@ class Command(Runner):
 					opts_str_redacted += ' ' + Command._build_opt_str(opt_conf, redact=True)
 				else:
 					opts_str_redacted += opt_str
-				if '{target}' in opts_str:
-					opts_str = opts_str.replace('{target}', self.inputs[0])
-					opts_str_redacted = opts_str_redacted.replace('{target}', self.inputs[0])
 		self.cmd_options = opts
 		cmd_base = self.cmd
 		self.cmd = cmd_base + opts_str

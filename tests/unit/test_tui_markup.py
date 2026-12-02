@@ -13,7 +13,11 @@ import pytest
 pytest.importorskip("textual")
 
 from secator.output_types import Error, Info, Warning  # noqa: E402
+from rich.text import Text  # noqa: E402
+from textual.containers import Vertical  # noqa: E402
+
 from secator.tui.ai import AITUI  # noqa: E402
+from secator.tui.widgets import LevelLine  # noqa: E402
 
 CODE = "[e.__cause__, e.__context__, getattr(e, 'reason', None)]"
 NOT_MARKUP = [CODE, "a stray [/] tag", "arr[0]", "[1, 2]"]
@@ -76,7 +80,7 @@ def test_info_warning_error_messages_literal():
 		await app._render({"_type": "error", "message": f"failed {text}", "_source": "ai"})
 	screens = _show(info, NOT_MARKUP)
 	_assert_literal(screens)
-	assert all("[INF]" in s for s in screens.values())   # the item's own markup still renders
+	assert all("ℹ read" in s for s in screens.values())   # the level marker renders
 	_assert_literal(_show(warning, NOT_MARKUP))
 	_assert_literal(_show(error, NOT_MARKUP))
 
@@ -84,8 +88,108 @@ def test_info_warning_error_messages_literal():
 def test_error_traceback_literal():
 	async def feed(app, text):
 		await app._render(Error(message="boom", traceback=TRACEBACK, _source="ai"))
+		app.query_one(LevelLine).toggle()
 	screens = _show(feed, [CODE])
 	assert f"stack.extend({CODE}" in screens[CODE]
+
+
+def _run_levels(interact=None):
+	"""Render one info, warning and error (with a traceback); return (screen, error line)."""
+	async def body():
+		app = AITUI(None, session="ai", mode="scan")
+		app._parent_source = "ai"
+		async with app.run_test(size=(160, 40)) as pilot:
+			await pilot.pause(0.05)
+			await app._render(Info(message="Loaded 3 targets", _source="ai"))
+			await app._render(Warning(message="Rate limit reached", _source="ai"))
+			await app._render(Error(message="Connection refused", traceback=TRACEBACK, _source="ai"))
+			await pilot.pause()
+			err = [w for w in app.query(LevelLine) if w.traceback][0]
+			if interact:
+				await interact(pilot, err)
+			for _ in range(3):
+				await pilot.pause()
+			return _screen_text(app), err
+	return asyncio.run(body())
+
+
+def test_level_lines_render_compact():
+	screen, err = _run_levels()
+	assert "ℹ Loaded 3 targets" in screen and "(ai)" not in screen   # the ai task's own lines: no source
+	assert "! Rate limit reached" in screen
+	assert "✗ Connection refused  ▶ show traceback" in screen
+	assert "[INF]" not in screen and "[WRN]" not in screen and "[ERR]" not in screen
+	assert err.can_focus
+
+
+def test_error_traceback_hidden_by_default():
+	screen, _ = _run_levels()
+	assert "ValueError: boom" not in screen
+	assert "show traceback" in screen
+
+
+def test_error_traceback_shown_on_click():
+	async def click(pilot, err):
+		await pilot.click(err)
+	screen, err = _run_levels(click)
+	assert not err._collapsed and not err.has_focus   # the click leaves focus in the prompt
+	assert "hide traceback" in screen
+	assert "ValueError: boom" in screen and f"stack.extend({CODE})" in screen
+
+
+def test_error_traceback_toggles_on_enter():
+	async def enter(pilot, err):
+		err.focus()
+		await pilot.press("enter")
+	screen, err = _run_levels(enter)
+	assert "ValueError: boom" in screen and "hide traceback" in screen
+
+
+def test_level_line_source_shown():
+	from secator.tui.render import message_text
+	d = {"_type": "warning", "message": "slow host", "_source": "httpx"}
+	assert message_text(None, d).plain == "! slow host  (httpx)"
+
+
+def test_level_lines_spaced_and_grouped():
+	"""A run of level lines gets one blank line above and below it, none inside it."""
+	async def body():
+		app = AITUI(None, session="ai", mode="scan")
+		app._parent_source = "ai"
+		async with app.run_test(size=(160, 40)) as pilot:
+			await pilot.pause(0.05)
+			await app._render(_ai("response", "first"))
+			await app._render(Info(message="Loaded 3 targets", _source="ai"))
+			await app._render(Warning(message="Rate limit reached", _source="ai"))
+			await app._render(Warning(message="Slow host", _source="ai"))
+			await app._render(Error(message="Connection refused", traceback=TRACEBACK, _source="ai"))
+			await app._render(_ai("response", "second"))
+			for _ in range(3):
+				await pilot.pause()
+			return [w.region.y for w in app.query_one("#convo").children]
+	ys = asyncio.run(body())
+	assert ys == [0, 2, 3, 4, 5, 7]
+
+
+def test_panel_notes_stay_compact():
+	"""Level lines inside a runner panel get no margin and no grouping classes."""
+	async def body():
+		app = AITUI(None, session="ai", mode="scan")
+		async with app.run_test(size=(160, 40)) as pilot:
+			await pilot.pause(0.05)
+			box = Vertical()
+			await app._convo().mount(box)
+			await box.mount(LevelLine(Text("! one")), LevelLine(Text("! two")))
+			await pilot.pause()
+			return [(w.styles.margin.top, w.styles.margin.bottom, w.has_class("level-grouped-above"))
+			        for w in box.query(LevelLine)]
+	assert asyncio.run(body()) == [(0, 0, False), (0, 0, False)]
+
+
+def test_line_without_traceback_is_static():
+	line = LevelLine(Text("ℹ note"))
+	line.toggle()
+	assert not line.can_focus and line._content().plain == "ℹ note"
 
 
 def test_error_traceback_escaped_once():

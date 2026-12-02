@@ -117,7 +117,7 @@ def truncate_to_tokens(
         model: LLM model name for token counting
         hint: Optional guidance appended right after the [TRUNCATED] marker, telling
             the model how to get the rest (the caller knows the result type — e.g. for
-            a task/workflow the findings are queryable by `_context.task_chunk_id`).
+            a task/workflow the findings are queryable by `_context.task_id`).
 
     Returns:
         Original content if under budget, or truncated with [TRUNCATED] marker
@@ -542,7 +542,8 @@ class ChatHistory:
         prompt = SUMMARIZATION_PROMPT.format(history=history_text, max_words=max_words)
         token_str = format_token_count(self.count_tokens(model), icon='arrow_up')
         with console.status(f"[bold orange3]Compacting chat history...[/] [gray42] • {token_str}[/]", spinner="dots"):
-            result = call_llm([{"role": "user", "content": prompt}], model, 0.3, api_base, api_key)
+            result = call_llm(
+                [{"role": "user", "content": prompt}], model, 0.3, api_base, api_key, purpose='compaction')
 
         # Record billed usage of the summarization call so the owning task can
         # roll it into context.ai_tokens. Missing usage counts as 0.

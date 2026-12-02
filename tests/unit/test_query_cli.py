@@ -1,6 +1,7 @@
 """Unit tests for the `secator query` command and its dispatch helpers."""
 
 import json
+import re
 import shutil
 import tempfile
 import unittest
@@ -44,6 +45,13 @@ class TestLooksLikeQueryExpr(unittest.TestCase):
 			"vulnerability",
 			"domain",
 			"port",
+			# search terms
+			"severity:high",
+			"-severity:info nginx",
+			"port:>1000",
+			'name:"admin panel"',
+			'response_headers.Server:nginx',
+			'url:https://example.com',
 		]
 		for expr in exprs:
 			with self.subTest(expr=expr):
@@ -58,6 +66,9 @@ class TestLooksLikeQueryExpr(unittest.TestCase):
 			"What's in my workspace ?",
 			"subdomains and ips",
 			"show me urls or vulnerabilities",
+			"note: summarize the findings",
+			"what ports are open on https://example.com",
+			"is example.com:8080 vulnerable?",
 			"",
 		]
 		for phrase in phrases:
@@ -126,6 +137,19 @@ class TestQueryDispatch(unittest.TestCase):
 		self.assertEqual(result.exit_code, 0)
 		vulns = captured.get('results', {}).get('vulnerability', [])
 		self.assertEqual(sorted(v['name'] for v in vulns), ['XSS'])
+
+	def test_search_terms(self):
+		result, captured = self._invoke(['query', 'type:vulnerability sev:med', '-ws', WS, '--driver', 'local'])
+		self.assertIsNone(result.exception, str(result.exception))
+		vulns = captured.get('results', {}).get('vulnerability', [])
+		self.assertEqual(sorted(v['name'] for v in vulns), ['XSS'])
+
+	def test_search_syntax_error_is_reported(self):
+		result, captured = self._invoke(['query', 'sevrity:high', '-ws', WS, '--driver', 'local'])
+		self.assertIsNone(result.exception, str(result.exception))
+		output = re.sub(r'\x1b\[[0-9;]*m', '', result.output)  # colors on a terminal
+		self.assertIn('Did you mean "severity"?', output)
+		self.assertNotIn('results', captured)
 
 	def test_empty_arg_with_report_filter(self):
 		"""secator q -rf tasks/1 should return all results without requiring an ARG."""

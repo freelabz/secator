@@ -601,6 +601,30 @@ class TestWorkerLossRetryCap(unittest.TestCase):
 		)
 
 
+class TestCeleryResultExtended(unittest.TestCase):
+	"""Extended task metadata (name, args, kwargs, worker, retries, queue) is only stored on opt-in."""
+
+	def test_default_is_off(self):
+		from secator.config import Config
+		self.assertFalse(Config.parse(print_errors=False).celery.result_extended)
+
+	def test_app_conf_reads_config_value(self):
+		from secator.config import CONFIG
+		self.assertEqual(app.conf.result_extended, CONFIG.celery.result_extended)
+
+	def test_runner_init_does_not_touch_mongodb(self):
+		"""Prior results are added as-is: building a runner never imports the mongodb hooks, so an
+		unreachable MongoDB cannot fail a run that does not use the mongodb driver."""
+		import sys
+		from unittest import mock
+		from secator.runners import Task
+		from secator.template import TemplateLoader
+		config = TemplateLoader(input={'type': 'task', 'name': 'httpx'})
+		with mock.patch.dict(sys.modules, {'secator.hooks.mongodb': None}):
+			runner = Task(config, inputs=['example.com'], results=[Url(url='http://example.com')])
+		self.assertNotIn('mongodb', runner.context['drivers'])
+
+
 class TestRunnerPickle(unittest.TestCase):
 	"""Test that Runner objects with dynamic driver hooks can be pickled/unpickled."""
 
@@ -746,6 +770,35 @@ class TestRunnerPickle(unittest.TestCase):
 
 		finally:
 			del sys.modules['secator.hooks.faketaskdriver']
+
+	def test_runner_pickled_by_an_older_release_starts_and_completes(self):
+		"""A runner pickled before newer ``__init__`` state existed still starts and completes.
+
+		Simulates a message produced by an older release: the pickled state lacks attributes
+		added since. Reading them unguarded raised AttributeError in ``mark_started`` (``hooks_ran``)
+		and ``mark_completed`` (``_scope_dropped``), so the run never left PENDING / RUNNING."""
+		import pickle
+		from secator.output_types import Url
+		from secator.runners import Workflow
+		from secator.loader import get_configs_by_type
+
+		workflows = get_configs_by_type('workflow')
+		if not workflows:
+			self.skipTest('No workflows configured')
+
+		runner = Workflow(workflows[0], inputs=['example.com'], run_opts={'enable_reports': False}, context={})
+		for attr in ('hooks_ran', '_scope_raw', '_scope_in', '_scope_out', '_scope_dropped'):
+			delattr(runner, attr)
+		restored = pickle.loads(pickle.dumps(runner))
+
+		self.assertIs(getattr(restored, 'hooks_ran', True), True)
+		restored.mark_started()
+		restored.mark_completed()  # before add_result, which would set _scope_dropped
+		self.assertTrue(restored.done)
+		restored.run_opts['out_of_scope'] = ['example.com']
+		restored.output_scope_filter = True
+		restored.add_result(Url(url='http://example.com'), print=False)
+		self.assertEqual(restored._scope_dropped, 1)
 
 
 class TestCeleryRedisHealthCheckInterval(unittest.TestCase):

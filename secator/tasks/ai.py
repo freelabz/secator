@@ -17,8 +17,10 @@ from secator.output_types import (
 )
 from secator.runners import PythonRunner
 from secator.rich import console, maybe_status
+from secator.utils import debug
 from secator.ai.actions import (
-	ActionContext, check_guardrails, safe_dispatch_action, _run_batch, USAGE_COUNTERS
+	ActionContext, check_guardrails, safe_dispatch_action, _run_batch, USAGE_COUNTERS, UNANSWERED_ASK,
+	UnansweredDenial,
 )
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import create_backend, DISMISS_ANSWER, RemoteBackend, UserInputTimeout
@@ -26,7 +28,7 @@ from secator.ai.encryption import SensitiveDataEncryptor, find_placeholders, may
 from secator.ai.history import ChatHistory, truncate_to_tokens, get_context_window, cap_message
 from secator.ai.prompts import (
 	load_prompt, get_system_prompt, get_mode_config, format_tool_result, format_continue, MODES, MODE_ALIASES,
-	normalize_mode, AI_MAX_RESULTS,
+	normalize_mode, AI_MAX_RESULTS, build_subagent_permissions,
 )
 from secator.ai.tools import build_tool_schemas, tool_call_to_action, coerce_stringified_args, TOOL_SCHEMAS
 from secator.ai.session import (
@@ -34,7 +36,7 @@ from secator.ai.session import (
 	print_session_results)
 from secator.ai.utils import (
 	call_llm, init_llm, setup_ai, format_llm_status, parse_text_tool_calls,
-	_decrypt_dict, _build_action_display, TOOL_ACK_RESULT,
+	_decrypt_dict, _build_action_display, TOOL_ACK_RESULT, LLMRefusalError,
 )
 
 
@@ -139,6 +141,16 @@ def _reject_tool_call(runner, tool_name, tool_call_id, error_msg, reason, blocke
 	          _context=dict(runner.context))
 
 
+def _subagent_blocked_out(runner):
+	"""Whether a subagent hit ``addons.ai.subagent_max_unapproved`` denials in a row that nobody
+	could approve (see ``ai._track_denial``)."""
+	if getattr(runner, "is_subagent", False) is not True:
+		return False
+	limit = CONFIG.addons.ai.subagent_max_unapproved
+	streak = getattr(runner, "_unapproved_streak", 0)
+	return limit > 0 and isinstance(streak, int) and streak >= limit
+
+
 def _reject_malformed_tool_call(runner, name, tc_id, error, extra_fields, reason):
 	"""Build the rejected-tool-call error JSON (schema-derived hint fields) and
 	reject it via ``_reject_tool_call``. Shared by the two ``_process_tool_calls``
@@ -181,9 +193,8 @@ def _yield_tool_results(runner, collected):
 			serialized = [runner.encryptor.encrypt_finding(r) for r in serialized]
 		# Uniform runner-scope contract: a runner's findings are ALWAYS scoped by
 		# `_context.<type>_id` == runner.id (the minted {type}_id) — for task/workflow/scan
-		# alike. That single handle is what the model re-reads by. NOT `task_chunk_id`: it
-		# is an internal doc-keying id that, for an AI-spawned task, differs from runner.id,
-		# so pairing it with a `_context.<type>_id` filter returns nothing.
+		# alike. That single handle is what the model re-reads by (and what every store keys
+		# a spawned runner's run on).
 		runner_type = {"run_task": "task", "run_workflow": "workflow",
 		               "run_scan": "scan"}.get(tc_name)
 		runner_id = ""
@@ -227,8 +238,8 @@ def _yield_tool_results(runner, collected):
 			}, separators=(',', ':'))
 			tool_result_str = tool_result_str.rstrip() + "\n" + scope_note
 		# On truncation, tell the model how to get the rest. A task/workflow's results
-		# are persisted as workspace findings keyed by `_context.task_chunk_id` (the
-		# runner's own chunk id), so point it at a TARGETED query_workspace on that id
+		# are persisted as workspace findings keyed by `_context.<type>_id` (the
+		# runner's own id), so point it at a TARGETED query_workspace on that id
 		# — works in every mode incl. read-only chat (no shell needed). For any other
 		# tool (query, shell) give a brief narrowing hint: re-run with a narrower
 		# query/command.
@@ -346,6 +357,9 @@ class ai(PythonRunner):
 		"temperature": {"type": float, "default": CONFIG.addons.ai.temperature, "help": "LLM temperature"},
 		"dry_run": {"is_flag": True, "default": False, "help": "Show without executing"},
 		"intent_model": {"type": str, "default": CONFIG.addons.ai.intent_model, "help": "Model for intent detection"},
+		"fallback_model": {
+			"type": str, "default": CONFIG.addons.ai.fallback_model,
+			"help": "Model a declined (safety-refused) turn is retried on once"},
 		# Extra (non-core) tools to add on top of the mode's baseline for this run, by name or
 		# fnmatch glob (e.g. add_suggestion, sysreptor_*). Merged with CONFIG.addons.ai.extra_tools;
 		# every exact name must resolve to a loaded tool; a glob expands to the matching external
@@ -379,6 +393,13 @@ class ai(PythonRunner):
 			"default": None,
 			"internal": True,
 			"help": "Platform-set deny-list of targets the AI must never touch (mandate deny scope; deny wins over in_scope)"  # noqa: E501
+		},
+		"pii_map": {
+			"type": dict,
+			"default": None,
+			"internal": True,
+			"sensitive": True,
+			"help": "Placeholder map handed down by the parent of a subagent, so it resolves the parent's placeholders"  # noqa: E501
 		},
 		"subagent": {
 			"is_flag": True,
@@ -709,13 +730,20 @@ class ai(PythonRunner):
 		# Collect ai_context filenames (from applied profiles + inherited from the parent),
 		# so a custom profile pulls its engagement notes in regardless of frontmatter scope.
 		context_includes = self._resolve_context_includes()
+		# A subagent can't get anything approved: tell it what its guardrails allow up front.
+		engine = getattr(self, "permission_engine", None)
+		subagent_permissions = ""
+		if getattr(self, "is_subagent", False) is True and engine is not None and not getattr(self, "dangerous", False):
+			subagent_permissions = build_subagent_permissions(
+				engine, isolated=bool(getattr(self, "isolated", False)),
+				max_unapproved=CONFIG.addons.ai.subagent_max_unapproved)
 		return get_system_prompt(
 			mode, workspace_path=str(self.reports_folder), backend=self.backend,
 			in_scope=getattr(self, "in_scope", None), out_of_scope=getattr(self, "out_of_scope", None),
 			isolated=getattr(self, "isolated", False), is_subagent=getattr(self, "is_subagent", False),
 			workspace_name=getattr(self, "workspace_name", None),
 			workspace_id=(getattr(self, "context", None) or {}).get("workspace_id"),
-			context_includes=context_includes)
+			context_includes=context_includes, subagent_permissions=subagent_permissions)
 
 	def _rebuild_prompt_and_tools(self):
 		"""Rebuild system_prompt + tool_schemas for the current mode and store them.
@@ -748,7 +776,8 @@ class ai(PythonRunner):
 		"""Add ``prompt`` to history (encrypted once) and return the user-prompt Ai event to yield."""
 		encrypted = maybe_encrypt(prompt, self.encryptor)
 		self.history.add_user(encrypted)
-		return Ai(content=prompt, ai_type="prompt", message={"role": "user", "content": encrypted})
+		display = self.encryptor.decrypt(prompt) if self.encryptor else prompt
+		return Ai(content=display, ai_type="prompt", message={"role": "user", "content": encrypted})
 
 	def _user_turn_plaintext(self, msg):
 		"""Decrypt (when an encryptor is set) and return a user message's plaintext.
@@ -1040,9 +1069,9 @@ class ai(PythonRunner):
 		"""
 		if not self.encryptor or not self.encryptor.pii_map:
 			return
-		# A subagent shares its parent's session id but has its own encryptor: an upsert from
-		# it would overwrite the parent's map. Its placeholders reach the parent through the
-		# handback text, which the parent re-encrypts into its own map.
+		# A subagent starts from its parent's map (the `pii_map` option) and never persists its
+		# own: its placeholders reach the parent through the handback text, which the parent
+		# re-encrypts into its own map.
 		if getattr(self, "is_subagent", False) is True:
 			return
 		# Only write when the map grew since the last persist (it never shrinks): avoids a
@@ -1109,6 +1138,7 @@ class ai(PythonRunner):
 			model=self.model,
 			api_key=self.api_key,
 			api_base=self.api_base,
+			fallback_model=getattr(self, "fallback_model", ""),
 			encryptor=self.encryptor,
 			dry_run=self.dry_run,
 			verbose=self.verbose,
@@ -1141,6 +1171,9 @@ class ai(PythonRunner):
 		iteration = 0
 		query_extensions = 0
 		empty_streak = 0
+		# Text-only replies nudged back to work this turn (reset on a tool call or a user reply).
+		announce_nudges = 0
+		max_announce_nudges = CONFIG.addons.ai.text_only_nudges
 		rate_limit_streak = 0
 		self._context_warnings_shown = set()
 
@@ -1164,14 +1197,15 @@ class ai(PythonRunner):
 			iteration += 1
 
 			try:
-				# Mid-flight guardrail/mode toggles the user requested from the TUI meta bar
-				# (Shift+Tab / Alt+Shift+Tab). Applied before the next LLM turn.
-				yield from self._apply_tui_control()
-
 				# Mid-flight steering: drain any user messages sent WHILE the agent
 				# was running and inject them into history so the next turn redirects.
 				# Cheap query per iteration; robust (never crashes the loop).
 				yield from self._drain_steers()
+
+				# Mid-flight guardrail/mode toggles the user requested from the TUI meta bar
+				# (Shift+Tab / Alt+Shift+Tab) or with a steer / answer (remote). Applied after
+				# the steers so a mode sent with one is in force for the next LLM turn.
+				yield from self._apply_tui_control()
 
 				# Auto-summarize when context > 85% threshold
 				yield from self._summarize_auto()
@@ -1208,9 +1242,27 @@ class ai(PythonRunner):
 				# Feed the TUI meta bar with this turn's guardrail/mode/context state.
 				self._report_tui_meta(token_count, ctx_window)
 
-				msg = format_llm_status(token_count, ctx_window, by_role)
-				with maybe_status(msg, spinner="dots"):
-					result = call_llm(messages, self.model, self.temp, self.api_base, self.api_key, tools=self.tool_schemas)
+				msg = format_llm_status(token_count, ctx_window, by_role, model=self.model)
+				for overflow_retry in range(4):
+					try:
+						with maybe_status(msg, spinner="dots"):
+							result = call_llm(
+								messages, self.model, self.temp, self.api_base, self.api_key, tools=self.tool_schemas)
+						break
+					except LLMRefusalError as e:
+						result = yield from self._after_refusal(e, messages, msg)
+						break
+					except litellm.ContextWindowExceededError:
+						if overflow_retry == 3:
+							raise
+						# The endpoint serves a smaller window than the one the history is trimmed to
+						# (e.g. a model LiteLLM does not know): trim to 3/4 of what was sent and retry.
+						sent = min(self.history.count_tokens(self.model), self.history._trim_budget(self.max_tokens_total))
+						self.max_tokens_total = int(sent * 0.75)
+						yield Warning(message=(
+							f"Prompt over the context window of '{self.model}': retrying with history trimmed to "
+							f"{self.max_tokens_total} tokens."))
+						messages = self.history.to_messages(max_tokens_total=self.max_tokens_total)
 
 				# reset rate-limit guard on success
 				rate_limit_streak = 0
@@ -1250,19 +1302,19 @@ class ai(PythonRunner):
 				# giving up with an accurate, actionable message.
 				MAX_EMPTY_RETRIES = 5  # a bit generous so OpenRouter route-roulette can recover
 				if not content and not tool_calls:
-					# A provider CONTENT FILTER block is different from a transient empty
-					# body: retrying rarely helps (the same content re-triggers moderation)
-					# and killing the task forces the user to re-send, which reboots a new
-					# worker. Instead warn ONCE and WAIT for the user to steer (refine the
-					# request / switch model) in THIS worker — no retry spam, no kill+reboot.
-					# (If the user takes too long the wait exits cleanly via UserInputTimeout
-					# and their next message respawns and continues — same graceful path.)
-					if finish_reason == "content_filter":
-						yield Warning(message=(
-							"The model provider's content filter blocked this response "
-							"(finish_reason=content_filter) — intermittent, route-dependent moderation, "
-							"not a secator or tool-calling issue. Refine your request (or switch model) "
-							"and I'll continue."))
+					# A declined turn (safety refusal / content filter, already shown once by
+					# _after_refusal) is different from a transient empty body: retrying gets the
+					# same answer, and killing the task forces the user to re-send, which reboots
+					# a new worker. Instead WAIT for the user to steer (refine the request / switch
+					# model) in THIS worker. (If the user takes too long the wait exits cleanly via
+					# UserInputTimeout and their next message respawns and continues.)
+					if finish_reason in ("content_filter", "refusal"):
+						if finish_reason == "content_filter":  # a filter block call_llm did not raise
+							yield Warning(message=(
+								"The model provider's content filter blocked this response "
+								"(finish_reason=content_filter) — intermittent, route-dependent moderation, "
+								"not a secator or tool-calling issue. Refine your request (or switch model) "
+								"and I'll continue."))
 						self._save_history()   # end of turn: persist before waiting on the user
 						result = self._prompt_and_redetect([])
 						if result is None:
@@ -1323,7 +1375,22 @@ class ai(PythonRunner):
 				stop_prompt_uuid = None
 
 				if tool_calls:
+					announce_nudges = 0
 					actions = yield from self._process_tool_calls(tool_calls, ctx)
+
+					# A subagent whose actions keep needing an approval nobody can give stops
+					# here and hands back what was blocked (after running what did pass).
+					if _subagent_blocked_out(self):
+						if actions:
+							yield from self._dispatch_and_collect(actions, ctx)
+							if _is_revoked(self._turn_uuid()):
+								self.revoked = True
+								self._save_history()
+								return
+							self._persist_pii_map()
+						yield self._blocked_handback()
+						self._save_history()
+						return
 
 					if not actions:
 						# All denied or failed → retry
@@ -1382,6 +1449,19 @@ class ai(PythonRunner):
 				# next is decided entirely by the backend's ask_user: TUI blocks for the
 				# typed reply, remote persists the pending prompt + polls (then exits on
 				# timeout, resumed later), auto ends immediately.
+				# Some models announce work in text ("I'll now scan the ports") and end the
+				# turn without calling a tool. Nudge them once instead of ending the turn on
+				# that announcement. Chat mode answers in text by design, and a subagent's
+				# text-only reply is its handback to the parent, so both are exempt.
+				if (stop_reason is None and not tool_calls and content and content.strip()
+						and announce_nudges < max_announce_nudges and iteration < self.max_iterations
+						and self.mode != "chat" and not self.is_subagent):
+					announce_nudges += 1
+					self.history.add_user(maybe_encrypt(
+						"Continue: make the tool calls you announced now, or call `stop` if you are done "
+						"or need the user's input.", self.encryptor))
+					continue
+
 				if stop_reason is not None or not tool_calls or iteration >= self.max_iterations:
 					# Steer-before-stop: a steer sent but not yet injected means the user
 					# already asked to go on, so drain it and RESUME the loop instead of
@@ -1447,6 +1527,7 @@ class ai(PythonRunner):
 					if result is None:
 						self._save_history()
 						return
+					announce_nudges = 0  # the user replied: a new turn starts
 					yield from result
 					continue
 
@@ -1490,6 +1571,10 @@ class ai(PythonRunner):
 					# swallowing unrelated upstream 500s.
 					yield Error(message=f"Cannot connect to model '{self.model}': {e}")
 					yield Error(message='Check api_base and connectivity: `secator config set addons.ai.api_base <URL>`')
+					self._save_history()
+					return
+				elif isinstance(e, LLMRefusalError):  # a retry is declined the same way: say so once
+					yield Error(message=str(e))
 					self._save_history()
 					return
 				yield Error.from_exception(e)
@@ -1577,6 +1662,7 @@ class ai(PythonRunner):
 		self.max_workers = self.get_opt_value("max_workers")
 		self.max_iterations = self.get_opt_value("max_iterations")
 		self.temp = self.get_opt_value("temperature")
+		self.fallback_model = self.get_opt_value("fallback_model")
 		self.dry_run = self.run_opts.get("dry_run", False)
 		self.verbose = self.run_opts.get("verbose", False)
 		self.context_warnings = self.get_opt_value("context_warnings")
@@ -1625,6 +1711,11 @@ class ai(PythonRunner):
 		self._sync = False if self.async_tasks else self.sync
 		self.history = ChatHistory()
 		self.encryptor = SensitiveDataEncryptor() if self.sensitive else None
+		# A subagent's prompt keeps its parent's placeholders: seed the parent's map to resolve them.
+		inherited_map = self.get_opt_value("pii_map")
+		if self.is_subagent and self.encryptor and isinstance(inherited_map, dict):
+			self.encryptor.pii_map.update(inherited_map)
+			self.encryptor.hash_map.update({ph.strip("[]").rsplit(":", 1)[-1]: v for ph, v in inherited_map.items()})
 		if self.interactive == "tui":
 			# the TUI's /model-view renders this history read-only (display only)
 			tui = get_tui()
@@ -1640,14 +1731,21 @@ class ai(PythonRunner):
 			out_of_scope=self.out_of_scope,
 			isolated=self.isolated,
 		)
-		# A subagent inherits the human-approved runtime allow-list from its parent
-		# (run_subagent snapshots it into context). It runs non-interactively and can't
-		# raise its own `ask`, so without this it would deny every target/shell/path the
-		# user already vetted this session. Scope arrives separately via in_scope/out_of_scope.
+		# Fail-fast bookkeeping for a subagent (see _track_denial): denials in a row that no
+		# one could approve, and what was blocked (action display -> reason), by kind.
+		self._unapproved_streak = 0
+		self._blocked = {"unapproved": {}, "denied": {}}
+		# A subagent inherits the human-approved runtime allow-list from its parent: the
+		# parent engine's live list (read by reference, so later parent grants apply too),
+		# plus what the user approved for this subagent at spawn (its own rules). It runs
+		# non-interactively and can't raise its own `ask`, so without this it would deny
+		# every target/shell/path the user already vetted this session. Scope arrives
+		# separately via in_scope/out_of_scope.
 		if self.is_subagent:
-			inherited = self.context.get("ai_inherited_runtime_allow")
-			if inherited:
-				self.permission_engine.add_runtime_allow(inherited)
+			self.permission_engine.inherit_runtime_allow(self.context.get("ai_inherited_runtime_allow"))
+			granted = self.context.get("ai_subagent_granted_allow")
+			if isinstance(granted, list) and granted:
+				self.permission_engine.add_runtime_allow([str(r) for r in granted])
 
 		self._init_usage_counters()
 
@@ -1698,7 +1796,14 @@ class ai(PythonRunner):
 	# -------------------------------------------------------------------------
 
 	def _verify_model(self):
-		"""Check model is configured and that model info is available; yield Error/Warning if not."""
+		"""Check a model is configured; yield an Error if not.
+
+		A missing litellm model-info entry is expected and harmless for custom,
+		self-hosted, OpenRouter or proxied models: the context window simply falls
+		back to `addons.ai.context_window` (already logged by `get_context_window`).
+		So we no longer surface it as a user-facing Warning on every run — it is only
+		traced at debug level.
+		"""
 		if not self.model:
 			yield Error(message='No AI model configured. Run `secator ai setup` or set `addons.ai.default_model`.')
 			return
@@ -1706,16 +1811,15 @@ class ai(PythonRunner):
 			import litellm
 			info = litellm.get_model_info(self.model)
 			if not info:
-				yield Warning(
-					message=f'Model info not found for "{self.model}" in litellm registry. '
-					f'Context window defaults to {CONFIG.addons.ai.context_window} tokens. '
-					'If this is a custom/self-hosted model, set `addons.ai.context_window` accordingly.'
-				)
-		except Exception:
-			yield Warning(
-				message=f'Could not retrieve model info for "{self.model}". '
-				f'Context window defaults to {CONFIG.addons.ai.context_window} tokens.'
-			)
+				debug(
+					f'no litellm model info for "{self.model}"; context window falls back to '
+					f'{CONFIG.addons.ai.context_window} tokens',
+					sub='runner.ai.model', obj={'model': self.model})
+		except Exception as e:
+			debug(
+				f'could not retrieve litellm model info for "{self.model}" ({e}); context window '
+				f'falls back to {CONFIG.addons.ai.context_window} tokens',
+				sub='runner.ai.model', obj={'model': self.model})
 
 	# -------------------------------------------------------------------------
 	# Mode detection
@@ -1760,7 +1864,9 @@ class ai(PythonRunner):
 				prompt = maybe_encrypt(self.prompt, getattr(self, "encryptor", None))
 				messages = [{"role": "user", "content": f"{selection_prompt}\n{prompt}"}]
 				with maybe_status("[bold orange3]Detecting intent...[/]", spinner="dots"):
-					result = call_llm(messages, self.intent_model, temperature=0.3, api_base=self.api_base, api_key=self.api_key)  # noqa: E501
+					result = call_llm(
+						messages, self.intent_model, temperature=0.3, api_base=self.api_base, api_key=self.api_key,
+						purpose='intent detection')
 				self._account_usage(result.get("usage"))
 				mode = normalize_mode(result["content"])
 				if mode in MODES:  # honor any real mode (incl. exploit), don't discard it
@@ -1825,7 +1931,7 @@ class ai(PythonRunner):
 		return {"messages": msgs, "encrypted": self.encryptor is not None}
 
 	def _report_tui_meta(self, token_count=None, ctx_window=None):
-		"""Report the live guardrail/mode/context state to the TUI meta bar (local only).
+		"""Report the live guardrail/mode/context/model state to the TUI meta bar (local only).
 
 		Best-effort: a missing TUI, a worker run, or any error must never affect the run.
 		Subagents report via their own ``token_usage`` items (handled in the TUI), so this
@@ -1853,7 +1959,8 @@ class ai(PythonRunner):
 				dangerous=bool(self.dangerous),
 				mode=normalize_mode(self.mode) or "auto",
 				mode_is_auto=getattr(self, "mode_is_auto", True),
-				ctx_pct=pct)
+				ctx_pct=pct,
+				model=self.model)
 			# keep the top-delimiter conversation label in sync with the resolved/renamed name
 			name = getattr(self, "session_name", "") or ""
 			if name and hasattr(tui, "tui_set_session_name"):
@@ -1862,7 +1969,8 @@ class ai(PythonRunner):
 			self.debug(f'meta report failed: {e}', sub='llm')
 
 	def _apply_tui_control(self):
-		"""Apply mid-flight guardrail/mode changes the user requested from the TUI meta bar.
+		"""Apply mid-flight guardrail/mode changes the user requested from the TUI meta bar,
+		or a mode switch the remote backend read off a steer / answer.
 
 		Generator (``yield from``-compatible with the loop): yields a note / mode_changed Ai
 		item so the change is visible in the transcript. Best-effort; never crashes the run.
@@ -1870,14 +1978,18 @@ class ai(PythonRunner):
 		if self.is_subagent:
 			return
 		try:
+			ctrl = dict(self.backend.poll_control() or {})
 			from secator.rich import get_tui
 			tui = get_tui()
-			if tui is None or not hasattr(tui, 'tui_poll_control'):
-				return
-			ctrl = tui.tui_poll_control() or {}
+			if tui is not None and hasattr(tui, 'tui_poll_control'):
+				ctrl.update(tui.tui_poll_control() or {})
 		except Exception as e:  # noqa: BLE001
 			self.debug(f'control poll failed: {e}', sub='llm')
 			return
+		is_auto = getattr(self, "mode_is_auto", True)
+		if 'mode' in ctrl and (is_auto if ctrl['mode'] == "auto" else (
+				not is_auto and normalize_mode(ctrl['mode']) == self.mode)):
+			del ctrl['mode']  # already in that mode
 		if 'dangerous' in ctrl:
 			self.dangerous = bool(ctrl['dangerous'])
 			# keep the live action context in sync so child runners stop (or resume) getting the
@@ -1982,6 +2094,26 @@ class ai(PythonRunner):
 			time.sleep(poll_interval)
 			elapsed += poll_interval
 		return False
+
+	def _after_refusal(self, refusal, messages, status_msg):
+		"""A turn the model declined: retry it once on the fallback model, else say why once.
+
+		Returns the call result. A declined turn comes back empty with finish_reason="refusal",
+		which ends the turn and waits for the user, as a content-filter block does.
+		"""
+		fallback = getattr(self, "fallback_model", "")
+		# A `reasoning_extraction` refusal is about how the request is worded, not the model.
+		if fallback and fallback != self.model and refusal.category != 'reasoning_extraction':
+			yield Warning(message=(
+				f"'{self.model}' declined this turn ({refusal.category or 'refusal'}); retrying it on '{fallback}'."))
+			self._account_usage(refusal.usage)  # the declined call's prompt is billed too
+			try:
+				with maybe_status(status_msg, spinner="dots"):
+					return call_llm(messages, fallback, self.temp, self.api_base, self.api_key, tools=self.tool_schemas)
+			except LLMRefusalError as e:
+				refusal = e
+		yield Warning(message=str(refusal))
+		return {"content": "", "tool_calls": [], "usage": refusal.usage, "finish_reason": "refusal"}
 
 	# -------------------------------------------------------------------------
 	# Summarization / compaction
@@ -2163,12 +2295,56 @@ class ai(PythonRunner):
 				# (e.g. "Action denied: shell command not approved"). blocked=True so the TUI
 				# skips the "tool call failed" line (the "Blocked" panel above already covers it).
 				yield _reject_tool_call(self, name, tc_id, error_msg, denial, blocked=True)
+				self._track_denial(cmd_display or block_desc, denial)
 				continue
 
+			self._unapproved_streak = 0
 			actions.append(action)
 
 		self.debug(f'actions (parsed): {json.dumps(actions, indent=2)}', sub='llm')
 		return actions
+
+	def _track_denial(self, action_display, denial):
+		"""Record a guardrail denial for a subagent's fail-fast (no-op in a main run).
+
+		A denial that only lacked an approval nobody could give (``UnansweredDenial``) counts
+		toward ``addons.ai.subagent_max_unapproved`` in a row; a hard deny (deny rule, scope)
+		is recorded apart and doesn't count, and an action that passes resets the count.
+		"""
+		if self.is_subagent is not True:
+			return
+		if not hasattr(self, "_blocked"):  # a runner built without _init_options (library use)
+			self._unapproved_streak, self._blocked = 0, {"unapproved": {}, "denied": {}}
+		if isinstance(denial, UnansweredDenial):
+			self._unapproved_streak += 1
+			self._blocked["unapproved"][action_display] = denial.replace(f" ({UNANSWERED_ASK})", "")
+		else:
+			self._blocked["denied"][action_display] = denial
+
+	def _blocked_handback(self):
+		"""The subagent's final response when it stops on unapprovable actions: exactly what
+		was blocked and why, for the parent to get approved (or do itself)."""
+		def _lines(blocked):
+			items = list(blocked.items())
+			lines = [f"- {display}: {reason}" for display, reason in items[:20]]
+			if len(items) > 20:
+				lines.append(f"- ... and {len(items) - 20} more")
+			return lines
+		parts = [
+			f"Stopped early: {self._unapproved_streak} actions in a row were denied because they need user "
+			"approval, and this subagent runs non-interactively (nobody can approve them).",
+			"Blocked, needs approval:", *_lines(self._blocked["unapproved"]),
+		]
+		if self._blocked["denied"]:
+			parts += ["Denied by guardrail rules or scope (approval won't change these):", *_lines(self._blocked["denied"])]
+		parts.append(
+			"To go on: get the user's approval for the blocked commands/targets/paths, then re-run the subagent "
+			"declaring them (run_subagent `commands` / `targets`), or do that work yourself.")
+		content = "\n".join(parts)
+		self.history.add_assistant(maybe_encrypt(content, self.encryptor))
+		return Ai(content=content, ai_type="response", mode=self.mode, model=self.model, summary=True,
+		          extra_data={"blocked_unapproved": list(self._blocked["unapproved"]),
+		                      "blocked_denied": list(self._blocked["denied"])})
 
 	# -------------------------------------------------------------------------
 	# Dispatch and collect results
