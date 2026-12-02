@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Migration
+
+* Custom AI tools that used `secator.ai.actions.run_task_from_tool` should import `run_task_from_tool` from `secator.ai.tools`. Result-context helpers such as `_get_result_context` are internal; custom tools should use the public tool APIs rather than importing those helpers.
+
 ## [0.58.1](https://github.com/freelabz/secator/compare/v0.58.0...v0.58.1) (2026-11-29)
 
 
