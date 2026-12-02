@@ -95,7 +95,7 @@
    {
     "_type": "ai",
     "ai_type": "response",
-    "content": "Lab home checked.\n[subagent handback] Persisted: add_finding.",
+    "content": "Lab home checked.\nProduced 1 finding(s): vulnerability http://127.0.0.1:<PORT>/admin -> Child vuln\n[subagent handback] Persisted: add_finding.",
     "context": "+ai_inherited_runtime_allow +ai_subagent_granted_allow +tool_call_id +tool_call_name",
     "context.tool_call_name": "run_subagent",
     "extra_data": {
@@ -123,14 +123,14 @@
         {
          "_type": "ai",
          "ai_type": "response",
-         "content": "Lab home checked.\n[subagent handback] Persisted: add_finding."
+         "content": "Lab home checked.\nProduced 1 finding(s): vulnerability http://127.0.0.1:<PORT>/admin -> Child vuln\n[subagent handback] Persisted: add_finding."
         }
        ],
        "status": "success",
        "task": "run_subagent"
       },
       "tail": "",
-      "wrapped": false
+      "wrapped": true
      },
      "name": "run_subagent",
      "role": "tool",

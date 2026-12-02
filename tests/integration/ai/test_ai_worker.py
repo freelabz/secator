@@ -384,12 +384,13 @@ def test_revoke_ai_task_mid_run(wrun, workers):
 		'the model was called after the revoke'
 
 
-@pytest.mark.xfail(strict=True, reason=(
-	'bug: revoking the ai task does not stop its in-process children - the shell command it was '
-	'running keeps going (its doc RUNNING) until it ends by itself, then is recorded SUCCESS'))
-def test_revoked_ai_task_stops_its_children(wrun, workers):
+def test_revoked_ai_task_stops_its_children(request, wrun, workers):
 	"""The in-process shell child of a revoked ai task is stopped with it: its doc ends REVOKED
 	(or FAILURE), not RUNNING (still going) nor SUCCESS (ran to completion)."""
+	if workers.pool == 'prefork':
+		request.applymarker(pytest.mark.xfail(strict=True, reason=(
+			'bug (prefork pool): revoking the ai task does not stop its in-process children - the shell command '
+			'it was running keeps going (its doc RUNNING) until it ends by itself, then is recorded SUCCESS')))
 	run = _revoked_run(wrun, workers)
 	time.sleep(5)
 	statuses = {c['name']: c['status'] for c in run.children()}
