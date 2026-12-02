@@ -268,7 +268,7 @@ def _extract_text(body, content_type):
 
 class FetchUrl(BaseTool):
 	name = "fetch_url"
-	auto_allow = True
+	auto_allow = untrusted = True
 	schema = {"type": "function", "function": {
 		"name": "fetch_url",
 		"description": (
