@@ -26,7 +26,7 @@ _POLL = 1   # seconds between two looks at whether the run was revoked while its
 # Ai items the model reads back; every other Ai item is display only.
 _MODEL_AI_TYPES = ("shell_output", "response", "mode_changed", "background_job")
 # the `<` of a wrapper tag inside untrusted JSON text, whatever its case or spacing (escaped as `\u003c`)
-_WRAPPER_TAG_RE = re.compile(r"<(?=\s*/?\s*workspace_data)", re.IGNORECASE)
+_WRAPPER_TAG_RE = re.compile(r"<(?=\s*(?:/\s*)?workspace_data)", re.IGNORECASE)
 _JSON_TYPES = {list: "array", str: "string", bool: "boolean", int: "number", float: "number"}
 # rejection kind -> what the retry message says about it
 _REJECTIONS = {
