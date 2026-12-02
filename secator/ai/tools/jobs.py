@@ -117,6 +117,10 @@ class Jobs:
 				stop_children(ctx, job.call.id)
 				job.thread.join(0.2)
 
+	def cancelled(self, call):
+		"""Whether the job running this call was cancelled."""
+		return any(job.call is call and job.status == CANCELLED for job in list(self.jobs.values()))
+
 	def read(self, job, ctx):
 		"""What the model has not read of a job; a job read after it ended leaves the status block."""
 		from secator.ai.tools.pipeline import _reads

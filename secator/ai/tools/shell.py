@@ -235,6 +235,8 @@ class RunShell(BaseTool):
 				yield Ai(content=command, ai_type="shell")
 				yield Ai(content=f"[sandbox error] could not start isolation container: {e}", ai_type="shell_output")
 				return
+			if call.background and ctx.jobs.cancelled(call):
+				return  # cancelled while the sandbox started, maybe after the cancel stopped waiting
 		context, hooks = child_context(call, ctx)
 		timeout = _timeout(call.get("timeout"), call.background)
 		try:
