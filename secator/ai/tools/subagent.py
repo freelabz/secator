@@ -301,7 +301,8 @@ class RunSubagent(BaseTool):
 				last_response = turn_text or last_response
 			elif item.ai_type == "stopped":  # the end of the run: what that turn wrote, and the `stop` reason
 				reason = (item.content or "").strip()
-				summary = "\n\n".join(dict.fromkeys(text for text in (turn_text, reason) if text and text != "completed"))
+				if reason not in ("", "completed"):  # a bare `stop` has no summary
+					summary = "\n\n".join(dict.fromkeys(text for text in (turn_text, reason) if text))
 			elif item.ai_type in _PERSISTING_TYPES:
 				persisted.append(item.ai_type)
 		if not summary:  # no summary (turn cap, model error): its last reply and what it produced

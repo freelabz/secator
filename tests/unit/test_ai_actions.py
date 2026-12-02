@@ -807,6 +807,14 @@ class TestRunSubagent(unittest.TestCase):
 			results, _ = self._spawn(self._ctx(), sub_out)
 			self.assertEqual(results[-1].content.split('\n[subagent handback]')[0], summary)
 
+	def test_bare_stop_hands_back_what_it_produced(self):
+		"""A `stop` without a reason is no summary: its last reply and its findings are handed back."""
+		vuln = Vulnerability(name='SQLi', matched_at='http://t/login', severity='high', _source='child')
+		sub_out = [vuln, Ai(content="Checked login", ai_type="response"), Ai(content="completed", ai_type="stopped")]
+		results, _ = self._spawn(self._ctx(), sub_out)
+		self.assertTrue(results[-1].content.startswith(
+			'Checked login\nProduced 1 finding(s): vulnerability http://t/login -> SQLi\n[subagent handback]'))
+
 	def test_recovered_tool_errors_are_not_handed_back(self):
 		"""Only the errors that ended the run are handed back, not those of tool calls it went on from."""
 		sub_out = [Error(message='nmap not found', _context={'tool_call_id': 'child-1'}),
