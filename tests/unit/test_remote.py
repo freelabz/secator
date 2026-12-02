@@ -83,9 +83,9 @@ def run():
 			mock.patch.object(api, 'API_KEY', key),
 			mock.patch.object(api._session, 'request', side_effect=fake.request),
 			mock.patch('secator.query.api._session.request', side_effect=fake.request),
-			mock.patch.object(api, 'console', Console(file=err)),
-			mock.patch.object(remote, 'console', Console(file=err, width=500)),
-			mock.patch.object(remote, 'console_stdout', Console(file=out, width=500)),
+			mock.patch.object(api, 'console', Console(file=err, width=500, color_system=None)),
+			mock.patch.object(remote, 'console', Console(file=err, width=500, color_system=None)),
+			mock.patch.object(remote, 'console_stdout', Console(file=out, width=500, color_system=None)),
 			mock.patch.object(remote, 'sleep', side_effect=sleep),
 			mock.patch('sys.stdout', out),
 		]
@@ -112,7 +112,7 @@ def test_run_is_created_then_followed_to_success(run):
 	assert (fake.created['config']['name'], fake.created['config']['type']) == ('httpx', 'task')
 	# Followed through the API: the run's items are read by its id and printed once.
 	assert fake.query['_context.task_id'] == RUN_ID
-	assert out.count('http://example.com') == 1 and 'http://example.com' not in err
+	assert out.split().count(URL['url']) == 1 and URL['url'] not in err.split()
 	assert 'runs remotely' in err and 'may consume remote quota' in err
 	assert 'finished with status SUCCESS' in err
 	assert fake.count('GET', f'runner/{RUN_ID}/stop') == 0
@@ -136,7 +136,7 @@ def test_items_hidden_by_print_options_are_not_printed(run):
 	stat = {'_type': 'stat', '_uuid': 's1', 'name': 'httpx', 'pid': 1, 'cpu': 1, 'memory': 1}
 	code, out, err = run(FakeApi(states=[RUNNING, SUCCESS], items=[stat, URL]), opts={'print_stat': False})
 	assert code == 0
-	assert 'http://example.com' in out and 'pid' not in out
+	assert URL['url'] in out.split() and 'pid' not in out
 
 
 def test_run_ends_on_a_final_status(run):
@@ -159,7 +159,7 @@ def test_markup_sent_by_the_api_is_printed_literally(run):
 	code, out, err = run(FakeApi(states=[RUNNING, failure], items=[title]))
 	assert code == 1
 	assert 'boom [/x] [bold red]' in err
-	assert 'http://example.com' in out
+	assert URL['url'] in out.split()
 	code, out, err = run(FakeApi(create=(400, {'detail': 'bad [/target]'})))
 	assert code == 1 and 'bad [/target]' in err
 
