@@ -364,12 +364,22 @@ def test_any_other_exception_is_an_error_reply(completion):
 @pytest.mark.parametrize("headers, expected", [
 	({"retry-after": "30"}, 30), ({"retry-after": "1.5"}, 1.5), ({}, 0),
 	({"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}, 0),  # a date: the agent's own backoff applies
+	({"retry-after": "nan"}, 0),
 ])
 def test_rate_limit_reply_carries_the_wait_the_provider_asks_for(completion, headers, expected):
 	import httpx
 	completion.side_effect = _error("RateLimitError", "rate limited", response=httpx.Response(429, headers=headers))
 	reply, _ = _call()
 	assert (reply.stop, reply.retry_after) == ("rate_limit", expected)
+
+
+def test_rate_limit_wait_is_read_from_the_headers_litellm_keeps_on_the_error(completion):
+	import httpx
+	error = _error("RateLimitError", "rate limited", response=httpx.Response(429))
+	error.litellm_response_headers = httpx.Headers({"retry-after": "90"})
+	completion.side_effect = error
+	reply, _ = _call()
+	assert (reply.stop, reply.retry_after) == ("rate_limit", 90)
 
 
 def test_transient_error_then_an_answer(completion):

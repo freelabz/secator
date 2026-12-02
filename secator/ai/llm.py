@@ -362,9 +362,12 @@ def _failure(error, model):
 def _retry_after(error):
 	"""The seconds of a ``retry-after`` header on a rate-limited response, 0 when there is none."""
 	try:
-		return max(float(error.response.headers['retry-after']), 0)
+		# litellm keeps the provider's headers on the error when the response it maps to has none.
+		headers = getattr(error, 'litellm_response_headers', None) or error.response.headers
+		seconds = float(headers['retry-after'])
 	except (AttributeError, KeyError, TypeError, ValueError):  # absent, or an HTTP date: the caller's own backoff applies
 		return 0
+	return seconds if seconds > 0 else 0  # NaN too
 
 
 def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait):
