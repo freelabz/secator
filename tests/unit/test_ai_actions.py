@@ -781,6 +781,40 @@ class TestRunSubagent(unittest.TestCase):
 		self.assertEqual(handback._context.get('tool_call_id'), 'tc-9')
 		self.assertIn('SQLi confirmed', handback.content)
 
+	def test_subagent_that_fails_still_hands_back(self):
+		"""A subagent run that fails after some text hands back that text, what it found and the error."""
+		vuln = Vulnerability(name='SQLi', matched_at='http://t/login', severity='high', _source='child')
+		sub_out = [Ai(content="checking the login form", ai_type="response"), vuln,
+		           Error(message='worker lost')]
+		results, _ = self._spawn(self._ctx(), sub_out, id='tc-1')
+		self.assertIn(vuln, results)
+		handback = results[-1]
+		self.assertEqual((handback.ai_type, handback._context.get('tool_call_id')), ('response', 'tc-1'))
+		self.assertIn('checking the login form', handback.content)
+		self.assertIn('http://t/login -> SQLi', handback.content)
+		self.assertIn('worker lost', handback.content)
+
+	def test_stop_reason_is_the_summary(self):
+		"""A subagent ends with `stop`: the summary is what its last turn wrote and the reason, not earlier replies."""
+		def turn(text, **kwargs):
+			return Ai(content=text, ai_type="response", **kwargs)
+		probing = [turn("probing the login form"), Ai(content="sqlmap ...", ai_type="shell")]
+		for last_turn, reason, summary in (
+				("", "SQLi confirmed on /login", "SQLi confirmed on /login"),
+				("SQLi confirmed on /login, persisted it", "done", "SQLi confirmed on /login, persisted it\n\ndone"),
+				("SQLi confirmed on /login", "SQLi confirmed on /login", "SQLi confirmed on /login")):
+			sub_out = probing + [turn(last_turn), Ai(content=reason, ai_type="stopped")]
+			results, _ = self._spawn(self._ctx(), sub_out)
+			self.assertEqual(results[-1].content.split('\n[subagent handback]')[0], summary)
+
+	def test_recovered_tool_errors_are_not_handed_back(self):
+		"""Only the errors that ended the run are handed back, not those of tool calls it went on from."""
+		sub_out = [Error(message='nmap not found', _context={'tool_call_id': 'child-1'}),
+		           Error(message='model call failed', _context={'tool_call_id': 'tc-1'})]
+		results, _ = self._spawn(self._ctx(), sub_out, id='tc-1')
+		self.assertIn('Last errors: model call failed\n', results[-1].content)
+		self.assertNotIn('nmap not found', results[-1].content)
+
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestSanitizeChildOpts(unittest.TestCase):

@@ -12,7 +12,7 @@ from secator.ai.tools.base import BaseTool, Denial, ToolError, USAGE_COUNTERS, _
 from secator.ai.tools.base import result_context
 from secator.ai.tools.runners import build_runner, follow, resolve_task, runner_card
 from secator.config import CONFIG
-from secator.output_types import Ai, FINDING_TYPES, Info
+from secator.output_types import Ai, Error, FINDING_TYPES, Info
 
 _MAX_SUBAGENTS_PER_TURN = 5
 _SLOT_LOCK = threading.Lock()   # a batch spawns from several threads
@@ -115,7 +115,7 @@ def blocked_handback(ctx):
 class RunSubagent(BaseTool):
 	name = "run_subagent"
 	action = "subagent"
-	auto_allow = True
+	auto_allow = untrusted = True   # its handback carries what the child read from the targets
 	own_asks = True
 	background = True   # a subagent works for minutes: its parent goes on meanwhile
 	schema = {"type": "function", "function": {
@@ -280,22 +280,40 @@ class RunSubagent(BaseTool):
 		yield from self._handback(follow(runner, ctx), session, {**card_context, "tool_call_id": call.id or None})
 
 	def _handback(self, items, session, context):
-		"""The child's findings, then one response: its last reply, what it persisted, what it spent."""
-		last_response, persisted, totals = "", [], {}
+		"""The child's findings, then one response: its summary, what it persisted, what it spent."""
+		last_response = turn_text = summary = ""
+		persisted, found, errors, totals, found_count = [], [], [], {}, 0
 		for item in items:
 			# Every item of the child carries its running totals: the last ones count every model call it made.
 			totals = item._context if "ai_tokens" in item._context else totals
+			# How the run itself failed (its context carries the spawning call's id), not a tool error it recovered from.
+			if isinstance(item, Error) and item._context.get("tool_call_id") in (None, context.get("tool_call_id")):
+				errors.append(str(item.message)[:300])
 			if isinstance(item, tuple(FINDING_TYPES)) and not isinstance(item, Ai):
+				found_count += 1
+				if len(found) < 10:
+					found.append(f"{item._type} {item}")
 				yield item
 			if not isinstance(item, Ai):
 				continue
 			if item.ai_type == "response":
-				last_response = item.content if (item.content or "").strip() else last_response
+				turn_text = (item.content or "").strip()
+				last_response = turn_text or last_response
+			elif item.ai_type == "stopped":  # the end of the run: what that turn wrote, and the `stop` reason
+				reason = (item.content or "").strip()
+				summary = "\n\n".join(dict.fromkeys(text for text in (turn_text, reason) if text and text != "completed"))
 			elif item.ai_type in _PERSISTING_TYPES:
 				persisted.append(item.ai_type)
+		if not summary:  # no summary (turn cap, model error): its last reply and what it produced
+			summary = last_response or "(subagent produced no summary)"
+			if found:
+				more = f" (+{found_count - len(found)} more)" if found_count > len(found) else ""
+				summary += f"\nProduced {found_count} finding(s): " + "; ".join(found) + more
+			if errors:
+				summary += "\nLast errors: " + " | ".join(errors[-3:])
 		note = " Persisted: NOTHING (subagent made no add_finding/mark_vuln_* call)."
 		if persisted:
 			note = " Persisted: " + ", ".join(f"{t} ×{n}" if n > 1 else t for t, n in Counter(persisted).items()) + "."
 		usage = {key: cast(totals.get(total) or 0) for key, total, cast in USAGE_COUNTERS}
-		yield Ai(content=(last_response.strip() or "(subagent produced no summary)") + "\n[subagent handback]" + note,
+		yield Ai(content=summary + "\n[subagent handback]" + note,
 		         ai_type="response", extra_data={"subagent_session_id": session, "usage": usage}, _context=context)
