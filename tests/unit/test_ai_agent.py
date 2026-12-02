@@ -27,7 +27,8 @@ pytestmark = pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not i
 REAL_PAUSE = interactivity.pause   # the autouse `pauses` fixture replaces it in every test
 
 MODEL = 'gpt-4o-mini'
-USAGE = {'tokens': 10, 'prompt_tokens': 7, 'completion_tokens': 3, 'cost': 0.5}
+USAGE = {'tokens': 10, 'prompt_tokens': 7, 'completion_tokens': 3, 'cached_tokens': 4, 'cache_write_tokens': 1,
+         'cost': 0.5, 'provider_cost': 0.5}
 
 
 def drive(gen):
@@ -343,6 +344,8 @@ class TestMode:
 		assert (call.model, call.purpose) == ('intent-model', 'intent detection')
 		assert '10.20.30.40' not in call.messages[0]['content']
 		assert run.context['ai_tokens'] == USAGE['tokens']
+		[record] = run.records  # yielded after the state
+		assert (record.ai_type, record.extra_data) == ('usage', {'purpose': 'intent', **USAGE})
 
 	@pytest.mark.parametrize('floor, limit, expected', [(0, 5, CEILING), (-1, 5, CEILING), (7, 2000, 2000)])
 	def test_iteration_cap_follows_the_detected_mode(self, tmp_path, floor, limit, expected):
@@ -674,6 +677,8 @@ class TestPrepare:
 		assert (state, ai_types(items), run.compact) == (State.MODEL, ['chat_compacted'], False)
 		assert [call.purpose for call in llm.calls] == ['compaction']
 		assert run.context['ai_tokens'] == USAGE['tokens']
+		assert [(i.ai_type, i.extra_data['purpose']) for i in agent._records()] == [('usage', 'compaction')]
+		assert run.records == []
 		assert users(run)[0] == 'question 0' and 'what happened so far' in users(run)[1]
 		assert step(agent, State.PREPARE) == ([], State.MODEL)
 
@@ -687,6 +692,7 @@ class TestPrepare:
 		llm.replies = [Reply(stop='error', error='provider down')]
 		items, state = step(agent, State.PREPARE)
 		assert state is State.MODEL and run.history.messages == before
+		assert run.records == []  # nothing billed, nothing recorded
 		assert notices(items) == [
 			('Warning', 'The chat history could not be summarised (provider down): going on without a summary.')]
 
@@ -823,10 +829,30 @@ class TestModel:
 		items, next_state = step(agent, State.MODEL)
 		assert (next_state, notices(items)) == (State[state], expected)
 		assert {key: run.context[key] for _, key, _ in USAGE_COUNTERS} == {
-			'ai_tokens': 10, 'ai_prompt_tokens': 7, 'ai_completion_tokens': 3, 'ai_cost': 0.5}
+			'ai_tokens': 10, 'ai_prompt_tokens': 7, 'ai_completion_tokens': 3, 'ai_cached_tokens': 4,
+			'ai_cache_write_tokens': 1, 'ai_cost': 0.5}
 		[call] = llm.calls
 		assert (call.model, call.tools) == (MODEL, run.schemas)
 		assert [m['role'] for m in call.messages] == ['system', 'user']
+
+	@pytest.mark.parametrize('reply, record', [
+		(dict(content='It is fine.'), 'response'),
+		(dict(stop='tools', tool_calls=[tool_call()]), 'response'),
+		(dict(stop='refusal', error='declined'), 'response'),
+		(dict(error='empty response'), 'usage'),
+		(dict(stop='length', error='empty response (output limit reached)'), 'usage'),
+		(dict(stop='error', error='no choices'), 'usage'),
+		(dict(stop='rate_limit', usage={}), None),
+	])
+	def test_a_billed_call_has_one_record(self, tmp_path, llm, reply, record):
+		agent, run = self.agent(tmp_path)
+		llm.replies = [Reply(**{'model': MODEL, 'usage': USAGE, **reply})]
+		items, _ = step(agent, State.MODEL)
+		records = [i for i in items if isinstance(i, Ai) and i.ai_type in ('response', 'usage')]
+		assert [i.ai_type for i in records] == ([record] if record else [])
+		for item in records:
+			assert item.model == MODEL and {key: item.extra_data[key] for key in USAGE} == USAGE
+			assert item.extra_data.get('purpose') == ('main' if record == 'usage' else None)
 
 	def test_tool_calls_are_kept_for_the_tools_state(self, tmp_path, llm):
 		agent, run = self.agent(tmp_path, counts={'nudge': 1, 'empty': 2, 'rate_limit': 1, 'overflow': 1})
@@ -889,7 +915,11 @@ class TestModel:
 	def test_declined_turn_is_tried_once_on_the_fallback(self, tmp_path, llm):
 		agent, run = self.agent(tmp_path, dict(fallback_model='other'))
 		llm.replies = [refusal(), Reply(content='fine', model='other', usage=USAGE)]
-		assert [step(agent, State.MODEL)[1] for _ in range(2)] == [State.MODEL, State.SETTLE]
+		steps = [step(agent, State.MODEL) for _ in range(2)]
+		assert [state for _, state in steps] == [State.MODEL, State.SETTLE]
+		records = [i for items, _ in steps for i in items if isinstance(i, Ai)]
+		assert [(i.ai_type, i.model, i.extra_data['tokens']) for i in records] == [
+			('response', MODEL, USAGE['tokens']), ('response', 'other', USAGE['tokens'])]
 		assert [call.model for call in llm.calls] == [MODEL, 'other']
 		assert run.model_once == '' and run.model == MODEL
 		assert run.context['ai_tokens'] == 2 * USAGE['tokens']
@@ -952,10 +982,11 @@ class TestModel:
 		assert windows[0] > windows[1] > windows[2] == windows[3] > 0
 
 	@pytest.mark.parametrize('usage, expected', [
-		({}, (0, 0, 0, 0.0)),
-		({'tokens': None, 'cost': None}, (0, 0, 0, 0.0)),
-		({'tokens': 5}, (5, 0, 0, 0.0)),
-		({'tokens': '5', 'prompt_tokens': 4.0, 'completion_tokens': 1, 'cost': '0.25'}, (5, 4, 1, 0.25)),
+		({}, (0, 0, 0, 0, 0, 0.0)),
+		({'tokens': None, 'cost': None}, (0, 0, 0, 0, 0, 0.0)),
+		({'tokens': 5}, (5, 0, 0, 0, 0, 0.0)),
+		({'tokens': '5', 'prompt_tokens': 4.0, 'completion_tokens': 1, 'cached_tokens': 3, 'cache_write_tokens': '1',
+		  'cost': '0.25'}, (5, 4, 1, 3, 1, 0.25)),
 	])
 	def test_account_adds_to_the_totals_of_the_run(self, tmp_path, usage, expected):
 		run = make_run(tmp_path)
@@ -964,7 +995,7 @@ class TestModel:
 		agent.account(usage)
 		totals = tuple(run.context[key] for _, key, _ in USAGE_COUNTERS)
 		assert totals == tuple(2 * value for value in expected)
-		assert [type(value) for value in totals] == [int, int, int, float]
+		assert [type(value) for value in totals] == [int] * 5 + [float]
 
 	def test_sensitive_text_is_encrypted_in_the_history_and_plain_in_the_item(self, tmp_path, llm):
 		from secator.ai.encryption import SensitiveDataEncryptor
@@ -1325,6 +1356,25 @@ class TestWait:
 # --- the driver ---------------------------------------------------------------------------------------------
 
 class TestDriver:
+
+	def test_each_billed_call_is_recorded_once(self, tmp_path, llm):
+		run = make_run(tmp_path, mode='', mode_is_auto=True, intent_model='intent-model', prompt='please handle it')
+		llm.replies = [
+			Reply(content='chat', usage=USAGE, model='intent-model'), Reply(error='empty response', usage=USAGE, model=MODEL),
+			Reply(content='Done.', usage=USAGE, model=MODEL)]
+		items = list(Agent(run).run())
+		records = [i for i in items if isinstance(i, Ai) and i.ai_type in ('response', 'usage')]
+		assert [(i.ai_type, i.extra_data.get('purpose'), i.model) for i in records] == [
+			('usage', 'intent', 'intent-model'), ('usage', 'main', MODEL), ('response', None, MODEL)]
+		for key, context_key, _ in USAGE_COUNTERS:
+			assert sum(i.extra_data[key] for i in records) == run.context[context_key]
+
+	def test_records_left_by_a_run_that_ended_early_are_stored(self, tmp_path):
+		run = make_run(tmp_path)
+		agent = started(run)
+		run.records.append(agent._usage(Reply(usage=USAGE, model=MODEL), 'intent'))
+		agent.finish(State.ABORTED)
+		assert [d['ai_type'] for d in run.get_query_engine().docs] == ['usage'] and run.records == []
 
 	def test_one_turn_from_start_to_done(self, tmp_path, llm, monkeypatch):
 		frontend = Script()

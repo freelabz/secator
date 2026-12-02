@@ -21,11 +21,12 @@ AI_TYPES = [
 	'pii_map', 'turn_completed', 'mode_changed', 'chat_compacted', 'note', 'plan', 'shell', 'shell_output', 'query',
 	'add_finding', 'update_finding', 'mark_vuln_exploited', 'mark_vuln_false_positive', 'mark_vuln_exploit_failed',
 	'mark_vuln_fixed', 'add_note', 'list_runners', 'web_search', 'fetch_url', 'steer', 'title', 'error',
-	'follow_up', 'add_vuln_poc', 'some_plugin_tool',
+	'follow_up', 'add_vuln_poc', 'some_plugin_tool', 'usage',
 ]
 
 USAGE = {'iteration': 2, 'max_iterations': 10, 'tokens': 1234, 'cost': 0.0123, 'context_window': 200000,
-	'by_role': {'system': 800, 'user': 100, 'assistant': 200, 'tool': 134}}
+	'by_role': {'system': 800, 'user': 100, 'assistant': 200, 'tool': 134}, 'prompt_tokens': 1200,
+	'completion_tokens': 34, 'cached_tokens': 900, 'cache_write_tokens': 100, 'provider_cost': 0.0123}
 MARKDOWN = '## Findings\n\n- **open** port `22`\n- see [docs](https://example.com)\n\n\n\n1. first\n2. second'
 LONG_OUTPUT = '\n'.join(['line %d ' % i + 'x' * (30 * i) for i in range(6)])
 

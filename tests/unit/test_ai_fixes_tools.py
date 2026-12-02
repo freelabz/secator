@@ -32,7 +32,8 @@ def test_failing_tool_says_where_it_failed_once():
 
 
 def child_item(ai_type, content='', tokens=0, **extra):
-	context = {'ai_tokens': tokens, 'ai_prompt_tokens': tokens, 'ai_completion_tokens': 0, 'ai_cost': tokens / 100}
+	context = {'ai_tokens': tokens, 'ai_prompt_tokens': tokens, 'ai_completion_tokens': 0, 'ai_cached_tokens': tokens // 2,
+	           'ai_cache_write_tokens': 0, 'ai_cost': tokens / 100}
 	return Ai(content=content, ai_type=ai_type, extra_data=extra, _context=context)
 
 
@@ -45,13 +46,16 @@ def test_handback_usage_is_what_the_subagent_spent_in_all():
 		Warning(message='LLM returned an empty response', _context=child_item('', tokens=55)._context),
 	]
 	[handback] = RunSubagent()._handback(iter(items), 'sub-1', {})
-	assert handback.extra_data['usage'] == {'tokens': 55, 'prompt_tokens': 55, 'completion_tokens': 0, 'cost': 0.55}
+	assert handback.extra_data['usage'] == {
+		'tokens': 55, 'prompt_tokens': 55, 'completion_tokens': 0, 'cached_tokens': 27, 'cache_write_tokens': 0,
+		'cost': 0.55}
 	assert handback.content.startswith('done')
 
 
 def test_handback_of_a_subagent_that_yielded_nothing_spent_nothing():
 	[handback] = RunSubagent()._handback(iter([]), 'sub-1', {})
-	assert handback.extra_data['usage'] == {'tokens': 0, 'prompt_tokens': 0, 'completion_tokens': 0, 'cost': 0.0}
+	assert handback.extra_data['usage'] == {
+		'tokens': 0, 'prompt_tokens': 0, 'completion_tokens': 0, 'cached_tokens': 0, 'cache_write_tokens': 0, 'cost': 0.0}
 
 
 def _tool_call(call_id, **args):

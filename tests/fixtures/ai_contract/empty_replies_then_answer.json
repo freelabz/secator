@@ -1,10 +1,10 @@
 {
  "run": {
-  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "context_keys": "ai_cache_write_tokens ai_cached_tokens ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
   "items": [
    {
     "_type": "target",
-    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "context": "-ai_cache_write_tokens -ai_cached_tokens -ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
     "name": "127.0.0.1",
     "stored": "no"
    },
@@ -28,10 +28,50 @@
     "stored": "no"
    },
    {
+    "_type": "ai",
+    "ai_type": "usage",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "purpose": "main",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
     "_type": "warning",
     "context": "",
     "message": "LLM returned an empty response from the provider (finish_reason=stop)",
     "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "usage",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "purpose": "main",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
    },
    {
     "_type": "warning",
@@ -45,11 +85,14 @@
     "content": "Here I am.",
     "context": "",
     "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
      "completion_tokens": "<int>",
      "cost": "<float>",
      "iteration": 3,
      "max_iterations": 20,
      "prompt_tokens": "<int>",
+     "provider_cost": null,
      "tokens": "<int>"
     },
     "message": {
@@ -124,6 +167,8 @@
   "stored_only": [],
   "stored_order": [
    "prompt",
+   "usage",
+   "usage",
    "response"
   ],
   "usage": {
@@ -132,11 +177,11 @@
    "ai_prompt_tokens": 3000,
    "ai_tokens": 3150,
    "model_calls": 3,
-   "other_billed_calls": 2,
    "response_docs": 1,
    "subagent_calls": 0,
    "unbilled_calls": 0,
-   "uncosted_calls": 0
+   "uncosted_calls": 0,
+   "usage_docs": 2
   }
  }
 }

@@ -161,7 +161,33 @@ def test_reply_of_an_empty_answer(completion, finish_reason, stop, category, err
 def test_usage_and_cost_of_a_reply(completion):
 	with patch("litellm.completion_cost", return_value=0.003):
 		reply, _ = _call()
-	assert reply.usage == {"tokens": 150, "prompt_tokens": 100, "completion_tokens": 50, "cost": 0.003}
+	assert reply.usage == {"tokens": 150, "prompt_tokens": 100, "completion_tokens": 50, "cached_tokens": 0,
+	                       "cache_write_tokens": 0, "cost": 0.003, "provider_cost": None}
+
+
+def test_cost_the_provider_reports_wins_over_the_estimate(completion):
+	from litellm.types.utils import Usage
+	response = _response()
+	response.usage = Usage(prompt_tokens=1000, completion_tokens=100, total_tokens=1100, cost=0.0123,
+	                       prompt_tokens_details={"cached_tokens": 800, "cache_write_tokens": 50})
+	completion.return_value = response
+	with patch("litellm.completion_cost", return_value=0.5):
+		reply, _ = _call()
+	assert reply.usage == {"tokens": 1100, "prompt_tokens": 1000, "completion_tokens": 100, "cached_tokens": 800,
+	                       "cache_write_tokens": 50, "cost": 0.0123, "provider_cost": 0.0123}
+
+
+def test_reported_cost_of_zero_is_kept(completion):
+	completion.return_value.usage.cost = 0
+	with patch("litellm.completion_cost", return_value=0.5):
+		reply, _ = _call()
+	assert (reply.usage["cost"], reply.usage["provider_cost"]) == (0.0, 0.0)
+
+
+def test_total_is_the_sum_when_the_provider_omits_it(completion):
+	completion.return_value.usage.total_tokens = None
+	reply, _ = _call()
+	assert reply.usage["tokens"] == 150
 
 
 def test_cost_is_none_when_it_cannot_be_computed(completion):
@@ -175,7 +201,8 @@ def test_usage_is_counted_when_the_provider_reports_none(completion):
 	with patch("litellm.token_counter", side_effect=[42, 8]):  # the request, then the reply
 		reply, _ = _call()
 	assert reply.content == "Response"
-	assert reply.usage == {"tokens": 50, "prompt_tokens": 42, "completion_tokens": 8, "cost": None}
+	assert reply.usage == {"tokens": 50, "prompt_tokens": 42, "completion_tokens": 8, "cached_tokens": 0,
+	                       "cache_write_tokens": 0, "cost": None, "provider_cost": None}
 
 
 # --- the request -----------------------------------------------------------------------------------------

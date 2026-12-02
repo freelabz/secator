@@ -396,6 +396,7 @@ class TestRegisterAiTool(unittest.TestCase):
 				(self._cls(name="run_shell"), "name 'run_shell' clashes with an existing tool"),
 				(self._cls(name="stop"), "name 'stop' clashes with an existing tool"),
 				(self._cls(name="tool_result"), "name 'tool_result' clashes with a reserved ai item type"),
+				(self._cls(name="usage"), "name 'usage' clashes with a reserved ai item type"),
 				(self._cls(name="shell_output"), "name 'shell_output' clashes with a reserved ai item type"),
 				(self._cls(schema={}), "'candidate': `schema` must be a non-empty dict"),
 				(self._cls(schema="x"), "'candidate': `schema` must be a non-empty dict"),

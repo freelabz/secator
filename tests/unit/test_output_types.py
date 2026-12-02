@@ -69,6 +69,19 @@ class TestVulnerabilityStatus(unittest.TestCase):
 		assert vuln1._compare_key() == vuln2._compare_key()
 
 
+class TestAiCallRecords(unittest.TestCase):
+
+	def test_call_records_are_never_duplicates(self):
+		from secator.hooks._dedup import compute_duplicate_updates
+		from secator.output_types import Ai
+		calls = [Ai(content='', ai_type=t, _uuid=str(i)) for i, t in enumerate(('usage', 'usage', 'response', 'response'))]
+		updates = compute_duplicate_updates([], calls)
+		assert len(updates) == 4
+		assert all(not u['_context.workspace_duplicate'] and not u['_related'] for u in updates.values())
+		prompts = [Ai(content='hi', ai_type='prompt', _uuid=str(i)) for i in range(2)]
+		assert prompts[0]._compare_key() == prompts[1]._compare_key()  # other ai items are unchanged
+
+
 class TestVulnerabilityRich(unittest.TestCase):
 
 	CPES = ['cpe:/a:redhat:enterprise_linux:8::appstream'] * 2 + [

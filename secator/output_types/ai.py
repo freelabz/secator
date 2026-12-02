@@ -69,10 +69,11 @@ AI_TYPES = {
 }
 
 # Types with no console rendering.
-HIDDEN_TYPES = ('token_usage', 'tool_result')
+HIDDEN_TYPES = ('token_usage', 'tool_result', 'usage')
 
 # extra_data keys shown in the header of a prompt or response, not as extra fields.
-USAGE_KEYS = ('iteration', 'max_iterations', 'tokens', 'cost', 'context_window', 'by_role')
+USAGE_KEYS = ('iteration', 'max_iterations', 'tokens', 'cost', 'context_window', 'by_role', 'prompt_tokens',
+              'completion_tokens', 'cached_tokens', 'cache_write_tokens', 'provider_cost')
 
 
 @dataclass
@@ -100,6 +101,11 @@ class Ai(OutputType):
 
 	_table_fields = ['ai_type', 'mode', 'content']
 	_sort_by = ('_timestamp',)
+
+	def _compare_key(self):
+		"""A ``response`` or ``usage`` item records one model call: two are never duplicates, whatever their content."""
+		key = super()._compare_key()
+		return key + (self._uuid, self._timestamp) if self.ai_type in ('response', 'usage') else key
 
 	def __repr__(self) -> str:
 		if self.ai_type in HIDDEN_TYPES:
@@ -150,6 +156,8 @@ class Ai(OutputType):
 			part = format_token_count(tokens, icon=icon, compact=True)
 			if extra.get('context_window'):
 				part += f'/[dim red]{format_token_count(extra["context_window"], compact=True)}[/]'
+			if extra.get('cached_tokens'):
+				part += f' ([dim]{format_token_count(extra["cached_tokens"], compact=True)} cached[/])'
 			parts.append(f' • {part}')
 		roles = [
 			f'[orange4]{role}[/]:{format_token_count(by_role[role], compact=True)}'

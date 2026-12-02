@@ -1,10 +1,10 @@
 {
  "run": {
-  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "context_keys": "ai_cache_write_tokens ai_cached_tokens ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
   "items": [
    {
     "_type": "target",
-    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "context": "-ai_cache_write_tokens -ai_cached_tokens -ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
     "name": "127.0.0.1",
     "stored": "no"
    },
@@ -33,11 +33,14 @@
     "content": "",
     "context": "",
     "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
      "completion_tokens": "<int>",
      "cost": "<float>",
      "iteration": 1,
      "max_iterations": 6,
      "prompt_tokens": "<int>",
+     "provider_cost": null,
      "tokens": "<int>"
     },
     "message": {
@@ -118,11 +121,14 @@
     "content": "",
     "context": "",
     "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
      "completion_tokens": "<int>",
      "cost": "<float>",
      "iteration": 2,
      "max_iterations": 6,
      "prompt_tokens": "<int>",
+     "provider_cost": null,
      "tokens": "<int>"
     },
     "message": {
@@ -203,11 +209,14 @@
     "content": "",
     "context": "",
     "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
      "completion_tokens": "<int>",
      "cost": "<float>",
      "iteration": 3,
      "max_iterations": 6,
      "prompt_tokens": "<int>",
+     "provider_cost": null,
      "tokens": "<int>"
     },
     "message": {
@@ -288,11 +297,14 @@
     "content": "",
     "context": "",
     "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
      "completion_tokens": "<int>",
      "cost": "<float>",
      "iteration": 4,
      "max_iterations": 6,
      "prompt_tokens": "<int>",
+     "provider_cost": null,
      "tokens": "<int>"
     },
     "message": {
@@ -373,11 +385,14 @@
     "content": "",
     "context": "",
     "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
      "completion_tokens": "<int>",
      "cost": "<float>",
      "iteration": 5,
      "max_iterations": 6,
      "prompt_tokens": "<int>",
+     "provider_cost": null,
      "tokens": "<int>"
     },
     "message": {
@@ -458,11 +473,14 @@
     "content": "",
     "context": "",
     "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
      "completion_tokens": "<int>",
      "cost": "<float>",
      "iteration": 6,
      "max_iterations": 6,
      "prompt_tokens": "<int>",
+     "provider_cost": null,
      "tokens": "<int>"
     },
     "message": {
@@ -782,11 +800,11 @@
    "ai_prompt_tokens": 6000,
    "ai_tokens": 6300,
    "model_calls": 6,
-   "other_billed_calls": 0,
    "response_docs": 6,
    "subagent_calls": 0,
    "unbilled_calls": 0,
-   "uncosted_calls": 0
+   "uncosted_calls": 0,
+   "usage_docs": 0
   }
  }
 }
