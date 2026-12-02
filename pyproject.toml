@@ -74,6 +74,7 @@ dev = [
   'coverage < 8',
   'flake8 < 8',
   'pytest < 9',
+  'pytest-timeout < 3',
   'watchdog < 3',
   'pillow < 13',
   'mongomock < 5',
