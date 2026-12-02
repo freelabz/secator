@@ -197,7 +197,7 @@ def build_runner(child, targets, call, ctx, context=None):
 		**child_run_opts(ctx),
 		"print_cmd": loud,
 		"print_cmd_icon": "└",
-		"tty": not ctx.subagent and ctx.sync,
+		"tty": not ctx.subagent and ctx.sync and not ctx.backend.owns_display,
 		**child.opts,
 		"description": call.description,
 	}
