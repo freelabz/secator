@@ -7,6 +7,7 @@ from unittest import mock
 from celery import signals
 
 from secator import celery_signals
+from secator.ai.interactivity import Tui
 from secator.ai.tools import runners
 from secator.ai.tools.base import ActionContext, Call
 from secator.ai.tools.pipeline import dispatch
@@ -264,7 +265,7 @@ class TestWouldChunkParity(unittest.TestCase):
 
 class TestRunTaskDispatch(unittest.TestCase):
 
-	def _run(self, targets, in_worker=True, fail=False):
+	def _run(self, targets, in_worker=True, fail=False, **ctx_opts):
 		"""Drive run_task on a fake child, up to its card; returns (generator, child runner, run_opts)."""
 		child = mock.MagicMock(done=False, reports_folder=None)
 
@@ -278,7 +279,7 @@ class TestRunTaskDispatch(unittest.TestCase):
 		for p in (mock.patch.object(runners, 'Task', task_cls), mock.patch('secator.celery.IN_WORKER', in_worker)):
 			p.start()
 			self.addCleanup(p.stop)
-		ctx = ActionContext(targets=targets, model='m', silent=True)
+		ctx = ActionContext(targets=targets, model='m', silent=True, **ctx_opts)
 		gen = dispatch(Call('run_task', {'name': 'nmap', 'targets': targets}), ctx)
 		next(gen)  # the runner card
 		child.sync = task_cls.call_args.kwargs['run_opts']['sync']
@@ -298,6 +299,15 @@ class TestRunTaskDispatch(unittest.TestCase):
 	def test_not_dispatched_outside_worker(self):
 		_, _, run_opts = self._run(['a', 'b'], in_worker=False)
 		self.assertTrue(run_opts['sync'])
+
+	def test_child_gets_the_terminal_without_a_full_screen_display(self):
+		_, _, run_opts = self._run(['a'], in_worker=False)
+		self.assertTrue(run_opts['tty'])
+
+	def test_child_never_gets_the_terminal_of_a_full_screen_display(self):
+		"""The display reads the keys: a child asking on the terminal (sudo password) would freeze the session."""
+		_, _, run_opts = self._run(['a'], in_worker=False, backend=Tui())
+		self.assertFalse(run_opts['tty'])
 
 	def test_dispatched_child_revoked_when_parent_stops_following(self):
 		gen, child, _ = self._run(['a', 'b'])
