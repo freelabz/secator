@@ -8,10 +8,7 @@ from secator.utils import rich_to_ansi, rich_escape as _s
 
 @dataclass
 class Suggestion(OutputType):
-	"""A runner suggestion: a task, workflow or scan worth running next on some targets.
-
-	Not a finding: drivers store it in their own suggestions store, never with findings.
-	"""
+	"""A runner suggestion: a task, workflow or scan worth running next on some targets."""
 	name: str
 	type: str
 	targets: list = field(default_factory=list)

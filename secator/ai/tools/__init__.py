@@ -5,7 +5,7 @@ built-in tools are grouped by the resource they act on: ``runners.py`` (run_task
 run_workflow, run_shell, run_subagent, list_runners, get_runner, stop_runner), ``findings.py`` (query_workspace,
 add_finding, update_finding, mark_vuln_*, add_note), ``web.py`` (fetch_url, web_search),
 ``session.py`` (update_plan, change_mode, stop) and ``suggestions.py`` (add_suggestion,
-list_suggestions; chat mode only). The class
+list_suggestions). The class
 carries everything that used to be hand-synced across 5 places (schema, dispatch
 action, mode exposure, permission auto-allow, handler), and every drift-prone view
 derives from the ``TOOLS`` registry:

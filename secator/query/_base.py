@@ -356,9 +356,10 @@ class QueryBackend(ABC):
 		return 0
 
 	def list_suggestions(self, limit: int) -> List[Dict[str, Any]]:
-		"""This workspace's stored runner suggestions, last saved first (at most ``limit``).
-		Raises on a read failure, so a caller never mistakes it for "no suggestions"."""
-		raise NotImplementedError(f'{self.name} backend has no suggestions store')
+		"""This workspace's stored runner suggestions, last saved first (at most ``limit``): the
+		``suggestion`` items of the results store, unless the backend has its own suggestions store."""
+		docs = self.search({'_type': 'suggestion'})
+		return sorted(docs, key=lambda d: d.get('_timestamp') or 0, reverse=True)[:limit]
 
 
 # list_runners sort orders: 'asc' = oldest first, most recent last (the default, used by

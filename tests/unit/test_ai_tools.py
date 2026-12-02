@@ -120,11 +120,9 @@ class TestBuildToolSchemas(unittest.TestCase):
 	def test_scan_mode_returns_all_tools(self):
 		from secator.ai.tools import build_tool_schemas, TOOL_SCHEMAS
 		schemas = build_tool_schemas("scan")
-		# Every tool but the suggestion tools, which are chat mode only.
-		expected = set(TOOL_SCHEMAS.keys()) - {"add_suggestion", "list_suggestions"}
+		self.assertEqual(len(schemas), len(TOOL_SCHEMAS))
 		names = {s["function"]["name"] for s in schemas}
-		self.assertEqual(len(schemas), len(expected))
-		self.assertEqual(names, expected)
+		self.assertEqual(names, set(TOOL_SCHEMAS.keys()))
 
 	def test_chat_mode_excludes_task_and_workflow(self):
 		from secator.ai.tools import build_tool_schemas

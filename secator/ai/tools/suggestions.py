@@ -1,9 +1,8 @@
-"""AI tools for runner suggestions, in chat mode only: ``list_suggestions`` (read the
-workspace's suggestions) and ``add_suggestion`` (record one).
+"""AI tools for runner suggestions: ``list_suggestions`` (read the workspace's suggestions)
+and ``add_suggestion`` (record one).
 
-``add_suggestion`` yields a :class:`Suggestion`, which every driver stores in its own
-suggestions store (see the drivers' ``update_finding`` hooks); ``list_suggestions`` reads
-that store back through the active query backend.
+``add_suggestion`` yields a :class:`Suggestion`, which every driver stores (see the drivers'
+``update_finding`` hooks); ``list_suggestions`` reads them back through the active query backend.
 """
 from typing import Dict, Generator
 

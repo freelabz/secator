@@ -1,5 +1,5 @@
 """Runner suggestions: the Suggestion output type, the add_suggestion AI tool, and how each
-driver stores a suggestion (its own store, never with findings)."""
+driver stores a suggestion."""
 import json
 import shutil
 import tempfile
@@ -71,25 +71,25 @@ class TestAddSuggestionTool(unittest.TestCase):
 			[item] = self._run(**action)
 			self.assertIsInstance(item, Error, action)
 
-	def test_chat_mode_only(self):
+	def test_chat_and_scan_modes_only(self):
 		from secator.ai.prompts import MODES
 		from secator.ai.tools import build_tool_schemas
 		for mode in MODES:
 			names = [s['function']['name'] for s in build_tool_schemas(mode)]
 			for tool in ('add_suggestion', 'list_suggestions'):
-				self.assertEqual(tool in names, mode == 'chat', (mode, tool))
+				self.assertEqual(tool in names, mode in ('chat', 'scan'), (mode, tool))
 		# an explicit extra_tools grant does not bring them into another mode
-		names = [s['function']['name'] for s in build_tool_schemas('scan', extra_tools=['add_suggestion'])]
+		names = [s['function']['name'] for s in build_tool_schemas('exploit', extra_tools=['add_suggestion'])]
 		self.assertNotIn('add_suggestion', names)
 
-	def test_no_duplicate_rule_in_description_and_chat_prompt(self):
+	def test_no_duplicate_rule_in_description_and_prompts(self):
 		from secator.ai.prompts import get_system_prompt
 		from secator.ai.tools import TOOLS_BY_NAME
 		description = TOOLS_BY_NAME['add_suggestion'].schema['function']['description']
 		self.assertIn('Call list_suggestions first', description)
 		self.assertIn('done or dismissed', description)
-		self.assertIn('Call list_suggestions first', get_system_prompt('chat'))
-		self.assertNotIn('list_suggestions', get_system_prompt('scan'))
+		for mode in ('chat', 'scan'):
+			self.assertIn('Call list_suggestions first', get_system_prompt(mode))
 
 
 class TestDriversStoreSuggestions(unittest.TestCase):
@@ -99,7 +99,7 @@ class TestDriversStoreSuggestions(unittest.TestCase):
 	def tearDown(self):
 		shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-	def test_mongodb_writes_suggestions_collection_with_dedup(self):
+	def test_mongodb_writes_suggestions_collection(self):
 		mongomock = pytest.importorskip('mongomock')
 		pytest.importorskip('pymongo')  # provides bson; required by secator.hooks.mongodb
 		from bson import ObjectId
@@ -107,28 +107,21 @@ class TestDriversStoreSuggestions(unittest.TestCase):
 		client = mongomock.MongoClient()
 		with patch.object(mongodb, 'get_mongodb_client', return_value=client):
 			first = mongodb.update_finding(MagicMock(), _suggestion())
-			# Same runner and target set: refreshed, not duplicated (also the on_duplicate path).
-			again = mongodb.update_finding(MagicMock(), _suggestion(targets=['b.com', 'a.com'], reason='new reason'))
-			mongodb.update_finding(MagicMock(), again)
-			other = mongodb.update_finding(MagicMock(), _suggestion(targets=['a.com']))
-			# Duplicate targets are the same set; same size but another set is a distinct suggestion.
-			self.assertEqual(mongodb.update_finding(MagicMock(), _suggestion(targets=['a.com', 'a.com']))._uuid, other._uuid)
-			mongodb.update_finding(MagicMock(), _suggestion(targets=['a.com', 'c.com']))
+			mongodb.update_finding(MagicMock(), first)  # re-emitted by a parent runner: not stored again
+			mongodb.update_finding(MagicMock(), _suggestion())  # a new suggestion: stored, no content dedup
 		db = client.main
 		self.assertEqual(db.findings.count_documents({}), 0)
-		self.assertEqual(db.suggestions.count_documents({}), 3)
-		self.assertEqual(first._uuid, again._uuid)
-		self.assertNotEqual(first._uuid, other._uuid)
+		self.assertEqual(db.suggestions.count_documents({}), 2)
 		doc = db.suggestions.find_one({'_id': ObjectId(first._uuid)})
 		self.assertEqual(doc['type'], 'runner')
-		self.assertEqual(doc['message'], 'new reason')
+		self.assertEqual(doc['message'], 'probe the hosts')
 		self.assertEqual(doc['source'], 'ai')
 		self.assertEqual(doc['context'], {'workspace_id': 'ws1', 'done': False})
 		self.assertEqual(doc['data']['config_query'], {'config.name': 'httpx', 'config.type': 'task'})
 		self.assertEqual(doc['data']['targets'], ['a.com', 'b.com'])
 		self.assertEqual(doc['_context'], {'workspace_id': 'ws1'})
 
-	def test_sqlite_writes_suggestions_table(self):
+	def test_sqlite_stores_suggestions_with_results(self):
 		import secator.hooks.sqlite as sqlite_mod
 		from secator.config import CONFIG
 		orig = CONFIG.addons.sqlite.path
@@ -136,31 +129,23 @@ class TestDriversStoreSuggestions(unittest.TestCase):
 		sqlite_mod._conns.clear()
 		try:
 			item = sqlite_mod.update_finding(MagicMock(), _suggestion())
-			# Same runner and target set (any order): refreshed, not duplicated.
-			again = sqlite_mod.update_finding(MagicMock(), _suggestion(targets=['b.com', 'a.com']))
-			self.assertEqual(again._uuid, item._uuid)
-			other = sqlite_mod.update_finding(MagicMock(), _suggestion(targets=['a.com']))
-			self.assertNotEqual(other._uuid, item._uuid)
 			conn = sqlite_mod.get_sqlite_conn()
-			self.assertEqual(conn.execute('SELECT COUNT(*) FROM findings').fetchone()[0], 0)
-			rows = conn.execute('SELECT uuid, workspace_id, data FROM suggestions ORDER BY rowid').fetchall()
-			self.assertEqual([(r[0], r[1]) for r in rows], [(item._uuid, 'ws1'), (other._uuid, 'ws1')])
-			self.assertEqual(json.loads(rows[0][2])['name'], 'httpx')
+			rows = conn.execute('SELECT uuid, type, workspace_id, data FROM findings').fetchall()
+			self.assertEqual([r[:3] for r in rows], [(item._uuid, 'suggestion', 'ws1')])
+			self.assertEqual(json.loads(rows[0][3])['name'], 'httpx')
 		finally:
 			for conn in sqlite_mod._conns.values():
 				conn.close()
 			sqlite_mod._conns.clear()
 			CONFIG.addons.sqlite.path = orig
 
-	def test_json_writes_suggestions_ndjson(self):
+	def test_json_stores_suggestions_with_results(self):
 		from secator.hooks import json as mod
 		runner = MagicMock(reports_folder=self.temp_dir)
 		item = mod.update_finding(runner, _suggestion())
-		mod.update_finding(runner, item)  # append-only, like results: last wins by _uuid on read
-		self.assertFalse((Path(self.temp_dir) / 'results.ndjson').exists())
-		lines = (Path(self.temp_dir) / 'suggestions.ndjson').read_text().splitlines()
-		self.assertEqual([json.loads(line)['_uuid'] for line in lines], [item._uuid] * 2)
-		self.assertEqual(json.loads(lines[0])['_type'], 'suggestion')
+		[line] = (Path(self.temp_dir) / 'results.ndjson').read_text().splitlines()
+		self.assertEqual(json.loads(line)['_uuid'], item._uuid)
+		self.assertEqual(json.loads(line)['_type'], 'suggestion')
 
 	def test_api_posts_suggestions_endpoint(self):
 		from secator.hooks import api
@@ -175,10 +160,6 @@ class TestDriversStoreSuggestions(unittest.TestCase):
 		self.assertEqual(data['_context']['workspace_id'], 'a' * 24)
 		self.assertEqual(data['name'], 'httpx')
 		self.assertEqual(item._uuid, 'b' * 24)
-
-
-if __name__ == '__main__':
-	unittest.main()
 
 
 class TestListSuggestions(unittest.TestCase):
@@ -215,7 +196,7 @@ class TestListSuggestions(unittest.TestCase):
 				{'type': 'task', 'name': 'httpx', 'source': 'ai', 'status': 'pending', 'reason': 'probe the hosts'})
 			self.assertEqual(rows[0]['_type'], 'suggestion_row')
 			self.assertEqual(self._list(['sqlite'], workspace='other'), [])
-			sqlite_mod.update_finding(MagicMock(), _suggestion(targets=['h0.com']))  # re-added: moves to the top
+			sqlite_mod.update_finding(MagicMock(), _suggestion(targets=['h0.com']))  # added again: a new record, listed first
 			self.assertEqual(self._list(['sqlite'])[0]['targets'], ['h0.com'])
 		finally:
 			for conn in sqlite_mod._conns.values():
@@ -265,7 +246,7 @@ class TestListSuggestions(unittest.TestCase):
 		self.assertEqual(other.list_suggestions(50), [])
 		time.sleep(0.01)  # BSON dates keep milliseconds: avoid an updated_at tie
 		with patch.object(mongodb, 'get_mongodb_client', return_value=client):
-			mongodb.update_finding(MagicMock(), _suggestion(targets=['a.com']))  # re-added: moves to the top
+			mongodb.update_finding(MagicMock(), _suggestion(targets=['a.com']))  # added again: a new record, listed first
 		self.assertEqual(backend.list_suggestions(50)[0]['data']['targets'], ['a.com'])
 
 	def test_api_backend(self):
@@ -330,3 +311,7 @@ class TestListSuggestions(unittest.TestCase):
 		from secator.ai.tools import tool_call_to_action
 		self.assertEqual(tool_call_to_action('list_suggestions', {}), {'action': 'list_suggestions'})
 		self.assertIsNone(tool_call_to_action('add_suggestion', {}))  # has required parameters
+
+
+if __name__ == '__main__':
+	unittest.main()
