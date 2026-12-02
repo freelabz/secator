@@ -35,6 +35,7 @@ class Session:
 	pii_map: dict = field(default_factory=dict)
 	hash_map: dict = field(default_factory=dict)
 	approvals: list = field(default_factory=list)   # (permission type, value, answer) the user allowed
+	lost_jobs: list = field(default_factory=list)   # records of background jobs whose end no run recorded
 	answer: str = ''          # answer given to the last prompt after its run ended: the last user turn, not stored yet
 
 
@@ -195,8 +196,10 @@ def _answered_tail(docs):
 		return ''
 	# The results of a batch are recorded after the `stopped` doc of a `stop` in it: they are no turn.
 	later = [d for d in docs if _order(d) > _order(answered[-1])]
+	# A subagent handback is a tool result: a background one is stored whenever its job ends.
 	turn = any((d.get("message") or {}).get("role") in ("user", "assistant")
-	           or (not d.get("message") and d.get("ai_type") in ("prompt", "response", "steer")) for d in later)
+	           or (not d.get("message") and d.get("ai_type") in ("prompt", "response", "steer")
+	               and "subagent_session_id" not in (d.get("extra_data") or {})) for d in later)
 	return '' if turn else answered[-1]["answer"]
 
 
@@ -236,6 +239,7 @@ def load(session_id, engine, encryptor=NullEncryptor(), celery_id='', saved=None
 		((d.get("extra_data") or {}).get("permission_type"), (d.get("extra_data") or {}).get("value") or "", d["answer"])
 		for d in docs if d.get("ai_type") == "permission" and d.get("status") == "answered"
 		and d.get("answer") in ("allow", "allow_all")]
+	session.lost_jobs = _lost_jobs(docs)
 	pin = next((d["_context"]["ai_mode_is_auto"] for d in reversed(docs)
 	            if "ai_mode_is_auto" in (d.get("_context") or {})), True)
 	session.pinned = pin is False
@@ -243,6 +247,17 @@ def load(session_id, engine, encryptor=NullEncryptor(), celery_id='', saved=None
 	         for d in reversed(docs) if d.get("ai_type") in ("response", "mode_changed"))
 	session.mode = next((mode for mode in modes if mode in MODES), '')
 	return session
+
+
+def _lost_jobs(docs):
+	"""The background jobs (by their call) with no record of their end: no run saw them end."""
+	jobs = {}
+	for doc in docs:
+		if doc.get("ai_type") == "background_job":
+			call_id = (doc.get("_context") or {}).get("tool_call_id")
+			if call_id not in jobs or doc["extra_data"]["status"] != "running":  # an end wins, whatever its order
+				jobs[call_id] = doc
+	return [doc for doc in jobs.values() if doc["extra_data"]["status"] == "running"]
 
 
 # --- local sessions -----------------------------------------------------------------------------------------

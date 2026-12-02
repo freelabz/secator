@@ -15,7 +15,8 @@ HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
 	from secator.ai.tools import shell
-	from secator.ai.tools.base import ActionContext, Call
+	from secator.ai.tools.base import ActionContext, Call, lookup
+	from secator.ai.tools.jobs import CANCELLED, Job, Jobs
 	from secator.ai.tools.pipeline import authorize, dispatch
 	from secator.ai.tools.runners import _sanitize_child_opts, child_run_opts
 	from secator.ai.guardrails import PermissionEngine
@@ -104,6 +105,19 @@ class TestIsolatedShellRouting(unittest.TestCase):
 		shell_docs = [r for r in results if isinstance(r, Ai) and r.ai_type == "shell"]
 		self.assertEqual(shell_docs[0].content, "id && whoami")      # transcript shows the ORIGINAL
 		self.assertTrue(any(isinstance(r, Ai) and r.ai_type == "shell_output" for r in results))
+
+	def test_a_background_shell_cancelled_while_its_sandbox_starts_never_runs(self):
+		call = Call("run_shell", {"command": "id"})
+		call.background = True
+		ctx = _ctx(isolated=True, jobs=Jobs())
+		ctx.jobs.jobs["bg-1"] = Job("bg-1", call)
+
+		def cancel(ctx):
+			ctx.jobs.jobs["bg-1"].status = CANCELLED
+			return "sbx-r123"
+		with patch.object(shell, '_ensure_sandbox_container', cancel), patch('secator.tasks.command.command') as mock_cmd:
+			self.assertEqual(list(lookup("run_shell").run(call, ctx)), [])
+		mock_cmd.assert_not_called()
 
 
 class _CP:

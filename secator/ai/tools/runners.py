@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from secator.ai.prompts import AI_MAX_RESULTS
 from secator.ai.tools.base import (
-	BaseTool, ToolError, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA, _function, _param, result_context)
+	BaseTool, ToolError, _BACKGROUND_SCHEMA, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA, _function, _param, result_context)
 from secator.config import CONFIG
 from secator.output_types import Ai, Info
 from secator.runners import Task, Workflow
@@ -230,22 +230,31 @@ def runner_card(child, targets, call, runner_id, context, **extra):
 
 
 def stop_runner(runner):
-	"""Stop a live child: a dispatched one through its Celery tasks, a local one through its process.
+	"""Stop a live child: a dispatched one through its Celery tasks, a local one through its process. The child
+	ends REVOKED.
 
-	Returns how it was stopped, or '' when it has nothing to stop.
+	Returns how it was stopped, or '' when it has nothing to stop or cannot stop it.
 	"""
+	if runner.sync and getattr(runner, "process", None) is None and not resolves_to_ai_task(runner.config.name):
+		return ""  # in-process, not ai: nothing here reaches the commands it runs
+	runner.revoked = True
 	if not runner.sync and runner.celery_ids_map:
 		runner.stop_celery_tasks()
 		return "revoked its Celery tasks"
 	if getattr(runner, "process", None) is not None:
 		runner.stop_process(exit_ok=True, sig=signal.SIGTERM)
 		return "killed its running command"
+	if runner.celery_ids_map:
+		# Eager tasks of this process: marked revoked where a running ai task looks, it stops at its next step.
+		from celery.worker import state
+		state.revoked.update(list(runner.celery_ids_map))  # a dict would be read as a revoke message
+		return "revoked its in-process tasks"
 	return ""
 
 
 def stop_children(ctx, call_id=None):
 	"""Stop the children this run started that still run: all of them, or those of one call."""
-	for runner in {id(r): r for r in ctx.spawned_runners.values()}.values():
+	for runner in {id(r): r for r in list(ctx.spawned_runners.values())}.values():  # a job thread may add one
 		if not runner.done and call_id in (None, runner.context.get("tool_call_id")):
 			try:
 				stop_runner(runner)
@@ -282,6 +291,7 @@ def _runner_schema(name, description, name_description, opts_description):
 		"name": _param("string", name_description),
 		"targets": _TARGETS_SCHEMA,
 		"description": _DESCRIPTION_SCHEMA,
+		"background": _BACKGROUND_SCHEMA,
 		"opts": _param("object", opts_description),
 	}, ["name", "targets", "description"])
 
@@ -290,6 +300,7 @@ class RunTask(BaseTool):
 	name = "run_task"
 	action = runner_type = "task"
 	untrusted = stored = True
+	background = False
 	schema = _runner_schema("run_task", (
 		"Run a secator security task (e.g. nmap, httpx, nuclei) against targets. To spawn an AI subagent use run_subagent (NOT name='ai'). "  # noqa: E501
 		"Shell and Metasploit console commands go through run_shell (the command and msfconsole tasks are refused here). "  # noqa: E501

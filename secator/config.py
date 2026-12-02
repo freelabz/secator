@@ -506,6 +506,8 @@ class AiAddon(StrictModel):
 	inline_max_targets: int = Field(default=10, ge=1)
 	context_window: int = Field(default=128_000, ge=1)
 	user_response_timeout: int = 600
+	# Background jobs (background tool calls and subagents) running at once. Jobs have no timeout of their own.
+	background_max_jobs: int = Field(default=3, ge=1)
 	# Times a reply with text but no tool call is sent back once to the model ("make the tool
 	# calls you announced, or call `stop`") before it ends the turn. Some models announce work
 	# in text and stop there. Each nudge is one more LLM call, also after a real final answer.

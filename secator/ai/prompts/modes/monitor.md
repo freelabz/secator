@@ -3,7 +3,7 @@ name: monitor
 type: mode
 modes: [monitor]
 description: "re-verify the EXISTING finding set against its targets and record what changed; you cannot scan for or add new findings"
-tools: [query_workspace, run_shell, mark_vuln_false_positive, mark_vuln_fixed, update_finding, add_note, stop]
+tools: [query_workspace, run_shell, mark_vuln_false_positive, mark_vuln_fixed, update_finding, add_note, check_background_jobs, cancel_background_job, stop]
 order: 5
 ---
 <persona>
@@ -73,6 +73,7 @@ anything inconclusive stays completely as-is. Call stop when the surface has bee
 ${common}
 ${scope_respect}
 ${queries}
+${background}
 ${findings}
 ${guardrails}
 $shell_environment

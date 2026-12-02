@@ -273,7 +273,7 @@ def test_sensitive_placeholders(scenario, lab):
 
 def _spawn(child_tag, call_id='sub', **kw):
 	return tools(call('run_subagent', id=call_id, objective=f'[scenario:{child_tag}] Check the lab home page.',
-	                  targets=['127.0.0.1'], description='Subagent', **kw))
+	                  targets=['127.0.0.1'], description='Subagent', **{'background': False, **kw}))
 
 
 @pytest.mark.parametrize('persisted', ['nothing', 'finding'])

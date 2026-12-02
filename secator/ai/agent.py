@@ -12,6 +12,7 @@ from secator.ai.prompts import MODES, format_continue, get_mode_config, load_pro
 from secator.ai.session import DISMISS_ANSWER, list_sessions, pii_map_update
 from secator.ai.tools import build_tool_schemas
 from secator.ai.tools.base import USAGE_COUNTERS, ActionContext
+from secator.ai.tools.jobs import ENDED, Jobs
 from secator.ai.tools.pipeline import execute
 from secator.ai.tools.runners import stop_children
 from secator.ai.tools.subagent import blocked_handback
@@ -88,6 +89,7 @@ class Run(ActionContext):
 	"""One run: what its tools see (``ActionContext``) and what the agent keeps between states."""
 	history: ChatHistory = field(default_factory=ChatHistory)
 	budget: Budget = field(default_factory=Budget)
+	jobs: Jobs = field(default_factory=Jobs)
 	prompt: str = ""              # the last message of the user
 	session_name: str = ""
 	resume: bool = False          # start from a saved local session the user picks
@@ -150,7 +152,7 @@ class Agent:
 		"""End the run whatever ended it. Never yields: it also runs when the generator is closed."""
 		ctx = self.ctx
 		self.state = state if state in TERMINAL else State.ABORTED
-		steps = [self.frontend.save, self.frontend.park]
+		steps = [lambda: ctx.jobs.close(ctx), self.frontend.save, self.frontend.park]
 		if self.state is State.ABORTED:  # what the run started does not outlive it
 			steps.insert(0, lambda: stop_children(ctx))
 		if ctx.isolated:
@@ -218,6 +220,7 @@ class Agent:
 		if ctx.mode_is_auto and session.mode:  # a mode given with this run wins over the stored one
 			ctx.mode = session.mode
 			ctx.mode_is_auto = ctx.context["ai_mode_is_auto"] = not session.pinned
+		ctx.jobs.lose(session.lost_jobs, ctx)
 
 	def _resume(self):
 		"""Start from a saved local session the user picks; the next message is asked for."""
@@ -292,6 +295,7 @@ class Agent:
 			yield Info(message=(
 				f"Resumed session from DB ({len(ctx.history.messages)} messages), model: {ctx.model}, mode: {ctx.mode}"
 				if ctx.resumed else f"Using model: {ctx.model}, mode: {ctx.mode}"))
+		yield from ctx.jobs.drain(ctx)
 		self._steers(self.frontend.steers())
 		yield from self._control()
 		if ctx.budget.spent:
@@ -389,7 +393,7 @@ class Agent:
 
 	def model(self):
 		ctx = self.ctx
-		messages = ctx.history.to_messages(ctx.window)
+		messages = self._with_jobs(ctx.history.to_messages(ctx.window))
 		by_role = ctx.history.count_tokens_by_role(ctx.model)
 		status = format_llm_status(by_role["total"], get_context_window(ctx.model), by_role, model=ctx.model)
 		model, ctx.model_once = ctx.model_once or ctx.model, ""
@@ -398,6 +402,16 @@ class Agent:
 				messages, model, ctx.temperature, ctx.api_base, ctx.api_key, tools=ctx.schemas, wait=self.pause)
 		self.account(reply.usage)
 		return (yield from self.replies[reply.stop](reply))
+
+	def _with_jobs(self, messages):
+		"""The messages with the status of the background jobs at their end; never stored in the history."""
+		status = self.ctx.jobs.status()
+		if not status:
+			return messages
+		status, last = self.ctx.encryptor.encrypt(status), messages[-1]
+		if last["role"] == "user" and isinstance(last.get("content"), str):
+			return [*messages[:-1], {**last, "content": f"{last['content']}\n\n{status}"}]
+		return [*messages, {"role": "user", "content": status}]
 
 	def _response(self, reply, content, **fields):
 		"""The ``response`` item of a model call: it carries the call's own model and usage."""
@@ -417,6 +431,7 @@ class Agent:
 				del message["content"]
 		ctx.history.messages.append(message)
 		ctx.budget.clear("empty", "rate_limit", "overflow")
+		ctx.jobs.lost = ""  # the model answered the turn that told it
 		return self._response(reply, ctx.encryptor.decrypt(reply.content) or '', summary=not reply.tool_calls,
 		                      message=cap_message(message))
 
@@ -431,10 +446,10 @@ class Agent:
 		if not reply.content:
 			return (yield from self._on_empty(reply))
 		yield self._assistant(reply)
-		# A model that announces work in text and stops is sent back to do it. A chat answers in text, and
-		# the text of a subagent is its handback.
+		# A model that announces work in text and stops is sent back to do it. A chat answers in text, the text
+		# of a subagent is its handback, and a model that waits for its background jobs ends its turn.
 		if (reply.content.strip() and ctx.mode != "chat" and not ctx.subagent and not ctx.budget.spent
-				and ctx.budget.grant("nudge", CONFIG.addons.ai.text_only_nudges)):
+				and not ctx.jobs.running() and ctx.budget.grant("nudge", CONFIG.addons.ai.text_only_nudges)):
 			ctx.history.add_user(ctx.encryptor.encrypt(NUDGE))
 			return State.PREPARE
 		ctx.stop, ctx.question = None, ctx.encryptor.decrypt(reply.content) or ""
@@ -551,10 +566,16 @@ class Agent:
 			return State.PREPARE
 		self._save_map()
 		self.frontend.save()
-		return State.WAIT if self.frontend.interactive else State.DONE
+		# Nobody will come back for the jobs: the run waits for them, unless the model stopped it or its budget is spent.
+		waits = ctx.stop is None and not ctx.budget.spent and ctx.jobs.pending()
+		return State.WAIT if self.frontend.interactive or waits else State.DONE
 
 	def wait(self):
 		ctx = self.ctx
+		if not self.frontend.interactive:  # a job to report: one more turn
+			ctx.jobs.wait(self.pause)
+			ctx.history.add_user(ctx.encryptor.encrypt(ENDED))
+			return State.PREPARE
 		stop = ctx.stop
 		prompt = Prompt("stopped", ctx.question or "What's next?") if stop is None else Prompt(
 			"stopped", stop.content, list(stop.choices or []), bool(stop.multiple), doc=stop,

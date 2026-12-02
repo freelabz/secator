@@ -6,7 +6,7 @@ import subprocess
 import threading
 
 from secator.ai.guardrails.shell import secret_read
-from secator.ai.tools.base import BaseTool, ToolError, _DESCRIPTION_SCHEMA, clip
+from secator.ai.tools.base import BaseTool, ToolError, _BACKGROUND_SCHEMA, _DESCRIPTION_SCHEMA, clip
 from secator.ai.tools.runners import Task, child_context, child_run_opts
 from secator.config import CONFIG
 from secator.definitions import VERSION
@@ -153,14 +153,19 @@ def _wrap_docker_exec(name, command):
 	return f"docker exec {name} sh -lc 'echo {encoded} | base64 -d | sh'"
 
 
-def _timeout(requested):
-	"""Seconds a command may run: the model's value, at least the default, at most the task ceiling."""
+def _timeout(requested, background=False):
+	"""Seconds a command may run: the model's value, at least the default, at most the task ceiling.
+
+	A background command without a value (a server, a listener) runs up to the ceiling; -1 when there is none.
+	"""
+	ceiling = CONFIG.celery.task_max_timeout
+	if background and requested is None:
+		return ceiling if ceiling is not None and ceiling > 0 else -1
 	default = CONFIG.security.shell_default_timeout or _SHELL_TIMEOUT
 	try:
 		wanted = max(int(requested), default)
 	except (TypeError, ValueError):
 		wanted = default
-	ceiling = CONFIG.celery.task_max_timeout
 	return min(wanted, ceiling) if ceiling is not None and ceiling > 0 else wanted
 
 
@@ -169,6 +174,7 @@ class RunShell(BaseTool):
 	action = "shell"
 	runner_type = "task"
 	untrusted = True
+	background = False
 	truncation_hint = ('\nToo much output — re-run with a narrower command (filter/grep, '
 	                   'limit the range, or target a single item).')
 	schema = {"type": "function", "function": {
@@ -186,9 +192,11 @@ class RunShell(BaseTool):
 					"type": "integer",
 					"description": "Optional max run time in seconds for THIS command (default 30). Raise it for a "
 					               "slow command (install, long scan) and re-run after a timeout. Capped at the "
-					               "server's configured maximum task timeout; values below the default are floored."
+					               "server's configured maximum task timeout; values below the default are floored. "
+					               "A background command without `timeout` runs up to that maximum."
 				},
-				"description": _DESCRIPTION_SCHEMA
+				"description": _DESCRIPTION_SCHEMA,
+				"background": _BACKGROUND_SCHEMA
 			},
 			"required": ["command", "description"]
 		}
@@ -227,8 +235,10 @@ class RunShell(BaseTool):
 				yield Ai(content=command, ai_type="shell")
 				yield Ai(content=f"[sandbox error] could not start isolation container: {e}", ai_type="shell_output")
 				return
+			if call.background and ctx.jobs.cancelled(call):
+				return  # cancelled while the sandbox started, maybe after the cancel stopped waiting
 		context, hooks = child_context(call, ctx)
-		timeout = _timeout(call.get("timeout"))
+		timeout = _timeout(call.get("timeout"), call.background)
 		try:
 			# The command task is built directly, so its output is kept: its hooks are the ones of a
 			# task. No tty: a command that prompts (sudo) fails at once instead of hanging the run.
@@ -238,7 +248,7 @@ class RunShell(BaseTool):
 				   "tty": False, "description": call.description})
 			ctx.record_runner(runner, context["task_id"])
 			runner.max_timeout = timeout
-			runner.monitor_poll_interval = min(1.0, timeout)  # the default cadence would miss a short timeout
+			runner.monitor_poll_interval = min(1.0, timeout) if timeout > 0 else 1.0  # the default would miss a short one
 			yield Ai(content=command, ai_type="shell", _context=context, extra_data={
 				"runner_id": context["task_id"], "runner_type": "task", "description": call.description})
 			runner.run()

@@ -34,6 +34,7 @@ You are in SCAN mode: active reconnaissance and attack of the in-scope targets. 
 ${common}
 ${scope_respect}
 ${runners}
+${background}
 ${queries}
 ${findings}
 ${arsenal}

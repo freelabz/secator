@@ -23,6 +23,15 @@ _DESCRIPTION_SCHEMA = {
 	               "'Fire the reflected-XSS payload at level 1'. Shown to the user in place of the bare task name."
 }
 
+_BACKGROUND_SCHEMA = {
+	"type": "boolean",
+	"description": "Run this call as a BACKGROUND job: it is approved like any call, started, and your turn goes on "
+	               "WITHOUT waiting for it (the other calls of the batch still run normally). Read its results later "
+	               "with check_background_jobs; stop it with cancel_background_job. Use it ONLY for long or unbounded "
+	               "work (nuclei on many hosts, a long fuzz, a big workflow, a server or `docker compose up`); keep "
+	               "quick calls in the foreground."
+}
+
 
 def _param(kind, description, **more):
 	return {"type": kind, "description": description, **more}
@@ -73,6 +82,7 @@ class Call(dict):
 		self.verdict = None   # the permission engine's verdict on this call
 		self.failed = False   # the tool reports a failure that is not an Error item
 		self.done = False     # preflight produced the whole result: nothing left to run
+		self.background = False   # admitted as a background job: started, not waited for
 		self.kept = []        # the items the model reads as this call's result
 
 	@property
@@ -102,6 +112,7 @@ class BaseTool:
 	own_asks: bool = False      # its preflight puts the pending asks to the user in one prompt
 	truncation_hint: str = ""   # how to get the rest of a result cut to the token budget
 	timeout: int = 0            # seconds a call may run before it is answered as timed out; 0: no limit
+	background = None           # whether a call runs as a background job unless it says; None: never
 
 	def permission(self, call):
 		"""What the permission engine checks for this call."""
@@ -199,6 +210,7 @@ class ActionContext:
 	permission_engine: Any = field(default=None, repr=False)
 	run_item_update_hooks: Optional[Callable] = field(default=None, repr=False)
 	tools: set = field(default_factory=set)   # names offered to the model for this turn: no other tool runs
+	jobs: Any = None              # the run's background jobs; None: every call runs in the foreground
 	result_budget: int = 0        # token budget of one model-facing result; 0 means the default
 	spawned_runners: Dict = field(default_factory=dict, repr=False)   # runner id -> runner this run started
 	subagent_sessions: set = field(default_factory=set, repr=False)   # session ids of its subagents

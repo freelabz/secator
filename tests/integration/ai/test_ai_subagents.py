@@ -7,8 +7,9 @@ from tests.integration.ai.scripted import call, say, tools
 
 
 def _spawn(child_tag, call_id='sub', **kw):
+	"""A foreground subagent: the parent waits for its handback."""
 	return call('run_subagent', id=call_id, objective=f'[scenario:{child_tag}] Check the lab home page.',
-	            description='Subagent', **kw)
+	            description='Subagent', **{'background': False, **kw})
 
 
 def test_foreground_subagent(run_ai, model):

@@ -66,6 +66,8 @@
      },
      "roles": "su",
      "tools": [
+      "cancel_background_job",
+      "check_background_jobs",
       "fetch_url",
       "get_runner",
       "list_runners",

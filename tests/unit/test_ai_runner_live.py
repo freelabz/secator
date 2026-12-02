@@ -196,6 +196,25 @@ class TestStopRunner(unittest.TestCase):
 		self.docs[(rid, rtype)] = doc
 		return doc
 
+	def test_an_in_process_child_is_revoked_where_it_looks(self):
+		"""An in-process ai child polls the revoked tasks of the process: a stop reaches it at its next step."""
+		from celery.worker import state
+		from secator.ai.tools.runners import stop_runner
+		from secator.tasks.ai import is_revoked
+		runner = _runner(name="ai", celery_ids=["eager-1"])
+		try:
+			self.assertEqual(stop_runner(runner), "revoked its in-process tasks")
+			self.assertTrue(runner.revoked and is_revoked("eager-1"))
+		finally:
+			state.revoked.discard("eager-1")
+
+	def test_an_in_process_command_task_is_not_reported_stopped(self):
+		"""Nothing reads the revoked mark in an in-process command task: it runs on, so it is not stopped."""
+		from secator.ai.tools.runners import stop_runner
+		runner = _runner(celery_ids=["eager-1"])
+		self.assertEqual(stop_runner(runner), "")
+		self.assertFalse(getattr(runner, "revoked", False))
+
 	def test_own_in_process_runner_stops_without_asking(self):
 		# A task the ai task spawned is recorded and stored under its own task_id.
 		runner = _runner(task_id="tid-1")

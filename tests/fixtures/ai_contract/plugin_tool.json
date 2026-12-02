@@ -230,7 +230,9 @@
      "tools": [
       "add_finding",
       "add_note",
+      "cancel_background_job",
       "change_mode",
+      "check_background_jobs",
       "fetch_url",
       "get_runner",
       "lab_probe",
