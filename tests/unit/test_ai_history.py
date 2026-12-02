@@ -690,6 +690,17 @@ def test_compact_leaves_the_history_when_there_is_nothing_to_do(window, tokens, 
 	assert [{k: v for k, v in m.items() if not k.startswith("_")} for m in history.messages] == before
 
 
+def test_compact_keeps_the_request_a_short_history_ends_on(window):
+	window.return_value = 10
+	history = _conversation(1)
+	history.add_user("explain these findings only")
+	before = list(history.messages)
+	summarize = _Summarizer()
+	summary, kept, error = history.compact(MODEL, summarize, force=True)
+	assert history.messages == [*before[:2], summary, before[-1]] and (kept, error) == (0, "")
+	assert "answer 0" in summarize.prompts[0] and "explain these findings only" not in summarize.prompts[0]
+
+
 def test_compact_never_separates_a_call_from_its_results(window):
 	from secator.ai.history import _repair_orphan_tool_uses
 	window.return_value = 10

@@ -293,6 +293,8 @@ class ChatHistory:
 		"""
 		first_user, *rest = [m for m in self.messages if m["role"] != "system"] or [None]
 		cut = len(rest) - COMPACTION_KEEP_LAST if len(rest) > COMPACTION_KEEP_LAST else len(rest)
+		if cut == len(rest) and rest and rest[-1]["role"] == "user":  # a short history keeps the request it ends on
+			cut -= 1
 		while 0 < cut < len(rest) and rest[cut]["role"] == "tool":  # a call stays with its results
 			cut -= 1
 		to_summarize, to_keep = rest[:cut], rest[cut:]
