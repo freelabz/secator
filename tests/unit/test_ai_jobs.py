@@ -228,6 +228,19 @@ class TestRead:
 		assert job.status == 'cancelled'
 		assert [i.name for i in job.items if isinstance(i, Tag)] == ['first', 'last']
 
+	def test_a_job_cancelled_before_its_thread_starts_never_runs(self, slow):
+		"""A cancel in the same batch can find the job before its thread started: it has a thread, and never runs."""
+		ctx, record = jobs_context(), Job.record
+
+		def cancel_first(job, *args):
+			ctx.jobs.cancel([job.id], ctx)
+			return record(job, *args)
+		slow.set()
+		with mock.patch.object(Job, 'record', cancel_first):
+			run([tool_call('c1', 'slow_test', {'background': True})], ctx)
+		job = ended(ctx.jobs.jobs['bg-1'])
+		assert job.status == 'cancelled' and job.items == []
+
 	def test_cancel_of_an_unknown_job(self):
 		_, outcome = run([tool_call('x', 'cancel_background_job', {'job_id': 'bg-4'})], jobs_context())
 		assert "Unknown background job 'bg-4'" in outcome.results[0].content

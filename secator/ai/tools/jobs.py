@@ -76,19 +76,23 @@ class Jobs:
 					"need with cancel_background_job, run this call in the foreground (background=false), or start it "
 					"once a job has ended.")
 			job_id = f"bg-{len(self.jobs) + 1}"
-			job = self.jobs[job_id] = Job(job_id, call, recorded=RUNNING)
+			job = Job(job_id, call, recorded=RUNNING)
+			# Quiet, and out of any batch: the job outlives the turn that started it. Set before the job is
+			# published, so a cancel that finds the job finds its thread.
+			job.thread = threading.Thread(
+				target=self._work, args=(job, replace(ctx, silent=True, in_batch=False)), name=f"secator-ai-{job.id}",
+				daemon=True)
+			self.jobs[job_id] = job
 		started = job.record(result_context(call, ctx), (
 			f"Started background job {job.id}: {lookup(call.name).label(call)}. It runs while you go on; read its "
 			f"results with check_background_jobs(job_ids=['{job.id}'])."))
-		# Quiet, and out of any batch: the job outlives the turn that started it.
-		job.thread = threading.Thread(
-			target=self._work, args=(job, replace(ctx, silent=True, in_batch=False)), name=f"secator-ai-{job.id}",
-			daemon=True)
 		job.thread.start()
 		yield started
 
 	def _work(self, job, ctx):
 		from secator.ai.tools.pipeline import _items
+		if not job.running:  # cancelled before it started
+			return
 		tool = lookup(job.call.name)
 		try:
 			# Read to its end even once cancelled: a stopped child still ends, and stores, its final state.
