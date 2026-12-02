@@ -338,6 +338,7 @@ class TestToolCallToAction(unittest.TestCase):
 		self.assertEqual(result["action"], "change_mode")
 		self.assertEqual(result["mode"], "scan")
 
+
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestCoerceStringifiedArgs(unittest.TestCase):
 	"""Models sometimes serialize object/array params as JSON strings even though
