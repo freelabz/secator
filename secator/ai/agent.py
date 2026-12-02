@@ -34,6 +34,10 @@ LIMITS = {
 	"query_extension": 3,     # extra iterations for a turn that ends on a workspace query
 	"extension": 200,         # extensions of the budget, whoever asks: a channel that re-serves a message still ends
 }
+# Longest wait between two rate-limited calls, whatever the provider asks: a quota that resets later ends the run.
+RATE_LIMIT_MAX_WAIT = 120
+# Growth of the history after a failed summary before compaction is tried again on its own.
+RECOMPACT_GROWTH = 1.1
 NUDGE = "Continue: make the tool calls you announced now, or call `stop` if you are done or need the user's input."
 # Reply.stop of a call that cannot be made again -> the errors that say so
 FAILURES = {
@@ -109,6 +113,7 @@ class Run(ActionContext):
 	question: str = ""            # text the turn ended on, put back to the user
 	model_once: str = ""          # model of the next call only (the fallback after a refusal)
 	compact: bool = False         # the user asked for a compaction
+	compact_failed: int = 0       # tokens of the history when its summary last failed
 	resumed: bool = False         # the conversation was read back from the store
 	announced: bool = False
 	progress: int = 0             # tool calls run so far
@@ -348,10 +353,13 @@ class Agent:
 		if not (force or history.should_compact(ctx.model)):
 			return
 		old = history.count_tokens(ctx.model)
+		if not force and old < ctx.compact_failed * RECOMPACT_GROWTH:  # each attempt is a billed model call
+			return
 		status = f"[bold orange3]Compacting chat history...[/] [gray42] • {format_token_count(old, icon='arrow_up')}[/]"
 		with self.frontend.status(status):
 			summary, kept, error = history.compact(
-				ctx.model, lambda prompt: self._side(prompt, ctx.model, "compaction"), force=force)
+				ctx.model, lambda prompt: self._side(prompt, ctx.model, "compaction"), force=force, window=ctx.window)
+		ctx.compact_failed = old if error else 0
 		if error:
 			yield Warning(message=f"The chat history could not be summarised ({error}): going on without a summary.")
 		new = history.count_tokens(ctx.model)
@@ -479,7 +487,8 @@ class Agent:
 		return State.SETTLE
 
 	def _on_overflow(self, reply):
-		"""The provider's window is smaller than the one the history is trimmed to: send three quarters of it."""
+		"""The provider's window is smaller than the one the history is trimmed to: send three quarters of it,
+		summarised first. What still does not fit is trimmed when the call is made."""
 		ctx = self.ctx
 		if not ctx.budget.grant("overflow"):
 			yield Error(message=reply.error)
@@ -487,18 +496,22 @@ class Agent:
 		sent = min(ctx.history.count_tokens(ctx.model), ctx.history._trim_budget(ctx.window))
 		ctx.window = int(sent * 0.75)
 		yield Warning(message=(
-			f"Prompt over the context window of '{ctx.model}': retrying with history trimmed to {ctx.window} tokens."))
+			f"Prompt over the context window of '{ctx.model}': retrying with history compacted or trimmed "
+			f"to {ctx.window} tokens."))
+		yield from self._compact(force=True)
 		return State.MODEL
 
 	def _on_rate_limit(self, reply):
-		attempts = LIMITS["rate_limit"] + 1
-		if not self.ctx.budget.grant("rate_limit"):
+		"""Wait as long as the provider asks, else longer after each limited call, then call again."""
+		budget, attempts = self.ctx.budget, LIMITS["rate_limit"] + 1
+		if not budget.grant("rate_limit"):
 			yield Error(message=(
 				f"Rate limit exceeded on {attempts} consecutive attempts - aborting. Check your provider quota/billing."))
 			return State.FAILED
-		yield Warning(message=(
-			f"Rate limit exceeded (attempt {self.ctx.budget.counts['rate_limit']}/{attempts}) - "
-			"retrying in the next iteration"))
+		n = budget.counts["rate_limit"]
+		delay = min(reply.retry_after or 15 * 2 ** (n - 1), RATE_LIMIT_MAX_WAIT)
+		yield Warning(message=f"Rate limit exceeded (attempt {n}/{attempts}) - retrying in {delay:g}s")
+		self.pause(delay)
 		return State.PREPARE
 
 	def _on_failure(self, reply):

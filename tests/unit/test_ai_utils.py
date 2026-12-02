@@ -361,6 +361,27 @@ def test_any_other_exception_is_an_error_reply(completion):
 	assert (reply.stop, reply.error, waits) == ("error", "KeyError: 'choices'", [])
 
 
+@pytest.mark.parametrize("headers, expected", [
+	({"retry-after": "30"}, 30), ({"retry-after": "1.5"}, 1.5), ({}, 0),
+	({"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}, 0),  # a date: the agent's own backoff applies
+	({"retry-after": "nan"}, 0),
+])
+def test_rate_limit_reply_carries_the_wait_the_provider_asks_for(completion, headers, expected):
+	import httpx
+	completion.side_effect = _error("RateLimitError", "rate limited", response=httpx.Response(429, headers=headers))
+	reply, _ = _call()
+	assert (reply.stop, reply.retry_after) == ("rate_limit", expected)
+
+
+def test_rate_limit_wait_is_read_from_the_headers_litellm_keeps_on_the_error(completion):
+	import httpx
+	error = _error("RateLimitError", "rate limited", response=httpx.Response(429))
+	error.litellm_response_headers = httpx.Headers({"retry-after": "90"})
+	completion.side_effect = error
+	reply, _ = _call()
+	assert (reply.stop, reply.retry_after) == ("rate_limit", 90)
+
+
 def test_transient_error_then_an_answer(completion):
 	completion.side_effect = [_error("RateLimitError", "rate limited"), _response("ok")]
 	reply, waits = _call()
@@ -946,3 +967,9 @@ class TestFormatLLMStatus(unittest.TestCase):
 		self.assertNotIn("openai/", msg)
 		self.assertLess(msg.index("claude-opus-5-5"), msg.index("[dim red]"))
 		self.assertNotIn("claude", format_llm_status(30, 200000, by_role))
+
+
+def test_rate_limit_without_a_response_falls_back_to_the_agent_backoff():
+	from types import SimpleNamespace
+	from secator.ai.llm import _retry_after
+	assert _retry_after(SimpleNamespace()) == 0 and _retry_after(SimpleNamespace(response=None)) == 0

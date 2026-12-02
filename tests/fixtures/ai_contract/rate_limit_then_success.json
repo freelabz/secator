@@ -30,7 +30,7 @@
    {
     "_type": "warning",
     "context": "",
-    "message": "Rate limit exceeded (attempt 1/4) - retrying in the next iteration",
+    "message": "Rate limit exceeded (attempt 1/4) - retrying in 15s",
     "stored": "no"
    },
    {

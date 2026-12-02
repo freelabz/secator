@@ -24,6 +24,7 @@ from secator.output_types import Ai, Error, Info, Warning
 from tests.unit.test_ai_session import FakeStore, _DownStore
 
 pytestmark = pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not installed')
+REAL_PAUSE = interactivity.pause   # the autouse `pauses` fixture replaces it in every test
 
 MODEL = 'gpt-4o-mini'
 USAGE = {'tokens': 10, 'prompt_tokens': 7, 'completion_tokens': 3, 'cost': 0.5}
@@ -689,6 +690,25 @@ class TestPrepare:
 		assert notices(items) == [
 			('Warning', 'The chat history could not be summarised (provider down): going on without a summary.')]
 
+	def test_failed_summary_is_not_tried_again_before_the_history_grows(self, tmp_path, llm):
+		run = make_run(tmp_path, announced=True)
+		agent = started(run)
+		for n in range(4):
+			run.history.add_user(f'question {n}')
+			run.history.add_assistant(f'answer {n}')
+		llm.replies = [Reply(stop='error', error='provider down'), Reply(stop='error', error='provider down')]
+		with mock.patch.object(ChatHistory, 'should_compact', return_value=True):
+			step(agent, State.PREPARE)
+			assert step(agent, State.PREPARE) == ([], State.MODEL)
+			run.history.add_user('a question that grows the history ' + 'word ' * 1000)
+			step(agent, State.PREPARE)
+			assert [call.purpose for call in llm.calls] == ['compaction'] * 2
+			llm.replies = [Reply(content='what happened so far', usage=USAGE)]
+			run.compact = True  # asked by the user: tried whatever the growth
+			items, _ = step(agent, State.PREPARE)
+		assert ai_types(items) == ['chat_compacted'] and len(llm.calls) == 3
+		assert run.compact_failed == 0
+
 	def test_history_under_the_threshold_is_left_alone(self, tmp_path, llm):
 		run = make_run(tmp_path, announced=True)
 		agent = started(run)
@@ -764,9 +784,11 @@ REPLIES = [
 	('declined to show reasoning', dict(fallback_model='other'), {}, lambda: refusal(category='reasoning_extraction'),
 	 'SETTLE', [('Warning', 'declined: use another model')]),
 	('rate limit', {}, {}, dict(stop='rate_limit'), 'PREPARE',
-	 [('Warning', 'Rate limit exceeded (attempt 1/4) - retrying in the next iteration')]),
+	 [('Warning', 'Rate limit exceeded (attempt 1/4) - retrying in 15s')]),
 	('rate limit, third', {}, {'rate_limit': 2}, dict(stop='rate_limit'), 'PREPARE',
-	 [('Warning', 'Rate limit exceeded (attempt 3/4) - retrying in the next iteration')]),
+	 [('Warning', 'Rate limit exceeded (attempt 3/4) - retrying in 60s')]),
+	('rate limit, provider asks', {}, {}, dict(stop='rate_limit', retry_after=7.5), 'PREPARE',
+	 [('Warning', 'Rate limit exceeded (attempt 1/4) - retrying in 7.5s')]),
 	('rate limit, fourth', {}, {'rate_limit': 3}, dict(stop='rate_limit'), 'FAILED', [('Error', RATE_LIMIT_GIVE_UP)]),
 	('overflow, fourth', {}, {'overflow': 3}, dict(stop='overflow', error='too long'), 'FAILED', [('Error', 'too long')]),
 	('auth', {}, {}, dict(stop='auth', error='bad key'), 'FAILED',
@@ -851,6 +873,14 @@ class TestModel:
 		assert 'Not a lack of tool-calling support' in error.message
 		assert [m['role'] for m in run.history.messages] == ['system', 'user']
 
+	@pytest.mark.parametrize('retry_after, expected', [(0, [15, 30, 60]), (20, [20, 20, 20]), (3600, [120, 120, 120])])
+	def test_rate_limits_back_off_then_give_up(self, tmp_path, llm, pauses, retry_after, expected):
+		agent, run = self.agent(tmp_path)
+		llm.replies = [Reply(stop='rate_limit', retry_after=retry_after, model=MODEL) for _ in range(4)]
+		states = [step(agent, State.MODEL)[1] for _ in llm.replies[:]]
+		assert states == [State.PREPARE] * 3 + [State.FAILED]
+		assert pauses == expected
+
 	def test_reply_between_two_empty_ones_starts_the_count_over(self, tmp_path, llm):
 		agent, run = self.agent(tmp_path, counts={'empty': 4})
 		llm.replies = [Reply(content='here', model=MODEL), Reply(error='empty response', model=MODEL)]
@@ -872,7 +902,44 @@ class TestModel:
 		items, state = step(agent, State.MODEL)
 		assert (state, run.window) == (State.MODEL, int(sent * 0.75))
 		assert notices(items) == [('Warning', (
-			f"Prompt over the context window of '{MODEL}': retrying with history trimmed to {run.window} tokens."))]
+			f"Prompt over the context window of '{MODEL}': retrying with history compacted or trimmed "
+			f"to {run.window} tokens."))]
+
+	def long_history(self, run):
+		for n in range(10):
+			run.history.add_user(f'question {n} ' + 'word ' * 400)
+			run.history.add_assistant(f'answer {n} ' + 'word ' * 400)
+
+	def test_overflow_compacts_the_history_before_trimming_it(self, tmp_path, llm):
+		agent, run = self.agent(tmp_path)
+		self.long_history(run)
+		llm.replies = [
+			Reply(stop='overflow', error='too long', model=MODEL), Reply(content='what happened so far', usage=USAGE),
+			Reply(content='done', model=MODEL)]
+		items, state = step(agent, State.MODEL)
+		assert (state, ai_types(items)) == (State.MODEL, ['chat_compacted'])
+		assert [getattr(call, 'purpose', 'main') for call in llm.calls] == ['main', 'compaction']
+		assert run.history.count_tokens(MODEL) < run.window
+		messages = list(run.history.messages)
+		step(agent, State.MODEL)
+		assert [m['content'] for m in llm.calls[-1].messages] == [m['content'] for m in messages]  # nothing trimmed
+		assert 'what happened so far' in users(run)[1]
+
+	def test_overflow_trims_the_history_when_it_cannot_be_summarised(self, tmp_path, llm):
+		agent, run = self.agent(tmp_path)
+		self.long_history(run)
+		count = len(run.history.messages)
+		llm.replies = [
+			Reply(stop='overflow', error='too long', model=MODEL), Reply(stop='error', error='provider down'),
+			Reply(content='done', model=MODEL)]
+		items, state = step(agent, State.MODEL)
+		assert state is State.MODEL and run.compact_failed > 0
+		assert notices(items)[1] == (
+			'Warning', 'The chat history could not be summarised (provider down): going on without a summary.')
+		step(agent, State.MODEL)
+		sent = llm.calls[-1].messages
+		assert len(sent) < count and sent[1]['content'] == 'do it'
+		assert not any('Summary of previous iterations' in (m.get('content') or '') for m in sent)
 
 	def test_window_shrinks_three_times_for_one_call(self, tmp_path, llm):
 		agent, run = self.agent(tmp_path)
@@ -1304,6 +1371,23 @@ class TestDriver:
 		assert ai_types(items) == ['prompt', 'response']
 		assert frontend.heard('park') == [('park',)] and out == []
 		assert markers(run) == [('aborted', 'd1')]   # the turn can be delivered again
+
+	def test_revoke_during_a_rate_limit_wait_ends_the_run(self, tmp_path, llm, monkeypatch):
+		monkeypatch.setattr(interactivity, 'pause', REAL_PAUSE)  # it is what sees the revoke
+		monkeypatch.setattr('time.sleep', lambda seconds: pytest.fail('slept through a revoke'))
+		revoked = []
+		run = make_run(tmp_path, Script(persistent=True), prompt='hi', aborted=lambda: bool(revoked),
+		               context={'celery_id': 'd1'})
+		llm.replies = [Reply(stop='rate_limit', model=MODEL)]
+		agent = Agent(run)
+		items = []
+		for item in agent.run():
+			items.append(item)
+			if isinstance(item, Warning):
+				revoked.append(True)
+		assert agent.state is State.ABORTED and len(llm.calls) == 1
+		assert notices(items)[-1] == ('Warning', 'Rate limit exceeded (attempt 1/4) - retrying in 15s')
+		assert markers(run) == [('aborted', 'd1')]
 
 	def test_run_revoked_before_it_started(self, tmp_path, llm):
 		agent = Agent(make_run(tmp_path, prompt='hi', aborted=lambda: True))

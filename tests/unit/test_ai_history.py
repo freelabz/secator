@@ -690,6 +690,17 @@ def test_compact_leaves_the_history_when_there_is_nothing_to_do(window, tokens, 
 	assert [{k: v for k, v in m.items() if not k.startswith("_")} for m in history.messages] == before
 
 
+def test_compact_keeps_the_request_a_short_history_ends_on(window):
+	window.return_value = 10
+	history = _conversation(1)
+	history.add_user("explain these findings only")
+	before = list(history.messages)
+	summarize = _Summarizer()
+	summary, kept, error = history.compact(MODEL, summarize, force=True)
+	assert history.messages == [*before[:2], summary, before[-1]] and (kept, error) == (0, "")
+	assert "answer 0" in summarize.prompts[0] and "explain these findings only" not in summarize.prompts[0]
+
+
 def test_compact_never_separates_a_call_from_its_results(window):
 	from secator.ai.history import _repair_orphan_tool_uses
 	window.return_value = 10
@@ -719,6 +730,19 @@ def test_compact_summary_prompt_fits_the_window():
 	assert summary is not None and error == ""
 	assert "[TRUNCATED]" in prompt
 	assert "under 300 words" in prompt  # 30% of the window, at about two tokens per word
+	assert litellm.token_counter(model=MODEL, text=prompt) <= 2000
+
+
+def test_compact_summary_prompt_fits_a_smaller_window_than_the_model():
+	import litellm
+	history = _conversation(3)
+	history.messages[2]["content"] = "port 443 is open. " * 20000
+	summarize = _Summarizer()
+	with patch("secator.ai.history.get_context_window", return_value=WINDOW):
+		summary, _, error = history.compact(MODEL, summarize, force=True, window=2000)
+	prompt, = summarize.prompts
+	assert summary is not None and error == ""
+	assert "under 300 words" in prompt
 	assert litellm.token_counter(model=MODEL, text=prompt) <= 2000
 
 

@@ -30,19 +30,19 @@
    {
     "_type": "warning",
     "context": "",
-    "message": "Prompt over the context window of 'gpt-4o-mini': retrying with history trimmed to <N> tokens.",
+    "message": "Prompt over the context window of 'gpt-4o-mini': retrying with history compacted or trimmed to <N> tokens.",
     "stored": "no"
    },
    {
     "_type": "warning",
     "context": "",
-    "message": "Prompt over the context window of 'gpt-4o-mini': retrying with history trimmed to <N> tokens.",
+    "message": "Prompt over the context window of 'gpt-4o-mini': retrying with history compacted or trimmed to <N> tokens.",
     "stored": "no"
    },
    {
     "_type": "warning",
     "context": "",
-    "message": "Prompt over the context window of 'gpt-4o-mini': retrying with history trimmed to <N> tokens.",
+    "message": "Prompt over the context window of 'gpt-4o-mini': retrying with history compacted or trimmed to <N> tokens.",
     "stored": "no"
    },
    {
