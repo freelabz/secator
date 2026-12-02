@@ -8,20 +8,20 @@ import pytest
 
 from secator.definitions import ADDONS_ENABLED
 
-pytestmark = pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not installed')
+if not ADDONS_ENABLED['ai']:
+	pytest.skip('ai addon not installed', allow_module_level=True)
 
-if ADDONS_ENABLED['ai']:
-	from secator.ai.agent import State
-	from secator.ai.interactivity import Remote, UserInputTimeout, Prompt
-	from secator.ai.session import load
-	from secator.ai.tools import base
-	from secator.ai.tools.base import BaseTool, Call
-	from secator.ai.tools.jobs import ENDED, Job, Jobs
-	from secator.config import CONFIG
-	from secator.output_types import Ai, Error, Info, Tag
-	from tests.unit.test_ai_agent import make_run, pauses, started, step  # noqa: F401
-	from tests.unit.test_ai_pipeline import context, register, run, schema, tool_call, tool_results  # noqa: F401
-	from tests.unit.test_ai_session import FakeStore
+from secator.ai.agent import State
+from secator.ai.interactivity import Remote, UserInputTimeout, Prompt
+from secator.ai.session import load
+from secator.ai.tools import base
+from secator.ai.tools.base import BaseTool, Call
+from secator.ai.tools.jobs import ENDED, Job, Jobs
+from secator.config import CONFIG
+from secator.output_types import Ai, Error, Info, Tag
+from tests.unit.test_ai_agent import make_run, pauses, started, step  # noqa: F401
+from tests.unit.test_ai_pipeline import context, register, run, schema, tool_call, tool_results  # noqa: F401
+from tests.unit.test_ai_session import FakeStore
 
 
 class Slow(BaseTool):
