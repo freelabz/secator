@@ -151,7 +151,7 @@ class TestEncryptSecrets(unittest.TestCase):
 			("secret_key: abcd1234", "abcd1234", "secret"),
 			("X-Api-Key: abc123", "abc123", "secret"),
 			('{"accessToken":"abc123xyz"}', "abc123xyz", "secret"),
-			('{"clientSecret":"s3c"}', "s3c", "secret"),
+			('{"clientSecret":"s3cr"}', "s3cr", "secret"),
 			('{"dbPassword":"p4ss"}', "p4ss", "password"),
 			('{"password": "it\'s-secret"}', "it's-secret", "password"),
 			('{"password": "a\\"bcd"}', 'a\\"bcd', "password"),
@@ -164,6 +164,16 @@ class TestEncryptSecrets(unittest.TestCase):
 				self.assertIn(ph, out)
 				self.assertEqual(out, text.replace(secret, ph, 1))
 				self.assertEqual(self.enc.decrypt(out), text)
+
+	def test_short_values_and_words_of_prose_are_not_secrets(self):
+		"""A value too short or opening on a common word is left as is: it would be masked wherever it stands."""
+		for text in ("token=1", "api_key: 7", '{"password": 1}', '"secret": "the"', "secret=null",
+		             "Token: the one you generated", "Authorization: the header is missing", "status 200 secret: 200",
+		             'password="\t\t\t\t"'):
+			with self.subTest(text=text):
+				self.assertEqual(self.enc.encrypt(text), text)
+		self.assertEqual(self.enc.pii_map, {})
+		self.assertIn("[SECRET:", self.enc.encrypt("api_key: 1234"))
 
 	def test_key_value_not_matched(self):
 		for text in (
