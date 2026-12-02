@@ -233,8 +233,10 @@ def stop_runner(runner):
 	"""Stop a live child: a dispatched one through its Celery tasks, a local one through its process. The child
 	ends REVOKED.
 
-	Returns how it was stopped, or '' when it has nothing to stop.
+	Returns how it was stopped, or '' when it has nothing to stop or cannot stop it.
 	"""
+	if runner.sync and getattr(runner, "process", None) is None and not resolves_to_ai_task(runner.config.name):
+		return ""  # in-process, not ai: nothing here reaches the commands it runs
 	runner.revoked = True
 	if not runner.sync and runner.celery_ids_map:
 		runner.stop_celery_tasks()
