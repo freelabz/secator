@@ -26,7 +26,7 @@ from textual.widgets.option_list import Option
 from secator.ai.interactivity import DISMISS_ANSWER
 from secator.tui.render import finding_text, message_text
 from secator.tui.widgets import (
-	BackBar, BlockPanel, ChoicePrompt, ConversationScroll, Grip, LevelLine, PermissionPrompt, PromptInput,
+	BackBar, BlockPanel, ChoicePrompt, ConversationScroll, Grip, LevelLine, MetaBar, PermissionPrompt, PromptInput,
 	RunnerPanel, SelectableStatic, SlashCommand, slash_command_help, slash_help)
 
 
@@ -169,7 +169,7 @@ class TUIApp(App):
 	   a top rule separates it from the input/choice box above (the "bottom delimiter"). */
 	#meta-bar { height: auto; padding: 1 1 0 1; background: transparent;
 		border: none; border-top: solid #47516b; }
-	#meta-left { width: 1fr; height: 1; }
+	#meta-left { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
 	#meta-right { width: auto; height: 1; content-align: right top; color: #6b7187; }
 	"""
 	BINDINGS = [
@@ -277,6 +277,7 @@ class TUIApp(App):
 			"mode": initial_mode or "auto",
 			"ctx_pct": None,
 			"model": None,
+			"workspace": None,
 		}
 		# Pending user-requested control changes (Shift+Tab / Ctrl+T), drained by the
 		# runner via tui_poll_control at its loop boundary and applied to the live run.
@@ -333,7 +334,7 @@ class TUIApp(App):
 		# meta bar: left = guardrail setting + current mode (cyclable via Shift+Tab /
 		# Ctrl+T on the main conversation; read-only in a subagent drill-in);
 		# right = main-loop model + % of its context window used.
-		yield Horizontal(
+		yield MetaBar(
 			Static("", id="meta-left"),
 			Static("", id="meta-right"),
 			id="meta-bar",
@@ -923,6 +924,16 @@ class TUIApp(App):
 			name = name[:max_len - 1] + "…"
 		return f"[#6b7187]{escape(name)}[/]   [#3a4150]·[/]   "
 
+	@staticmethod
+	def _workspace_text(name, max_len=24) -> str:
+		"""Workspace segment for the meta bar, shown after the mode: long names truncated."""
+		name = str(name or "")
+		if not name:
+			return ""
+		if len(name) > max_len:
+			name = name[:max_len - 1] + "…"
+		return f"   [#3a4150]·[/]   [#6b7187]workspace:[/] [#7fd1e0]{escape(name)}[/]"
+
 	def _render_meta(self) -> None:
 		"""Redraw the meta bar. Interactive (cyclable) on the main conversation; read-only
 		while drilled into a subagent view (its mode/guardrails can't be changed)."""
@@ -932,6 +943,7 @@ class TUIApp(App):
 		except Exception:  # noqa: BLE001 - not composed yet
 			return
 		sid = self._viewing_subagent
+		workspace = self._workspace_text(self._meta.get("workspace"))
 		if sid is not None:
 			# read-only subagent view: a spawned runner is never dangerous (defense in depth),
 			# and its mode/context come from its own token_usage reports.
@@ -939,21 +951,28 @@ class TUIApp(App):
 			mode = sm.get("mode") or self._meta.get("mode") or "auto"
 			danger = "[#e0b050]▶▶ guardrails enforced[/]"
 			mode_seg = f"[#6b7187]mode:[/] [#7fd1e0]{escape(mode)}[/]"
-			left.update(Text.from_markup(f"{danger}   [#3a4150]·[/]   {mode_seg}"))
+			left.update(Text.from_markup(f"{danger}   [#3a4150]·[/]   {mode_seg}{workspace}"))
 			right.update(Text.from_markup(self._pct_text(sm.get("ctx_pct"))))
 			right.tooltip = None
 			return
 		m = self._meta
 		if m.get("dangerous"):
-			danger = "[#ff6b6b]▶▶ bypass guardrails[/] [#5b6070](shift+tab)[/]"
+			danger = "[#ff6b6b]▶▶ bypass guardrails[/]"
 		else:
-			danger = "[#e0b050]▶▶ guardrails enforced[/] [#5b6070](shift+tab)[/]"
+			danger = "[#e0b050]▶▶ guardrails enforced[/]"
 		mode = m.get("mode") or "auto"
-		mode_seg = f"[#6b7187]mode:[/] [#7fd1e0]{escape(mode)}[/] [#5b6070](ctrl+t)[/]"
+		mode_seg = f"[#6b7187]mode:[/] [#7fd1e0]{escape(mode)}[/]"
 		extra = self._meta_extra()
 		extra = f"   [#3a4150]·[/]   {extra}" if extra else ""
-		left.update(Text.from_markup(f"{danger}   [#3a4150]·[/]   {mode_seg}{extra}"))
-		right.update(Text.from_markup(self._model_text(m.get("model")) + self._pct_text(m.get("ctx_pct"))))
+		right_text = Text.from_markup(self._model_text(m.get("model")) + self._pct_text(m.get("ctx_pct")))
+		# the key hints are dropped when the bar is too narrow to show everything with them
+		for hints in ((" [#5b6070](shift+tab)[/]", " [#5b6070](ctrl+t)[/]"), ("", "")):
+			left_text = Text.from_markup(
+				f"{danger}{hints[0]}   [#3a4150]·[/]   {mode_seg}{hints[1]}{workspace}{extra}")
+			if left_text.cell_len <= left.parent.content_size.width - right_text.cell_len:
+				break
+		left.update(left_text)
+		right.update(right_text)
 		right.tooltip = Text(m["model"]) if m.get("model") else None
 
 	def _meta_extra(self) -> str:
@@ -961,11 +980,12 @@ class TUIApp(App):
 		return ""
 
 	def tui_set_meta(self, dangerous=None, mode=None, mode_is_auto=None, ctx_pct=None,
-	                 is_subagent=False, sid=None, model=None) -> None:
-		"""Thread-safe: the runner reports its live guardrail/mode/context/model state each turn."""
-		self.call_from_thread(self._set_meta, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model)
+	                 is_subagent=False, sid=None, model=None, workspace=None) -> None:
+		"""Thread-safe: the runner reports its live guardrail/mode/context/model/workspace state."""
+		self.call_from_thread(
+			self._set_meta, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model, workspace)
 
-	def _set_meta(self, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model=None) -> None:
+	def _set_meta(self, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model=None, workspace=None) -> None:
 		if is_subagent and sid:
 			sm = self._subagent_meta.setdefault(sid, {})
 			if mode is not None:
@@ -986,6 +1006,8 @@ class TUIApp(App):
 				self._meta["ctx_pct"] = ctx_pct
 			if model:
 				self._meta["model"] = model
+			if workspace:
+				self._meta["workspace"] = workspace
 		self._render_meta()
 
 	def tui_poll_control(self) -> dict:

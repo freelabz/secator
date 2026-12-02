@@ -418,8 +418,8 @@ def test_tui_on_session_gives_the_application_its_sources(tui):
 	from secator.ai.encryption import SensitiveDataEncryptor
 	frontend = Tui()
 	history = ChatHistory(messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}])
-	run = make_run(frontend, history=history, encryptor=SensitiveDataEncryptor())
-	assert tui.calls == [("findings_source", "ws1", run.context, SESSION)]
+	run = make_run(frontend, history=history, encryptor=SensitiveDataEncryptor(), workspace_name="acme-demo")
+	assert tui.calls == [("findings_source", "ws1", run.context, SESSION), ("meta", {"workspace": "acme-demo"})]
 	view = tui.model_source()
 	assert view == {"messages": history.messages, "encrypted": True}
 	view["messages"][1]["content"] = "edited by the display"

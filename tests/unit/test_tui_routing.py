@@ -855,6 +855,63 @@ def test_meta_bar_reports_cycles_and_subagent_readonly():
 	_run(_meta_bar_body())
 
 
+async def _meta_bar_workspace_body():
+	app = AITUI(None, session="ai", mode="scan")
+	async with app.run_test(size=(160, 40)) as pilot:
+		await pilot.pause(0.05)
+
+		def left():
+			return str(app.query_one("#meta-left").render())
+		# no workspace reported: the bar has no workspace segment
+		assert "workspace:" not in left()
+		# the runner reports its workspace: shown right after the mode
+		app._set_meta(None, None, None, None, False, None, workspace="acme-demo")
+		await pilot.pause(0.02)
+		assert "mode: scan (ctrl+t)   ·   workspace: acme-demo" in left()
+		# a later report without a workspace keeps it
+		app._set_meta(None, "chat", False, None, False, None)
+		assert left().endswith("mode: chat (ctrl+t)   ·   workspace: acme-demo")
+		# a long name is truncated with an ellipsis
+		app._set_meta(None, None, None, None, False, None, workspace="acme-" + "x" * 60)
+		assert left().endswith("workspace: acme-" + "x" * 18 + "…")
+		# a name is shown literally, never parsed as markup
+		app._set_meta(None, None, None, None, False, None, workspace="[bold]acme[/] [1]")
+		assert left().endswith("workspace: [bold]acme[/] [1]")
+		# the read-only subagent bar shows it too
+		app._viewing_subagent = "sub1"
+		app._render_meta()
+		assert left().endswith("mode: chat   ·   workspace: [bold]acme[/] [1]")
+
+
+def test_meta_bar_shows_workspace_next_to_mode():
+	_run(_meta_bar_workspace_body())
+
+
+async def _meta_bar_narrow_body():
+	app = AITUI(None, session="ai", mode="scan")
+	async with app.run_test(size=(80, 24)) as pilot:
+		await pilot.pause(0.05)
+		app._set_meta(None, None, None, 12.0, False, None, workspace="acme-demo")
+		await pilot.pause(0.02)
+		# too narrow for the key hints: they go, the workspace stays, on one line
+		left = app.query_one("#meta-left")
+		assert str(left.render()) == "▶▶ guardrails enforced   ·   mode: scan   ·   workspace: acme-demo"
+		assert left.size.height == 1 and app.query_one("#meta-right").region.right == 79
+		# widening the terminal brings the hints back
+		await pilot.resize_terminal(160, 24)
+		await pilot.pause(0.02)
+		assert "(shift+tab)" in str(left.render()) and "(ctrl+t)   ·   workspace: acme-demo" in str(left.render())
+		# a side panel narrows the bar the same way
+		await pilot.resize_terminal(130, 24)
+		app.query_one("#findings-panel").display = True
+		await pilot.pause(0.05)
+		assert str(left.render()) == "▶▶ guardrails enforced   ·   mode: scan   ·   workspace: acme-demo"
+
+
+def test_meta_bar_drops_key_hints_when_narrow():
+	_run(_meta_bar_narrow_body())
+
+
 async def _session_name_body():
 	app = AITUI(None, session="recon-acme", mode="scan")
 	async with app.run_test(size=(90, 25)) as pilot:
