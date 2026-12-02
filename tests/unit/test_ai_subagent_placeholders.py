@@ -38,10 +38,13 @@ class ScriptedModel:
 		self.parent_ph = {}
 		self.child_messages = []
 		self.child_shell_result = None
+		self.extra_bodies = []  # (subagent call, extra_body) of each call
 
-	def __call__(self, messages, model, temperature, api_base, api_key, tools=None, purpose='main', wait=None):
+	def __call__(self, messages, model, temperature, api_base, api_key, tools=None, purpose='main', wait=None,
+	             extra_body=None):
 		self.calls += 1
 		turn = sum(1 for m in messages if m.get("role") == "assistant")
+		self.extra_bodies.append(("<subagent>" in messages[0]["content"], extra_body))
 		if "<subagent>" in messages[0]["content"]:
 			self.child_messages.append(json.dumps(messages))
 			if turn == 0:
@@ -74,7 +77,7 @@ class TestSubagentPlaceholders(unittest.TestCase):
 		CONFIG.dirs.reports = self._reports_before
 		shutil.rmtree(self.reports, ignore_errors=True)
 
-	def _run(self):
+	def _run(self, **opts):
 		from secator.tasks.ai import ai as AiTask
 		model = ScriptedModel()
 		with ExitStack() as stack:
@@ -84,9 +87,17 @@ class TestSubagentPlaceholders(unittest.TestCase):
 			              prompt=f"Test app.example.com, db at 203.0.113.7, password={_PASSWORD}",
 			              mode="scan", model="gpt-4o", api_key="test", interactive=False, dangerous=True,
 			              driver="json", sensitive=True, max_iterations=3, sync=True,
-			              print_item=False, print_line=False, quiet=True)
+			              print_item=False, print_line=False, quiet=True, **opts)
 			items = list(task)
 		return model, items
+
+	def test_subagent_sends_the_request_fields_of_its_parent(self):
+		route = {"provider": {"order": ["vendor-a"]}}
+		model, items = self._run(model_params={"gpt-4o": route})
+		self.assertEqual(sorted({sub for sub, _ in model.extra_bodies}), [False, True])
+		self.assertTrue(all(body == route for _, body in model.extra_bodies), model.extra_bodies)
+		card = next(i for i in items if getattr(i, "ai_type", "") == "task" and i.extra_data.get("subagent"))
+		self.assertNotIn("model_params", card.extra_data["opts"])
 
 	def test_subagent_resolves_parent_placeholders(self):
 		model, _ = self._run()

@@ -72,6 +72,9 @@ class ai(PythonRunner):
 		"fallback_model": {
 			"type": str, "default": CONFIG.addons.ai.fallback_model,
 			"help": "Model a declined (safety-refused) turn is retried on once"},
+		"model_params": {
+			"type": dict, "default": None, "internal": True, "display": False,
+			"help": "Extra request body fields per model name, merged over addons.ai.model_params"},
 		# Merged with addons.ai.extra_tools. An exact name must be a loaded tool; a glob matches external tools.
 		"extra_tools": {"type": "list", "default": None, "help": "Extra AI tools to add on top of the mode baseline: comma-separated names or globs (e.g. 'sysreptor_*,add_suggestion'); globs match external tools only"},  # noqa: E501
 		"max_tokens_total": {
@@ -271,7 +274,8 @@ class ai(PythonRunner):
 			self.print_item = self.print_line = False
 		ctx = Run(
 			targets=self.inputs, model=opt("model"), api_key=api_key, api_base=api_base,
-			fallback_model=opt("fallback_model"), encryptor=encryptor, dry_run=self.run_opts.get("dry_run", False),
+			fallback_model=opt("fallback_model"), model_params={**config.model_params, **(opt("model_params") or {})},
+			encryptor=encryptor, dry_run=self.run_opts.get("dry_run", False),
 			verbose=self.run_opts.get("verbose", False), context=context, results=[], max_workers=opt("max_workers"),
 			subagent=subagent, mode="" if auto else mode, mode_is_auto=auto,
 			sync=False if opt("async_tasks") else self.sync, backend=frontend, session_id=session_id,

@@ -187,6 +187,14 @@ def test_request_arguments(completion):
 		max_tokens=8192)
 
 
+def test_extra_body_is_sent_only_when_set(completion):
+	route = {"provider": {"order": ["vendor-a"], "allow_fallbacks": False}}
+	_call(extra_body=route)
+	assert completion.call_args.kwargs["extra_body"] == route
+	_call(extra_body={})
+	assert "extra_body" not in completion.call_args.kwargs
+
+
 def test_tools_are_sent_without_a_tool_choice(completion):
 	_call(tools=TOOLS)
 	assert completion.call_args.kwargs["tools"] == TOOLS
