@@ -619,6 +619,7 @@ class TestRunTaskFromToolGuardrails(unittest.TestCase):
 	def test_checks_the_same_action_as_builtin_run_task(self):
 		from unittest import mock
 		import secator.ai.tools._dispatch as actions
+		import secator.ai.guardrails as guardrails
 		seen = []
 
 		def _check(action, ctx):
@@ -627,7 +628,7 @@ class TestRunTaskFromToolGuardrails(unittest.TestCase):
 			yield  # pragma: no cover - makes this a generator
 
 		dispatch = mock.patch.object(actions, "dispatch_action", lambda a, c: iter(()))
-		with mock.patch.object(actions, "check_guardrails", _check), dispatch:
+		with mock.patch.object(guardrails, "check_guardrails", _check), dispatch:
 			list(actions.run_task_from_tool(self._ctx(engine=object()), "cockpit", targets=["example.com"]))
 		self.assertEqual(len(seen), 1)
 		builtin = self._builtin_action("cockpit", ["example.com"])
@@ -637,12 +638,12 @@ class TestRunTaskFromToolGuardrails(unittest.TestCase):
 	def test_deny_rule_blocks_tool_launched_task_like_run_task(self):
 		from unittest import mock
 		import secator.ai.tools._dispatch as actions
-		from secator.ai.guardrails import PermissionEngine
+		from secator.ai.guardrails import PermissionEngine, check_guardrails_sync
 		engine = PermissionEngine(config=dict(allow=["task(*)", "target(*)"], deny=["task(cockpit)"]),
 		                          targets=["example.com"])
 		ctx = self._ctx(engine)
 		# Same verdict as the built-in run_task path...
-		denial, _ = actions.check_guardrails_sync(self._builtin_action("cockpit", ["example.com"]), ctx)
+		denial, _ = check_guardrails_sync(self._builtin_action("cockpit", ["example.com"]), ctx)
 		self.assertTrue(denial)
 		# ...and the tool path is denied too: nothing dispatched, a Warning is yielded.
 		dispatched = []
@@ -674,6 +675,7 @@ class TestRunTaskFromToolGuardrails(unittest.TestCase):
 	def test_dangerous_skips_check_like_the_loop(self):
 		from unittest import mock
 		import secator.ai.tools._dispatch as actions
+		import secator.ai.guardrails as guardrails
 		called = []
 
 		def _check(action, ctx):
