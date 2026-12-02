@@ -431,6 +431,7 @@ class Agent:
 				del message["content"]
 		ctx.history.messages.append(message)
 		ctx.budget.clear("empty", "rate_limit", "overflow")
+		ctx.jobs.lost = ""  # the model answered the turn that told it
 		return self._response(reply, ctx.encryptor.decrypt(reply.content) or '', summary=not reply.tool_calls,
 		                      message=cap_message(message))
 

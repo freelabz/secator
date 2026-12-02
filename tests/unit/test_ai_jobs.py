@@ -13,13 +13,14 @@ if not ADDONS_ENABLED['ai']:
 
 from secator.ai.agent import State
 from secator.ai.interactivity import Remote, UserInputTimeout, Prompt
+from secator.ai.llm import Reply
 from secator.ai.session import load
 from secator.ai.tools import base
 from secator.ai.tools.base import BaseTool, Call
 from secator.ai.tools.jobs import ENDED, Job, Jobs
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, Tag
-from tests.unit.test_ai_agent import make_run, pauses, started, step  # noqa: F401
+from tests.unit.test_ai_agent import MODEL, llm, make_run, pauses, started, step  # noqa: F401
 from tests.unit.test_ai_pipeline import context, register, run, schema, tool_call, tool_results  # noqa: F401
 from tests.unit.test_ai_session import FakeStore
 
@@ -281,14 +282,19 @@ class TestStatus:
 		assert 'bg-2 [cancelled' in block and 'ENDED since you last read them: bg-2' in block
 		slow.set()
 
-	def test_the_lost_jobs_note_is_given_once(self):
-		jobs, ctx = Jobs(), jobs_context()
-		jobs.lose([{'extra_data': {'job_id': 'bg-1', 'tool': 'run_shell', 'description': 'Long', 'status': 'running'},
-		            '_context': {'tool_call_id': 'call_7', 'session_id': 'old'}}], ctx)
-		assert [(r.extra_data['status'], r._context) for r in ctx.results] == [('lost', {'tool_call_id': 'call_7'})]
-		note = jobs.status()
-		assert '<lost_background_jobs>' in note and 'call_7' in note
-		assert jobs.status() == ''
+	def test_the_lost_jobs_note_is_given_until_the_model_answers_it(self, tmp_path, llm):
+		emitted = []
+		ctx = make_run(tmp_path, emit=emitted.append)
+		agent = started(ctx)
+		ctx.history.add_user('go')
+		ctx.jobs.lose([{'extra_data': {'job_id': 'bg-1', 'tool': 'run_shell', 'description': 'Long', 'status': 'running'},
+		                '_context': {'tool_call_id': 'call_7', 'session_id': 'old'}}], ctx)
+		assert [(r.extra_data['status'], r._context) for r in emitted] == [('lost', {'tool_call_id': 'call_7'})]
+		llm.replies = [Reply(model=MODEL, stop='rate_limit'), Reply(model=MODEL, content='ok')]
+		for _ in llm.replies[:]:
+			step(agent, State.MODEL)
+		assert ['call_7' in call.messages[-1]['content'] for call in llm.calls] == [True, True]
+		assert ctx.jobs.status() == ''
 
 	def test_session_load_finds_the_jobs_that_never_ended(self):
 		def record(call_id, status, ts):

@@ -54,7 +54,7 @@ class Jobs:
 	def __init__(self):
 		self.limit = CONFIG.addons.ai.background_max_jobs
 		self.jobs = {}
-		self.lost = ""        # note about the jobs of an earlier run that never ended, for the next turn
+		self.lost = ""        # note about the jobs of an earlier run that never ended, until the model answers it
 		self.lock = threading.Lock()   # the calls of a batch submit and read from their own threads
 
 	def running(self):
@@ -152,7 +152,7 @@ class Jobs:
 			ctx.emit(item)
 
 	def lose(self, docs, ctx):
-		"""Record as lost the jobs an earlier run started and never saw end; the model is told once."""
+		"""Record as lost the jobs an earlier run started and never saw end; the model is told until it answers."""
 		if not docs:
 			return
 		lines = []
@@ -173,9 +173,8 @@ class Jobs:
 		"""The block the model gets at the start of each turn about the jobs it has not read to their end."""
 		jobs = [job for job in self.jobs.values() if not job.seen]
 		ended = [job.id for job in jobs if not job.running]
-		lost, self.lost = self.lost, ""
 		if not jobs:
-			return lost
+			return self.lost
 		block = "<background_jobs>\n" + "\n".join(job.line() for job in jobs) + "\n"
 		if ended:
 			block += (f"ENDED since you last read them: {', '.join(ended)}. Read them with check_background_jobs "
@@ -183,7 +182,7 @@ class Jobs:
 			          "job end unreported.\n")
 		block += ("Do not comment on jobs still running. Read results with check_background_jobs; stop a job you no "
 		          "longer need with cancel_background_job.\n</background_jobs>")
-		return "\n\n".join(filter(None, (lost, block)))
+		return "\n\n".join(filter(None, (self.lost, block)))
 
 
 def _registry(ctx):
