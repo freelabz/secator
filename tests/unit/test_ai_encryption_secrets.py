@@ -168,7 +168,8 @@ class TestEncryptSecrets(unittest.TestCase):
 	def test_short_values_and_words_of_prose_are_not_secrets(self):
 		"""A value too short or opening on a common word is left as is: it would be masked wherever it stands."""
 		for text in ("token=1", "api_key: 7", '{"password": 1}', '"secret": "the"', "secret=null",
-		             "Token: the one you generated", "Authorization: the header is missing", "status 200 secret: 200"):
+		             "Token: the one you generated", "Authorization: the header is missing", "status 200 secret: 200",
+		             'password="\t\t\t\t"'):
 			with self.subTest(text=text):
 				self.assertEqual(self.enc.encrypt(text), text)
 		self.assertEqual(self.enc.pii_map, {})

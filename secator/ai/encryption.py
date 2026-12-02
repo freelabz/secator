@@ -254,7 +254,7 @@ def _is_secret_value(value):
 	"""Whether a key or header value can be a credential: not short, and not opening on a common word.
 
 	A short value ("1", "the") would be masked wherever it stands, numbers and words of prose included."""
-	value = value.strip("\"' ")
+	value = value.strip("\"' ").strip()
 	return len(value) >= _MIN_INLINE_SECRET_LEN and value.split(None, 1)[0].lower() not in _NOT_SECRETS
 
 
