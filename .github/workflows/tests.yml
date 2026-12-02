@@ -19,6 +19,7 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +39,7 @@ jobs:
 
   unit:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -71,6 +73,8 @@ jobs:
 
   integration:
     runs-on: ${{ matrix.os }}
+    # ~2x a normal run that installs every tool (cache miss): a hung test must not run to the 6h default.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -122,8 +126,10 @@ jobs:
     # built-from-source clones + the wpscan ruby gem (~/.local/share); gf patterns (~/.gf);
     # and nuclei templates (~/nuclei-templates, with the installed-version marker in
     # ~/.config/nuclei). Keyed on the task/installer sources so a pinned tool-version bump
-    # busts the cache. pipx tools reinstall fine without caching (their own pip cache / runner
-    # image), so pipx's home is deliberately NOT cached (it's shared with the editable secator).
+    # busts the cache; not on the ai task (edited often, installs only a pipx tool) nor on
+    # pyproject.toml (Python deps and the release version, no tool). pipx tools reinstall fine
+    # without caching (their own pip cache / runner image), so pipx's home is deliberately NOT
+    # cached (it's shared with the editable secator).
     - name: Cache installed tools
       id: toolcache
       uses: actions/cache@v4
@@ -138,7 +144,7 @@ jobs:
           ~/.config/nuclei
           ~/.cache/grype
           ~/.cache/trivy
-        key: tools-v4-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('secator/tasks/**/*.py', 'secator/installer.py', 'pyproject.toml') }}
+        key: tools-v4-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('secator/tasks/**/*.py', '!secator/tasks/ai.py', 'secator/installer.py') }}
 
     # Always needed (not covered by the tool cache): the worker addon (pipx venv, fast via the
     # pip cache) and the Go/Ruby language runtimes.
@@ -181,6 +187,9 @@ jobs:
         SECATOR_TEST_MONGODB: '1'  # fail, rather than skip, if the mongo service is unreachable
         SECATOR_TEST_REDIS_URL: redis://localhost:6379/1  # its own db: the ai worker scenarios' broker
         SECATOR_TEST_AI_SLOW: '1'  # also run the slow ai scenarios (real Celery workers, polling loop)
+        # A test stuck for 15 min dumps every thread's stack and ends the run (thread method: the ai scenarios
+        # use SIGALRM for their own timeouts).
+        PYTEST_ADDOPTS: --timeout=900 --timeout-method=thread
 
     - name: Archive code coverage results
       uses: actions/upload-artifact@v4
@@ -191,6 +200,7 @@ jobs:
 
   template:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -230,6 +240,7 @@ jobs:
 
   coverage:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: [ unit, integration, template]
     strategy:
       fail-fast: false
