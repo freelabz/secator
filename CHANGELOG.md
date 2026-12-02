@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.60.0](https://github.com/freelabz/secator/compare/v0.59.0...v0.60.0) (2026-12-02)
+
+
+### Features
+
+* **ai:** background jobs on the rewritten agent loop ([b74c33f](https://github.com/freelabz/secator/commit/b74c33f46716fb5e5d9d49659ea45d8cf3c884bc))
+* **tui:** show the workspace in the AI bottom bar ([#1846](https://github.com/freelabz/secator/issues/1846)) ([926db00](https://github.com/freelabz/secator/commit/926db00c6538c0f9f746bc2c869c7ea50168cd96))
+
+
+### Bug Fixes
+
+* **ai:** child runners never prompt on the terminal under the full-screen display ([#1839](https://github.com/freelabz/secator/issues/1839)) ([aa0df7a](https://github.com/freelabz/secator/commit/aa0df7aa074793c5b8f2cc948095f8986ab5c8b0))
+* **ai:** compact on context overflow and back off on rate limits ([#1843](https://github.com/freelabz/secator/issues/1843)) ([e5acaca](https://github.com/freelabz/secator/commit/e5acacab38b67f9403b71826a03a7f6b8f49c369))
+* **ai:** hand back a summary however a subagent ends ([#1813](https://github.com/freelabz/secator/issues/1813)) ([bea67d6](https://github.com/freelabz/secator/commit/bea67d617f487ebe0a1ad373edb0e61c8249d3b8))
+* **ai:** keep tool output from closing the untrusted-data wrapper ([#1847](https://github.com/freelabz/secator/issues/1847)) ([051e1c8](https://github.com/freelabz/secator/commit/051e1c8d18127cf29e46455b5e60257079b44cf6))
+* **ai:** short values and words of prose after a secret key are not masked ([#1844](https://github.com/freelabz/secator/issues/1844)) ([f7237c7](https://github.com/freelabz/secator/commit/f7237c7586ef943c59b2ae09e77d320fd27d410e))
+* **celery:** make the secator app current in every thread ([#1850](https://github.com/freelabz/secator/issues/1850)) ([2175676](https://github.com/freelabz/secator/commit/2175676f14ddc1bf24beae4ec1d02f76c182ae17))
+
 ## [0.59.0](https://github.com/freelabz/secator/compare/v0.58.1...v0.59.0) (2026-11-30)
 
 
