@@ -94,7 +94,7 @@
        "task": "fetch_url"
       },
       "tail": "",
-      "wrapped": false
+      "wrapped": true
      },
      "name": "fetch_url",
      "role": "tool",
@@ -157,7 +157,7 @@
        "task": "fetch_url"
       },
       "tail": "",
-      "wrapped": false
+      "wrapped": true
      },
      "name": "fetch_url",
      "role": "tool",
@@ -220,7 +220,7 @@
        "task": "fetch_url"
       },
       "tail": "",
-      "wrapped": false
+      "wrapped": true
      },
      "name": "fetch_url",
      "role": "tool",

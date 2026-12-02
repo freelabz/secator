@@ -119,7 +119,7 @@
        "task": "run_subagent"
       },
       "tail": "",
-      "wrapped": false
+      "wrapped": true
      },
      "name": "run_subagent",
      "role": "tool",
