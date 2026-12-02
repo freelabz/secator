@@ -599,20 +599,25 @@ def test_choice_numeric_literal_via_input():
 
 
 async def _choice_escape_resumes_body():
-	from unittest.mock import MagicMock
-	from secator.ai.interactivity import TUIBackend
+	from secator.ai.agent import Run
+	from secator.ai.interactivity import Prompt, Tui
 	from secator.rich import set_tui
-	from secator.tasks.ai import ai as AiTask
-	fake = MagicMock()
-	fake.backend = TUIBackend()
-	fake.encryptor = None
-	fake.max_iterations = 10
-	fake._progress_actions = 0
-	fake._prompt_and_redetect = lambda *a, **kw: AiTask._prompt_and_redetect(fake, *a, **kw)
+	frontend = Tui()
 	out, done = {}, threading.Event()
 
+	def ask(prompt):
+		"""Drive the front end's `ask` generator to its answer."""
+		gen = frontend.ask(prompt)
+		try:
+			while True:
+				next(gen)
+		except StopIteration as stop:
+			return stop.value
+
 	def build():
-		out["result"] = AiTask._prompt_and_redetect(fake, ["scan port", "crawl web"], reason="What next?")
+		frontend.on_session(Run(targets=[], model="gpt-4o-mini", backend=frontend, session_id="s1"))
+		out["dismissed"] = ask(Prompt("stopped", "What next?", ["scan port", "crawl web"]))
+		out["answer"] = ask(Prompt("stopped", "What's next?"))
 		done.set()
 		yield from ()
 
@@ -624,13 +629,14 @@ async def _choice_escape_resumes_body():
 			assert app._active_choice is not None
 			await pilot.press("escape")
 			await pilot.pause(0.2)
-			# the run stays alive, waiting on a plain follow-up with the input restored
+			# escape dismisses the choices, it does not end the run: the next ask is a plain
+			# follow-up with the input restored
+			assert out["dismissed"].text == DISMISS_ANSWER
 			assert app._pending_ask is not None
 			assert app.query_one("#input-box").display is True
 			await app.on_prompt_input_submitted(PromptInput.Submitted("try the login page"))
-			assert await asyncio.to_thread(done.wait, 10), "no AI turn after the next message"
-			assert out["result"] is not None
-			fake.history.add_user.assert_called_once_with("try the login page")
+			assert await asyncio.to_thread(done.wait, 10), "no answer after the next message"
+			assert out["answer"].text == "try the login page"
 	finally:
 		set_tui(None)
 
@@ -891,6 +897,7 @@ async def _blocked_no_failed_line_body():
 
 def test_blocked_denial_has_no_tool_call_failed_line():
 	_run(_blocked_no_failed_line_body())
+
 
 async def _runner_status_icon_body():
 	app = AITUI(None, session="ai", mode="scan")

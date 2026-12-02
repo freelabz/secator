@@ -10,8 +10,39 @@ from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
 	import requests
-	from secator.ai.tools import web as fu
-	from secator.ai.tools.web import fetch_url, is_safe_public_url, _build_session
+	from secator.ai.guardrails import PermissionEngine
+	from secator.ai.tools import search as ws, web as fu
+	from secator.ai.tools.base import ActionContext, Call
+	from secator.ai.tools.pipeline import dispatch
+	from secator.ai.tools.web import url_refusal, _build_session
+	from secator.config import CONFIG
+	from secator.output_types import Ai, Error
+
+
+def _settings(strict=False, proxy_url=''):
+	"""Patch the strict mode and the proxy the web tools read from the config."""
+	return mock.patch.dict(CONFIG.addons.ai, {'fetch_url_ssrf_protection': strict, 'web_proxy_url': proxy_url})
+
+
+def _items(name, **args):
+	"""The items of one tool call."""
+	# No permission rule names a host: what refuses a URL here is the SSRF check alone.
+	engine = PermissionEngine({}, targets=['example.com'], workspace='')
+	ctx = ActionContext(targets=['example.com'], model='m', context={'workspace_id': 'ws1'}, permission_engine=engine)
+	return list(dispatch(Call(name, args, id='call_1'), ctx))
+
+
+def fetch_url(url, strict=False, proxy_url='', **args):
+	"""Run the fetch_url tool: (its ``web_page`` row, None) on success, (None, its error text) on failure."""
+	with _settings(strict, proxy_url):
+		items = _items('fetch_url', url=url, **args)
+	errors = [item.message for item in items if isinstance(item, Error)]
+	if errors:
+		assert len(items) == 1 and errors[0].startswith('fetch_url: '), items
+		return None, errors[0][len('fetch_url: '):]
+	card, page = items
+	assert isinstance(card, Ai) and card.ai_type == 'fetch_url' and page['_type'] == 'web_page'
+	return page, None
 
 
 class _Resp:
@@ -46,30 +77,26 @@ class TestStrictBlocksLiterals(unittest.TestCase):
 	def test_strict_blocks_without_dns(self):
 		with mock.patch('socket.getaddrinfo', side_effect=AssertionError('no DNS expected')):
 			for url in self.BLOCKED:
-				ok, reason = is_safe_public_url(url, strict=True)
-				self.assertFalse(ok, url)
-				self.assertIn('blocked to prevent SSRF', reason, url)
+				self.assertIn('blocked to prevent SSRF', url_refusal(url, strict=True), url)
 
 	def test_strict_blocks_localhost_via_resolution(self):
 		with mock.patch('socket.getaddrinfo', return_value=_gai('127.0.0.1')) as gai:
-			ok, reason = is_safe_public_url('http://localhost:8080/', strict=True)
+			reason = url_refusal('http://localhost:8080/', strict=True)
 		gai.assert_called_once()
-		self.assertFalse(ok)
 		self.assertIn('resolves to a private/non-public address 127.0.0.1', reason)
 
 	def test_strict_off_is_open(self):
 		with mock.patch('socket.getaddrinfo', side_effect=AssertionError('no DNS expected')):
 			for url in self.BLOCKED + ('http://localhost/', 'http://metadata.google.internal/'):
-				self.assertEqual(is_safe_public_url(url, strict=False), (True, ''), url)
+				self.assertIsNone(url_refusal(url, strict=False), url)
 
 	def test_scheme(self):
 		for strict in (False, True):
-			ok, reason = is_safe_public_url('file:///etc/passwd', strict=strict)
-			self.assertFalse(ok)
-			self.assertIn('http/https only', reason)
+			self.assertIn('http/https only', url_refusal('file:///etc/passwd', strict=strict))
 
 	def test_public_ip_literal_allowed(self):
-		self.assertEqual(is_safe_public_url('https://8.8.8.8/', strict=False), (True, ''))
+		self.assertIsNone(url_refusal('https://8.8.8.8/', strict=False))
+		self.assertIsNone(url_refusal('https://8.8.8.8/', strict=True))
 
 	def test_blocked_hosts_never_fetched(self):
 		with mock.patch('requests.Session.get') as get, \
@@ -106,12 +133,12 @@ class TestStrictOff(unittest.TestCase):
 		self.assertIn('addons.ai.web_proxy_url', err)
 		self.assertNotIn('not a public', err)
 
-	def test_default_reads_config(self):
-		with mock.patch.object(fu, '_ai_web_settings', return_value=(False, '')), \
-			mock.patch('socket.getaddrinfo', side_effect=AssertionError('no DNS')), \
-			mock.patch('requests.Session.get', return_value=_Resp()):
-			result, err = fetch_url('https://example.com/')
-		self.assertIsNone(err)
+	def test_strict_mode_read_from_config(self):
+		with mock.patch('socket.getaddrinfo', return_value=_gai('10.1.2.3')), mock.patch('requests.Session.get') as get:
+			with _settings(strict=True):
+				items = _items('fetch_url', url='https://evil.example/')
+		self.assertIn('resolves to a private/non-public address 10.1.2.3', items[0].message)
+		get.assert_not_called()
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -119,18 +146,16 @@ class TestStrictOn(unittest.TestCase):
 
 	def test_private_resolution_blocked(self):
 		with mock.patch('socket.getaddrinfo', return_value=_gai('10.1.2.3')):
-			ok, reason = is_safe_public_url('https://evil.example/', strict=True)
-		self.assertFalse(ok)
+			reason = url_refusal('https://evil.example/', strict=True)
 		self.assertIn('resolves to a private/non-public address 10.1.2.3', reason)
 
 	def test_public_resolution_allowed(self):
 		with mock.patch('socket.getaddrinfo', return_value=_gai('140.82.112.3')):
-			self.assertEqual(is_safe_public_url('https://github.com/', strict=True), (True, ''))
+			self.assertIsNone(url_refusal('https://github.com/', strict=True))
 
 	def test_unresolvable_host_message(self):
 		with mock.patch('socket.getaddrinfo', side_effect=socket.gaierror(-2, 'nope')):
-			ok, reason = is_safe_public_url('https://github.com/', strict=True)
-		self.assertFalse(ok)
+			reason = url_refusal('https://github.com/', strict=True)
 		self.assertIn('could not resolve host github.com', reason)
 		self.assertIn('addons.ai.web_proxy_url', reason)
 
@@ -317,21 +342,17 @@ class TestWebProxy(unittest.TestCase):
 		self.assertIn("requests[socks]", err)
 
 	def test_web_search_uses_proxy(self):
-		from secator.ai.tools import web as ws
-		with mock.patch.object(fu, '_ai_web_settings', return_value=(False, 'http://corp-proxy:3128')), \
-			mock.patch.object(ws.requests, 'post') as post:
-			post.return_value.json.return_value = {'exploits': []}
-			ws.sploitus_search('log4j')
 		proxy = 'http://corp-proxy:3128'
-		self.assertEqual(post.call_args.kwargs['proxies'], {'http': proxy, 'https': proxy})
+		with _settings(proxy_url=proxy), mock.patch.object(ws.requests, 'request') as request:
+			request.return_value.json.return_value = {'exploits': []}
+			ws.sploitus_search('log4j')
+		self.assertEqual(request.call_args.kwargs['proxies'], {'http': proxy, 'https': proxy})
 
 	def test_web_search_no_proxy_by_default(self):
-		from secator.ai.tools import web as ws
-		with mock.patch.object(fu, '_ai_web_settings', return_value=(False, '')), \
-			mock.patch.object(ws.requests, 'post') as post:
-			post.return_value.json.return_value = {'exploits': []}
+		with _settings(), mock.patch.object(ws.requests, 'request') as request:
+			request.return_value.json.return_value = {'exploits': []}
 			ws.sploitus_search('log4j')
-		self.assertIsNone(post.call_args.kwargs['proxies'])
+		self.assertIsNone(request.call_args.kwargs['proxies'])
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -371,7 +392,7 @@ class TestTlsErrors(unittest.TestCase):
 
 	def test_is_dns_failure_false_for_cert_error(self):
 		exc, _ = _cert_verify_error()
-		self.assertFalse(fu._is_dns_failure(exc))
+		self.assertFalse(fu._caused_by(exc, socket.gaierror))
 
 	def test_fetch_url_cert_error_message(self):
 		exc, _ = _cert_verify_error()
@@ -448,31 +469,26 @@ class TestSslVerify(unittest.TestCase):
 		self.assertFalse(seen['proxies'].get('https'))
 
 	def test_web_search_engines_follow_ssl_verify(self):
-		from secator.ai.tools import web as ws
 		for env, expected in (({}, True), ({'SSL_VERIFY': 'False'}, False)):
 			self._env(**env)
-			with mock.patch.object(ws.requests, 'post') as post:
-				post.return_value.json.return_value = {'exploits': []}
+			with mock.patch.object(ws.requests, 'request') as request:
+				request.return_value.json.return_value = {'exploits': []}
 				ws.sploitus_search('log4j')
-			self.assertIs(post.call_args.kwargs['verify'], expected)
+			self.assertIs(request.call_args.kwargs['verify'], expected)
 
 	def test_urllib_engine_follows_ssl_verify(self):
 		import ssl
-		from secator.ai.tools import web as ws
 		for env, mode in (({}, ssl.CERT_REQUIRED), ({'SSL_VERIFY': 'False'}, ssl.CERT_NONE)):
 			self._env(**env)
-			with mock.patch.object(fu, '_ai_web_settings', return_value=(False, '')), \
-				mock.patch('urllib.request.urlopen') as urlopen:
-				ws._urlopen(mock.Mock(), timeout=1)
+			with _settings(), mock.patch('urllib.request.urlopen') as urlopen:
+				ws._urlopen(mock.Mock())
 			self.assertEqual(urlopen.call_args.kwargs['context'].verify_mode, mode)
 
 	def test_urllib_engine_proxy_keeps_ssl_verify(self):
 		import ssl
 		import urllib.request
-		from secator.ai.tools import web as ws
 		self._env(SSL_VERIFY='False')
-		with mock.patch.object(fu, '_ai_web_settings', return_value=(False, 'http://corp-proxy:3128')), \
-			mock.patch('urllib.request.build_opener') as build:
-			ws._urlopen(mock.Mock(), timeout=1)
+		with _settings(proxy_url='http://corp-proxy:3128'), mock.patch('urllib.request.build_opener') as build:
+			ws._urlopen(mock.Mock())
 		https = [h for h in build.call_args.args if isinstance(h, urllib.request.HTTPSHandler)]
 		self.assertEqual(https[0]._context.verify_mode, ssl.CERT_NONE)

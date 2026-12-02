@@ -79,10 +79,10 @@ class TestAiToolsRepeatOnMongo(unittest.TestCase):
 
 	def _run(self, name, args):
 		from secator.ai.actions import ActionContext
-		from secator.ai.tools import TOOLS_BY_NAME
+		from secator.ai.tools import Call
+		from secator.ai.tools.pipeline import dispatch
 		ctx = ActionContext(targets=[], model='m', context={'drivers': ['mongodb'], 'workspace_id': WS})
-		tool = TOOLS_BY_NAME[name]
-		return list(tool.run({'action': tool.action, **args}, ctx))
+		return list(dispatch(Call(name, args), ctx))
 
 	def _errors(self, out):
 		return [o.message for o in out if getattr(o, '_type', None) == 'error']
@@ -118,7 +118,7 @@ class TestAiToolsRepeatOnMongo(unittest.TestCase):
 	def test_enrich_failure_still_rolls_up_the_attempt(self):
 		# The attempt is recorded before the enrichment update: a failed enrichment is reported
 		# but must not skip deriving the vuln's status from that attempt.
-		module = 'secator.ai.tools.findings'
+		module = 'secator.ai.tools.verdicts'
 		cases = [
 			('mark_vuln_exploited', {'poc': 'curl -s http://127.0.0.1/', 'remediation': 'patch it'}),
 			('mark_vuln_exploit_failed', {'verdict': 'failed', 'reason': 'blocked', 'remediation': 'patch it'}),
@@ -126,8 +126,8 @@ class TestAiToolsRepeatOnMongo(unittest.TestCase):
 		for name, args in cases:
 			with self.subTest(tool=name):
 				uuid = self._insert(_vuln())
-				enrich = mock.patch(f'{module}._scoped_vuln_update', return_value=(None, None, None, 'enrich failed'))
+				enrich = mock.patch(f'{module}._scoped_vuln_update', side_effect=RuntimeError('enrich failed'))
 				with enrich, mock.patch(f'{module}._recompute_vuln_rollup', return_value=None) as rollup:
 					out = self._run(name, {'_uuid': uuid, **args})
-				self.assertIn('enrich failed', self._errors(out))
+				self.assertIn('Failed to enrich vulnerability: enrich failed', self._errors(out))
 				rollup.assert_called_once()

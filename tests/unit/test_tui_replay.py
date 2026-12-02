@@ -20,7 +20,7 @@ from textual.widgets import Static  # noqa: E402
 
 from secator.ai.history import ChatHistory, classify_user_message  # noqa: E402
 from secator.ai.prompts import format_continue, format_tool_result  # noqa: E402
-from secator.ai.session import save_history  # noqa: E402
+from secator.ai.session import save  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
 from secator.tui.widgets import ToolCallPanel  # noqa: E402
 
@@ -54,7 +54,8 @@ def _session():
 
 def test_classify_user_message():
 	assert classify_user_message(format_continue(2, 101, CONTINUE)) == ("internal", "")
-	assert classify_user_message(format_continue(3, float("inf"), "continue")) == ("internal", "")
+	# older transcripts may carry "unlimited" as the max
+	assert classify_user_message('{"iteration":3,"max":"unlimited","instruction":"continue"}') == ("internal", "")
 	assert classify_user_message("Summary of previous iterations:\n\nwe did x") == ("summary", "we did x")
 	assert classify_user_message("[User interjected]: stop that") == ("user", "stop that")
 	assert classify_user_message("scan example.com") == ("user", "scan example.com")
@@ -79,7 +80,7 @@ async def _replay_saved_body():
 	with tempfile.TemporaryDirectory() as tmp:
 		history = ChatHistory()
 		history.messages = _session()
-		save_history(history, tmp)
+		save(history, tmp)
 		messages = json.loads((Path(tmp) / "history.json").read_text())
 	before = copy.deepcopy(messages)
 

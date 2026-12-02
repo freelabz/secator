@@ -1,0 +1,352 @@
+{
+ "run": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:plugin_tool] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:plugin_tool] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "lab_probe"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "lab_probe",
+    "content": "target=http://127.0.0.1:<PORT>, note=first look",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "lab_probe",
+    "extra_data": {
+     "note": "first look",
+     "target": "http://127.0.0.1:<PORT>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "warning",
+    "context": "",
+    "message": "Failed to load item as output type:\n  {'_type': 'lab_probe', 'target': 'http://127.0.0.1:<PORT>', 'note': 'first look', '_context': {'tool_call_id': 'probe', 'tool_call_name': 'lab_probe'}}",
+    "stored": "no"
+   },
+   {
+    "_type": "vulnerability",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "lab_probe",
+    "is_false_positive": false,
+    "matched_at": "http://127.0.0.1:<PORT>",
+    "name": "Lab probe finding",
+    "severity": "info",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "task",
+    "content": "httpx",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "lab_probe",
+    "extra_data": {
+     "description": "Probe from a plugin tool",
+     "opts": {
+      "dangerous": false
+     },
+     "runner_id": "<str>",
+     "runner_type": "task",
+     "targets": [
+      "http://127.0.0.1:<PORT>"
+     ]
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "target",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "lab_probe",
+    "name": "http://127.0.0.1:<PORT>",
+    "stored": "no"
+   },
+   {
+    "_type": "url",
+    "context": "+celery_id +tool_call_id +tool_call_name",
+    "context.tool_call_name": "lab_probe",
+    "host": "127.0.0.1",
+    "is_false_positive": false,
+    "status_code": 200,
+    "stored": "yes",
+    "title": "Lab home",
+    "url": "http://127.0.0.1:<PORT>"
+   },
+   {
+    "_type": "technology",
+    "context": "+celery_id +tool_call_id +tool_call_name",
+    "context.tool_call_name": "lab_probe",
+    "is_false_positive": false,
+    "match": "http://127.0.0.1:<PORT>",
+    "product": "Python",
+    "stored": "yes",
+    "version": "<PYTHON>"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[lab_probe] 5 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 5,
+       "results": [
+        {
+         "_type": "lab_probe"
+        },
+        {
+         "_type": "vulnerability",
+         "is_false_positive": false,
+         "matched_at": "http://127.0.0.1:<PORT>",
+         "name": "Lab probe finding",
+         "severity": "info"
+        },
+        {
+         "_type": "target",
+         "name": "http://127.0.0.1:<PORT>"
+        },
+        {
+         "_type": "url",
+         "host": "127.0.0.1",
+         "is_false_positive": false,
+         "status_code": 200,
+         "title": "Lab home",
+         "url": "http://127.0.0.1:<PORT>"
+        },
+        {
+         "_type": "technology",
+         "is_false_positive": false,
+         "match": "http://127.0.0.1:<PORT>",
+         "product": "Python",
+         "version": "<PYTHON>"
+        }
+       ],
+       "status": "success",
+       "task": "lab_probe"
+      },
+      "tail": "",
+      "wrapped": false
+     },
+     "name": "lab_probe",
+     "role": "tool",
+     "tool_call_id": "probe"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "done",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "done",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   }
+  ],
+  "requests": {
+   "plugin_tool": [
+    {
+     "new": [
+      {
+       "content": "[scenario:plugin_tool] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "lab_probe"
+      ],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "change_mode",
+      "fetch_url",
+      "get_runner",
+      "lab_probe",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "lab_probe"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "probe"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "done"
+     },
+     "roles": "suatu"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt",
+   "response",
+   "lab_probe",
+   "vulnerability",
+   "task",
+   "url",
+   "technology",
+   "tool_result",
+   "response"
+  ],
+  "usage": {
+   "ai_completion_tokens": 100,
+   "ai_cost": 0.002,
+   "ai_prompt_tokens": 2000,
+   "ai_tokens": 2100,
+   "model_calls": 2,
+   "other_billed_calls": 0,
+   "response_docs": 2,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ },
+ "tool_results": {
+  "probe": {
+   "count": 5,
+   "results": [
+    {
+     "_type": "lab_probe",
+     "note": "first look",
+     "target": "http://127.0.0.1:<PORT>"
+    },
+    {
+     "_type": "vulnerability",
+     "is_false_positive": false,
+     "matched_at": "http://127.0.0.1:<PORT>",
+     "name": "Lab probe finding",
+     "severity": "info"
+    },
+    {
+     "_type": "target",
+     "name": "http://127.0.0.1:<PORT>"
+    },
+    {
+     "_type": "url",
+     "host": "127.0.0.1",
+     "is_false_positive": false,
+     "status_code": 200,
+     "title": "Lab home",
+     "url": "http://127.0.0.1:<PORT>"
+    },
+    {
+     "_type": "technology",
+     "is_false_positive": false,
+     "match": "http://127.0.0.1:<PORT>",
+     "product": "Python",
+     "version": "<PYTHON>"
+    }
+   ],
+   "status": "success",
+   "task": "lab_probe"
+  }
+ }
+}

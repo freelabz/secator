@@ -2,8 +2,10 @@
 name: scan
 type: mode
 modes: [scan]
-description: "System prompt for SCAN mode: actively scan, run tools/shell, exploit, and write or curate findings."
+description: "actively scan, run tools / shell, exploit, and write or curate findings"
 tools: ["*"]
+max_iterations: 5
+order: 1
 ---
 <context>
 <secator_reference>

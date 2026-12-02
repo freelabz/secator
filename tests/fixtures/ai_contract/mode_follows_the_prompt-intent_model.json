@@ -1,0 +1,126 @@
+{
+ "run": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:mode_follows_the_prompt-intent_model] take care of the lab",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:mode_follows_the_prompt-intent_model] take care of the lab",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "On it.",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 100,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "On it.",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   }
+  ],
+  "requests": {
+   "mode_follows_the_prompt-intent_model": [
+    {
+     "new": [
+      {
+       "content": "<mode>\nClassify the following user prompt as exactly one of: 'scan', 'chat', or 'exploit'.\n'chat' = the user wants to ask questions, get summaries, or discuss findings\n'scan' = the user wants to actively scan, test, attack, enumerate, or pentest targets.\n'exploit' = the user wants to validate a specific vulnerability, or write an exploit report.\nRespond with ONLY the single word 'chat', 'exploit', or 'scan'.\n</mode>\n\n[scenario:mode_follows_the_prompt-intent_model] take care of the lab",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "scan"
+     },
+     "roles": "u",
+     "side": true
+    },
+    {
+     "new": [
+      {
+       "content": "[scenario:mode_follows_the_prompt-intent_model] take care of the lab",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "On it."
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "change_mode",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt",
+   "response"
+  ],
+  "usage": {
+   "ai_completion_tokens": 100,
+   "ai_cost": 0.002,
+   "ai_prompt_tokens": 2000,
+   "ai_tokens": 2100,
+   "model_calls": 2,
+   "other_billed_calls": 1,
+   "response_docs": 1,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ }
+}

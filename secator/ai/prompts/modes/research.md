@@ -2,8 +2,10 @@
 name: research
 type: mode
 modes: [research]
-description: "System prompt for RESEARCH mode: find or craft a working PoC in a sandbox lab and record it."
+description: "research a vulnerability (CVE/0-day): find or craft a working PoC in a sandbox lab, with adversarial subagents, and record it"
 tools: ["*", "!change_mode"]
+max_iterations: 12
+order: 6
 ---
 <context>
 <secator_reference>

@@ -47,7 +47,12 @@ def _report_path(runner):
 	# all write the same report.json and clobber each other's info block. Children write a per-child
 	# report_<fqn>.json instead. (Reading those back for per-task detail — MongoDB parity — is a
 	# parked follow-up; findings still stream to the shared results.ndjson.)
-	if runner.has_parent:
+	# A Task wrapper and the command it runs are one runner (same id, same reports_folder): both write
+	# report.json, the wrapper its on_init/on_start state and the command every later update, like the
+	# other drivers key both on the same runner doc. A report file of its own for either would leave
+	# the other at RUNNING forever. The chunks of that command are runners of their own.
+	wrapped = type(runner) is Task or (runner.caller == 'Task' and not runner.chunk)
+	if runner.has_parent and not wrapped:
 		return Path(runner.reports_folder) / f'report_{runner.fqn}.json'
 	return Path(runner.reports_folder) / 'report.json'
 

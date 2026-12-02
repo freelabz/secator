@@ -12,15 +12,19 @@ from pathlib import Path
 from unittest import mock
 
 from secator.ai.actions import ActionContext
-from secator.ai.tools.findings import QueryWorkspace
+from secator.ai.tools.base import Call
+from secator.ai.tools.pipeline import dispatch
 from secator.output_types import (
 	Certificate, Domain, Error, ExploitAttempt, Ip, Port, Record, Subdomain, Tag, Technology, Url, UserAccount,
 	Vulnerability)
 from secator.query.json import match_query
 from secator.query.utils import group_findings
 
-_handle_query = QueryWorkspace().run
 WS = 'ws1'
+
+
+def _handle_query(args, ctx):
+	return dispatch(Call('query_workspace', args), ctx)
 
 
 def _findings():
@@ -313,10 +317,10 @@ class TestGroupBackendParity(unittest.TestCase):
 		for name, engine in engines.items():
 			for _type in EXPECTED:
 				with self.subTest(backend=name, type=_type):
-					action = {'query': {'_type': _type}, 'group': True}
-					out = list(_handle_query(action, _ctx(engine)))
+					args = {'query': {'_type': _type}, 'group': True}
+					out = list(_handle_query(args, _ctx(engine)))
 					self.assertEqual([o for o in out if isinstance(o, Error)], [])
-					reference = list(_handle_query(action, _ctx(_ListEngine(docs))))
+					reference = list(_handle_query(args, _ctx(_ListEngine(docs))))
 					self.assertEqual(_normalize(_rows(out, _type)), _normalize(_rows(reference, _type)))
 					self.assertEqual(len(_rows(out, _type)), len(EXPECTED[_type][2]))
 

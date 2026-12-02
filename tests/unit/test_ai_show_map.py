@@ -49,9 +49,11 @@ def _show_map(reports, *args, picked=None):
 	import click.testing
 	from secator.cli import cli
 	from secator.rich import console
+	import sys
 	files = sorted(reports.rglob('*'))
-	with mock.patch('secator.tasks.ai.call_llm', side_effect=AssertionError('no LLM call expected')), \
-	     mock.patch('secator.tasks.ai.show_session_picker', lambda sessions=None: picked):
+	task_module = sys.modules['secator.tasks.ai']   # `secator.tasks.ai` is also the task class
+	with mock.patch('secator.ai.agent.call_llm', side_effect=AssertionError('no LLM call expected')), \
+	     mock.patch.object(task_module, 'show_session_picker', lambda sessions=None: picked):
 		console.export_text(clear=True)
 		result = click.testing.CliRunner().invoke(
 			cli, ['x', 'ai', '--show-map', '-ws', WS, '--driver', 'json', *args], catch_exceptions=False)

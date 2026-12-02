@@ -1,0 +1,294 @@
+"""run_subagent: one approval before the spawn, a child ai task, a handback."""
+import re
+import threading
+import uuid
+from collections import Counter
+from urllib.parse import urlparse
+
+from secator.ai.guardrails import Rule
+from secator.ai.guardrails.targets import normalize_target
+from secator.ai.prompts import normalize_mode
+from secator.ai.tools.base import BaseTool, Denial, ToolError, USAGE_COUNTERS, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA
+from secator.ai.tools.base import result_context
+from secator.ai.tools.runners import build_runner, follow, resolve_task, runner_card
+from secator.config import CONFIG
+from secator.output_types import Ai, FINDING_TYPES, Info
+
+_MAX_SUBAGENTS_PER_TURN = 5
+_SLOT_LOCK = threading.Lock()   # a batch spawns from several threads
+# A declared command is a plain binary name: it can never widen into a path, a glob or a rule.
+_COMMAND_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$')
+# A target approved at spawn carries no rule syntax or wildcard, the brackets of an IPv6 authority aside.
+_TARGET_FORBIDDEN_RE = re.compile(r'[\s*?,(){}\[\]]')
+_BRACKETED_IPV6_RE = re.compile(r'^\[[0-9A-Fa-f:.]+\](:\d+)?$')
+_PERSISTING_TYPES = ("add_finding", "mark_vuln_exploited", "mark_vuln_false_positive", "mark_vuln_exploit_failed")
+
+
+def build_subagent_prompt(objective, targets, evidence):
+	"""The subagent's first user message: objective, scope, what is already known, what to hand back."""
+	targets_str = ", ".join(str(t) for t in targets) if targets else "(inherit parent scope)"
+	evidence_block = evidence.strip() if evidence.strip() else "(none — no prior findings for this scope)"
+	return (
+		f"## Objective\n{objective.strip() or '(no explicit objective given)'}\n\n"
+		f"## Scope\nWork ONLY within these target(s): {targets_str}\n\n"
+		f"## Already known (do not re-run tools that would re-discover these)\n{evidence_block}\n\n"
+		f"## Expected output\n"
+		f"1. Do the work needed to meet the objective, within scope.\n"
+		f"2. PERSIST your result — it's REQUIRED and is the ONLY output that survives (your prose "
+		f"is NOT saved and the parent CANNOT read your transcript). On an EXISTING vulnerability "
+		f"(`_uuid` from query_workspace), call `mark_vuln_exploited` with that `_uuid` "
+		f"(working PoC), `mark_vuln_false_positive` (disproved), or `mark_vuln_exploit_failed` "
+		f"(exploit attempt failed but the vuln may still be real). For a NEW finding, "
+		f"call `add_finding`. You MUST persist before finishing if you confirmed OR disproved "
+		f"anything.\n"
+		f"3. Finish with a 2-4 line HANDBACK: what you did, the verdict "
+		f"(confirmed / false-positive / inconclusive), and the `_uuid`(s) you persisted."
+	)
+
+
+def _evidence(ctx, targets, limit=40):
+	"""What the workspace already holds on the targets, one line per finding."""
+	targets = [t for t in targets or [] if t]
+	if not targets:
+		return ""
+	try:
+		results = ctx.get_query_engine().search(
+			{"$or": [{"host": {"$in": targets}}, {"ip": {"$in": targets}}, {"url": {"$in": targets}}]}, limit=limit) or []
+	except Exception:  # the evidence is a convenience: a store failure must not prevent the spawn
+		return ""
+	lines = []
+	for result in results[:limit]:
+		d = result.toDict() if hasattr(result, "toDict") else result
+		key = d.get("url") or d.get("matched_at") or d.get("ip", "") or d.get("host", "")
+		port = f":{d.get('port')}" if d.get("port") else ""
+		name = f" {d.get('name')}" if d.get("name") else ""
+		lines.append(f"- {d.get('_type', 'finding')} {key}{port}{name}".rstrip())
+	return "\n".join(lines)
+
+
+def _take_slot(ctx):
+	"""Count one more subagent against the run's cap and the batch's; raises ``ToolError`` at either."""
+	if ctx.subagent:
+		raise ToolError("Subagent spawn denied: a subagent cannot spawn nested subagents", "warning")
+	max_total = CONFIG.addons.ai.max_subagents
+	with _SLOT_LOCK:
+		total = int(ctx.context.get("ai_subagent_count", 0) or 0)
+		turn = int(ctx.context.get("ai_subagent_turn_count", 0) or 0)
+		if total >= max_total:
+			raise ToolError(
+				f"Subagent spawn denied: this run already spawned its maximum of {max_total} "
+				f"subagents. Do NOT call run_subagent again; carry out the remaining work yourself.", "warning")
+		if ctx.in_batch and turn >= _MAX_SUBAGENTS_PER_TURN:
+			raise ToolError(f"Subagent spawn denied: per-turn fan-out cap ({_MAX_SUBAGENTS_PER_TURN}) reached", "warning")
+		ctx.context["ai_subagent_count"] = total + 1
+		if ctx.in_batch:
+			ctx.context["ai_subagent_turn_count"] = turn + 1
+
+
+def _release_slot(ctx):
+	with _SLOT_LOCK:
+		for key in ("ai_subagent_count",) + (("ai_subagent_turn_count",) if ctx.in_batch else ()):
+			ctx.context[key] = max(0, int(ctx.context.get(key, 0) or 0) - 1)
+
+
+def blocked_handback(ctx):
+	"""What a subagent hands back when its calls keep needing an approval nobody can give: its last message."""
+	def lines(blocked):
+		shown = [f"- {display}: {reason}" for display, reason in list(blocked.items())[:20]]
+		return shown + ([f"- ... and {len(blocked) - 20} more"] if len(blocked) > 20 else [])
+
+	parts = [
+		f"Stopped early: {ctx.unapproved_streak} actions in a row were denied because they need user "
+		"approval, and this subagent runs non-interactively (nobody can approve them).",
+		"Blocked, needs approval:", *lines(ctx.blocked["unapproved"])]
+	if ctx.blocked["denied"]:
+		parts += ["Denied by guardrail rules or scope (approval won't change these):", *lines(ctx.blocked["denied"])]
+	parts.append(
+		"To go on: get the user's approval for the blocked commands/targets/paths, then re-run the subagent "
+		"declaring them (run_subagent `commands` / `targets`), or do that work yourself.")
+	content = "\n".join(parts)
+	ctx.history.add_assistant(ctx.encryptor.encrypt(content))
+	return Ai(content=content, ai_type="response", mode=ctx.mode, model=ctx.model, summary=True, extra_data={
+		"blocked_unapproved": list(ctx.blocked["unapproved"]), "blocked_denied": list(ctx.blocked["denied"])})
+
+
+class RunSubagent(BaseTool):
+	name = "run_subagent"
+	action = "subagent"
+	auto_allow = True
+	own_asks = True
+	schema = {"type": "function", "function": {
+		"name": "run_subagent",
+		"description": (
+			"Spawn an autonomous AI subagent with a fresh context window that works the objective "
+			"non-interactively, on the same model as you, and hands back a summary — the ONLY way to spawn a subagent (do NOT "
+			"use run_task with name='ai'). Use it to parallelize or offload a focused sub-task.\n"
+			"Mode: in an AUTO or scan session you MAY set `mode` to pick the subagent's mode "
+			"(e.g. hand a confirmed vuln to an `exploit` subagent). In a user-PINNED read-only `chat` "
+			"session the subagent is forced to `chat`; do NOT set a different `mode` there.\n"
+			"Example (good): run_subagent(objective='Validate and exploit CVE-2021-41773 on "
+			"10.0.0.9, record a PoC', targets=['10.0.0.9'], commands=['curl', 'python3'], "
+			"description='Exploit the Apache path traversal', mode='exploit'). "
+			"Bad: run_subagent(objective='do stuff') — no targets, vague objective."
+		),
+		"parameters": {
+			"type": "object",
+			"properties": {
+				"objective": {
+					"type": "string",
+					"description": "The subagent's goal, with ALL context it needs (target details, "
+					               "relevant findings as raw JSON, credentials/versions). It has a fresh "
+					               "context window and sees only what you pass here."
+				},
+				"targets": _TARGETS_SCHEMA,
+				"commands": {
+					"type": "array",
+					"items": {"type": "string"},
+					"description": "Shell commands (plain binary names, e.g. ['nmap', 'curl']) the subagent will "
+					               "run with run_shell. The subagent can't ask the user for approval: the user is "
+					               "asked ONCE, before the spawn, for the declared commands and targets that need "
+					               "it; anything not declared and not already allowed is denied to the subagent."
+				},
+				"description": _DESCRIPTION_SCHEMA,
+				"mode": {
+					"type": "string",
+					"enum": ["chat", "scan", "exploit"],
+					"description": "Optional mode for the subagent (chat/scan/exploit). Honored only in an "
+					               "auto or scan session; ignored/forced to chat in a pinned chat session. "
+					               "Omit to inherit the current mode."
+				}
+			},
+			"required": ["objective", "targets", "description"]
+		}
+	}}
+
+	def preflight(self, call, ctx):
+		"""Settle the child's mode, then ask once for the commands and targets it declared and would be denied."""
+		mode = normalize_mode(call.get("mode") or "") or None
+		pinned_chat = not ctx.mode_is_auto and ctx.mode == "chat"
+		if pinned_chat and mode not in (None, "chat"):
+			raise ToolError(
+				"A subagent cannot be spawned in a different mode than the current 'chat' mode. "
+				"Ask the user to change the current mode to 'auto' so the subagent can pick its mode.")
+		call.state = {"mode": "chat" if pinned_chat else mode or ctx.mode or "chat", "granted": []}
+		if ctx.dangerous or call.verdict is None:
+			return None
+		engine = ctx.permission_engine
+		commands = call.get("commands") or []
+		commands = [commands] if isinstance(commands, str) else commands
+		if not isinstance(commands, list):
+			return Denial('Subagent spawn denied: `commands` must be a list of command names (e.g. ["nmap", "curl"]).')
+		commands = list(dict.fromkeys(str(c).strip() for c in commands if str(c).strip()))
+		invalid = [c for c in commands if not _COMMAND_RE.match(c)]
+		if invalid:
+			return Denial(f"Subagent spawn denied: invalid command name(s) {', '.join(invalid)}. Declare plain "
+			              f"binary names (e.g. nmap, curl): no paths, wildcards or arguments.")
+		# In the sandbox any command is allowed: there is nothing to ask.
+		checks = {} if engine.isolated else {name: engine.check_command([name]) for name in commands}
+		denied = [name for name, check in checks.items() if check.decision == "deny" and check.kind != "no_rule"]
+		if denied:
+			return Denial(f"Subagent spawn denied: command(s) {', '.join(denied)} are always denied by the "
+			              f"guardrails. Remove them from `commands` and plan the subagent's work without them.")
+		need_commands = [name for name, check in checks.items() if check.decision != "allow"]
+		# A URL is approved as its host, an exact rule: a prefix would also match `<host>.other.net`.
+		need_targets = []
+		for pending in call.verdict.pending:
+			target = normalize_target(pending.value)
+			if pending.ptype == "target" and target.startswith(("http://", "https://")):
+				try:
+					target = urlparse(target).hostname or target
+				except ValueError:
+					pass
+			if pending.ptype == "target" and target not in need_targets:
+				need_targets.append(target)
+		bad_targets = [t for t in need_targets if _TARGET_FORBIDDEN_RE.search(t) and not _BRACKETED_IPV6_RE.match(t)]
+		if bad_targets:
+			return Denial(
+				f"Subagent spawn denied: target(s) {', '.join(bad_targets)} can't be approved (wildcards or rule syntax).")
+		if not need_commands and not need_targets:
+			return None
+		if not ctx.backend.interactive:
+			# Nobody to ask: an unapproved target would be denied to the child anyway, so the spawn is
+			# refused; unapproved commands are only listed as denied in the child's prompt.
+			from secator.ai.tools.permissions import UNANSWERED_ASK
+			return Denial(f"Subagent spawn denied: target(s) {', '.join(need_targets)} {UNANSWERED_ASK}",
+			              unanswered=True) if need_targets else None
+		return (yield from self._ask(call, ctx, need_commands, need_targets))
+
+	def _ask(self, call, ctx, commands, targets):
+		from secator.ai.tools.permissions import ask
+		label, on = call.description, f" on {', '.join(targets)}" if targets else ""
+		question = f"Subagent '{label}' will run: {', '.join(commands)}{on}" if commands else \
+			f"Subagent '{label}' will target: {', '.join(targets)}"
+		asked = [f"{kind}(s) {', '.join(values)}" for kind, values in (("command", commands), ("target", targets)) if values]
+		denial = yield from ask(
+			ctx, f"{question}. Allow?", "subagent", "; ".join(asked),
+			f"Subagent not spawned: the user did not approve its {' and '.join(asked)}. "
+			f"Do the work without them, or ask the user.")
+		if not denial:  # the approval is this child's alone: the run's own engine is unchanged
+			call.state["granted"] = [Rule("shell", name) for name in commands] + [Rule("target", t) for t in targets]
+		return denial
+
+	def run(self, call, ctx):
+		_take_slot(ctx)
+		held = True
+		try:
+			objective = call.get("objective") or call.get("prompt") or ""
+			targets = call.get("targets", ctx.targets)
+			child = resolve_task("ai", self.name)
+			child.opts = opts = {
+				"prompt": build_subagent_prompt(objective, targets, _evidence(ctx, targets)),
+				"mode": call.state["mode"], "subagent": True, "interactive": False}
+			# The child runs on the parent's model and credentials, whatever it was told.
+			opts.update({
+				key: value for key in ("model", "fallback_model", "api_key", "api_base") if (value := getattr(ctx, key))})
+			opts["sensitive"] = ctx.encryptor.enabled
+			if ctx.encryptor.enabled:
+				opts.update(prompt=ctx.encryptor.encrypt_known(opts["prompt"]), pii_map=dict(ctx.encryptor.pii_map))
+			opts["max_iterations"] = ctx.budget.limit
+			opts["dangerous"] = bool(ctx.dangerous)
+			if ctx.dry_run:
+				yield Info(message=f"[DRY RUN] Would run task: ai on {targets}")
+				return
+			context = result_context(call, ctx)
+			parent_session, session = context.get("session_id"), str(uuid.uuid4())
+			context.update(
+				parent_session_id=parent_session, session_id=session,
+				# The parent's live approvals (read by the child, never written) and this spawn's own.
+				ai_inherited_runtime_allow=ctx.permission_engine.live_runtime_allow(),
+				ai_subagent_granted_allow=list(call.state["granted"]))
+			runner, context = build_runner(child, targets, call, ctx, context)
+			held = False  # the child exists: it keeps its slot
+		finally:
+			if held:
+				_release_slot(ctx)
+		ctx.subagent_sessions.add(session)
+		# The card and the handback belong to the parent's conversation.
+		card_context = {**{k: v for k, v in context.items() if k not in ("subagent", "parent_session_id")},
+		                "session_id": parent_session}
+		if ctx.context.get("parent_session_id"):
+			card_context["parent_session_id"] = ctx.context["parent_session_id"]
+		yield runner_card(child, targets, call, context["task_id"], card_context,
+		                  subagent=call.description, subagent_session_id=session)
+		yield from self._handback(follow(runner, ctx), session, {**card_context, "tool_call_id": call.id or None})
+
+	def _handback(self, items, session, context):
+		"""The child's findings, then one response: its last reply, what it persisted, what it spent."""
+		last_response, persisted, totals = "", [], {}
+		for item in items:
+			# Every item of the child carries its running totals: the last ones count every model call it made.
+			totals = item._context if "ai_tokens" in item._context else totals
+			if isinstance(item, tuple(FINDING_TYPES)) and not isinstance(item, Ai):
+				yield item
+			if not isinstance(item, Ai):
+				continue
+			if item.ai_type == "response":
+				last_response = item.content if (item.content or "").strip() else last_response
+			elif item.ai_type in _PERSISTING_TYPES:
+				persisted.append(item.ai_type)
+		note = " Persisted: NOTHING (subagent made no add_finding/mark_vuln_* call)."
+		if persisted:
+			note = " Persisted: " + ", ".join(f"{t} ×{n}" if n > 1 else t for t, n in Counter(persisted).items()) + "."
+		usage = {key: cast(totals.get(total) or 0) for key, total, cast in USAGE_COUNTERS}
+		yield Ai(content=(last_response.strip() or "(subagent produced no summary)") + "\n[subagent handback]" + note,
+		         ai_type="response", extra_data={"subagent_session_id": session, "usage": usage}, _context=context)

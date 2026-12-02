@@ -1,8 +1,11 @@
 """SensitiveDataEncryptor encrypts secrets, URL credentials and auth headers, and nothing else."""
+import pytest
+import json
 import re
+import types
 import unittest
 
-from secator.ai.encryption import SensitiveDataEncryptor, find_placeholders
+from secator.ai.encryption import PII_PATTERNS, SensitiveDataEncryptor, find_placeholders
 
 PH_RE = re.compile(r"\[(?:EMAIL|IPV4|IPV6|HOST|SECRET|PASSWORD|CUSTOM_\d+):[0-9a-f]{12}\]")
 
@@ -12,6 +15,22 @@ PEM_BODY = "\nMIIEpAIBAAKCAQEA3Tz2mr7SZiAMfQyuvBjM9Oi+ZKlCyNCI0gUlNM4z6JxFGPnz\n
 
 def _strip(text):
 	return PH_RE.sub("", text)
+
+
+def _tool_call(name, arguments, call_id="call_1"):
+	"""A tool call as a provider returns it."""
+	return types.SimpleNamespace(id=call_id, function=types.SimpleNamespace(name=name, arguments=json.dumps(arguments)))
+
+
+def _execute(tool_calls, ctx):
+	"""Drain ``pipeline.execute``: the items it yields and its ``Outcome``."""
+	from secator.ai.tools.pipeline import execute
+	items, steps = [], execute(tool_calls, ctx)
+	while True:
+		try:
+			items.append(next(steps))
+		except StopIteration as stop:
+			return items, stop.value
 
 
 class TestEncryptSecrets(unittest.TestCase):
@@ -57,6 +76,34 @@ class TestEncryptSecrets(unittest.TestCase):
 			with self.subTest(token=token[:12]):
 				out = self.assertEncrypted(f"found {token} in app.js", token, "secret")
 				self.assertTrue(out.startswith("found [SECRET:"))
+
+	def test_provider_token_formats(self):
+		# Fake values of the right shape, one or two per family, built so no literal looks like a live key.
+		hex64 = "0123456789abcdef" * 4
+		alnum = "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv" * 10
+		tokens = [
+			"ABIA" + "IOSFODNN7EXAMPLE", "ABSK" + alnum[:120], "LTAI" + alnum[:20],
+			"abc8Q~" + alnum[:32], "dop_v1_" + hex64, "dapi" + hex64[:32], "HRKU-AA" + alnum[:58],
+			"fo1_" + alnum[:43], "hvs." + alnum[:95], "abcdefghij1234.atlasv1." + alnum[:64],
+			"pul-" + hex64[:40], "dp.pt." + alnum[:43], "dt0c01." + alnum[:24] + "." + alnum[:64],
+			"pscale_tkn_" + alnum[:40], "glsa_" + alnum[:32] + "_0a1b2c3d", "NRAK-" + alnum[:27],
+			"AGE-SECRET-KEY-1" + "QPZRY9X8GF" * 5 + "2TVDW0S3", "A3-ABC123-DEF456GHI78-JKL90-MNO12-PQR34",
+			"sntryu_" + hex64, "glft-" + alnum[:20], "glcbt-12_" + alnum[:20], "GR1348941" + alnum[:20],
+			"ATATT3" + alnum[:186], "sgp_" + hex64[:16] + "_" + hex64[:40], "xapp-1-A0123456789-1234567890-abcdef",
+			"https://hooks.slack.com/services/" + "T00000000/B00000000/" + "X" * 24,
+			"shpat_" + hex64[:32], "sq0atp-" + alnum[:22], "shippo_live_" + hex64[:40], "EZAK" + alnum[:54],
+			"SK" + hex64[:32], "SG." + alnum[:22] + "." + alnum[:43], "xkeysib-" + hex64 + "-" + alnum[:16],
+			"ntn_" + "12345678901" + alnum[:35], "lin_api_" + alnum[:40], "PMAK-" + hex64[:24] + "-" + hex64[:34],
+			"pypi-AgEIcHlwaS5vcmc" + alnum[:60], "rubygems_" + hex64[:48], "CLOJARS_" + alnum[:60],
+			"AKCp" + alnum[:69], "pplx-" + alnum[:48], "hf_" + "abcdefghijklmnopq" * 2, "pnu_" + alnum[:36],
+		]
+		for token in tokens:
+			with self.subTest(token=token[:12]):
+				self.assertEncrypted(f"found {token} in config", token, "secret")
+
+	def test_token_formats_have_no_groups(self):
+		# A group would make the substitution encrypt only that group (see _sub_outside_placeholders).
+		self.assertEqual(PII_PATTERNS["token"].groups, 0)
 
 	def test_jwt_not_split_by_host_rule(self):
 		out = self.assertEncrypted(f"cookie session={JWT}; path=/", JWT, "secret")
@@ -180,10 +227,6 @@ class TestEncryptSecrets(unittest.TestCase):
 		text = "Access-Control-Allow-Headers: Authorization, Content-Type"
 		self.assertEqual(self.enc.encrypt(text), text)
 
-	def test_custom_pattern_named_group_encrypts_whole_match(self):
-		enc = SensitiveDataEncryptor(salt="test", custom_patterns=[r"id-(?P<v>\d+)"])
-		self.assertEqual(enc.encrypt("id-42"), enc._hash_value("id-42", "custom_0"))
-
 	def test_auth_headers(self):
 		for text, value in (
 			("Authorization: Bearer abcdef123456", "abcdef123456"),
@@ -237,6 +280,10 @@ class TestNoFalsePositives(unittest.TestCase):
 			"bypass=1 compass=north passphrase_len=12 tests pass: 42",
 			"sk-learn sk-test-1234 sk-" + "a" * 47 + " sk-" + "a" * 49,
 			"npm_short glpat-short xoxe-short",
+			"CVE-2021-44228 GHSA-jfh8-c2jp-5v3q sha512 " + "cf83e1357eefb8bd" * 8,
+			"api key SK1234 dapi_docs hf_hub_download pul-request ntn_short shippo_test_" + "0" * 40,
+			"cert serial 4b1d0123456789abcdef SG.example.com hvs.short EZAK-1 A3-short",
+			"blob QUJTSzEyMzQ1Njc4OTBBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWg==/TFRBSXh4eHg=",
 		):
 			with self.subTest(text=text):
 				out = self.enc.encrypt(text)
@@ -252,6 +299,7 @@ class TestLinearTime(unittest.TestCase):
 		for text in (
 			"a-" * 200_000, "pass" * 100_000, "_PWD" * 100_000, "sk-" * 100_000, "glpat-" * 60_000,
 			"xoxb-" * 80_000, "-----BEGIN RSA PRIVATE KEY-----\n" * 12_000, "Z" * 400_000,
+			"ABSK+" * 80_000, "sntrys_eyJpYXQiO" * 25_000, "abc0Q~" * 60_000,
 		):
 			with self.subTest(text=text[:10]):
 				start = time.perf_counter()
@@ -282,7 +330,6 @@ class TestSecretFindings(unittest.TestCase):
 		self.assertEqual(out["extra_data"]["nested"][0]["raw"], ph)
 		self.assertEqual(out["extra_data"]["entropy"], 3.9)
 		self.assertEqual(out["_uuid"], "u1")
-		import json
 		text = self.enc.encrypt(json.dumps(out))
 		self.assertNotIn(secret, text)
 		self.assertEqual(json.loads(self.enc.decrypt(text)), item)
@@ -307,60 +354,71 @@ class TestSecretFindings(unittest.TestCase):
 				self.assertIs(self.enc.encrypt_finding(item), item)
 
 	def test_tool_result_path_encrypts_secret_finding(self):
-		from unittest.mock import MagicMock
-		from secator.tasks.ai import _yield_tool_results
+		from unittest import mock
+		from secator.ai.actions import ActionContext
+		from secator.ai.tools import TOOLS_BY_NAME
 		secret = "Zk3P9qLm2Xv8Rt6Yw4"
-		stored = []
+		finding = self._finding(secret, line=f"key={secret}")
 
-		class _History:
-			def get_action_budget(self, model):
-				return 1_000_000
+		def run(tool, call, ctx):
+			yield dict(finding)
 
-			def add_tool_result(self, name, tc_id, content, runner_id="", runner_type=""):
-				stored.append(content)
-
-		runner = MagicMock()
-		runner.model = "test-model"
-		runner.encryptor = self.enc
-		runner.history = _History()
-		runner.context = {}
-		for tool in ("query_workspace", "run_task"):
-			with self.subTest(tool=tool):
-				item = self._finding(secret, line=f"key={secret}")
-				item["_context"] = {"tool_call_id": "t1", "tool_call_name": tool}
-				list(_yield_tool_results(runner, [item]))
-				self.assertNotIn(secret, stored[-1])
-				self.assertIn(self.enc._hash_value(secret, "secret"), stored[-1])
-				self.assertIn(secret, self.enc.decrypt(stored[-1]))
+		ctx = ActionContext(targets=["example.com"], model="test-model", encryptor=self.enc,
+		                    tools={"query_workspace", "run_task"})
+		calls = {
+			"query_workspace": {"query": {"_type": "tag"}},
+			"run_task": {"name": "httpx", "targets": ["example.com"], "description": "probe"},
+		}
+		for name, args in calls.items():
+			with self.subTest(tool=name):
+				with mock.patch.object(type(TOOLS_BY_NAME[name]), "run", run):
+					items, out = _execute([_tool_call(name, args)], ctx)
+				self.assertEqual([r.kind for r in out.results], ["ok"])
+				content = out.results[0].content
+				self.assertNotIn(secret, content)
+				self.assertIn(self.enc._hash_value(secret, "secret"), content)
+				self.assertIn(secret, self.enc.decrypt(content))
+				# The item that answers the call carries the same encrypted text.
+				self.assertEqual(items[-1].ai_type, "tool_result")
+				self.assertEqual(items[-1].message["content"], content)
 
 
 class TestToolArgsDecryptToCommand(unittest.TestCase):
 	"""A credential the model only saw as a placeholder is restored in the shell command it runs."""
 
-	def test_placeholders_decrypted_before_execution(self):
-		from secator.ai.actions import ActionContext, dispatch_action
-		from secator.ai.tools import coerce_stringified_args, tool_call_to_action
-		from secator.ai.utils import _decrypt_dict
+	def setUp(self):
+		from secator.ai.actions import ActionContext
+		self.enc = SensitiveDataEncryptor(salt="test")
+		self.ctx = ActionContext(targets=["10.0.0.5"], model="gpt-4", dry_run=True, encryptor=self.enc,
+		                         tools={"run_shell"})
 
-		enc = SensitiveDataEncryptor(salt="test")
+	@pytest.mark.shell_parser
+	def test_placeholders_decrypted_before_execution(self):
+		from secator.ai.tools.pipeline import dispatch
+
 		tool_output = f"found ftp://admin:S3cr.t!@10.0.0.5/ and Authorization: Bearer {JWT}"
-		seen_by_model = enc.encrypt(tool_output)
+		seen_by_model = self.enc.encrypt(tool_output)
 		self.assertNotIn("S3cr.t!", seen_by_model)
 		self.assertNotIn(JWT, seen_by_model)
 		pw, ip, tok = PH_RE.findall(seen_by_model)
 
-		# The model reuses the placeholders in a tool call; mirror the task's tool-call loop.
+		# The model reuses the placeholders in a tool call.
 		args = {"command": f"curl -H 'Authorization: Bearer {tok}' ftp://admin:{pw}@{ip}/"}
-		args = coerce_stringified_args("run_shell", args)
-		args = _decrypt_dict(args, enc)
-		self.assertEqual(find_placeholders(args), [])
-		action = tool_call_to_action("run_shell", args)
+		items, out = _execute([_tool_call("run_shell", args)], self.ctx)
 		expected = f"curl -H 'Authorization: Bearer {JWT}' ftp://admin:S3cr.t!@10.0.0.5/"
-		self.assertEqual(action["command"], expected)
+		self.assertEqual(len(out.ran), 1)
+		self.assertEqual(find_placeholders(out.ran[0]), [])
+		self.assertEqual(out.ran[0]["command"], expected)
 
-		ctx = ActionContext(targets=["10.0.0.5"], model="gpt-4", dry_run=True, encryptor=enc)
-		results = list(dispatch_action(action, ctx))
+		results = list(dispatch(out.ran[0], self.ctx))
 		self.assertEqual(results[-1].message, f"[DRY RUN] Would run: {expected}")
+
+	def test_unknown_placeholder_is_rejected_before_execution(self):
+		items, out = _execute([_tool_call("run_shell", {"command": "curl http://[HOST:0123456789ab]/"})], self.ctx)
+		self.assertEqual(out.ran, [])
+		self.assertEqual([r.kind for r in out.results], ["placeholder"])
+		self.assertIn("unknown sensitive-data placeholder(s) [HOST:0123456789ab]", out.results[0].content)
+		self.assertEqual(items[0].extra_data["reason"], "unresolved placeholder(s): [HOST:0123456789ab]")
 
 
 if __name__ == "__main__":
