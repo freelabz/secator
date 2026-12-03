@@ -5,4 +5,3 @@ description: "Record HTTP requests / responses and take screenshots"
 opts:
     screenshot: true
     store_responses: true
-    no_sandbox: true
