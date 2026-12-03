@@ -324,3 +324,11 @@ class TestTree(unittest.TestCase):
 		self.assertIn('stealth', tasks['nmap']['applicable_profiles'])
 		self.assertIn('http_record', tasks['httpx']['applicable_profiles'])
 		self.assertNotIn('http_record', tasks['grype']['applicable_profiles'])
+
+	def test_profile_descriptions_say_what_they_change(self):
+		# A profile description is its help text: it must say more than the name.
+		filler = {'scan', 'profile', 'mode'}
+		for profile in get_configs_by_type('profile'):
+			words = set(str(profile.description or '').lower().replace('-', ' ').split())
+			with self.subTest(profile=profile.name):
+				self.assertTrue(words - filler - {profile.name}, profile.description)
