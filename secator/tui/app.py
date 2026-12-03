@@ -134,7 +134,7 @@ class TUIApp(App):
 	   so the delimiter doesn't move (hidden otherwise) */
 	#choice-host {
 		border: none; border-top: solid #47516b; background: transparent;
-		height: auto; display: none; padding: 1 1 0 1;
+		height: auto; display: none; padding: 0 1;
 		border-title-align: right; border-title-color: #6b7187; border-title-background: transparent;
 	}
 	/* the top rule lights up in the accent colour while the prompt has focus */

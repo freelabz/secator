@@ -4,6 +4,7 @@ The input block is compact: top rule, the prompt line(s), bottom rule, then the 
 the very next row. No blank padding rows anywhere in that block, at any terminal width.
 """
 import asyncio
+import threading
 
 import pytest
 
@@ -42,6 +43,16 @@ async def _layout_body(width, text=""):
 		# both rules span the full width
 		assert app.query_one("#input-box").region.width == width
 		assert app.query_one("#meta-bar").region.width == width
+		# same 1-column gutter for the status line, the caret and the bar; the placeholder
+		# (shown only while the input is empty and unfocused) lines up with the input text
+		assert app.query_one("#status").content_region.x == 1
+		assert app.query_one("#meta-left").content_region.x == 1
+		assert app.query_one("#input-caret").region.x == 0
+		if not text:
+			app.set_focus(None)
+			await pilot.pause(0.1)
+			assert (app.query_one("#input-placeholder").content_region.x
+				== app.query_one("#prompt-input").content_region.x)
 
 
 @pytest.mark.parametrize("width", [80, 120, 190])
@@ -59,11 +70,29 @@ async def _resize_body():
 		await pilot.pause(0.05)
 		await pilot.resize_terminal(80, 24)
 		await pilot.pause(0.1)
-		box_y, box_h = app.query_one("#input-box").region.y, app.query_one("#input-box").region.height
+		box = app.query_one("#input-box").region
 		meta = app.query_one("#meta-bar").region
-		assert box_h == 2 and meta.y == box_y + box_h and meta.height == 2
+		assert box.height == 2 and meta.y == box.bottom and meta.height == 2
 		assert meta.width == 80 and meta.y + meta.height == 24
 
 
 def test_input_block_stays_compact_after_resize():
 	asyncio.run(_resize_body())
+
+
+async def _choice_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 30)) as pilot:
+		await pilot.pause(0.05)
+		app._show_prompt("Pick one", (threading.Event(), {}, ["a", "b"], "stopped"), False)
+		await pilot.pause(0.1)
+		host = app.query_one("#choice-host")
+		meta = app.query_one("#meta-bar").region
+		assert host.display is True and app.query_one("#input-box").display is False
+		# the first row under the choice box's rule is content, not padding
+		assert host.content_region.y == host.region.y + 1
+		assert meta.y == host.region.bottom and meta.y + meta.height == app.size.height
+
+
+def test_choice_box_is_compact_above_the_bar():
+	asyncio.run(_choice_body())
