@@ -588,6 +588,23 @@ class TestCli(unittest.TestCase):
 		assert result.exit_code == 1
 		assert 'Cannot run this command in offline mode' in result.output
 
+	@mock.patch('secator.cli._refresh_data_files')
+	@mock.patch('secator.cli.metadata', return_value=mock.Mock(get_all=lambda _: ['worker', 'ai', 'redis']))
+	@mock.patch('secator.cli.Command.execute')
+	@mock.patch.dict('secator.cli.ADDONS_ENABLED', {'worker': True, 'api': True, 'ai': True, 'redis': False}, clear=True)
+	@mock.patch('secator.cli.get_version_info', return_value={'status': 'outdated', 'latest_version': '9.9.9'})
+	def test_update_keeps_addon_extras(self, _, mock_execute, *__):
+		from secator.cli import CONFIG
+		mock_execute.return_value.return_code = 0
+		offline_mode, CONFIG.offline_mode = CONFIG.offline_mode, False
+		try:
+			with mock.patch('secator.cli.sys.executable', '/usr/bin/python3'):
+				result = self.runner.invoke(cli, ['update'])
+		finally:
+			CONFIG.offline_mode = offline_mode
+		assert result.exit_code == 0, result.output
+		mock_execute.assert_called_once_with('/usr/bin/python3 -m pip install secator[worker,ai]==9.9.9')
+
 	def test_health_command(self):
 		result = self.runner.invoke(cli, ['health'])
 		assert result.exit_code == 1
