@@ -1,0 +1,69 @@
+"""AI TUI bottom-block layout tests.
+
+The input block is compact: top rule, the prompt line(s), bottom rule, then the meta bar on
+the very next row. No blank padding rows anywhere in that block, at any terminal width.
+"""
+import asyncio
+
+import pytest
+
+pytest.importorskip("textual")
+
+from secator.tui.ai import AITUI  # noqa: E402
+
+
+def _rows(app):
+	"""(top, height) of the status line, input box, prompt and meta bar."""
+	return {wid: (app.query_one(wid).region.y, app.query_one(wid).region.height)
+		for wid in ("#status", "#input-box", "#prompt-input", "#meta-bar")}
+
+
+async def _layout_body(width, text=""):
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(width, 30)) as pilot:
+		await pilot.pause(0.05)
+		app._set_session_name("demo session")
+		app._set_meta(False, "auto", True, 19, False, None, model="some-model", workspace="demo")
+		app._set_status("thinking", spinning=False)
+		app.query_one("#prompt-input").text = text
+		await pilot.pause(0.1)
+		lines = text.count("\n") + 1
+		rows = _rows(app)
+		status_y, _ = rows["#status"]
+		box_y, box_h = rows["#input-box"]
+		prompt_y, prompt_h = rows["#prompt-input"]
+		meta_y, meta_h = rows["#meta-bar"]
+		assert box_y == status_y + 1                      # top rule right under the status line
+		assert (prompt_y, prompt_h) == (box_y + 1, lines)  # prompt line(s) right under the top rule
+		assert box_h == 1 + lines                         # rule + prompt, no padding rows
+		assert meta_y == box_y + box_h                    # bottom rule right under the prompt
+		assert meta_h == 2                                # bottom rule + the bar, no blank row
+		assert meta_y + meta_h == app.size.height         # the bar is the last row
+		# both rules span the full width
+		assert app.query_one("#input-box").region.width == width
+		assert app.query_one("#meta-bar").region.width == width
+
+
+@pytest.mark.parametrize("width", [80, 120, 190])
+def test_input_block_is_compact(width):
+	asyncio.run(_layout_body(width))
+
+
+def test_input_block_grows_with_multiline_input():
+	asyncio.run(_layout_body(120, "one\ntwo\nthree"))
+
+
+async def _resize_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(190, 30)) as pilot:
+		await pilot.pause(0.05)
+		await pilot.resize_terminal(80, 24)
+		await pilot.pause(0.1)
+		box_y, box_h = app.query_one("#input-box").region.y, app.query_one("#input-box").region.height
+		meta = app.query_one("#meta-bar").region
+		assert box_h == 2 and meta.y == box_y + box_h and meta.height == 2
+		assert meta.width == 80 and meta.y + meta.height == 24
+
+
+def test_input_block_stays_compact_after_resize():
+	asyncio.run(_resize_body())
