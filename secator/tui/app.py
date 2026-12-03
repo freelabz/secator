@@ -971,7 +971,8 @@ class TUIApp(App):
 		for hints in ((" [#5b6070](shift+tab)[/]", " [#5b6070](ctrl+t)[/]"), ("", "")):
 			left_text = Text.from_markup(
 				f"{danger}{hints[0]}   [#3a4150]·[/]   {mode_seg}{hints[1]}{workspace}{extra}")
-			if left_text.cell_len <= left.parent.content_size.width - right_text.cell_len:
+			# the right side's gap (its padding) counts too
+			if left_text.cell_len <= left.parent.content_size.width - right_text.cell_len - right.styles.gutter.width:
 				break
 		left.update(left_text)
 		right.update(right_text)

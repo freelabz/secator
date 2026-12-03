@@ -96,3 +96,24 @@ async def _choice_body():
 
 def test_choice_box_is_compact_above_the_bar():
 	asyncio.run(_choice_body())
+
+
+async def _hints_fit_body(width):
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(width, 30)) as pilot:
+		await pilot.pause(0.05)
+		app._set_meta(False, "auto", True, 19, False, None, model="some-model", workspace="demo")
+		await pilot.pause(0.1)
+		left = app.query_one("#meta-left")
+		right = app.query_one("#meta-right")
+		shown = str(left.render())
+		# the left text is never cut by the right side (incl. its gap): either it fits whole,
+		# or the key hints were dropped to make it fit
+		assert len(shown) <= left.content_region.width
+		assert "…" not in shown
+		assert left.region.right <= right.region.x
+
+
+@pytest.mark.parametrize("width", [100, 111, 112, 113, 120])
+def test_meta_bar_hints_fit_next_to_the_right_side(width):
+	asyncio.run(_hints_fit_body(width))
