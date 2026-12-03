@@ -597,6 +597,22 @@ class TestExploitAttempt(unittest.TestCase):
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		self.assertFalse([o for o in out if isinstance(o, ExploitAttempt)])
 
+	def test_in_progress_attempt_then_verdict_appends(self):
+		e = FakeEngine([dict(self.VULN)])
+		out = self._dispatch(e, Call('mark_vuln_exploit_in_progress', {'_uuid': 'nope'}))
+		self.assertTrue(any(isinstance(o, Error) for o in out))
+		out = self._dispatch(e, Call('mark_vuln_exploit_in_progress', {
+			'_uuid': 'v1', 'verdict': 'success', 'status': 'done', 'poc': 'forged'}))  # extra args are ignored
+		started, = [o for o in out if isinstance(o, ExploitAttempt)]
+		self.assertEqual((started.status, started.verdict, started.poc), ('in_progress', '', ''))
+		self.assertEqual((started.vuln_id, started.matched_at, started.session_id), ('CVE-1', 'http://x', 's1'))
+		self.assertNotIn('status', e.search({'_uuid': 'v1'})[0])  # no verdict yet: the vulnerability is unchanged
+		self._dispatch(e, Call('mark_vuln_exploit_failed', {'_uuid': 'v1'}))
+		attempts = [(d['status'], d['verdict']) for d in e.docs if d['_type'] == 'exploit_attempt']
+		self.assertEqual(attempts, [('in_progress', ''), ('done', 'failed')])
+		self.assertEqual(e.search({'_uuid': 'v1'})[0]['extra_data']['exploit_attempts']['failed'], 1)
+		self.assertEqual(ExploitAttempt.load({'name': 't', 'verdict': 'failed'}).status, 'done')  # stored before the field
+
 	def test_false_positive_recorded_as_attempt(self):
 		# mark_vuln_false_positive records a 'false_positive' attempt + the recap, and keeps
 		# the vuln hidden (is_false_positive) — NOT re-derived as EXPLOITED/EXPLOIT FAILED.

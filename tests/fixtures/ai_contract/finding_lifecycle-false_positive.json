@@ -369,6 +369,7 @@
     "is_false_positive": false,
     "matched_at": "http://127.0.0.1:<PORT>/admin",
     "name": "Golden vuln",
+    "status": "done",
     "stored": "yes"
    },
    {
@@ -419,6 +420,7 @@
       "poc": "",
       "reason": "Not reproducible",
       "session_id": "sess-finding_lifecycle-false_positive",
+      "status": "done",
       "tags": [],
       "technique": "",
       "tool": "",
@@ -511,7 +513,8 @@
          "_type": "exploit_attempt",
          "is_false_positive": false,
          "matched_at": "http://127.0.0.1:<PORT>/admin",
-         "name": "Golden vuln"
+         "name": "Golden vuln",
+         "status": "done"
         }
        ],
        "status": "success",
@@ -577,6 +580,7 @@
       "get_runner",
       "list_runners",
       "mark_vuln_exploit_failed",
+      "mark_vuln_exploit_in_progress",
       "mark_vuln_exploited",
       "mark_vuln_false_positive",
       "mark_vuln_fixed",

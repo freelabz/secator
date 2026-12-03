@@ -380,9 +380,9 @@ class AddFinding(BaseTool):
 		# An attempt carries a verdict: only the mark_vuln_* tools record one, with the proof they require.
 		if finding_type == "exploit_attempt":
 			raise ToolError(
-				"Cannot add an exploit_attempt directly — use mark_vuln_exploited (success) or "
-				"mark_vuln_exploit_failed (failed/partial): they record the attempt and derive the "
-				"vulnerability's status.")
+				"Cannot add an exploit_attempt directly — use mark_vuln_exploit_in_progress when you start, "
+				"then mark_vuln_exploited (success) or mark_vuln_exploit_failed (failed/partial): they record "
+				"the attempt and derive the vulnerability's status.")
 		# The fields come nested under `fields`; what a model put next to it is merged in, `fields` wins.
 		nested = call.get("fields")
 		data = {k: v for k, v in call.items() if k not in ("_type", "fields")}

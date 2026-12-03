@@ -7,7 +7,8 @@ from secator.ai.tools.subagent import RunSubagent
 from secator.ai.tools.shell import RunShell
 from secator.ai.tools.runner_admin import ListRunners, GetRunner, StopRunner
 from secator.ai.tools.findings import QueryWorkspace, AddFinding, UpdateFinding, AddNote
-from secator.ai.tools.verdicts import MarkVulnExploited, MarkVulnFalsePositive, MarkVulnFixed, MarkVulnExploitFailed
+from secator.ai.tools.verdicts import (
+	MarkVulnExploited, MarkVulnExploitInProgress, MarkVulnFalsePositive, MarkVulnFixed, MarkVulnExploitFailed)
 from secator.ai.tools.web import FetchUrl
 from secator.ai.tools.search import WebSearch
 from secator.ai.tools.session import UpdatePlan, ChangeMode, Stop, STOP_TOOL_SCHEMA_SIMPLE  # noqa: F401
@@ -15,8 +16,9 @@ from secator.ai.tools.jobs import CheckBackgroundJobs, CancelBackgroundJob
 
 for _tool in (
 		RunTask, RunSubagent, RunWorkflow, RunShell, QueryWorkspace, AddFinding, MarkVulnExploited,
-		MarkVulnFalsePositive, MarkVulnFixed, MarkVulnExploitFailed, UpdateFinding, AddNote, FetchUrl, UpdatePlan,
-		WebSearch, ListRunners, GetRunner, StopRunner, ChangeMode, CheckBackgroundJobs, CancelBackgroundJob, Stop):
+		MarkVulnFalsePositive, MarkVulnFixed, MarkVulnExploitFailed, MarkVulnExploitInProgress, UpdateFinding, AddNote,
+		FetchUrl, UpdatePlan, WebSearch, ListRunners, GetRunner, StopRunner, ChangeMode, CheckBackgroundJobs,
+		CancelBackgroundJob, Stop):
 	_add(_tool())
 
 STOP_TOOL_SCHEMA = Stop.schema

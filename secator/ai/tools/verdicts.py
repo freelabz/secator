@@ -233,6 +233,29 @@ class MarkVulnExploitFailed(_MarkVuln):
 	}, ["_uuid"])
 
 
+class MarkVulnExploitInProgress(BaseTool):
+	"""Record that an exploit attempt on a vulnerability started: an attempt in progress, with no verdict."""
+	name = "mark_vuln_exploit_in_progress"
+	auto_allow = True
+	schema = _function("mark_vuln_exploit_in_progress", (
+		"Record that you START exploiting an EXISTING vulnerability, identified by the `_uuid` from "
+		"query_workspace results. Call it once when you start on it; then record the verdict with "
+		"mark_vuln_exploited / mark_vuln_exploit_failed / mark_vuln_false_positive."
+	), {"_uuid": _uuid_schema("in progress")}, ["_uuid"])
+
+	def run(self, call, ctx):
+		uuid = str(call.get("_uuid") or "").strip()
+		vuln = _lookup_finding(ctx, uuid) if uuid else None
+		if not vuln or vuln.get("_type") != "vulnerability":
+			raise ToolError(_NO_VULN.format(uuid))
+		attempt = ExploitAttempt(
+			name=vuln.get("name") or "exploit attempt", verdict="", status="in_progress",
+			vuln_name=vuln.get("name") or "", vuln_id=vuln.get("id") or "", matched_at=vuln.get("matched_at") or "",
+			vulnerability_uuid=uuid, session_id=ctx.context.get("session_id") or ctx.session_id, agent=ctx.model)
+		yield attempt
+		yield Ai(content=f"Exploiting {attempt.name}.", ai_type=self.name)
+
+
 class MarkVulnFalsePositive(_MarkVuln):
 	name = "mark_vuln_false_positive"
 	verdict = "false_positive"
