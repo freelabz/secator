@@ -469,7 +469,8 @@ class TestWorkerLossRetryCap(unittest.TestCase):
 
 	def test_abandon_task_persists_failure_error_to_store(self):
 		"""Abandoning returns topology-only, persisting a self-owned FAILURE Error to the store
-		(not the payload) so the chord proceeds and the failure is still queryable."""
+		(not the payload) so the chord proceeds and the failure is still queryable. The stored doc
+		ends FAILURE and done, and keeps what the lost attempt saved in its context."""
 		import tempfile
 		from pathlib import Path
 		from secator.tasks import httpx
@@ -485,9 +486,14 @@ class TestWorkerLossRetryCap(unittest.TestCase):
 		CONFIG.addons.sqlite.path = str(Path(tmp) / 'test.db')
 		sqlite_mod._conns.clear()
 		try:
-			ctx = {'drivers': ['sqlite'], 'workspace_id': 'ws', 'workspace_name': 'ws'}
-			ret = abandon_task('httpx', ['example.com'], {'context': ctx}, delivery_count=2)
+			ctx = {'drivers': ['sqlite'], 'workspace_id': 'ws', 'workspace_name': 'ws', 'task_id': 'run-1'}
+			lost = httpx(['example.com'], sync=True, context=dict(ctx))  # lost attempt saves usage, never ends
+			lost.context['ai_tokens'] = 120
+			lost.mark_started()
+			ret = abandon_task('httpx', ['example.com'], {'context': dict(ctx)}, delivery_count=2)
 			self.assertEqual(ret, [])  # topology-only return
+			doc = SqliteBackend(workspace_id='ws').get_runner('run-1', 'task')
+			self.assertEqual((doc['status'], doc['done'], doc['context']['ai_tokens']), ('FAILURE', True, 120))
 			errors = SqliteBackend(workspace_id='ws').search({'_type': 'error'})
 			self.assertEqual(len(errors), 1)
 			# Message separates delivery attempts (broker redeliveries) from the retry cap, so it

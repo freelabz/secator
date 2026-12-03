@@ -18,6 +18,7 @@ from secator.celery_signals import setup_handlers
 from secator.definitions import IN_WORKER
 from secator.config import CONFIG
 from secator.output_types import Error, Info, Target as TargetOutput, Warning as WarningOutput
+from secator.query import QueryEngine
 from secator.rich import console
 from secator.runners import Scan, Task, Workflow
 from secator.runners._helpers import resolve_task_queue, run_extractors
@@ -307,6 +308,14 @@ def abandon_task(name, targets, opts, delivery_count=None):
 	"""
 	opts['sync'] = True
 	task_cls = Task.get_task_class(name)
+	# Drivers rewrite the whole runner doc, context included: restore what the lost attempt saved
+	# (e.g. usage counters) or the abandoned doc erases it.
+	context = opts['context']
+	runner_id = context.get('task_chunk_id') or context.get('task_id')
+	saved = runner_id and QueryEngine(context.get('workspace_id'), context=context).get_runner(runner_id, 'task')
+	saved_context = (saved or {}).get('context') or {}
+	if saved_context.get('task_chunk_id') == context.get('task_chunk_id'):  # not one of its chunks' docs
+		opts['context'] = {**saved_context, **context}
 	task = task_cls(targets, **opts)
 	# An abandoned task spawned no children. A task that is a node of a workflow/scan
 	# inherits run_opts['has_children']=True from its parent; the normal run path overwrites
