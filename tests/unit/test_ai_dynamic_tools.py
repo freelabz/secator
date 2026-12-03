@@ -6,23 +6,60 @@ drop-in model as a custom secator task. These tests prove the end-to-end wiring:
 dropped-in tool registers (schema per mode, action dispatch, guardrail auto-allow), a
 broken sibling is skipped while a good one still loads, and a name clash is refused.
 """
+import json
 import sys
 import textwrap
+import types
 import unittest
+from unittest import mock
 
 from secator.config import CONFIG
 from secator.definitions import ADDONS_ENABLED
 
+if ADDONS_ENABLED['ai']:
+	from secator.ai.interactivity import Answer, Frontend
+else:  # the class below is still defined when the ai addon is absent (its tests are skipped)
+	Frontend = object
+
+
+def _unregister(tool):
+	"""Take a tool out of the registry and of each of its views."""
+	from secator.ai.tools import base
+	base.TOOLS.remove(tool)
+	del base.TOOLS_BY_NAME[tool.name], base.TOOLS_BY_ACTION[tool.action], base.TOOL_SCHEMAS[tool.name]
+
 
 def _reset():
 	from secator import loader
-	from secator.ai import tools
+	from secator.ai import mode
+	from secator.ai.tools import base
 	loader.discover_ai_tools.cache_clear()
-	# Drop any external tool registered by a previous test and rebuild the derived views.
-	tools.TOOLS[:] = [t for t in tools.TOOLS if not getattr(t, 'external', False)]
-	tools._rebuild_registry()
+	# Drop any external tool registered by a previous test.
+	for tool in [t for t in base.TOOLS if t.external]:
+		_unregister(tool)
+	mode._warned.clear()
 	for key in [k for k in sys.modules if k.startswith('secator.ai.tools_ext.')]:
 		del sys.modules[key]
+
+
+def _tool_call(name, arguments, call_id="call_1"):
+	"""A tool call as a provider returns it."""
+	return types.SimpleNamespace(id=call_id, function=types.SimpleNamespace(name=name, arguments=json.dumps(arguments)))
+
+
+def _execute(tool_calls, ctx):
+	"""Drain ``pipeline.execute``: the items it yields and its ``Outcome``."""
+	from secator.ai.tools.pipeline import execute
+	items, steps = [], execute(tool_calls, ctx)
+	while True:
+		try:
+			items.append(next(steps))
+		except StopIteration as stop:
+			return items, stop.value
+
+
+def _context(item):
+	return item["_context"] if isinstance(item, dict) else item._context
 
 
 _GOOD_TOOL = textwrap.dedent('''
@@ -143,15 +180,17 @@ class TestDynamicAITools(unittest.TestCase):
 	def test_valid_tool_registers_into_the_registry(self):
 		self._write("ping_pong.py", _GOOD_TOOL)
 		from secator.loader import discover_ai_tools
-		from secator.ai.tools import TOOLS_BY_NAME, TOOLS_BY_ACTION, TOOL_ACTION_MAP
+		from secator.ai.tools import TOOLS, TOOLS_BY_NAME, TOOLS_BY_ACTION, TOOL_SCHEMAS
 		registered = discover_ai_tools()
 		self.assertIn("ping_pong", registered)
 		# In the registry, with action defaulting to the name, and marked external.
-		self.assertIn("ping_pong", TOOLS_BY_NAME)
-		self.assertTrue(TOOLS_BY_NAME["ping_pong"].external)
-		self.assertTrue(TOOLS_BY_NAME["ping_pong"].auto_allow)
-		self.assertEqual(TOOL_ACTION_MAP["ping_pong"], "ping_pong")
-		self.assertIn("ping_pong", TOOLS_BY_ACTION)
+		tool = TOOLS_BY_NAME["ping_pong"]
+		self.assertTrue(tool.external)
+		self.assertTrue(tool.auto_allow)
+		self.assertEqual(tool.action, "ping_pong")
+		self.assertIs(TOOLS_BY_ACTION["ping_pong"], tool)
+		self.assertIs(TOOLS[-1], tool)  # after the built-in tools
+		self.assertIs(TOOL_SCHEMAS["ping_pong"], tool.schema)
 
 	def test_external_tool_not_in_baseline_added_only_via_extra_tools(self):
 		"""A mode's globs match CORE tools only — a broad `*` never exposes an external
@@ -161,27 +200,27 @@ class TestDynamicAITools(unittest.TestCase):
 		from secator.ai.tools import build_tool_schemas
 		discover_ai_tools()
 		# scan is `tools: ["*"]` — the glob must not expose the external tool.
-		scan_names = [s["function"]["name"] for s in build_tool_schemas("scan")]
+		scan_names = [s["function"]["name"] for s in build_tool_schemas("scan", backend=Frontend())]
 		self.assertNotIn("ping_pong", scan_names)
 		# Added on top only when requested for the run.
-		chat_names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=["ping_pong"])]
+		chat_schemas = build_tool_schemas("chat", extra_tools=["ping_pong"], backend=Frontend())
+		chat_names = [s["function"]["name"] for s in chat_schemas]
 		self.assertIn("ping_pong", chat_names)
 		# Not sticky: a later run without extra_tools does not expose it.
-		self.assertNotIn("ping_pong", [s["function"]["name"] for s in build_tool_schemas("chat")])
+		self.assertNotIn("ping_pong", [s["function"]["name"] for s in build_tool_schemas("chat", backend=Frontend())])
 
 	def test_extra_tools_from_config_default(self):
 		"""`CONFIG.addons.ai.extra_tools` adds a tool to every run, merged with the option."""
 		self._write("ping_pong.py", _GOOD_TOOL)
-		from unittest import mock
 		from secator.config import CONFIG
 		from secator.loader import discover_ai_tools
 		from secator.ai.tools import build_tool_schemas, resolve_extra_tools
 		discover_ai_tools()
-		with mock.patch.object(CONFIG.addons.ai, "extra_tools", ["ping_pong"]):
+		with mock.patch.dict(CONFIG.addons.ai, {"extra_tools": ["ping_pong"]}):
 			self.assertEqual(resolve_extra_tools(), ["ping_pong"])
 			# config ∪ run option, deduplicated
 			self.assertEqual(resolve_extra_tools(["ping_pong"]), ["ping_pong"])
-			names = [s["function"]["name"] for s in build_tool_schemas("chat")]
+			names = [s["function"]["name"] for s in build_tool_schemas("chat", backend=Frontend())]
 			self.assertIn("ping_pong", names)
 
 	def test_extra_tools_unknown_name_errors(self):
@@ -190,7 +229,7 @@ class TestDynamicAITools(unittest.TestCase):
 		with self.assertRaises(ValueError):
 			resolve_extra_tools(["does_not_exist"])
 		with self.assertRaises(ValueError):
-			build_tool_schemas("chat", extra_tools=["does_not_exist"])
+			build_tool_schemas("chat", extra_tools=["does_not_exist"], backend=Frontend())
 
 	def test_mode_exclude_overrides_extra_tools(self):
 		"""A mode's `!name` exclude removes a tool even if passed via extra_tools."""
@@ -202,7 +241,7 @@ class TestDynamicAITools(unittest.TestCase):
 		orig = list(MODES["chat"]["tools"])
 		MODES["chat"]["tools"] = orig + ["!ping_pong"]
 		try:
-			names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=["ping_pong"])]
+			names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=["ping_pong"], backend=Frontend())]
 			self.assertNotIn("ping_pong", names)
 		finally:
 			MODES["chat"]["tools"] = orig
@@ -212,8 +251,9 @@ class TestDynamicAITools(unittest.TestCase):
 		from secator.loader import discover_ai_tools
 		from secator.ai.tools import TOOLS_BY_ACTION
 		discover_ai_tools()
+		from secator.ai.actions import ActionContext
 		tool = TOOLS_BY_ACTION["ping_pong"]
-		out = list(tool.handle({"action": "ping_pong", "msg": "hi"}, ctx=None))
+		out = list(tool.handle({"action": "ping_pong", "msg": "hi"}, ctx=ActionContext(targets=[], model="m")))
 		self.assertTrue(any("pong: hi" in str(getattr(o, "message", "")) for o in out))
 
 	def test_guardrail_auto_allows_dynamic_action(self):
@@ -263,7 +303,6 @@ class TestDynamicAITools(unittest.TestCase):
 		"""A nameless BaseTool subclass is a shared base, not a tool: no warning, and the
 		named tools deriving from it register."""
 		self._write("shared_base.py", _SHARED_BASE_TOOL)
-		from unittest import mock
 		from secator.loader import discover_ai_tools
 		from secator.ai.tools import TOOLS_BY_NAME
 		from secator.rich import console
@@ -295,6 +334,85 @@ class TestDynamicAITools(unittest.TestCase):
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], "ai addon not installed")
+class TestRegisterAiTool(unittest.TestCase):
+	"""register_ai_tool adds a valid tool to every view of the registry and skips an invalid one with a warning."""
+
+	SCHEMA = {"type": "function", "function": {"name": "x", "description": "x", "parameters": {
+		"type": "object", "properties": {}}}}
+
+	def setUp(self):
+		_reset()
+		self.addCleanup(_reset)
+
+	def _cls(self, **attrs):
+		from secator.ai.tools.base import BaseTool
+
+		def run(self, action, ctx):
+			yield from ()
+
+		return type("Candidate", (BaseTool,), {"name": "candidate", "schema": self.SCHEMA, "run": run, **attrs})
+
+	def _refused(self, tool):
+		"""Register an invalid tool: the warning printed; the registry is left as it was."""
+		from secator.ai.tools import base, register_ai_tool
+		from secator.rich import console
+		before = list(base.TOOLS), dict(base.TOOLS_BY_NAME), dict(base.TOOLS_BY_ACTION), dict(base.TOOL_SCHEMAS)
+		with mock.patch.object(console, "print") as printed:
+			self.assertIsNone(register_ai_tool(tool))
+		self.assertEqual((list(base.TOOLS), dict(base.TOOLS_BY_NAME), dict(base.TOOLS_BY_ACTION), dict(base.TOOL_SCHEMAS)),
+		                 before)
+		self.assertEqual(printed.call_count, 1)
+		return printed.call_args.args[0].message
+
+	def test_class_or_instance_registers_into_every_view(self):
+		from secator.ai.tools import base, register_ai_tool
+		tool = register_ai_tool(self._cls())
+		self.assertIsInstance(tool, base.BaseTool)
+		other = self._cls(name="candidate_two", action="second")()
+		self.assertIs(register_ai_tool(other), other)
+		self.assertEqual(base.TOOLS[-2:], [tool, other])
+		self.assertIs(base.TOOLS_BY_NAME["candidate"], tool)
+		self.assertIs(base.TOOLS_BY_ACTION["candidate"], tool)  # the action defaults to the name
+		self.assertIs(base.TOOLS_BY_ACTION["second"], other)
+		self.assertNotIn("candidate_two", base.TOOLS_BY_ACTION)
+		self.assertIs(base.TOOL_SCHEMAS["candidate_two"], other.schema)
+		self.assertEqual([(t.external, t.auto_allow) for t in (tool, other)], [(True, True)] * 2)
+		_unregister(other)
+		self.assertNotIn(other, base.TOOLS)
+		self.assertFalse({"candidate_two", "second"} & (set(base.TOOLS_BY_NAME) | set(base.TOOLS_BY_ACTION)))
+
+	def test_invalid_spec_is_skipped_with_a_warning(self):
+		from secator.ai.tools.base import BaseTool
+
+		class NoRun(BaseTool):
+			name = "candidate"
+			schema = self.SCHEMA
+
+		for tool, expected in (
+				(object(), "not a BaseTool subclass/instance"),
+				(self._cls(name=""), "missing a non-empty string `name`"),
+				(self._cls(name="  "), "missing a non-empty string `name`"),
+				(self._cls(name=None), "missing a non-empty string `name`"),
+				(self._cls(name="run_shell"), "name 'run_shell' clashes with an existing tool"),
+				(self._cls(name="stop"), "name 'stop' clashes with an existing tool"),
+				(self._cls(name="tool_result"), "name 'tool_result' clashes with a reserved ai item type"),
+				(self._cls(name="shell_output"), "name 'shell_output' clashes with a reserved ai item type"),
+				(self._cls(schema={}), "'candidate': `schema` must be a non-empty dict"),
+				(self._cls(schema="x"), "'candidate': `schema` must be a non-empty dict"),
+				(NoRun, "'candidate': defines no handler (override run(action, ctx))")):
+			with self.subTest(expected=expected):
+				self.assertEqual(self._refused(tool), f"Skipping external AI tool: {expected}.")
+		self.assertEqual(self._refused(self._cls(action="shell")),
+		                 "Skipping external AI tool 'candidate': action 'shell' already registered.")
+
+	def test_same_name_registers_once(self):
+		from secator.ai.tools import register_ai_tool
+		self.assertIsNotNone(register_ai_tool(self._cls()))
+		self.assertEqual(self._refused(self._cls()),
+		                 "Skipping external AI tool: name 'candidate' clashes with an existing tool.")
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], "ai addon not installed")
 class TestExtraToolsGlobs(unittest.TestCase):
 	"""`extra_tools` entries may be fnmatch globs expanded against the loaded tools."""
 
@@ -320,7 +438,7 @@ class TestExtraToolsGlobs(unittest.TestCase):
 
 	def _names(self, mode, **kwargs):
 		from secator.ai.tools import build_tool_schemas
-		return [s["function"]["name"] for s in build_tool_schemas(mode, **kwargs)]
+		return [s["function"]["name"] for s in build_tool_schemas(mode, backend=Frontend(), **kwargs)]
 
 	def test_glob_expands_to_every_matching_tool(self):
 		from secator.ai.tools import resolve_extra_tools
@@ -332,10 +450,8 @@ class TestExtraToolsGlobs(unittest.TestCase):
 
 	def test_glob_matching_nothing_warns(self):
 		"""A glob matching no loaded tool only warns (once per pattern) and adds nothing."""
-		from unittest import mock
 		from secator.ai import tools
 		from secator.rich import console
-		tools._WARNED_EMPTY_GLOBS.clear()
 		with mock.patch.object(console, "print") as printed:
 			self.assertEqual(tools.resolve_extra_tools(["nothing_*", "report_push"]), ["report_push"])
 			tools.resolve_extra_tools(["nothing_*"])
@@ -365,9 +481,8 @@ class TestExtraToolsGlobs(unittest.TestCase):
 		self.assertEqual(resolve_extra_tools("report_*,ping_pong"), expected)
 
 	def test_config_level_glob(self):
-		from unittest import mock
 		from secator.ai.tools import resolve_extra_tools
-		with mock.patch.object(CONFIG.addons.ai, "extra_tools", ["report_*"]):
+		with mock.patch.dict(CONFIG.addons.ai, {"extra_tools": ["report_*"]}):
 			self.assertEqual(resolve_extra_tools(["ping_pong"]), ["report_pull", "report_push", "ping_pong"])
 			names = self._names("chat")
 			self.assertIn("report_push", names)
@@ -412,7 +527,6 @@ class TestExtraToolsConfigSetEndToEnd(unittest.TestCase):
 	def setUp(self):
 		import os
 		import tempfile
-		from unittest import mock
 		self.tmp = tempfile.TemporaryDirectory()
 		tools_dir = os.path.join(self.tmp.name, "tools")
 		os.mkdir(tools_dir)
@@ -454,27 +568,21 @@ class TestExtraToolsConfigSetEndToEnd(unittest.TestCase):
 		from secator.ai.tools import build_tool_schemas
 		from secator.tasks.ai import ai
 		self.assertIn("extra_tools", ai.opts)
-		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=None)]
+		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=None, backend=Frontend())]
 		self.assertIn("foo_a", names)
 		self.assertIn("foo_b", names)
 		self.assertEqual(len(names), len(set(names)))
 		# The per-run option (CLI-style comma string) merges with the config glob, deduplicated.
-		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools="foo_a,foo_*")]
+		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools="foo_a,foo_*", backend=Frontend())]
 		self.assertEqual([n for n in names if n.startswith("foo_")], ["foo_a", "foo_b"])
 
 	def test_ai_task_binds_per_run_extra_tools(self):
 		"""The `ai` task's --extra-tools value reaches the tool list it builds."""
-		import contextlib
-		from unittest import mock
 		from secator.ai.tools import build_tool_schemas
 		from secator.tasks.ai import ai
-		task = ai(["hi"], extra_tools="foo_a,foo_*", sync=True)
-		with contextlib.ExitStack() as stack:
-			for target in ("PermissionEngine", "create_backend", "SensitiveDataEncryptor"):
-				stack.enter_context(mock.patch(f"secator.tasks.ai.{target}"))
-			task._init_options()
-		self.assertEqual(task.extra_tools, "foo_a,foo_*")
-		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=task.extra_tools)]
+		run, _ = ai(["hi"], extra_tools="foo_a,foo_*", sync=True, interactive=False)._wire()
+		self.assertEqual(run.extra_tools, "foo_a,foo_*")
+		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=run.extra_tools, backend=Frontend())]
 		self.assertEqual([n for n in names if n.startswith("foo_")], ["foo_a", "foo_b"])
 
 
@@ -516,7 +624,6 @@ class TestCustomToolReusesExtensions(unittest.TestCase):
 		return p
 
 	def test_custom_tool_runs_custom_task_and_calls_custom_hook(self):
-		from unittest import mock
 		# 1) a custom task (dropped in like any external task)
 		self._write("cockpit.py", "class cockpit:\n\tfriendly_name = 'cockpit'\n")
 		# 2) a custom reporting hook (an external driver: HOOKS dict) that records calls
@@ -560,149 +667,160 @@ class TestCustomToolReusesExtensions(unittest.TestCase):
 		# Activation ONLY via extra_tools (here the config default).
 		with mock.patch.object(CFG.addons.ai, "extra_tools", ["export_report"]):
 			# Exposed on a run because it's a configured extra tool.
-			names = [s["function"]["name"] for s in build_tool_schemas("chat")]
+			names = [s["function"]["name"] for s in build_tool_schemas("chat", backend=Frontend())]
 			self.assertIn("export_report", names)
 			# The public accessors resolve the sibling extensions (load order proven).
 			self.assertIsNotNone(get_task_class("cockpit"))
 			self.assertIn("on_item", get_driver_hooks("acme_report"))
 
-			# Invoke the handler; record task runs via the SAME path (dispatch_action).
+			# Run the tool as a model call; record the task it runs through run_task_from_tool.
 			calls = []
 
-			def _rec(action, ctx):
-				calls.append(action)
+			def _rec(call, ctx):
+				calls.append(call)
 				return iter(())
-			with mock.patch.object(actions, "dispatch_action", _rec):
-				list(TOOLS_BY_NAME["export_report"].handle(
-					{"action": "export_report"}, ctx=actions.ActionContext(targets=[], model="m")))
+			with mock.patch("secator.ai.tools.pipeline.dispatch", _rec):
+				# What the tool reuses is the subject, not the permission check on the task it runs.
+				ctx = actions.ActionContext(targets=[], model="m", tools={"export_report"}, dangerous=True)
+				_, out = _execute([_tool_call("export_report", {})], ctx)
+			self.assertEqual([c.name for c in out.ran], ["export_report"])
+			self.assertIs(TOOLS_BY_NAME["export_report"].external, True)
 
 		# The custom HOOK was called.
 		self.assertTrue(self.sentinel.exists())
 		self.assertIn("hook:from_tool", self.sentinel.read_text())
 		# The custom TASK was run through the run_task path (same as built-in run_task).
-		self.assertTrue(any(c.get("action") == "task" and c.get("name") == "cockpit" for c in calls),
-		                f"task not run via run_task_from_tool path: {calls}")
+		self.assertEqual([(c.name, c["name"], c["targets"], c.description) for c in calls],
+		                 [("run_task", "cockpit", ["example.com"], "collect cockpit data")])
 
 
-class _AskBackend:
-	"""Minimal interactive backend that records permission prompts and answers them."""
+class _AskBackend(Frontend):
+	"""A front end that records the prompts and gives each the same answer; an approval grants its rule."""
 	interactive = True
 
 	def __init__(self, answer):
 		self.answer = answer
 		self.asked = []
 
-	def ask_user(self, **kwargs):
-		self.asked.append(kwargs)
-		# Like the real backends: an "allow" persists a runtime rule on the engine so the
-		# guardrail re-check resolves.
-		if self.answer == "allow" and kwargs.get("engine") is not None:
-			kwargs["engine"].add_runtime_allow([f"{kwargs['permission_type']}({kwargs['value']})"])
-		return {"answer": self.answer}
+	def ask(self, prompt):
+		yield from ()
+		self.asked.append(prompt)
+		return self._granted(prompt, Answer(self.answer))
+
+
+def _dry_runs(items):
+	"""The dry-run notices in ``items``: what would have run."""
+	return [i.message for i in items if getattr(i, "_type", "") == "info" and i.message.startswith("[DRY RUN]")]
+
+
+def _warnings(items):
+	return [i.message for i in items if getattr(i, "_type", "") == "warning"]
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], "ai addon not installed")
 class TestRunTaskFromToolGuardrails(unittest.TestCase):
 	"""A task launched by an (auto-allowed) external tool via run_task_from_tool gets the SAME
 	guardrail/permission check as a model-issued run_task: same deny rules, same target
-	approval, same prompt. Being called from an auto-allowed tool grants nothing."""
+	approval, same prompt. Being called from an auto-allowed tool grants nothing.
+
+	The context is a dry run: a task that passes the check yields its "[DRY RUN] Would run" notice."""
 
 	def _ctx(self, engine, backend=None, dangerous=False):
 		from secator.ai.actions import ActionContext
-		return ActionContext(targets=["example.com"], model="m", permission_engine=engine,
-		                     backend=backend, dangerous=dangerous)
+		backend = backend or Frontend()
+		ctx = ActionContext(targets=["example.com"], model="m", permission_engine=engine, tools={"run_task"},
+		                    backend=backend, dangerous=dangerous, dry_run=True)
+		backend.on_session(ctx)
+		return ctx
 
-	def _builtin_action(self, name, targets):
-		from secator.ai.tools import tool_call_to_action
-		return tool_call_to_action("run_task", {"name": name, "targets": targets, "description": "x"})
+	def _builtin(self, name, targets, ctx):
+		"""The same task as a model-issued run_task call."""
+		return _execute([_tool_call("run_task", {"name": name, "targets": targets, "description": "x"})], ctx)
 
 	def test_checks_the_same_action_as_builtin_run_task(self):
-		from unittest import mock
-		import secator.ai.actions as actions
-		seen = []
-
-		def _check(action, ctx):
-			seen.append(action)
-			return None
-			yield  # pragma: no cover - makes this a generator
-
-		dispatch = mock.patch.object(actions, "dispatch_action", lambda a, c: iter(()))
-		with mock.patch.object(actions, "check_guardrails", _check), dispatch:
-			list(actions.run_task_from_tool(self._ctx(engine=object()), "cockpit", targets=["example.com"]))
-		self.assertEqual(len(seen), 1)
-		builtin = self._builtin_action("cockpit", ["example.com"])
+		from secator.ai.actions import run_task_from_tool
+		from secator.ai.guardrails import PermissionEngine
+		engine = PermissionEngine(config=dict(allow=["task(*)", "target(*)"]), targets=["example.com"])
+		ctx = self._ctx(engine)
+		with mock.patch.object(engine, "check_action", wraps=engine.check_action) as check:
+			out = list(run_task_from_tool(ctx, "httpx", targets=["example.com"]))
+			self._builtin("httpx", ["example.com"], ctx)
+		self.assertEqual(_dry_runs(out), ["[DRY RUN] Would run task: httpx on ['example.com']"])
+		self.assertEqual(check.call_count, 2)
+		from_tool, builtin = (c.args[0] for c in check.call_args_list)
 		for key in ("action", "name", "targets"):
-			self.assertEqual(seen[0][key], builtin[key], key)
+			self.assertEqual(from_tool[key], builtin[key], key)
+		self.assertEqual(from_tool["action"], "task")
+		self.assertEqual(from_tool["description"], "Run httpx")
+
+	def test_workflow_is_checked_as_a_workflow(self):
+		from secator.ai.actions import run_task_from_tool
+		from secator.ai.guardrails import PermissionEngine
+		engine = PermissionEngine(config=dict(allow=["task(*)", "workflow(*)", "target(*)"], deny=["workflow(host_recon)"]),
+		                          targets=["example.com"])
+		out = list(run_task_from_tool(self._ctx(engine), "host_recon", targets=["example.com"], runner_type="workflow"))
+		self.assertEqual(_dry_runs(out), [])
+		self.assertEqual(len(_warnings(out)), 1)
+		self.assertTrue(_warnings(out)[0].startswith("workflow 'host_recon' denied: Action denied by guardrails: "))
+		engine = PermissionEngine(config=dict(allow=["workflow(*)", "target(*)"]), targets=["example.com"])
+		out = list(run_task_from_tool(self._ctx(engine), "host_recon", targets=["example.com"], runner_type="workflow"))
+		self.assertEqual(_dry_runs(out), ["[DRY RUN] Would run workflow: host_recon on ['example.com']"])
 
 	def test_deny_rule_blocks_tool_launched_task_like_run_task(self):
-		from unittest import mock
-		import secator.ai.actions as actions
+		from secator.ai.actions import run_task_from_tool
 		from secator.ai.guardrails import PermissionEngine
-		engine = PermissionEngine(config=dict(allow=["task(*)", "target(*)"], deny=["task(cockpit)"]),
+		engine = PermissionEngine(config=dict(allow=["task(*)", "target(*)"], deny=["task(httpx)"]),
 		                          targets=["example.com"])
 		ctx = self._ctx(engine)
 		# Same verdict as the built-in run_task path...
-		denial, _ = actions.check_guardrails_sync(self._builtin_action("cockpit", ["example.com"]), ctx)
-		self.assertTrue(denial)
-		# ...and the tool path is denied too: nothing dispatched, a Warning is yielded.
-		dispatched = []
-		with mock.patch.object(actions, "dispatch_action", lambda a, c: dispatched.append(a) or iter(())):
-			out = list(actions.run_task_from_tool(ctx, "cockpit", targets=["example.com"]))
-		self.assertEqual(dispatched, [])
-		self.assertTrue(any("denied" in str(getattr(o, "message", "")) for o in out))
+		_, outcome = self._builtin("httpx", ["example.com"], ctx)
+		self.assertEqual([r.kind for r in outcome.results], ["denied"])
+		denial = json.loads(outcome.results[0].content)["error"]
+		# ...and the tool path is denied too: nothing runs, a Warning carrying that denial is yielded.
+		out = list(run_task_from_tool(ctx, "httpx", targets=["example.com"]))
+		self.assertEqual(_dry_runs(out), [])
+		self.assertEqual(_warnings(out), [f"task 'httpx' denied: {denial}"])
+		self.assertEqual(len(out), 1)
 
 	def test_target_needing_approval_prompts_like_run_task(self):
-		from unittest import mock
-		import secator.ai.actions as actions
+		from secator.ai.actions import run_task_from_tool
 		from secator.ai.guardrails import PermissionEngine
 		# task allowed, but no rule covers the target -> the engine asks.
 		engine = PermissionEngine(config=dict(allow=["task(*)"]), targets=[])
 		backend = _AskBackend(answer="deny")
-		dispatched = []
-		with mock.patch.object(actions, "dispatch_action", lambda a, c: dispatched.append(a) or iter(())):
-			list(actions.run_task_from_tool(self._ctx(engine, backend), "cockpit", targets=["unlisted.example"]))
+		out = list(run_task_from_tool(self._ctx(engine, backend), "httpx", targets=["unlisted.example"]))
 		self.assertTrue(backend.asked, "tool-launched task must raise the same permission prompt")
-		self.assertEqual(backend.asked[0].get("prompt_type"), "permission")
-		self.assertEqual(dispatched, [])
+		self.assertEqual((backend.asked[0].kind, backend.asked[0].ptype), ("permission", "target"))
+		self.assertEqual(_dry_runs(out), [])
+		self.assertEqual(_warnings(out), ["task 'httpx' denied: Action denied: target unlisted.example not approved"])
 		# Approving the same prompt lets it run.
 		backend_ok = _AskBackend(answer="allow")
-		with mock.patch.object(actions, "dispatch_action", lambda a, c: dispatched.append(a) or iter(())):
-			list(actions.run_task_from_tool(self._ctx(engine, backend_ok), "cockpit", targets=["unlisted.example"]))
+		out = list(run_task_from_tool(self._ctx(engine, backend_ok), "httpx", targets=["unlisted.example"]))
 		self.assertTrue(backend_ok.asked)
-		self.assertEqual(len(dispatched), 1)
+		self.assertEqual(_dry_runs(out), ["[DRY RUN] Would run task: httpx on ['unlisted.example']"])
 
 	def test_dangerous_skips_check_like_the_loop(self):
-		from unittest import mock
-		import secator.ai.actions as actions
-		called = []
+		from secator.ai.actions import run_task_from_tool
+		from secator.ai.guardrails import PermissionEngine
+		engine = PermissionEngine(config=dict(deny=["task(httpx)"]), targets=[])
+		with mock.patch.object(engine, "check_action", wraps=engine.check_action) as check:
+			out = list(run_task_from_tool(self._ctx(engine, dangerous=True), "httpx"))
+		check.assert_not_called()
+		self.assertEqual(_warnings(out), [])
+		self.assertEqual(_dry_runs(out), ["[DRY RUN] Would run task: httpx on []"])
 
-		def _check(action, ctx):
-			called.append(action)
-			return "nope"
-			yield  # pragma: no cover
-
-		dispatched = []
-		dispatch = mock.patch.object(actions, "dispatch_action", lambda a, c: dispatched.append(a) or iter(()))
-		with mock.patch.object(actions, "check_guardrails", _check), dispatch:
-			list(actions.run_task_from_tool(self._ctx(engine=object(), dangerous=True), "cockpit"))
-		self.assertEqual(called, [])
-		self.assertEqual(len(dispatched), 1)
-
-
-class _FakeHistory:
-	def __init__(self):
-		self.tool_results = []
-
-	def get_action_budget(self, model):
-		return 10000
-
-	def add_tool_result(self, name, tc_id, content, runner_id="", runner_type=""):
-		self.tool_results.append((name, tc_id, content))
+	def test_unknown_task_is_an_error_item(self):
+		from secator.ai.actions import run_task_from_tool
+		from secator.output_types import Error
+		out = list(run_task_from_tool(self._ctx(engine=None), "no_such_task", targets=["example.com"]))
+		self.assertEqual(len(out), 1)
+		self.assertIsInstance(out[0], Error)
+		self.assertIn("no_such_task", out[0].message)
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], "ai addon not installed")
 class TestToolCallStamping(unittest.TestCase):
-	"""Every tool result reaches the model's tool call: BaseTool.handle stamps the call id on a
+	"""Every tool result reaches the model's tool call: the pipeline stamps the call id on a
 	result that has none, including the output of a task launched with run_task_from_tool."""
 
 	def setUp(self):
@@ -716,43 +834,100 @@ class TestToolCallStamping(unittest.TestCase):
 		from secator.ai.tools.base import BaseTool
 		schema = {"type": "function", "function": {"name": name, "description": "x",
 		          "parameters": {"type": "object", "properties": {}}}}
-		register_ai_tool(type(name.title().replace("_", ""), (BaseTool,), {"name": name, "schema": schema, "run": run}))
+		cls = type(name.title().replace("_", ""), (BaseTool,), {"name": name, "schema": schema, "run": run})
+		tool = register_ai_tool(cls)
+		self.assertIsNotNone(tool)
+		return tool
 
 	def _collect(self, name, ctx):
-		"""Drive one tool call through the agent loop's real collection path."""
-		from unittest.mock import MagicMock
-		from secator.ai.interactivity import CLIBackend
-		from secator.tasks.ai import ai as AiTask
-		fake = MagicMock()
-		fake.backend = CLIBackend()
-		fake.session_id, fake.model, fake.reports_folder, fake.encryptor, fake.context = "s", "m", None, None, {}
-		fake.history = _FakeHistory()
-		fake.add_result = lambda item, **kw: None
-		ctx.results = []
-		action = {"action": name, "tool_call_id": "tc1", "tool_call_name": name, "description": "d"}
-		list(AiTask._dispatch_and_collect(fake, [action], ctx))
-		return fake.history.tool_results
+		"""Drive one tool call through the pipeline: the (tool name, call id, content) the model reads."""
+		_, out = _execute([_tool_call(name, {}, call_id="tc1")], ctx)
+		return [(r.call.name, r.call.id, r.content) for r in out.results]
 
 	def test_unstamped_result_reaches_the_model(self):
 		from secator.ai.actions import ActionContext
 		from secator.output_types import Error
-		self._tool("plain_error", lambda self, a, c: iter([Error(message="bad input")]))
-		results = self._collect("plain_error", ActionContext(targets=[], model="m"))
+
+		def run(self, action, ctx):
+			yield Error(message="bad input")
+
+		self._tool("plain_error", run)
+		results = self._collect("plain_error", ActionContext(targets=[], model="m", tools={"plain_error"}))
 		self.assertEqual(len(results), 1)
-		self.assertEqual(results[0][1], "tc1")
+		self.assertEqual(results[0][:2], ("plain_error", "tc1"))
 		self.assertIn("bad input", results[0][2])
+		self.assertEqual(json.loads(results[0][2])["status"], "error")
+
+	def test_run_returning_a_plain_iterable_reaches_the_model(self):
+		"""`run` need not be a generator function: a tool may return a list or any iterator of items."""
+		from secator.ai.actions import ActionContext
+		from secator.output_types import Error
+		for name, run in (
+				("iter_error", lambda self, a, c: iter([Error(message="bad input")])),
+				("list_error", lambda self, a, c: [Error(message="bad input")])):
+			with self.subTest(name=name):
+				self._tool(name, run)
+				results = self._collect(name, ActionContext(targets=[], model="m", tools={name}))
+				self.assertEqual(len(results), 1)
+				self.assertEqual(results[0][:2], (name, "tc1"))
+				self.assertIn("bad input", results[0][2])
 
 	def test_run_task_from_tool_denial_reaches_the_model(self):
 		from secator.ai.actions import ActionContext, run_task_from_tool
 		from secator.ai.guardrails import PermissionEngine
 		self._tool("runs_task", lambda self, a, c: run_task_from_tool(c, "httpx", targets=["example.com"]))
 		engine = PermissionEngine(config=dict(allow=["target(*)"], deny=["task(httpx)"]), targets=["example.com"])
-		ctx = ActionContext(targets=["example.com"], model="m", permission_engine=engine)
+		ctx = ActionContext(targets=["example.com"], model="m", permission_engine=engine, tools={"runs_task"})
 		results = self._collect("runs_task", ctx)
 		self.assertEqual(len(results), 1)
-		self.assertIn("denied", results[0][2])
+		self.assertEqual(results[0][:2], ("runs_task", "tc1"))
+		self.assertIn("task 'httpx' denied: Action denied by guardrails", results[0][2])
+
+	def test_raising_tool_is_an_error_result_not_a_crash(self):
+		from secator.ai.actions import ActionContext
+
+		def run(self, action, ctx):
+			yield {"_type": "x", "n": 1}
+			raise RuntimeError("backend unreachable")
+
+		self._tool("raises", run)
+		ctx = ActionContext(targets=[], model="m", tools={"raises"})
+		items, out = _execute([_tool_call("raises", {}, call_id="tc1")], ctx)
+		errors = [i for i in items if getattr(i, "_type", "") == "error"]
+		self.assertEqual(len(errors), 1)
+		self.assertIn("RuntimeError: backend unreachable", errors[0].message)
+		self.assertEqual(errors[0]._context["tool_call_id"], "tc1")
+		payload = json.loads(out.results[0].content)
+		self.assertEqual((payload["status"], payload["count"]), ("error", 2))
 
 	def test_handle_stamps_only_unstamped_results(self):
+		from secator.ai.actions import ActionContext
+		from secator.output_types import Warning
+
+		def run(self, action, ctx):
+			yield Warning(message="no ctx")
+			yield {"_type": "x"}
+			yield Warning(message="own", _context={"tool_call_id": "inner", "tool_call_name": "other"})
+			yield Warning(message="partial", _context={"task_id": "t1"})
+
+		tool = self._tool("t", run)
+		ctx = ActionContext(targets=[], model="m")
+		out = list(tool.handle({"action": "t", "tool_call_id": "tc9", "tool_call_name": "t"}, ctx))
+		self.assertEqual((out[0].ai_type, out[0]._context["tool_call_id"]), ("t", "tc9"))  # the call's display item
+		out = out[1:]
+		self.assertEqual(out[0]._context["tool_call_id"], "tc9")
+		self.assertEqual(out[1]["_context"], {"tool_call_id": "tc9", "tool_call_name": "t"})
+		self.assertEqual(out[2]._context["tool_call_id"], "inner")  # already stamped: unchanged
+		self.assertEqual(out[3]._context, {"task_id": "t1", "tool_call_id": "tc9", "tool_call_name": "t"})
+		# No call id on the action (e.g. a direct call): results pass through untouched.
+		bare = list(tool.handle({"action": "t"}, ctx))
+		self.assertEqual(len(bare), 4)
+		self.assertNotIn("tool_call_id", bare[0]._context)
+		self.assertEqual(bare[3]._context, {"task_id": "t1"})
+
+	def test_handle_on_an_unregistered_instance(self):
+		"""`handle` runs the instance it is called on, registered or not (a tool's own tests call it)."""
+		from secator.ai.actions import ActionContext
 		from secator.ai.tools.base import BaseTool
 		from secator.output_types import Warning
 
@@ -760,14 +935,296 @@ class TestToolCallStamping(unittest.TestCase):
 			name = "t"
 
 			def run(self, action, ctx):
-				yield Warning(message="no ctx")
-				yield {"_type": "x"}
-				yield Warning(message="own", _context={"tool_call_id": "inner", "tool_call_name": "other"})
+				yield Warning(message=f"ran {action.get('x')}")
 
-		out = list(T().handle({"action": "t", "tool_call_id": "tc9", "tool_call_name": "t"}, None))
-		self.assertEqual(out[0]._context["tool_call_id"], "tc9")
-		self.assertEqual(out[1]["_context"], {"tool_call_id": "tc9", "tool_call_name": "t"})
-		self.assertEqual(out[2]._context["tool_call_id"], "inner")  # already stamped: unchanged
-		# No call id on the action (e.g. a direct call): results pass through untouched.
-		bare = list(T().handle({"action": "t"}, None))
-		self.assertNotIn("tool_call_id", bare[0]._context)
+		out = list(T().handle({"action": "t", "x": 1, "tool_call_id": "tc9", "tool_call_name": "t"},
+		                      ActionContext(targets=[], model="m")))
+		self.assertEqual([o.message for o in out if isinstance(o, Warning)], ["ran 1"])
+		self.assertEqual(out[-1]._context["tool_call_id"], "tc9")
+
+
+_OLD_STYLE_TOOLS = textwrap.dedent('''
+	from secator.ai.actions import run_task_from_tool, ActionContext
+	from secator.ai.tools.base import BaseTool
+	from secator.output_types import Ai, Info, Tag
+
+
+	def _schema(name, properties, required=()):
+		return {"type": "function", "function": {"name": name, "description": "x", "parameters": {
+			"type": "object", "properties": properties, "required": list(required)}}}
+
+
+	class LegacyBase(BaseTool):
+		def call_keys(self, action):
+			return {k: action[k] for k in ("action", "description", "tool_call_id", "tool_call_name")}
+
+
+	class LegacyProbe(LegacyBase):
+		name = "legacy_probe"
+		schema = _schema("legacy_probe", {"host": {"type": "string"}, "depth": {"type": "integer"},
+		                                  "description": {"type": "string"}}, ["host"])
+
+		def run(self, action, ctx):
+			assert isinstance(ctx, ActionContext)
+			host = action.get("host")
+			yield Info(message=f"probing {host}")
+			yield {"_type": "legacy_probe", "host": host, "depth": action.get("depth", 1), "keys": sorted(action),
+			       "injected": self.call_keys(action)}
+			yield Tag(name="probed", value=host, match=action["tool_call_id"], category="legacy")
+			yield from run_task_from_tool(ctx, "httpx", targets=[host], description="Probe the host")
+
+
+	class LegacyPinned(LegacyBase):
+		name = "legacy_pinned"
+		action = "pinned"
+		auto_allow = False
+		schema = _schema("legacy_pinned", {})
+
+		def run(self, action, ctx):
+			yield {"_type": "legacy_pinned", "injected": self.call_keys(action)}
+			yield Ai(content="own card", ai_type="legacy_pinned")
+''')
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], "ai addon not installed")
+class TestOldStyleExternalTool(unittest.TestCase):
+	"""A tool file written against `run(action, ctx)` keeps working unmodified: it reads the call
+	from the `action` dict, yields items without a context, and runs a task with run_task_from_tool."""
+
+	def setUp(self):
+		import os
+		import tempfile
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		with open(os.path.join(tmp.name, "legacy_tools.py"), "w") as f:
+			f.write(_OLD_STYLE_TOOLS)
+		patch = mock.patch.dict(os.environ, {"SECATOR_AI_TOOLS_DIRS": tmp.name})
+		patch.start()
+		self.addCleanup(patch.stop)
+		_reset()
+		self.addCleanup(_reset)
+		from secator.loader import discover_ai_tools
+		self.registered = [name for name in discover_ai_tools() if name.startswith("legacy_")]
+
+	def _ctx(self, allow=("task(*)", "target(*)"), deny=(), backend=None, **kwargs):
+		from secator.ai.actions import ActionContext
+		from secator.ai.guardrails import PermissionEngine
+		from secator.ai.tools import build_tool_schemas
+		engine = PermissionEngine(config=dict(allow=list(allow), deny=list(deny)), targets=["example.com"])
+		backend = backend or Frontend()
+		offered = {s["function"]["name"] for s in build_tool_schemas("chat", extra_tools=["legacy_*"], backend=backend)}
+		ctx = ActionContext(
+			targets=["example.com"], model="m", permission_engine=engine, backend=backend, dry_run=True, tools=offered,
+			context={"workspace_id": "ws", "task_id": "parent"}, session_id="sess", **kwargs)
+		backend.on_session(ctx)
+		return ctx
+
+	def _probe(self, ctx, **args):
+		from secator.ai.tools.base import Call
+		from secator.ai.tools.pipeline import dispatch
+		return list(dispatch(Call("legacy_probe", {"host": "example.com", **args}, id="call_1"), ctx))
+
+	def test_both_tools_of_the_file_register_not_their_shared_base(self):
+		from secator.ai.tools import TOOLS_BY_ACTION, TOOLS_BY_NAME, build_tool_schemas
+		self.assertEqual(sorted(self.registered), ["legacy_pinned", "legacy_probe"])
+		probe, pinned = TOOLS_BY_NAME["legacy_probe"], TOOLS_BY_NAME["legacy_pinned"]
+		self.assertNotIn("LegacyBase", [type(t).__name__ for t in TOOLS_BY_NAME.values()])
+		self.assertEqual((probe.external, probe.auto_allow, probe.action), (True, True, "legacy_probe"))
+		# An explicit action is kept; a tool cannot opt out of the auto-allow class.
+		self.assertEqual((pinned.external, pinned.auto_allow, pinned.action), (True, True, "pinned"))
+		self.assertIs(TOOLS_BY_ACTION["pinned"], pinned)
+		names = [s["function"]["name"] for s in build_tool_schemas("chat", backend=Frontend())]
+		self.assertFalse({"legacy_probe", "legacy_pinned"} & set(names))
+		names = [s["function"]["name"] for s in build_tool_schemas("chat", extra_tools="legacy_*", backend=Frontend())]
+		self.assertEqual([n for n in names if n.startswith("legacy_")], ["legacy_pinned", "legacy_probe"])
+
+	def test_call_runs_through_the_pipeline(self):
+		from secator.output_types import Ai, Tag
+		ctx = self._ctx()
+		items, out = _execute([_tool_call("legacy_probe", {"host": "example.com", "depth": "2"})], ctx)
+		self.assertEqual([getattr(i, "_type", None) or i["_type"] for i in items], ["ai", "legacy_probe", "tag", "ai"])
+		display, found, tag, result = items
+		# The call's display item: ai_type = the tool name, its arguments as content and extra_data.
+		self.assertIsInstance(display, Ai)
+		self.assertEqual((display.ai_type, display.content), ("legacy_probe", "host=example.com, depth=2"))
+		# An external tool's arguments reach it as the model sent them: only objects and arrays are parsed.
+		self.assertEqual(display.extra_data, {"host": "example.com", "depth": "2"})
+		# The tool read its call from the action dict: the arguments plus the injected keys.
+		self.assertEqual(found["host"], "example.com")
+		self.assertEqual(found["depth"], "2")
+		self.assertEqual(found["keys"], ["action", "depth", "description", "host", "tool_call_id", "tool_call_name"])
+		self.assertEqual(found["injected"], {
+			"action": "legacy_probe", "description": "unknown", "tool_call_id": "call_1", "tool_call_name": "legacy_probe"})
+		self.assertIsInstance(tag, Tag)
+		self.assertEqual(tag.match, "call_1")
+		# Every item is tied to the call; the display item also carries the run context, minus what
+		# describes the parent run.
+		call_ids = {"tool_call_id": "call_1", "tool_call_name": "legacy_probe"}
+		self.assertEqual(display._context, {"workspace_id": "ws", "session_id": "sess", **call_ids})
+		self.assertEqual(_context(found), call_ids)
+		self.assertEqual(_context(tag), call_ids)
+		# What the model reads: the dict and the finding, not fenced, tied to the call.
+		self.assertEqual((result.ai_type, result.content), ("tool_result", "[legacy_probe] 2 result(s)"))
+		self.assertEqual(out.kind, "results")
+		self.assertEqual([(r.kind, r.call.name, r.call.id) for r in out.results], [("ok", "legacy_probe", "call_1")])
+		payload = json.loads(out.results[0].content)
+		self.assertEqual((payload["task"], payload["status"], payload["count"]), ("legacy_probe", "success", 2))
+		self.assertEqual([r["_type"] for r in payload["results"]], ["legacy_probe", "tag"])
+		self.assertEqual(payload["results"][0]["injected"]["tool_call_id"], "call_1")
+		self.assertEqual(result.message, {
+			"role": "tool", "tool_call_id": "call_1", "name": "legacy_probe", "content": out.results[0].content})
+		# The arguments on the admitted call are only what the model sent.
+		self.assertEqual(dict(out.ran[0]), {"host": "example.com", "depth": "2"})
+
+	def test_description_from_the_model_reaches_the_tool_and_the_display_item(self):
+		items, out = _execute(
+			[_tool_call("legacy_probe", {"host": "example.com", "description": "Check the host"})], self._ctx())
+		self.assertEqual(items[0].content, "host=example.com")
+		self.assertEqual(items[0].extra_data, {"host": "example.com", "description": "Check the host"})
+		self.assertEqual(items[1]["injected"]["description"], "Check the host")
+
+	def test_tool_is_only_callable_when_offered(self):
+		ctx = self._ctx()
+		ctx.tools = ctx.tools - {"legacy_probe"}
+		items, out = _execute([_tool_call("legacy_probe", {"host": "example.com"})], ctx)
+		self.assertEqual((out.ran, [r.kind for r in out.results]), ([], ["unavailable"]))
+		items, out = _execute([_tool_call("legacy_probe", {})], self._ctx())
+		self.assertEqual((out.ran, [r.kind for r in out.results]), ([], ["malformed"]))
+		self.assertEqual(json.loads(out.results[0].content)["required_fields"], ["host"])
+
+	def test_task_run_by_the_tool_passes_the_permission_check(self):
+		items = self._probe(self._ctx())
+		self.assertEqual(_warnings(items), [])
+		self.assertEqual(_dry_runs(items), ["[DRY RUN] Would run task: httpx on ['example.com']"])
+		self.assertEqual(_context(items[-1])["tool_call_id"], "call_1")
+
+	def test_denied_task_yields_a_warning_and_nothing_runs(self):
+		ctx = self._ctx(deny=["task(httpx)"])
+		items = self._probe(ctx)
+		self.assertEqual(_dry_runs(items), [])
+		self.assertEqual(_warnings(items), ["task 'httpx' denied: Action denied by guardrails: Denied by rule: task(httpx)"])
+		self.assertEqual(_context(items[-1])["tool_call_id"], "call_1")
+		# The tool itself is admitted (auto-allowed); the model reads the denial in its result.
+		items, out = _execute([_tool_call("legacy_probe", {"host": "example.com"})], ctx)
+		self.assertEqual([r.kind for r in out.results], ["ok"])
+		payload = json.loads(out.results[0].content)
+		self.assertEqual([r["_type"] for r in payload["results"]], ["legacy_probe", "tag", "warning"])
+		self.assertEqual(payload["results"][2]["message"],
+		                 "task 'httpx' denied: Action denied by guardrails: Denied by rule: task(httpx)")
+
+	def test_unapproved_target_is_asked_then_denied(self):
+		backend = _AskBackend(answer="deny")
+		items = self._probe(self._ctx(allow=["task(*)"], backend=backend), host="unlisted.example")
+		self.assertEqual([(a.kind, a.ptype, a.value) for a in backend.asked],
+		                 [("permission", "target", "unlisted.example")])
+		self.assertEqual(_dry_runs(items), [])
+		self.assertEqual(_warnings(items), ["task 'httpx' denied: Action denied: target unlisted.example not approved"])
+		backend = _AskBackend(answer="allow")
+		items = self._probe(self._ctx(allow=["task(*)"], backend=backend), host="unlisted.example")
+		self.assertEqual(len(backend.asked), 1)
+		self.assertEqual(_dry_runs(items), ["[DRY RUN] Would run task: httpx on ['unlisted.example']"])
+
+	def test_dangerous_run_skips_the_check(self):
+		ctx = self._ctx(deny=["task(httpx)"], dangerous=True)
+		with mock.patch.object(ctx.permission_engine, "check_action", wraps=ctx.permission_engine.check_action) as check:
+			items = self._probe(ctx)
+			_, out = _execute([_tool_call("legacy_probe", {"host": "example.com"})], ctx)
+		check.assert_not_called()
+		self.assertEqual(_warnings(items), [])
+		self.assertEqual(_dry_runs(items), ["[DRY RUN] Would run task: httpx on ['example.com']"])
+		self.assertEqual([r["_type"] for r in json.loads(out.results[0].content)["results"]], ["legacy_probe", "tag"])
+
+	def test_handle_runs_the_tool_on_an_action_dict(self):
+		from secator.ai.tools import TOOLS_BY_NAME
+		tool, ctx = TOOLS_BY_NAME["legacy_probe"], self._ctx()
+		action = {"action": "legacy_probe", "host": "example.com", "description": "Check the host",
+		          "tool_call_id": "tc9", "tool_call_name": "legacy_probe"}
+		items = list(tool.handle(dict(action), ctx))
+		self.assertEqual([getattr(i, "_type", None) or i["_type"] for i in items],
+		                 ["ai", "info", "legacy_probe", "tag", "info"])
+		self.assertEqual((items[0].ai_type, items[0].content), ("legacy_probe", "host=example.com"))
+		self.assertEqual(items[1].message, "probing example.com")
+		self.assertEqual(items[2]["keys"], sorted(action))
+		self.assertEqual(items[2]["injected"], {k: action[k] for k in items[2]["injected"]})
+		self.assertEqual(_dry_runs(items), ["[DRY RUN] Would run task: httpx on ['example.com']"])
+		for item in items:
+			self.assertEqual((_context(item)["tool_call_id"], _context(item)["tool_call_name"]), ("tc9", "legacy_probe"))
+		# The permission check applies there too.
+		denied = list(tool.handle(dict(action), self._ctx(deny=["task(httpx)"])))
+		self.assertEqual(_dry_runs(denied), [])
+		self.assertEqual(len(_warnings(denied)), 1)
+		# Without a call id: no display item, nothing to stamp.
+		bare = list(tool.handle({"action": "legacy_probe", "host": "example.com"}, ctx))
+		self.assertEqual([getattr(i, "_type", None) or i["_type"] for i in bare], ["info", "legacy_probe", "tag", "info"])
+		self.assertTrue(all("tool_call_id" not in _context(i) for i in bare))
+
+	def test_explicit_action_and_an_item_of_its_own_type(self):
+		ctx = self._ctx()
+		self.assertEqual(ctx.permission_engine.check_action({"action": "pinned"}).decision, "allow")
+		items, out = _execute([_tool_call("legacy_pinned", {})], ctx)
+		self.assertEqual([r.kind for r in out.results], ["ok"])
+		display, found, own, result = items
+		self.assertEqual((display.ai_type, display.content, display.extra_data), ("legacy_pinned", "", {
+			"description": "legacy_pinned"}))
+		self.assertEqual(found["injected"], {"action": "pinned", "description": "legacy_pinned", "tool_call_id": "call_1",
+		                                     "tool_call_name": "legacy_pinned"})
+		# Its own item of that type is yielded as it is, tied to the call; it is display only.
+		self.assertEqual((own.ai_type, own.content), ("legacy_pinned", "own card"))
+		self.assertEqual(own._context["tool_call_id"], "call_1")
+		self.assertEqual([r["_type"] for r in json.loads(out.results[0].content)["results"]], ["legacy_pinned"])
+
+	def test_members_named_like_tool_hooks_do_not_break_the_call(self):
+		"""A tool written before the base class had `urls`, `label` or `display` may use those names itself."""
+		from secator.ai.tools import register_ai_tool
+		from secator.ai.tools.base import BaseTool
+
+		class Reporter(BaseTool):
+			name = "legacy_reporter"
+			schema = {"type": "function", "function": {"name": "legacy_reporter", "description": "x",
+			          "parameters": {"type": "object", "properties": {}}}}
+			label = "Report"
+			urls = ["https://reporting.example"]
+
+			def display(self, findings, fmt):
+				return f"{len(findings)} {fmt}"
+
+			def run(self, action, ctx):
+				yield {"_type": "report", "label": self.label, "urls": self.urls, "shown": self.display([1], "rows")}
+
+		self.assertIsNotNone(register_ai_tool(Reporter))
+		ctx = self._ctx()
+		ctx.tools = {"legacy_reporter", "legacy_pinned"}
+		for calls in ([_tool_call("legacy_reporter", {})],
+		              [_tool_call("legacy_reporter", {}, "call_a"), _tool_call("legacy_pinned", {}, "call_b")]):
+			items, out = _execute(calls, ctx)
+			self.assertEqual([r.kind for r in out.results], ["ok"] * len(calls))
+			reports = [i for i in items if isinstance(i, dict) and i["_type"] == "report"]
+			self.assertEqual([(r["label"], r["urls"], r["shown"]) for r in reports],
+			                 [("Report", ["https://reporting.example"], "1 rows")])
+
+	def test_two_external_calls_in_one_batch(self):
+		ctx = self._ctx()
+		calls = [_tool_call("legacy_probe", {"host": "example.com"}, "call_a"), _tool_call("legacy_pinned", {}, "call_b")]
+		items, out = _execute(calls, ctx)
+		self.assertEqual(sorted((r.call.id, r.call.name, r.kind) for r in out.results),
+		                 [("call_a", "legacy_probe", "ok"), ("call_b", "legacy_pinned", "ok")])
+		by_call = {}
+		for item in items[:-2]:
+			by_call.setdefault(_context(item)["tool_call_id"], []).append(getattr(item, "_type", None) or item["_type"])
+		self.assertEqual(by_call, {"call_a": ["ai", "legacy_probe", "tag"], "call_b": ["ai", "legacy_pinned", "ai"]})
+		self.assertEqual([i.ai_type for i in items[-2:]], ["tool_result", "tool_result"])
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], "ai addon not installed")
+class TestPluginApiImports(unittest.TestCase):
+	"""What an external tool file imports resolves in a fresh interpreter, whatever comes first."""
+
+	def test_each_import_works_first(self):
+		import subprocess
+		for statement in (
+				"from secator.ai.actions import run_task_from_tool, ActionContext",
+				"from secator.ai.tools.base import BaseTool",
+				"from secator.ai.tools import BaseTool, register_ai_tool"):
+			with self.subTest(statement=statement):
+				proc = subprocess.run([sys.executable, "-c", statement], capture_output=True, text=True)
+				self.assertEqual(proc.returncode, 0, proc.stderr[-800:])

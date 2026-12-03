@@ -1,0 +1,434 @@
+{
+ "run": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:context_overflow] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:context_overflow] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "seq 1 4000",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell long",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "<NUMBERS>\n…(truncated 14892 chars)…\n\n<NUMBERS>",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "ai",
+         "ai_type": "shell_output",
+         "content": "<NUMBERS>\n…(truncated 14892 chars)…\n\n<NUMBERS>"
+        }
+       ],
+       "status": "success",
+       "task": "run_shell"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "long"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "echo ok",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell short",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "ok",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "ai",
+         "ai_type": "shell_output",
+         "content": "ok"
+        }
+       ],
+       "status": "success",
+       "task": "run_shell"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "short"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "warning",
+    "context": "",
+    "message": "Prompt over the context window of 'gpt-4o-mini': retrying with history compacted or trimmed to <N> tokens.",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "chat_compacted",
+    "content": "Chat history compacted: <N> -> <N> estimated tokens",
+    "context": "",
+    "extra_data": {
+     "kept_from": 2
+    },
+    "message": {
+     "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "Fits now.",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 3,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "Fits now.",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   }
+  ],
+  "requests": {
+   "context_overflow": [
+    {
+     "new": [
+      {
+       "content": "[scenario:context_overflow] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "cancel_background_job",
+      "change_mode",
+      "check_background_jobs",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "long"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "suatu"
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "short"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 2,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": null,
+     "roles": "suatuatu"
+    },
+    {
+     "new": [
+      {
+       "content": "Summarize the following attack session history into a compact context.\nKeep ONLY the essential information:\n- Key findings (vulnerabilities, open ports, services, credentials)\n- Action history (tasks, workflows, shell commands, queries)\n- Important tool outputs (IPs, URLs, domains, versions discovered)\n- Current attack progress and next steps\n- Errors that affected the attack path\n\nDiscard verbose tool outputs, redundant information, and raw data dumps.\nKeep the summary under <N> words. Use markdown formatting.\n\n## History to summarize:\n\n[{\"role\": \"assistant\", \"tool_calls\": [{\"id\": \"long\", \"type\": \"function\", \"function\": {\"name\": \"run_shell\", \"arguments\": \"{\\\"command\\\": \\\"seq 1 4000\\\", \\\"description\\\": \\\"Shell long\\\"}\"}}], \"_token_count\": <N>, \"_token_model\": \"gpt-4o-mini\"}, {\"role\": \"tool\", \"tool_call_id\": \"long\", \"name\": \"run_shell\", \"content\": \"<workspace_data>\\n{\\\"task\\\":\\\"run_shell\\\",\\\"status\\\":\\\"success\\\",\\\"count\\\":1,\\\"results\\\":[{\\\"content\\\":\\\"<NUMBERS>\\\\n\\\\u2026(truncated 14892 chars)\\\\u2026\\\\n\\\\n<NUMBERS>\n[TRUNCATED]\n\n## Summary:",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "Summary: the earlier conversation ran tools against the local lab targets."
+     },
+     "roles": "u",
+     "side": true
+    },
+    {
+     "new": [
+      {
+       "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+       "role": "user"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      },
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "short"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 2,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "Fits now."
+     },
+     "rewritten_from": 2,
+     "roles": "suuuatu"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt",
+   "response",
+   "shell",
+   "shell_output",
+   "tool_result",
+   "response",
+   "shell",
+   "shell_output",
+   "tool_result",
+   "chat_compacted",
+   "response"
+  ],
+  "usage": {
+   "ai_completion_tokens": 200,
+   "ai_cost": 0.004,
+   "ai_prompt_tokens": 4000,
+   "ai_tokens": 4200,
+   "model_calls": 5,
+   "other_billed_calls": 1,
+   "response_docs": 3,
+   "subagent_calls": 0,
+   "unbilled_calls": 1,
+   "uncosted_calls": 0
+  }
+ }
+}

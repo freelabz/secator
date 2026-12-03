@@ -1,962 +1,860 @@
-"""Tests for secator.ai.interactivity module."""
-import unittest
-from unittest.mock import MagicMock, patch
-
-from secator.definitions import ADDONS_ENABLED
-HAS_AI = ADDONS_ENABLED.get('ai', False)
-
-
-class TestInteractivityBackendBase(unittest.TestCase):
-	"""Verify base class interface."""
-
-	def test_base_ask_user_raises(self):
-		from secator.ai.interactivity import InteractivityBackend
-		backend = InteractivityBackend()
-		with self.assertRaises(NotImplementedError):
-			backend.ask_user("question", [], "session1")
-
-	def test_base_get_excluded_tools(self):
-		# `stop` is available in every mode now; nothing excluded by default.
-		from secator.ai.interactivity import InteractivityBackend
-		backend = InteractivityBackend()
-		self.assertEqual(backend.get_excluded_tools(), set())
-
-	def test_base_get_extra_tools_injects_interactive_stop(self):
-		from secator.ai.interactivity import InteractivityBackend
-		backend = InteractivityBackend()
-		extra = backend.get_extra_tools()
-		self.assertEqual(len(extra), 1)
-		self.assertEqual(extra[0]["function"]["name"], "stop")
-		# interactive stop carries choices
-		self.assertIn("choices", extra[0]["function"]["parameters"]["properties"])
-
-
-class TestCLIBackend(unittest.TestCase):
-	"""Verify CLIBackend behavior."""
-
-	def test_excluded_tools(self):
-		from secator.ai.interactivity import CLIBackend
-		backend = CLIBackend()
-		self.assertEqual(backend.get_excluded_tools(), set())
-
-	def test_extra_tools_has_interactive_stop(self):
-		from secator.ai.interactivity import CLIBackend
-		backend = CLIBackend()
-		extra = backend.get_extra_tools()
-		self.assertEqual(len(extra), 1)
-		self.assertEqual(extra[0]["function"]["name"], "stop")
-		self.assertIn("choices", extra[0]["function"]["parameters"]["properties"])
-
-
-class TestAutoBackend(unittest.TestCase):
-	"""Verify AutoBackend behavior."""
-
-	def test_excluded_tools(self):
-		from secator.ai.interactivity import AutoBackend
-		backend = AutoBackend()
-		self.assertEqual(backend.get_excluded_tools(), set())
-
-	def test_extra_tools_has_choiceless_stop(self):
-		from secator.ai.interactivity import AutoBackend
-		backend = AutoBackend()
-		extra = backend.get_extra_tools()
-		self.assertEqual(len(extra), 1)
-		self.assertEqual(extra[0]["function"]["name"], "stop")
-		# the non-interactive stop is definitive — no choices
-		self.assertNotIn("choices", extra[0]["function"]["parameters"]["properties"])
-
-	def test_ask_user_returns_none(self):
-		"""AutoBackend.ask_user returns None — no user to ask (stop ends the run)."""
-		from secator.ai.interactivity import AutoBackend
-		backend = AutoBackend()
-		result = backend.ask_user("q", [], "s1")
-		self.assertIsNone(result)
-
-
-class TestRemoteBackend(unittest.TestCase):
-	"""Verify RemoteBackend behavior."""
-
-	def test_excluded_tools(self):
-		from secator.ai.interactivity import RemoteBackend
-		backend = RemoteBackend(timeout=60, query_engine=MagicMock())
-		self.assertEqual(backend.get_excluded_tools(), set())
-
-	def test_extra_tools_has_interactive_stop(self):
-		from secator.ai.interactivity import RemoteBackend
-		backend = RemoteBackend(timeout=60, query_engine=MagicMock())
-		extra = backend.get_extra_tools()
-		self.assertEqual(len(extra), 1)
-		self.assertEqual(extra[0]["function"]["name"], "stop")
-		self.assertIn("choices", extra[0]["function"]["parameters"]["properties"])
-
-	def test_ask_user_returns_answer_on_found(self):
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [{"answer": "option A"}]
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=0.01)
-
-		result = backend.ask_user("What next?", ["A", "B"], "session1")
-
-		self.assertIsNotNone(result)
-		self.assertEqual(result["answer"], "option A")
-
-	def test_poll_steers_drops_uuidless_and_consumes_uuid_ones(self):
-		"""A steer WITHOUT a _uuid must not be injected — poll_steers can only mark
-		_uuid'd docs consumed, so returning a _uuid-less one replays it every poll
-		(the duplicated-interjection bug)."""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [
-			{"_uuid": "u1", "content": "steer with uuid", "_timestamp": 1},
-			{"content": "steer without uuid", "_timestamp": 2},  # no _uuid
-		]
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine)
-		out = backend.poll_steers("sess")
-		self.assertEqual(out, ["steer with uuid"])           # only the _uuid'd steer injected
-		self.assertEqual(mock_engine.update.call_args[0][0].get("_uuid"), {"$in": ["u1"]})
-
-	def test_poll_steers_all_uuidless_returns_empty_and_no_consume(self):
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [{"content": "x", "_timestamp": 1}]
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine)
-		self.assertEqual(backend.poll_steers("sess"), [])
-		mock_engine.update.assert_not_called()
-
-	def test_permission_allow_persists_rule_so_recheck_passes(self):
-		"""A single 'allow' on a target must persist a runtime rule so the guardrail
-		re-check passes. Regression: it used to add NO rule ("one-shot"), so the
-		re-check loop saw the target still unknown and re-prompted until it gave up —
-		only 'allow_all' worked. 'allow' = this exact target; a different host re-asks."""
-		from secator.ai.interactivity import RemoteBackend
-		from secator.ai.guardrails import PermissionEngine
-		eng = PermissionEngine(dict(allow=["shell(git)"], deny=[], ask=[]),
-							   targets=["scanme.example.com"], workspace="/tmp/ws")
-		# Use a non-code-hosting host: code hosts (github/gitlab/...) are now in
-		# ALWAYS_ALLOWED_HOSTS, so they'd short-circuit to 'allow' and never exercise
-		# the approve-then-persist path this test is about.
-		cmd = "git clone https://poc-host.example/o/r"
-		self.assertEqual(eng.check_action({"action": "shell", "command": cmd}).decision, "ask")
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [{"answer": "allow"}]
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=0.01)
-		res = backend.ask_user("Target requires approval", ["allow", "allow_all", "deny"], "s1",
-							   prompt_type="permission", permission_type="target",
-							   value="https://poc-host.example/o/r", engine=eng)
-		self.assertEqual(res["answer"], "allow")
-		self.assertEqual(eng.check_action({"action": "shell", "command": cmd}).decision, "allow")
-		# narrow: a DIFFERENT host still asks
-		self.assertEqual(
-			eng.check_action({"action": "shell", "command": "git clone https://other-host.example/x/y"}).decision,
-			"ask")
-
-	def test_permission_allow_all_broadens_to_host(self):
-		"""'allow_all' persists a broader rule (whole host), so other URLs from the
-		same host are then allowed without re-prompting."""
-		from secator.ai.interactivity import RemoteBackend
-		from secator.ai.guardrails import PermissionEngine
-		eng = PermissionEngine(dict(allow=["shell(git)"], deny=[], ask=[]),
-							   targets=["scanme.example.com"], workspace="/tmp/ws")
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [{"answer": "allow_all"}]
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=0.01)
-		# non-code-hosting host (see the persist test) so allow_all's host rule is what
-		# grants the second URL, not ALWAYS_ALLOWED_HOSTS.
-		backend.ask_user("Target requires approval", ["allow", "allow_all", "deny"], "s1",
-						 prompt_type="permission", permission_type="target",
-						 value="https://poc-host.example/o/r", engine=eng)
-		# broad: another URL from the SAME host is now allowed
-		self.assertEqual(
-			eng.check_action({"action": "shell", "command": "git clone https://poc-host.example/x/y"}).decision,
-			"allow")
-
-	@patch('secator.ai.interactivity.sleep')
-	def test_ask_user_raises_on_timeout_leaves_pending(self, mock_sleep):
-		from secator.ai.interactivity import RemoteBackend, UserInputTimeout
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = []  # never answered
-		mock_engine.update = MagicMock()
-		backend = RemoteBackend(timeout=10, query_engine=mock_engine, poll_interval=5)
-
-		# On timeout the prompt is NOT auto-denied: it raises so the worker exits
-		# cleanly. The poll itself does not flip the doc (the run parks it on exit).
-		with self.assertRaises(UserInputTimeout):
-			backend.ask_user("What next?", [], "session1")
-
-		# Should have polled twice (0s, 5s) then timed out at 10s
-		self.assertEqual(mock_sleep.call_count, 2)
-		# The poll must NOT flip the doc (run end parks it, see park_raised_prompts).
-		mock_engine.update.assert_not_called()
-
-	def test_poll_scopes_query_to_prompt_uuid(self):
-		"""The poll must correlate on the specific prompt's uuid.
-
-		Regression test for the infinite-respawn loop: without scoping on
-		prompt_uuid, a stale answered follow_up from a prior turn resolves the
-		current wait immediately, the worker re-injects that old answer as a new
-		prompt and re-runs the turn forever. The query MUST include
-		extra_data.prompt_uuid so only THIS prompt's own answer resolves it.
-		"""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [{"answer": "the right answer"}]
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=0.01)
-
-		result = backend.ask_user("What next?", [], "session1", prompt_uuid="abc-123")
-
-		self.assertEqual(result["answer"], "the right answer")
-		# The search query must be scoped to this prompt's uuid (else a stale
-		# answered follow_up from a prior turn would match -> loop).
-		search_query = mock_engine.search.call_args[0][0]
-		self.assertEqual(search_query.get("extra_data.prompt_uuid"), "abc-123")
-		self.assertEqual(search_query.get("status"), "answered")
-
-	@patch('secator.ai.interactivity.sleep')
-	def test_timeout_leaves_prompt_pending_and_raises(self, mock_sleep):
-		"""On timeout the poll does not flip the prompt; it raises so the loop unwinds."""
-		from secator.ai.interactivity import RemoteBackend, UserInputTimeout
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = []  # never answered
-		mock_engine.update = MagicMock()
-		backend = RemoteBackend(timeout=5, query_engine=mock_engine, poll_interval=5)
-
-		with self.assertRaises(UserInputTimeout):
-			backend.ask_user("What next?", [], "session1", prompt_uuid="abc-123")
-
-		# No flip by the poll — parking is the run's job on exit.
-		mock_engine.update.assert_not_called()
-
-	def test_park_raised_prompts_parks_only_own_pending(self):
-		"""Run end parks the prompts this backend raised that are still pending.
-
-		They stay `pending` (still answerable while the task is stopped) and get
-		`extra_data.run_ended`; the status is never changed here."""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine)
-		backend.build_pending_prompt("What next?", [], "s1", prompt_uuid="u2")
-		backend.build_pending_prompt("Allow?", ["allow", "deny"], "s1",
-									 prompt_type="permission", prompt_uuid="u1")
-		mock_engine.update.reset_mock()  # build_pending_prompt expires superseded prompts
-		self.assertEqual(backend.park_raised_prompts("s1"), 2)
-		# One update per prompt (a driver may update only one doc per call).
-		calls = [c[0] for c in mock_engine.update.call_args_list]
-		self.assertEqual([q["extra_data.prompt_uuid"] for q, _ in calls], ["u1", "u2"])
-		for query, update in calls:
-			self.assertEqual(query["status"], "pending")
-			self.assertEqual(query["_context.session_id"], "s1")
-			self.assertEqual(update, {"$set": {"extra_data.run_ended": True}})
-		# Idempotent: nothing left to park.
-		mock_engine.update.reset_mock()
-		self.assertEqual(backend.park_raised_prompts("s1"), 0)
-		mock_engine.update.assert_not_called()
-
-	@patch('secator.ai.interactivity.sleep')
-	def test_prompt_persisted_elsewhere_is_parked_after_timeout(self, mock_sleep):
-		"""A prompt whose doc was persisted by the caller (a `stop` with choices) is
-		still recorded by ask_user, so run end parks it after the answer timeout."""
-		from secator.ai.interactivity import RemoteBackend, UserInputTimeout
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = []
-		backend = RemoteBackend(timeout=5, query_engine=mock_engine, poll_interval=5)
-		with self.assertRaises(UserInputTimeout):
-			backend.ask_user("Pick one", ["a", "b"], "s1", prompt_uuid="stop-uuid")
-		self.assertEqual(backend.park_raised_prompts("s1"), 1)
-		query, _ = mock_engine.update.call_args[0]
-		self.assertEqual(query["extra_data.prompt_uuid"], "stop-uuid")
-
-	def test_resolve_parked_prompts_only_matches_parked_pending(self):
-		"""Resume resolves parked, still-pending prompts (one update each) as timed_out."""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [
-			{"extra_data": {"prompt_uuid": "p2", "run_ended": True}},
-			{"extra_data": {"prompt_uuid": "p1", "run_ended": True}},
-		]
-		# The engine is passed in: on resume the backend's own is not wired yet.
-		backend = RemoteBackend(timeout=60)
-		self.assertEqual(backend.resolve_parked_prompts("s1", query_engine=mock_engine), 2)
-		search_query = mock_engine.search.call_args[0][0]
-		self.assertEqual(search_query["status"], "pending")
-		self.assertIs(search_query["extra_data.run_ended"], True)
-		calls = [c[0] for c in mock_engine.update.call_args_list]
-		self.assertEqual([q["extra_data.prompt_uuid"] for q, _ in calls], ["p1", "p2"])
-		for query, update in calls:
-			self.assertEqual(query["status"], "pending")
-			self.assertIs(query["extra_data.run_ended"], True)
-			self.assertEqual(update, {"$set": {"status": "timed_out"}})
-
-	def test_park_and_resolve_are_best_effort(self):
-		"""No engine, no prompts or a backend error never raises."""
-		from secator.ai.interactivity import RemoteBackend, AutoBackend
-		self.assertEqual(RemoteBackend(timeout=60).park_raised_prompts("s1"), 0)
-		self.assertEqual(RemoteBackend(timeout=60).resolve_parked_prompts("s1"), 0)
-		self.assertEqual(AutoBackend().park_raised_prompts("s1"), 0)
-		self.assertEqual(AutoBackend().resolve_parked_prompts("s1"), 0)
-		mock_engine = MagicMock()
-		mock_engine.update.side_effect = RuntimeError("db down")
-		mock_engine.search.side_effect = RuntimeError("db down")
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine)
-		backend._raised_prompt_uuids.add("u1")
-		self.assertEqual(backend.park_raised_prompts("s1"), 0)
-		self.assertEqual(backend.resolve_parked_prompts("s1"), 0)
-
-	def test_build_pending_prompt_stamps_permission_prompt_uuid(self):
-		"""A permission pending doc carries its prompt_uuid in extra_data."""
-		from secator.ai.interactivity import RemoteBackend
-		backend = RemoteBackend(timeout=60, query_engine=MagicMock())
-		item = backend.build_pending_prompt(
-			"Shell `nmap` requires approval", ["allow", "deny"], "session1",
-			prompt_type="permission", permission_type="shell", value="nmap",
-			prompt_uuid="uuid-shell",
-		)
-		self.assertEqual(item.extra_data.get("prompt_uuid"), "uuid-shell")
-		self.assertEqual(item.extra_data.get("permission_type"), "shell")
-		self.assertEqual(item.ai_type, "permission")
-		self.assertEqual(item.status, "pending")
-
-	@patch('secator.ai.interactivity.sleep')
-	def test_later_permission_layer_does_not_resolve_from_earlier_allow(self, mock_sleep):
-		"""H7: a later guardrail layer must not auto-resolve from an earlier 'allow'."""
-		from secator.ai.interactivity import RemoteBackend, UserInputTimeout
-
-		# Fake "DB": one answered doc from the FIRST (shell) layer only.
-		answered_db = [{
-			"_type": "ai", "ai_type": "permission", "status": "answered",
-			"_context": {"session_id": "session1"},
-			"extra_data": {"prompt_uuid": "uuid-shell"},
-			"answer": "allow", "_timestamp": 100.0,
-		}]
-
-		def fake_search(query, *args, **kwargs):
-			# Honor prompt_uuid scoping like a real backend would.
-			want_uuid = query.get("extra_data.prompt_uuid")
-			out = []
-			for d in answered_db:
-				if d.get("status") != query.get("status"):
-					continue
-				if want_uuid is not None and d["extra_data"].get("prompt_uuid") != want_uuid:
-					continue
-				out.append(d)
-			return out
-
-		mock_engine = MagicMock()
-		mock_engine.search.side_effect = fake_search
-		backend = RemoteBackend(timeout=5, query_engine=mock_engine, poll_interval=5)
-
-		# First (shell) layer resolves to its own answered "allow".
-		first = backend._poll_for_answer("session1", "permission", prompt_uuid="uuid-shell")
-		self.assertEqual(first, "allow")
-
-		# Second (target) layer must NOT pick up the shell layer's "allow": with no
-		# answer of its own it times out (raises), leaving its prompt pending.
-		with self.assertRaises(UserInputTimeout):
-			backend._poll_for_answer("session1", "permission", prompt_uuid="uuid-target")
-
-	def test_poll_returns_newest_answered_doc(self):
-		"""Defense in depth: resolve against the NEWEST answered doc by _timestamp."""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [
-			{"answer": "stale", "_timestamp": 100.0},
-			{"answer": "fresh", "_timestamp": 200.0},
-		]
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=0.01)
-		result = backend._poll_for_answer("session1", "permission", prompt_uuid="abc-123")
-		self.assertEqual(result, "fresh")
-
-	@patch('secator.ai.interactivity.sleep')
-	def test_ask_user_returns_on_second_poll(self, mock_sleep):
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		# Query-aware: the follow-up answer poll (ai_type=="follow_up") returns the
-		# answer on the second call; the interleaved steer poll (ai_type=="steer")
-		# always returns nothing — so the steer-break never fires here.
-		answer_calls = {"n": 0}
-
-		def search(query, limit=1):
-			if query.get("ai_type") == "steer":
-				return []
-			answer_calls["n"] += 1
-			return [] if answer_calls["n"] == 1 else [{"answer": "option B"}]
-
-		mock_engine.search.side_effect = search
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=5)
-
-		result = backend.ask_user("What next?", [], "session1")
-
-		self.assertIsNotNone(result)
-		self.assertEqual(result["answer"], "option B")
-		self.assertEqual(mock_sleep.call_count, 1)
-
-	@patch('secator.ai.interactivity.sleep')
-	def test_answer_in_final_window_is_not_lost_to_timeout(self, mock_sleep):
-		"""M10: an answer landing in the last sleep window is returned, not lost.
-
-		The poll loop sees only 'pending' until the loop exits, then the answer
-		appears. The final post-loop search must pick it up rather than abandon
-		the turn.
-		"""
-		from secator.ai.interactivity import RemoteBackend
-		answered_doc = [{"answer": "landed late", "_timestamp": 100.0}]
-
-		def fake_search(query, *args, **kwargs):
-			# Answer only becomes visible AFTER the single poll iteration.
-			return list(answered_doc) if mock_sleep.call_count >= 1 else []
-
-		mock_engine = MagicMock()
-		mock_engine.search.side_effect = fake_search
-		mock_engine.update.return_value = 0
-		backend = RemoteBackend(timeout=5, query_engine=mock_engine, poll_interval=5)
-
-		result = backend.ask_user("What next?", [], "session1", prompt_uuid="abc-123")
-
-		self.assertIsNotNone(result)
-		self.assertEqual(result["answer"], "landed late")
-
-	@patch('secator.ai.interactivity.sleep')
-	def test_timeout_noop_flip_rereads_answer(self, mock_sleep):
-		"""M10: if the timeout flip modifies 0 rows, re-read the answer."""
-		from secator.ai.interactivity import RemoteBackend
-		# Empty during the loop AND at the first final search, then the answer
-		# appears right as we attempt the (no-op) flip.
-		searches = [[], [], [{"answer": "raced in", "_timestamp": 1.0}]]
-		mock_engine = MagicMock()
-		mock_engine.search.side_effect = lambda *a, **k: searches.pop(0) if searches else []
-		mock_engine.update.return_value = 0  # nothing pending -> already answered
-		backend = RemoteBackend(timeout=5, query_engine=mock_engine, poll_interval=5)
-
-		result = backend._poll_for_answer("session1", "permission", prompt_uuid="abc-123")
-		self.assertEqual(result, "raced in")
-
-	def test_build_pending_prompt_expires_only_same_type(self):
-		"""M10: a new prompt supersedes prior still-pending docs OF ITS OWN TYPE only.
-
-		A permission prompt must NOT expire a still-pending `stopped` prompt (and vice
-		versa) — the two can be outstanding at once, and cross-expiring orphaned the
-		other prompt so it stopped awaiting an answer.
-		"""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine)
-
-		backend.build_pending_prompt(
-			"Target x requires approval", ["allow", "deny"], "session1",
-			prompt_type="permission", permission_type="target", value="x",
-			prompt_uuid="uuid-new",
-		)
-
-		# Exactly one scoped update, and only for the incoming type (permission).
-		self.assertEqual(mock_engine.update.call_count, 1)
-		flip_query, flip_update = mock_engine.update.call_args_list[0][0]
-		self.assertEqual(flip_query.get("_context.session_id"), "session1")
-		self.assertEqual(flip_query.get("status"), "pending")
-		self.assertEqual(flip_query.get("ai_type"), "permission")
-		self.assertEqual(flip_update, {"$set": {"status": "timed_out"}})
-
-	def test_permission_prompt_does_not_expire_pending_stopped(self):
-		"""Building a permission prompt leaves a still-pending `stopped` prompt untouched."""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine)
-
-		backend.build_pending_prompt(
-			"Shell command requires approval", ["allow", "deny"], "s1",
-			prompt_type="permission", permission_type="shell", value="nmap",
-			prompt_uuid="p1",
-		)
-		expired_types = {c[0][0].get("ai_type") for c in mock_engine.update.call_args_list}
-		self.assertNotIn("stopped", expired_types)
-
-	def test_stopped_prompt_does_not_expire_pending_permission(self):
-		"""Building a `stopped` prompt leaves a still-pending permission untouched."""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine)
-
-		backend.build_pending_prompt(
-			"Which target next?", ["a", "b"], "s1",
-			prompt_type="stopped", prompt_uuid="f1",
-		)
-		expired_types = {c[0][0].get("ai_type") for c in mock_engine.update.call_args_list}
-		self.assertNotIn("permission", expired_types)
-
-	def test_expire_stale_pending_legacy_expires_both(self):
-		"""Called with no ai_type (legacy), it still expires both prompt types."""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine)
-		backend._expire_stale_pending("s1")
-		expired_types = {c[0][0].get("ai_type") for c in mock_engine.update.call_args_list}
-		self.assertEqual(expired_types, {"stopped", "permission"})
-
-	def test_expire_stale_pending_noop_without_engine(self):
-		"""No query engine -> no crash, no update."""
-		from secator.ai.interactivity import RemoteBackend
-		backend = RemoteBackend(timeout=60, query_engine=None)
-		backend._expire_stale_pending("session1")  # must not raise
-
-	def _permission_backend(self, answer):
-		"""RemoteBackend whose poll resolves to `answer` for a shell prompt."""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [{"answer": answer, "_timestamp": 1.0}]
-		return RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=0.01)
-
-	@staticmethod
-	def _shell_name_allowed(engine, cmd_name):
-		"""True if the engine auto-allows this shell command NAME (no re-prompt).
-
-		Asserted at the command-name layer (``_check_value``) rather than via
-		check_action() so the test does not depend on the safecmd/shfmt parser,
-		which is not present in every env. This is the exact layer a persisted
-		``shell(<cmd>)`` session rule matches on.
-		"""
-		return engine._check_value("shell", cmd_name).decision == "allow"
-
-	def test_allow_all_persists_session_rule_second_action_auto_allowed(self):
-		"""M12: allow_all adds a session-scoped rule; a 2nd matching action needs no prompt."""
-		from secator.ai.guardrails import PermissionEngine
-		engine = PermissionEngine(config={})  # no static rules: unknown cmd -> no auto-allow
-		backend = self._permission_backend("allow_all")
-
-		# Pre-condition: with no rule, the command name is not pre-allowed.
-		self.assertFalse(self._shell_name_allowed(engine, "nmap"))
-
-		result = backend.ask_user(
-			"Shell `nmap -sV` requires approval", ["deny", "allow", "allow_all"],
-			"session1", prompt_type="permission", engine=engine,
-			permission_type="shell", value="nmap -sV", prompt_uuid="u1",
-		)
-		self.assertEqual(result["answer"], "allow")
-		# A session-scoped shell(nmap) pattern rule must now be present.
-		self.assertTrue(
-			any(rt == "shell" and "nmap" in patterns for rt, patterns in engine.runtime_allow),
-			"allow_all must persist a session-scoped shell(nmap) rule",
-		)
-		# A SECOND, DIFFERENT nmap invocation is auto-allowed without a new prompt.
-		self.assertTrue(self._shell_name_allowed(engine, "nmap"))
-
-	def test_single_allow_does_not_persist_rule_second_action_reprompts(self):
-		"""M12/H9: single allow is one-shot — no rule added, a 2nd match re-prompts."""
-		from secator.ai.guardrails import PermissionEngine
-		engine = PermissionEngine(config={})
-		backend = self._permission_backend("allow")
-
-		result = backend.ask_user(
-			"Shell `nmap -sV` requires approval", ["deny", "allow", "allow_all"],
-			"session1", prompt_type="permission", engine=engine,
-			permission_type="shell", value="nmap -sV", prompt_uuid="u1",
-		)
-		self.assertEqual(result["answer"], "allow")
-		# No session rule was persisted -> a second matching action is not pre-allowed.
-		self.assertEqual(engine.runtime_allow, [])
-		self.assertFalse(self._shell_name_allowed(engine, "nmap"))
-
-	def test_deny_unchanged_no_rule(self):
-		"""deny returns deny and never touches runtime_allow."""
-		from secator.ai.guardrails import PermissionEngine
-		engine = PermissionEngine(config={})
-		backend = self._permission_backend("deny")
-
-		result = backend.ask_user(
-			"Shell `nmap` requires approval", ["deny", "allow", "allow_all"],
-			"session1", prompt_type="permission", engine=engine,
-			permission_type="shell", value="nmap", prompt_uuid="u1",
-		)
-		self.assertEqual(result["answer"], "deny")
-		self.assertEqual(engine.runtime_allow, [])
-
-
-class TestRemoteBackendSteer(unittest.TestCase):
-	"""Verify mid-flight steer draining + the blocked-wait break."""
-
-	def test_poll_steers_returns_and_consumes(self):
-		"""poll_steers returns pending steer content and marks them consumed."""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [
-			{"content": "actually focus on the API", "_timestamp": 2, "_uuid": "s2"},
-			{"content": "and skip port 80", "_timestamp": 1, "_uuid": "s1"},
-		]
-		mock_engine.update = MagicMock()
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=0.01)
-
-		steers = backend.poll_steers("session1")
-
-		# Oldest-first by _timestamp
-		self.assertEqual(steers, ["and skip port 80", "actually focus on the API"])
-		# Query scoped to pending steer docs for this session
-		search_query = mock_engine.search.call_args[0][0]
-		self.assertEqual(search_query.get("ai_type"), "steer")
-		self.assertEqual(search_query.get("status"), "pending")
-		self.assertEqual(search_query.get("_context.session_id"), "session1")
-		# Pending steers flipped to consumed (inject exactly once)
-		mock_engine.update.assert_called_once()
-		update_set = mock_engine.update.call_args[0][1]
-		self.assertEqual(update_set["$set"]["status"], "consumed")
-
-	def test_poll_steers_no_pending_returns_empty(self):
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = []
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=0.01)
-
-		self.assertEqual(backend.poll_steers("session1"), [])
-		# Nothing to consume when nothing is pending
-		mock_engine.update.assert_not_called()
-
-	def test_poll_steers_robust_on_backend_error(self):
-		"""A steer must never crash the run: backend errors return []."""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		mock_engine.search.side_effect = RuntimeError("mongo down")
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=0.01)
-
-		self.assertEqual(backend.poll_steers("session1"), [])
-
-	def test_poll_steers_no_query_engine(self):
-		from secator.ai.interactivity import RemoteBackend
-		backend = RemoteBackend(timeout=60, query_engine=None, poll_interval=0.01)
-		self.assertEqual(backend.poll_steers("session1"), [])
-
-	def test_steer_breaks_blocked_prompt_wait(self):
-		"""A steer arriving during a blocked prompt wait returns as the answer."""
-		from secator.ai.interactivity import RemoteBackend
-		mock_engine = MagicMock()
-		# No follow-up answer ever; a steer arrives on the first poll. It MUST carry a
-		# `_uuid` — poll_steers only consumes (and thus injects) steers it can mark
-		# consumed, so a `_uuid`-less steer is dropped instead of replayed.
-		mock_engine.search.side_effect = [
-			[],  # answered? no
-			[{"content": "change course now", "_timestamp": 1, "_uuid": "steer-1"}],  # poll_steers -> steer
-		]
-		mock_engine.update = MagicMock()
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=0.01)
-
-		result = backend.ask_user("What next?", [], "session1", prompt_uuid="uuid-1")
-
-		# The steer content resolves the blocked wait (returned as the answer).
-		self.assertEqual(result["answer"], "change course now")
-
-
-class TestCreateBackend(unittest.TestCase):
-	"""Verify create_backend factory."""
-
-	def test_local_returns_cli(self):
-		from secator.ai.interactivity import create_backend, CLIBackend
-		backend = create_backend("local")
-		self.assertIsInstance(backend, CLIBackend)
-
-	def test_remote_returns_remote(self):
-		from secator.ai.interactivity import create_backend, RemoteBackend
-		backend = create_backend("remote", timeout=60, query_engine=MagicMock())
-		self.assertIsInstance(backend, RemoteBackend)
-
-	def test_auto_returns_auto(self):
-		from secator.ai.interactivity import create_backend, AutoBackend
-		backend = create_backend("auto")
-		self.assertIsInstance(backend, AutoBackend)
-
-	def test_unknown_returns_auto(self):
-		from secator.ai.interactivity import create_backend, AutoBackend
-		backend = create_backend("unknown")
-		self.assertIsInstance(backend, AutoBackend)
-
-
-@unittest.skipUnless(HAS_AI, "ai addon required")
-class TestRemoteTurnPendingDocCoverage(unittest.TestCase):
-	"""H5: common remote turns (plain-chat reply, max-iter exit) must not poll on
-	prompt_uuid=None. Plain-chat must persist a proper pending doc and poll on its
-	real uuid; the max-iter terminal path must not strand a dangling pending doc."""
-
-	class _FakeHistory:
-		def add_user(self, *a, **k):
-			pass
-
-		def count_tokens_by_role(self, model=None):
-			return {"total": 0}
-
-		def to_messages(self, *a, **k):
-			return []
-
-	def test_plain_chat_remote_persists_pending_doc_and_polls_on_uuid(self):
-		"""A plain-chat remote turn persists a pending `stopped` doc with a
-		non-None prompt_uuid and polls scoped to THAT uuid (never None)."""
-		from secator.tasks.ai import ai as AiTask
-		from secator.ai.interactivity import RemoteBackend
-		from secator.output_types import Ai
-
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [{"answer": "keep going", "_timestamp": 1.0}]
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=0.01)
-
-		persisted = []
-		fake_self = MagicMock()
-		fake_self.backend = backend
-		fake_self.session_id = "sess-chat"
-		fake_self.model = "gpt-4o"
-		fake_self.mode = "chat"
-		fake_self.encryptor = None
-		fake_self.max_iterations = 10
-		fake_self.history = self._FakeHistory()
-		fake_self.add_result = lambda item, **kw: persisted.append(item)
-
-		# plain-chat turn: no prompt_uuid passed in (this is the H5 path)
-		items = AiTask._prompt_and_redetect(fake_self, [])
-
-		pend = [p for p in persisted if isinstance(p, Ai) and p.status == "pending"]
-		self.assertEqual(len(pend), 1, "exactly one pending doc must be persisted")
-		uuid_stamped = (pend[0].extra_data or {}).get("prompt_uuid")
-		self.assertTrue(uuid_stamped, "pending doc must carry a real (non-None) prompt_uuid")
-		self.assertEqual(pend[0].ai_type, "stopped")
-
-		# the poll must be scoped to THAT prompt's uuid — never None
-		search_query = mock_engine.search.call_args[0][0]
-		self.assertEqual(search_query.get("extra_data.prompt_uuid"), uuid_stamped)
-		# the answer resolved, so the loop continues (non-None items) rather than exiting
-		self.assertIsNotNone(items)
-
-	def test_local_plain_chat_does_not_persist_pending_doc(self):
-		"""Local (CLI) plain-chat must NOT create a pending doc — that is a
-		remote-channel concern only."""
-		from secator.tasks.ai import ai as AiTask
-		from secator.ai.interactivity import CLIBackend
-		from secator.output_types import Ai
-
-		backend = MagicMock(spec=CLIBackend)
-		backend.ask_user.return_value = {"answer": "do x"}
-
-		persisted = []
-		fake_self = MagicMock()
-		fake_self.backend = backend
-		fake_self.session_id = "sess-local"
-		fake_self.model = "gpt-4o"
-		fake_self.mode = "chat"
-		fake_self.encryptor = None
-		fake_self.max_iterations = 10
-		fake_self.history = self._FakeHistory()
-		fake_self.add_result = lambda item, **kw: persisted.append(item)
-
-		AiTask._prompt_and_redetect(fake_self, [])
-
-		pend = [p for p in persisted if isinstance(p, Ai) and p.status == "pending"]
-		self.assertEqual(pend, [], "local backend must not persist a pending doc")
-
-	def test_content_only_reason_becomes_stopped_pending_prompt(self):
-		"""A content-only reply (passed as `reason`) persists a `stopped` pending doc
-		whose content is that reason — content-only == stop."""
-		from secator.tasks.ai import ai as AiTask
-		from secator.ai.interactivity import RemoteBackend
-		from secator.output_types import Ai
-
-		mock_engine = MagicMock()
-		mock_engine.search.return_value = [{"answer": "go on", "_timestamp": 1.0}]
-		backend = RemoteBackend(timeout=60, query_engine=mock_engine, poll_interval=0.01)
-
-		persisted = []
-		fake_self = MagicMock()
-		fake_self.backend = backend
-		fake_self.session_id = "sess-co"
-		fake_self.model = "gpt-4o"
-		fake_self.mode = "chat"
-		fake_self.encryptor = None
-		fake_self.max_iterations = 10
-		fake_self.history = self._FakeHistory()
-		fake_self.add_result = lambda item, **kw: persisted.append(item)
-
-		AiTask._prompt_and_redetect(fake_self, [], reason="Here is my summary.")
-
-		pend = [p for p in persisted if isinstance(p, Ai) and p.status == "pending"]
-		self.assertEqual(len(pend), 1)
-		self.assertEqual(pend[0].ai_type, "stopped")
-		self.assertEqual(pend[0].content, "Here is my summary.")
-
-	@patch.dict("secator.config.CONFIG.addons.ai", {"text_only_nudges": 0})  # turn 2 is a plain content-only end
-	@patch("secator.tasks.ai.init_llm")
-	@patch("secator.tasks.ai.call_llm")
-	def test_steer_before_stop_resumes_instead_of_pausing(self, mock_call_llm, mock_init):
-		"""A pending steer drained at end-of-turn means the user already asked to go on:
-		the loop RESUMES (continues) instead of pausing/ending on the stop."""
-		from secator.tasks.ai import ai as AiTask
-		from secator.ai.interactivity import AutoBackend
-
-		# The model calls stop on turn 1; a steer is pending, so instead of ending the
-		# loop continues to turn 2 (which this time has no steer -> ends via ask_user None).
-		mock_call_llm.side_effect = [
-			{"content": "", "tool_calls": [object()], "usage": {}},
-			{"content": "done for real", "tool_calls": [], "usage": {}},
-		]
-
-		prompt_calls = []
-		# _drain_steers is called at the TOP of each iteration (return ignored) AND at
-		# end-of-turn. Only the end-of-turn call on turn 1 should report a steer: the
-		# call sequence is [t1-top, t1-end, t2-top, t2-end], so True on index 1 only.
-		drain_calls = {"n": 0}
-
-		fake_self = MagicMock()
-		fake_self.backend = AutoBackend()
-		fake_self.session_id = "sess-steer"
-		fake_self.model = "gpt-4o"
-		fake_self.mode = "scan"
-		fake_self.max_iterations = 10
-		fake_self.is_subagent = False
-		fake_self.inputs = []
-		fake_self.context = {}
-		fake_self.scope = "workspace"
-		fake_self.results = []
-		fake_self.max_workers = 3
-		fake_self.encryptor = None
-		fake_self.dry_run = False
-		fake_self.verbose = False
-		fake_self._sync = False
-		fake_self.temp = 0.7
-		fake_self.api_base = ""
-		fake_self.api_key = ""
-		fake_self.tool_schemas = []
-		fake_self.max_tokens_total = 100000
-		fake_self.permission_engine = MagicMock()
-		fake_self.history = self._FakeHistory()
-		fake_self.add_result = lambda item, **kw: None
-
-		def _empty_gen(*a, **k):
-			return
-			yield  # pragma: no cover
-
-		fake_self._summarize_auto = _empty_gen
-		fake_self._summarize_user = _empty_gen
-		fake_self._drain_history_usage = lambda: None
-		fake_self._account_usage = lambda u: None
-		fake_self._add_assistant_to_history = lambda c, t: {"role": "assistant", "content": c}
-		fake_self._save_history = lambda: None
-		fake_self._persist_pii_map = lambda: None
-
-		def _drain(*a, **k):
-			i = drain_calls["n"]
-			drain_calls["n"] += 1
-			return i == 1
-			yield  # pragma: no cover
-
-		fake_self._drain_steers = _drain
-
-		def _fake_process(tool_calls, ctx):
-			return [{"action": "stop", "tool_call_id": "t", "tool_call_name": "stop"}]
-			yield  # pragma: no cover
-
-		fake_self._process_tool_calls = _fake_process
-
-		def _fake_dispatch(actions, ctx):
-			# turn 1: the model called stop
-			return {"stop_reason": "stopping", "stop_choices": None, "stop_multiple": False,
-			        "stop_prompt_uuid": None, "new_mode": None}
-			yield  # pragma: no cover
-
-		fake_self._dispatch_and_collect = _fake_dispatch
-
-		def _track_prompt(choices, prompt_uuid=None, multiple=False, reason=None):
-			prompt_calls.append(reason)
-			return None
-
-		fake_self._prompt_and_redetect = _track_prompt
-
-		list(AiTask._run_loop(fake_self))
-
-		# Turn 1's stop was superseded by the pending steer (RESUME, no pause). Turn 2 is
-		# content-only with no steer -> the single pause, which (AutoBackend) ends the run.
-		self.assertEqual(len(prompt_calls), 1)
-		self.assertEqual(prompt_calls[0], "done for real")
-
-	@patch("secator.query.QueryEngine")
-	@patch("secator.tasks.ai.init_llm")
-	@patch("secator.tasks.ai.call_llm")
-	def test_remote_max_iter_pauses_via_prompt(self, mock_call_llm, mock_init, mock_qe_cls):
-		"""At remote max-iter after tool work, the cap is a backstop that falls into the
-		SAME end-of-turn pause path: the loop routes through _prompt_and_redetect (so the
-		user can resume), it does not abruptly cut off."""
-		from secator.tasks.ai import ai as AiTask
-		from secator.ai.interactivity import RemoteBackend
-		from secator.output_types import Ai  # noqa: F401
-
-		mock_call_llm.return_value = {
-			"content": "working", "tool_calls": [object()], "usage": {"tokens": 100, "cost": 0.001},
-		}
-
-		persisted = []
-		prompt_calls = []
-		backend = RemoteBackend(timeout=60, query_engine=MagicMock(), poll_interval=0.01)
-
-		fake_self = MagicMock()
-		fake_self.backend = backend
-		fake_self.session_id = "sess-max"
-		fake_self.model = "gpt-4o"
-		fake_self.mode = "chat"
-		fake_self.max_iterations = 1
-		fake_self.interactive = "remote"
-		fake_self.is_subagent = False
-		fake_self.inputs = []
-		fake_self.context = {}
-		fake_self.scope = "workspace"
-		fake_self.results = []
-		fake_self.max_workers = 3
-		fake_self.encryptor = None
-		fake_self.dry_run = False
-		fake_self.verbose = False
-		fake_self._sync = False
-		fake_self.temp = 0.7
-		fake_self.api_base = ""
-		fake_self.api_key = ""
-		fake_self.tool_schemas = []
-		fake_self.max_tokens_total = 100000
-		fake_self.permission_engine = MagicMock()
-		fake_self.history = self._FakeHistory()
-		fake_self.add_result = lambda item, **kw: persisted.append(item)
-
-		def _empty_gen(*a, **k):
-			return
-			yield  # pragma: no cover - make it a generator
-
-		fake_self._summarize_auto = _empty_gen
-		fake_self._summarize_user = _empty_gen
-		fake_self._drain_history_usage = lambda: None
-		fake_self._account_usage = lambda u: None
-		# _add_assistant_to_history now returns the litellm message dict (the
-		# caller feeds it to cap_message(...) for persistence); the stub must
-		# match that contract instead of returning None -- a bare None broke
-		# cap_message's dict(msg) call and masked this test's real assertions
-		# behind a swallowed exception.
-		fake_self._add_assistant_to_history = lambda c, t: {"role": "assistant", "content": c}
-		fake_self._save_history = lambda: None
-
-		def _fake_process(tool_calls, ctx):
-			return [{"action": "shell", "tool_call_id": "t", "tool_call_name": "run_shell"}]
-			yield  # pragma: no cover
-
-		fake_self._process_tool_calls = _fake_process
-
-		def _fake_dispatch(actions, ctx):
-			return {"stop_reason": None, "stop_choices": None, "stop_multiple": False,
-			        "stop_prompt_uuid": None, "new_mode": None}
-			yield  # pragma: no cover
-
-		fake_self._dispatch_and_collect = _fake_dispatch
-
-		def _empty_drain(*a, **k):
-			return False
-			yield  # pragma: no cover
-
-		fake_self._drain_steers = _empty_drain
-
-		def _track_prompt(choices, prompt_uuid=None, multiple=False, reason=None):
-			prompt_calls.append((choices, prompt_uuid))
-			return None   # end the loop after the pause for this test
-
-		fake_self._prompt_and_redetect = _track_prompt
-
-		list(AiTask._run_loop(fake_self))
-
-		# The cap falls into the SAME pause path — _prompt_and_redetect IS called.
-		self.assertEqual(len(prompt_calls), 1, "remote max-iter must route through the end-of-turn pause")
-
-
-if __name__ == "__main__":
-	unittest.main()
+"""Front ends of the ai task: what each one yields and returns for a prompt, and what it hears from its user."""
+from unittest.mock import patch
+
+import pytest
+
+pytest.importorskip("litellm")
+
+from secator.ai.agent import Agent, Budget, Run, State  # noqa: E402
+from secator.ai.guardrails import PermissionEngine  # noqa: E402
+from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, ChatHistory  # noqa: E402
+from secator.ai import interactivity  # noqa: E402
+from secator.ai.interactivity import (  # noqa: E402
+	DISMISS_ANSWER, Aborted, Answer, Cli, Frontend, Prompt, Remote, Steer, Tui, UserInputTimeout, approve,
+	create_frontend, pause)
+from secator.output_types import Ai, Warning  # noqa: E402
+from secator.rich import set_tui  # noqa: E402
+
+MODEL = "gpt-4o-mini"
+SESSION = "s1"
+ANSWERS = ["allow", "allow_all", "deny"]
+
+
+def drive(gen, store=None):
+	"""Run a generator to its end: ``(items, return value)``. Items are stored like a runner stores them."""
+	items = []
+	try:
+		while True:
+			item = next(gen)
+			items.append(item)
+			if store is not None:
+				store.add(item.ai_type, item.status, content=item.content, extra_data=dict(item.extra_data))
+	except StopIteration as stop:
+		return items, stop.value
+
+
+def _get(doc, key):
+	for part in key.split("."):
+		doc = doc.get(part) if isinstance(doc, dict) else None
+	return doc
+
+
+def _set(doc, key, value):
+	*parents, last = key.split(".")
+	for part in parents:
+		doc = doc.setdefault(part, {})
+	doc[last] = value
+
+
+class Store:
+	"""The docs of a workspace, with the two calls a front end makes and what a client does to them."""
+
+	def __init__(self):
+		self.docs, self.searches, self.updates, self.error = [], [], [], None
+
+	def search(self, query, limit=None, include_internal=False):
+		self.searches.append(dict(query))
+		if self.error:
+			raise self.error
+		return [doc for doc in self.docs if all(_get(doc, key) == value for key, value in query.items())]
+
+	def update(self, query, update):
+		self.updates.append((dict(query), update))
+		if self.error:
+			raise self.error
+		for doc in [doc for doc in self.docs if all(_get(doc, key) == value for key, value in query.items())]:
+			for key, value in update["$set"].items():
+				_set(doc, key, value)
+
+	def add(self, ai_type, status, session=SESSION, **fields):
+		doc = {"_type": "ai", "ai_type": ai_type, "status": status, "_context": {"session_id": session},
+		       "_timestamp": len(self.docs), "_uuid": f"doc-{len(self.docs)}", "extra_data": {}, **fields}
+		self.docs.append(doc)
+		return doc
+
+	def answer(self, prompt_uuid, text, **fields):
+		"""A client answers a prompt."""
+		doc = next(d for d in self.docs if d["extra_data"].get("prompt_uuid") == prompt_uuid)
+		doc.update(status="answered", answer=text, **fields)
+
+	def status(self, ai_type):
+		return [doc["status"] for doc in self.docs if doc["ai_type"] == ai_type]
+
+
+class FakeTui:
+	"""The application behind the ``Tui`` front end: scripted input, recorded calls."""
+
+	def __init__(self):
+		self.calls, self.answers, self.steers, self.control, self.model_source = [], [], [], None, None
+
+	def set_findings_source(self, workspace_id, context, session_id):
+		self.calls.append(("findings_source", workspace_id, context, session_id))
+
+	def tui_set_model_source(self, source):
+		self.model_source = source
+
+	def tui_ask_user(self, question, choices, prompt_type="stopped", multiple=False, command="", **context):
+		self.calls.append(("ask", question, choices, prompt_type, multiple, command, context))
+		return self.answers.pop(0)
+
+	def tui_poll_steers(self):
+		steers, self.steers = self.steers, []
+		return steers
+
+	def tui_poll_control(self):
+		control, self.control = self.control, None
+		return control
+
+	def tui_replay_history(self, messages, decrypt=None):
+		self.calls.append(("replay", messages, decrypt))
+
+	def tui_set_meta(self, **meta):
+		self.calls.append(("meta", meta))
+
+	def tui_set_session_name(self, name):
+		self.calls.append(("session_name", name))
+
+
+class Menu:
+	"""Stands in for a terminal menu: records what it is shown and returns the scripted pick."""
+	shown, picks = [], []
+
+	def __init__(self, title, options, description=None):
+		Menu.shown.append((title, [option["label"] for option in options], description))
+
+	def show(self):
+		return Menu.picks.pop(0)
+
+
+@pytest.fixture
+def menu():
+	Menu.shown, Menu.picks = [], []
+	with patch("secator.rich.InteractiveMenu", Menu):
+		yield Menu
+
+
+@pytest.fixture
+def tui():
+	app = FakeTui()
+	set_tui(app)
+	yield app
+	set_tui(None)
+
+
+@pytest.fixture
+def waits():
+	"""The pauses of a waiting front end: none is slept, each one runs the next step of the scripted client."""
+	class Waits(list):
+		steps = []
+
+		def __call__(self, seconds, aborted):
+			self.append(seconds)
+			if self.steps:
+				self.steps.pop(0)()
+
+	recorded = Waits()
+	with patch("secator.ai.interactivity.pause", recorded):
+		yield recorded
+
+
+def engine(**config):
+	return PermissionEngine(config, targets=["scanme.example.com"], workspace="/tmp/ws")
+
+
+def make_run(frontend, store=None, **fields):
+	"""A run bound to ``frontend``, on ``store``."""
+	fields.setdefault("permission_engine", engine())
+	run = Run(
+		targets=["scanme.example.com"], model=MODEL, backend=frontend, session_id=SESSION,
+		context={"session_id": SESSION, "workspace_id": "ws1"}, emit=lambda item: None,
+		relocate=lambda folder: None, _query_engine=store, **fields)
+	frontend.on_session(run)
+	return run
+
+
+def remote(timeout=10, **fields):
+	"""``(front end, store)`` of a run a client follows through the store."""
+	frontend, store = Remote(timeout=timeout), Store()
+	make_run(frontend, store, **fields)
+	return frontend, store
+
+
+def usable_window(tokens):
+	"""A context window that leaves ``tokens`` tokens once the room of the reply is taken off."""
+	return patch("secator.ai.interactivity.get_context_window", return_value=OUTPUT_TOKEN_RESERVATION + tokens)
+
+
+def history_of(tokens):
+	"""A history counting ``tokens`` tokens for the run's model."""
+	return ChatHistory(messages=[{"role": "user", "content": "x", "_token_count": tokens, "_token_model": MODEL}])
+
+
+# --- the protocol of every front end -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kind, cls, interactive, persistent, local, owns_display", [
+	("auto", Frontend, False, False, False, False),
+	("unknown", Frontend, False, False, False, False),
+	("local", Cli, True, False, True, False),
+	("tui", Tui, True, False, True, True),
+	("remote", Remote, True, True, False, False),
+])
+def test_create_frontend(kind, cls, interactive, persistent, local, owns_display):
+	frontend = create_frontend(kind, timeout=60)
+	assert type(frontend) is cls
+	assert (frontend.interactive, frontend.persistent, frontend.local, frontend.owns_display) == (
+		interactive, persistent, local, owns_display)
+
+
+def test_create_frontend_gives_the_remote_its_timeout():
+	assert (create_frontend("remote", timeout=60).timeout, create_frontend("remote").timeout) == (60, 600)
+
+
+@pytest.mark.parametrize("cls, choices", [(Frontend, False), (Cli, True), (Tui, True), (Remote, True)])
+def test_extra_tools_is_the_stop_tool(cls, choices):
+	"""It offers choices only when someone can pick one."""
+	schema, = cls().extra_tools()
+	assert schema["function"]["name"] == "stop"
+	assert ("choices" in schema["function"]["parameters"]["properties"]) is choices
+
+
+@pytest.mark.parametrize("prompt", [
+	Prompt("stopped", "What next?", ["A", "B"]),
+	Prompt("permission", "Shell `nmap` requires approval", ANSWERS, ptype="shell", value="nmap"),
+])
+def test_auto_asks_nobody(prompt):
+	frontend = Frontend()
+	run = make_run(frontend)
+	assert drive(frontend.ask(prompt)) == ([], None)
+	assert run.permission_engine.runtime_allow == []
+	assert (frontend.steers(), frontend.control()) == ([], {})
+	item = Ai(content="done", ai_type="stopped")
+	for nothing in (frontend.consume(Steer("x", "u1")), frontend.adopt(item), frontend.withdraw(item), frontend.park()):
+		assert nothing is None
+	assert item.status != "pending"
+
+
+@pytest.mark.parametrize("in_worker, expected", [(False, "scan the web server"), (True, None)])
+def test_initial_prompt_is_asked_on_the_terminal_only(in_worker, expected):
+	shown = []
+
+	class FullScreenPrompt:
+		def __init__(self, title, placeholder):
+			shown.append(title)
+
+		def show(self):
+			return "scan the web server"
+
+	frontend = Frontend()
+	make_run(frontend)
+	with patch("secator.rich.FullScreenPrompt", FullScreenPrompt), patch.object(interactivity, "IN_WORKER", in_worker):
+		assert frontend.initial_prompt() == expected
+	assert shown == ([] if in_worker else ["What do you want to do? (scanme.example.com)"])
+
+
+def test_say_prints_a_notice_except_where_the_front_end_draws():
+	notice = Warning(message="heads up")
+	with patch.object(interactivity.console, "print") as printed:
+		Tui().say(notice)
+		assert printed.call_count == 0
+		Cli().say(notice)
+	printed.assert_called_once_with(notice)
+
+
+# --- pause and approve ---------------------------------------------------------------------------------------
+
+class Clock:
+	"""A clock that only moves when it is slept on."""
+
+	def __init__(self):
+		self.now, self.sleeps = 100.0, []
+
+	def monotonic(self):
+		return self.now
+
+	def sleep(self, seconds):
+		self.sleeps.append(round(seconds, 3))
+		self.now += seconds
+
+
+@pytest.mark.parametrize("seconds, sleeps", [(0, []), (0.5, [0.5]), (2.5, [1, 1, 0.5])])
+def test_pause_sleeps_one_second_at_a_time(seconds, sleeps):
+	clock = Clock()
+	with patch.object(interactivity, "time", clock):
+		pause(seconds, lambda: False)
+	assert clock.sleeps == sleeps
+
+
+@pytest.mark.parametrize("revoked_after, sleeps", [(0, []), (2, [1, 1])])
+def test_pause_ends_with_aborted_when_the_run_is_revoked(revoked_after, sleeps):
+	clock = Clock()
+	with patch.object(interactivity, "time", clock), pytest.raises(Aborted):
+		pause(10, lambda: len(clock.sleeps) >= revoked_after)
+	assert clock.sleeps == sleeps
+
+
+def test_aborted_is_not_an_exception():
+	"""A tool or a model call that catches ``Exception`` does not turn a revoked run into a result."""
+	assert not issubclass(Aborted, Exception)
+
+
+def _decisions(permission_engine, *commands):
+	return [permission_engine.check_action({"action": "shell", "command": command}).decision for command in commands]
+
+
+# Not a code host: those are always allowed, and would never be asked for.
+SAME_URL = "git clone https://poc-host.example/o/r"
+SAME_HOST = "git clone https://poc-host.example/x/y"
+OTHER_HOST = "git clone https://other-host.example/x/y"
+
+
+@pytest.mark.parametrize("broad, decisions", [
+	(False, ["allow", "ask", "ask"]),    # this value
+	(True, ["allow", "allow", "ask"]),   # what contains it: the host
+])
+@pytest.mark.shell_parser
+def test_approve_a_target(broad, decisions):
+	permission_engine = engine(allow=["shell(git)", "write(*)"], deny=[], ask=[])
+	assert _decisions(permission_engine, SAME_URL) == ["ask"]
+	approve(permission_engine, "target", "https://poc-host.example/o/r", broad=broad)
+	assert _decisions(permission_engine, SAME_URL, SAME_HOST, OTHER_HOST) == decisions
+
+
+@pytest.mark.parametrize("broad, rules, name_allowed", [
+	(False, [], False),                  # this command line only: the next `nmap` is asked for again
+	(True, [("shell", "nmap")], True),   # every `nmap`
+])
+def test_approve_a_shell_command(broad, rules, name_allowed):
+	permission_engine = PermissionEngine(config={})
+	approve(permission_engine, "shell", " nmap -sV ", broad=broad)
+	assert [(rule.ptype, rule.pattern) for rule in permission_engine.runtime_allow] == rules
+	assert permission_engine.approved_shell_commands == {"nmap -sV"}
+	assert (permission_engine.check_value("shell", "nmap").decision == "allow") is name_allowed
+
+
+# --- Cli -------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("picked, answer", [
+	(None, None),
+	({"answer": "do x", "extra_iters": 1}, Answer("do x")),
+	({"answer": "go on", "extra_iters": 10}, Answer("go on", extend=10)),
+	({"answer": "sum up", "extra_iters": 1, "switch_mode": "chat"}, Answer("sum up", mode="chat")),
+	({"answer": "do x", "extra_iters": 1, "switch_mode": None}, Answer("do x")),
+	({"compact": True}, Answer("", compact=True)),
+])
+def test_cli_stopped_prompt_is_the_end_of_turn_menu(picked, answer):
+	frontend = Cli()
+	run = make_run(frontend, budget=Budget(7), mode="scan")
+	with patch("secator.ai.interactivity.prompt_user", return_value=picked) as prompt_user:
+		assert drive(frontend.ask(Prompt("stopped", "What next?", ["A", "B"]))) == ([], answer)  # no doc: nothing to store
+	prompt_user.assert_called_once_with(run.history, max_iterations=7, choices=["A", "B"], mode="scan", model=MODEL)
+
+
+@pytest.mark.parametrize("ptype, labels", [
+	("stop_runner", ["Stop it", "Deny (keep it running)"]),
+	("subagent", ["Allow for this subagent", "Deny (don't spawn it)"]),
+])
+@pytest.mark.parametrize("pick, answer", [((0, ""), "allow"), ((1, ""), "deny"), (None, "deny")])
+def test_cli_one_shot_permission_is_a_yes_or_no(menu, ptype, labels, pick, answer):
+	frontend = Cli()
+	run = make_run(frontend)
+	menu.picks = [pick]
+	prompt = Prompt("permission", "Really?", ANSWERS, ptype=ptype, value="t1", command="the call")
+	assert drive(frontend.ask(prompt)) == ([], Answer(answer))
+	assert menu.shown == [("Really?", labels, "the call")]
+	assert run.permission_engine.runtime_allow == []  # nothing to grant: the answer is for this call
+
+
+@pytest.mark.parametrize("verdict", ["allow", "deny"])
+def test_cli_permission_is_the_approval_menu(verdict):
+	frontend = Cli()
+	run = make_run(frontend)
+	prompt = Prompt("permission", "Target x requires approval", ANSWERS, ptype="target", value="x", command="curl x")
+	with patch("secator.ai.interactivity.permission_menu", return_value=verdict) as permission_menu:
+		assert drive(frontend.ask(prompt)) == ([], Answer(verdict))
+	permission_menu.assert_called_once_with(
+		run.permission_engine, "target", "x", question="Target x requires approval", command="curl x")
+
+
+# The usable window is 1000 tokens: a history of n * 10 tokens fills n percent of it.
+@pytest.mark.parametrize("fills, picks, controls, titles", [
+	([40], [], [{}], []),
+	([50], [(0, "")], [{}], ["Context window 50% full (500/1000 tokens)."]),
+	([50], [(1, "")], [{"compact": True}], ["Context window 50% full (500/1000 tokens)."]),
+	([50], [None], [{}], ["Context window 50% full (500/1000 tokens)."]),
+	# each threshold is offered once
+	([50, 60, 74], [(0, "")], [{}, {}, {}], ["Context window 50% full (500/1000 tokens)."]),
+	([50, 75], [(0, ""), (1, "")], [{}, {"compact": True}], [
+		"Context window 50% full (500/1000 tokens).", "Context window 75% full (750/1000 tokens)."]),
+	# a history that jumps past both is warned about twice, at the lower one first
+	([80, 80, 80], [(0, ""), (0, "")], [{}, {}, {}], [
+		"Context window 50% full (800/1000 tokens).", "Context window 75% full (800/1000 tokens)."]),
+])
+def test_cli_context_warning_menu(menu, fills, picks, controls, titles):
+	frontend = Cli()
+	run = make_run(frontend)
+	menu.picks = list(picks)
+	with usable_window(1000):
+		for fill, control in zip(fills, controls):
+			run.history = history_of(fill * 10)
+			assert frontend.control() == control
+	assert menu.shown == [(title, ["Continue", "Compact"], None) for title in titles]
+
+
+@pytest.mark.parametrize("fields, window", [
+	({"context_warnings": False}, 1000),   # switched off
+	({}, 0),                               # a window smaller than what is kept for the reply
+])
+def test_cli_context_warning_is_not_shown(menu, fields, window):
+	frontend = Cli()
+	make_run(frontend, history=history_of(900), **fields)
+	with usable_window(window):
+		assert frontend.control() == {}
+	assert menu.shown == []
+
+
+# --- Tui -------------------------------------------------------------------------------------------------------
+
+def test_tui_on_session_gives_the_application_its_sources(tui):
+	from secator.ai.encryption import SensitiveDataEncryptor
+	frontend = Tui()
+	history = ChatHistory(messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}])
+	run = make_run(frontend, history=history, encryptor=SensitiveDataEncryptor(), workspace_name="acme-demo")
+	assert tui.calls == [("findings_source", "ws1", run.context, SESSION), ("meta", {"workspace": "acme-demo"})]
+	view = tui.model_source()
+	assert view == {"messages": history.messages, "encrypted": True}
+	view["messages"][1]["content"] = "edited by the display"
+	view["messages"].append({"role": "user", "content": "added by the display"})
+	assert history.messages == [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
+
+
+@pytest.mark.parametrize("picked, answer", [
+	({"answer": "A"}, Answer("A")),
+	({"answer": DISMISS_ANSWER}, Answer(DISMISS_ANSWER)),
+	({"answer": None}, None),
+	(None, None),
+])
+def test_tui_stopped_prompt(tui, picked, answer):
+	frontend = Tui()
+	make_run(frontend)
+	tui.answers = [picked]
+	prompt = Prompt("stopped", "What next?", ["A", "B"], multiple=True, solo=True)
+	assert drive(frontend.ask(prompt)) == ([], answer)
+	assert tui.calls[-1] == ("ask", "What next?", ["A", "B"], "stopped", True, "", {"solo": True})
+
+
+@pytest.mark.parametrize("picked, answer, rules, name_allowed", [
+	("allow", "allow", [], False),
+	("allow_all", "allow", [("shell", "nmap")], True),
+	("deny", "deny", [], False),
+	("something else", "deny", [], False),
+])
+def test_tui_permission_prompt_grants_what_the_answer_allows(tui, picked, answer, rules, name_allowed):
+	frontend = Tui()
+	run = make_run(frontend, permission_engine=PermissionEngine(config={}))
+	tui.answers = [{"answer": picked}]
+	prompt = Prompt("permission", "Shell `nmap -sV` requires approval", ANSWERS, ptype="shell", value="nmap -sV")
+	assert drive(frontend.ask(prompt)) == ([], Answer(answer))
+	# the value stands in for the call when the prompt names none
+	assert tui.calls[-1] == ("ask", prompt.question, ANSWERS, "permission", False, "nmap -sV", {"solo": False})
+	assert [(rule.ptype, rule.pattern) for rule in run.permission_engine.runtime_allow] == rules
+	assert run.permission_engine.approved_shell_commands == ({"nmap -sV"} if answer == "allow" else set())
+	assert (run.permission_engine.check_value("shell", "nmap").decision == "allow") is name_allowed
+
+
+def test_tui_permission_prompt_dismissed_is_no_answer(tui):
+	frontend = Tui()
+	run = make_run(frontend, permission_engine=PermissionEngine(config={}))
+	tui.answers = [None]
+	prompt = Prompt("permission", "Allow?", ANSWERS, ptype="shell", value="nmap", command="run_shell nmap")
+	assert drive(frontend.ask(prompt)) == ([], None)
+	assert tui.calls[-1][5] == "run_shell nmap"
+	assert run.permission_engine.approved_shell_commands == set()
+
+
+def test_tui_steers_and_control_are_polled_from_the_application(tui):
+	frontend = Tui()
+	make_run(frontend)
+	tui.steers, tui.control = ["focus on the API", "skip port 80"], {"mode": "exploit", "dangerous": True}
+	assert frontend.steers() == [Steer("focus on the API"), Steer("skip port 80")]
+	assert frontend.control() == {"mode": "exploit", "dangerous": True}
+	assert (frontend.steers(), frontend.control()) == ([], {})
+
+
+@pytest.mark.parametrize("picked, prompt", [({"answer": "scan it"}, "scan it"), ({"answer": None}, ""), (None, "")])
+def test_tui_initial_prompt(tui, picked, prompt):
+	frontend = Tui()
+	make_run(frontend)
+	tui.answers = [picked]
+	assert frontend.initial_prompt() == prompt
+	assert tui.calls[-1] == ("ask", "What do you want to do?", [], "stopped", False, "", {})
+
+
+def test_tui_pick_session_is_a_list_shown_without_the_conversation(tui):
+	sessions = [
+		{"name": name, "prompt": prompt, "mtime": 0, "targets": ["example.com"], "folder": "/r/ws/tasks/1"}
+		for name, prompt in (("first", "first"), ("second", "second"))]
+	frontend = Tui()
+	make_run(frontend)
+	tui.answers = [None]
+	assert frontend.pick_session(sessions) is None
+	_, question, choices, kind, _, _, context = tui.calls[-1]
+	assert (question, kind, context, len(choices)) == ("Resume which session?", "stopped", {"solo": True}, 2)
+	tui.answers = [{"answer": choices[1]}]
+	assert frontend.pick_session(sessions) is sessions[1]
+
+
+def test_tui_replay_shows_the_history_of_the_run(tui):
+	frontend = Tui()
+	run = make_run(frontend, history=history_of(10))
+	frontend.replay({"name": "saved"})
+	assert tui.calls[-1] == ("replay", run.history.messages, run.encryptor.decrypt)
+
+
+@pytest.mark.parametrize("fields, window, meta, named", [
+	({"mode": "scan", "mode_is_auto": False, "dangerous": True, "session_name": "recon"}, 1000,
+	 {"dangerous": True, "mode": "scan", "mode_is_auto": False, "ctx_pct": 25.0, "model": MODEL}, ["recon"]),
+	({"mode": "", "mode_is_auto": True}, 0,
+	 {"dangerous": False, "mode": "auto", "mode_is_auto": True, "ctx_pct": None, "model": MODEL}, []),
+])
+def test_tui_report_shows_where_the_run_stands(tui, fields, window, meta, named):
+	frontend = Tui()
+	make_run(frontend, history=history_of(250), **fields)
+	del tui.calls[:]
+	with usable_window(window):
+		frontend.report()
+	assert tui.calls == [("meta", meta)] + [("session_name", name) for name in named]
+
+
+# --- Remote: prompts -------------------------------------------------------------------------------------------
+
+def test_remote_initial_prompt_is_never_asked():
+	assert Remote().initial_prompt() is None
+
+
+@pytest.mark.parametrize("prompt, extra", [
+	(Prompt("stopped", "Here is my summary."), {"permission_type": "", "value": "", "choices": [], "multiple": False}),
+	(Prompt("stopped", "What next?", ["A", "B"], multiple=True),
+	 {"permission_type": "", "value": "", "choices": ["A", "B"], "multiple": True}),
+	(Prompt("permission", "Shell `nmap` requires approval", ANSWERS, ptype="shell", value="nmap"),
+	 {"permission_type": "shell", "value": "nmap", "choices": ANSWERS, "multiple": False}),
+])
+def test_remote_ask_yields_a_pending_prompt_and_waits_on_its_id(waits, prompt, extra):
+	frontend, store = remote()
+	waits.steps = [lambda: store.answer(prompt.uuid, "deny")]
+	(item,), answer = drive(frontend.ask(prompt), store)
+	assert answer == Answer("deny")
+	assert (item.ai_type, item.status, item.content) == (prompt.kind, "pending", prompt.question)
+	assert (item.choices, item.multiple) == (prompt.choices, prompt.multiple)
+	assert item.extra_data == {**extra, "prompt_uuid": prompt.uuid}
+	assert waits == [Remote.poll_interval]
+	# an answer to another prompt of the session never resolves this one
+	assert store.searches[0] == {
+		"_type": "ai", "_context.session_id": SESSION, "ai_type": prompt.kind, "status": "answered",
+		"extra_data.prompt_uuid": prompt.uuid}
+
+
+@pytest.mark.parametrize("doc, mode", [
+	({"switch_mode": "exploit"}, "exploit"),
+	({"switch_mode": "auto"}, "auto"),
+	({"switch_mode": "no-such-mode"}, ""),
+	({"switch_mode": ["scan"]}, ""),
+	({}, ""),
+])
+def test_remote_answer_carries_the_mode_asked_with_it(waits, doc, mode):
+	frontend, store = remote()
+	prompt = Prompt("stopped", "What next?")
+	waits.steps = [lambda: store.answer(prompt.uuid, "go on", **doc)]
+	assert drive(frontend.ask(prompt), store)[1] == Answer("go on", mode=mode)
+
+
+def test_remote_ask_returns_the_newest_answer(waits):
+	frontend, store = remote()
+	prompt = Prompt("stopped", "What next?")
+	for timestamp, text in ((200.0, "fresh"), (100.0, "stale")):
+		store.add("stopped", "answered", answer=text, _timestamp=timestamp, extra_data={"prompt_uuid": prompt.uuid})
+	assert drive(frontend.ask(prompt), store)[1] == Answer("fresh")
+	assert waits == []
+
+
+def test_remote_ask_ignores_the_answer_to_another_prompt(waits):
+	"""An approval of an earlier ask must not approve the next one."""
+	frontend, store = remote(timeout=5)
+	store.add("permission", "answered", answer="allow", extra_data={"prompt_uuid": "uuid-shell"})
+	prompt = Prompt("permission", "Target x requires approval", ANSWERS, ptype="target", value="x")
+	with pytest.raises(UserInputTimeout):
+		drive(frontend.ask(prompt), store)
+
+
+@pytest.mark.parametrize("timeout, polls", [(10, 2), (5, 1), (0, 0)])
+def test_remote_unanswered_prompt_times_out_and_stays_pending(waits, timeout, polls):
+	frontend, store = remote(timeout=timeout)
+	with pytest.raises(UserInputTimeout, match=f"No answer for stopped prompt after {timeout}s"):
+		drive(frontend.ask(Prompt("stopped", "What next?")), store)
+	assert waits == [Remote.poll_interval] * polls
+	assert store.status("stopped") == ["pending"]  # not denied, not expired: it can still be answered
+	assert store.updates == [({"_type": "ai", "_context.session_id": SESSION, "ai_type": "stopped", "status": "pending"},
+	                          {"$set": {"status": "timed_out"}})]  # only the prompts it replaced
+
+
+def test_remote_answer_during_the_last_wait_is_not_lost(waits):
+	frontend, store = remote(timeout=5)
+	prompt = Prompt("stopped", "What next?")
+	waits.steps = [lambda: store.answer(prompt.uuid, "landed late")]
+	assert drive(frontend.ask(prompt), store)[1] == Answer("landed late")
+	assert waits == [5]
+
+
+@pytest.mark.parametrize("kind, other", [("permission", "stopped"), ("stopped", "permission")])
+def test_remote_new_prompt_replaces_the_pending_ones_of_its_kind_only(waits, kind, other):
+	"""Both kinds can be waited on at once: replacing the other would leave it without an answer."""
+	frontend, store = remote()
+	for ai_type in (kind, other):
+		store.add(ai_type, "pending", extra_data={"prompt_uuid": f"old-{ai_type}"})
+	store.add(kind, "pending", session="another", extra_data={"prompt_uuid": "theirs"})
+	prompt = Prompt(kind, "Again?", ANSWERS if kind == "permission" else [], ptype="shell", value="nmap")
+	waits.steps = [lambda: store.answer(prompt.uuid, "deny")]
+	drive(frontend.ask(prompt), store)
+	assert {doc["extra_data"]["prompt_uuid"]: doc["status"] for doc in store.docs} == {
+		f"old-{kind}": "timed_out", f"old-{other}": "pending", "theirs": "pending", prompt.uuid: "answered"}
+
+
+@pytest.mark.parametrize("picked, answer, rules, name_allowed", [
+	("allow", "allow", [], False),
+	("allow_all", "allow", [("shell", "nmap")], True),
+	("deny", "deny", [], False),
+	("yes please", "deny", [], False),
+])
+def test_remote_permission_answer_grants_what_it_allows(waits, picked, answer, rules, name_allowed):
+	frontend, store = remote(permission_engine=PermissionEngine(config={}))
+	permission_engine = frontend.run.permission_engine
+	prompt = Prompt("permission", "Shell `nmap -sV` requires approval", ANSWERS, ptype="shell", value="nmap -sV")
+	waits.steps = [lambda: store.answer(prompt.uuid, picked)]
+	assert drive(frontend.ask(prompt), store)[1] == Answer(answer)
+	assert [(rule.ptype, rule.pattern) for rule in permission_engine.runtime_allow] == rules
+	assert permission_engine.approved_shell_commands == ({"nmap -sV"} if answer == "allow" else set())
+	assert (permission_engine.check_value("shell", "nmap").decision == "allow") is name_allowed
+
+
+@pytest.mark.parametrize("picked, decisions", [
+	("allow", ["allow", "ask", "ask"]),
+	("allow_all", ["allow", "allow", "ask"]),
+	("deny", ["ask", "ask", "ask"]),
+])
+@pytest.mark.shell_parser
+def test_remote_target_approval_is_seen_by_the_next_check(waits, picked, decisions):
+	"""Without a rule the check that follows the answer would ask again, for ever."""
+	frontend, store = remote(permission_engine=engine(allow=["shell(git)", "write(*)"], deny=[], ask=[]))
+	prompt = Prompt(
+		"permission", "Target requires approval", ANSWERS, ptype="target", value="https://poc-host.example/o/r")
+	waits.steps = [lambda: store.answer(prompt.uuid, picked)]
+	drive(frontend.ask(prompt), store)
+	assert _decisions(frontend.run.permission_engine, SAME_URL, SAME_HOST, OTHER_HOST) == decisions
+
+
+# --- Remote: messages of the user ---------------------------------------------------------------------------------
+
+def test_remote_steers_are_the_pending_messages_of_the_session_oldest_first():
+	frontend, store = remote()
+	store.add("steer", "pending", content="actually focus on the API", _timestamp=2, _uuid="s2")
+	store.add("steer", "pending", content="and skip port 80", _timestamp=1, _uuid="s1")
+	store.add("steer", "pending", answer="sent as an answer", _timestamp=3, _uuid="s3")
+	store.add("steer", "consumed", content="already read", _timestamp=0, _uuid="s0")
+	store.add("steer", "pending", content="of another session", session="another", _uuid="s4")
+	store.add("steer", "pending", content="", _timestamp=4, _uuid="s5")
+	assert frontend.steers() == [
+		Steer("and skip port 80", "s1"), Steer("actually focus on the API", "s2"), Steer("sent as an answer", "s3")]
+	assert store.searches == [{"_type": "ai", "_context.session_id": SESSION, "ai_type": "steer", "status": "pending"}]
+	assert store.updates == []  # read, not consumed yet
+
+
+def test_remote_steer_without_an_id_is_never_returned():
+	"""It could not be marked as read: it would come back at every poll."""
+	frontend, store = remote()
+	store.add("steer", "pending", content="steer with an id", _timestamp=1, _uuid="u1")
+	store.add("steer", "pending", content="steer without one", _timestamp=2, _uuid=None)
+	assert frontend.steers() == [Steer("steer with an id", "u1")]
+
+
+def test_remote_consumed_steer_is_not_read_again():
+	frontend, store = remote()
+	store.add("steer", "pending", content="first", _uuid="u1")
+	store.add("steer", "pending", content="second", _uuid="u2")
+	first, second = frontend.steers()
+	frontend.consume(first)
+	assert frontend.steers() == [second]
+	assert store.status("steer") == ["consumed", "pending"]
+
+
+@pytest.mark.parametrize("modes, control", [
+	(["exploit"], {"mode": "exploit"}),
+	(["Exploit", "scan"], {"mode": "scan"}),       # the last one asked for
+	(["scan", None, "bogus"], {"mode": "scan"}),   # a steer without a valid mode changes nothing
+	(["auto"], {"mode": "auto"}),
+	([None], {}),
+])
+def test_remote_control_is_the_mode_asked_with_a_steer(modes, control):
+	frontend, store = remote()
+	for i, mode in enumerate(modes):
+		store.add("steer", "pending", content=f"steer {i}", **({"switch_mode": mode} if mode else {}))
+	assert frontend.control() == {}  # nothing was read yet
+	frontend.steers()
+	assert frontend.control() == control
+	assert frontend.control() == {}  # asked for once
+
+
+@pytest.mark.parametrize("kind", ["stopped", "permission"])
+def test_remote_message_instead_of_an_answer_ends_the_wait(waits, kind):
+	frontend, store = remote(permission_engine=PermissionEngine(config={}))
+	prompt = Prompt(kind, "Allow?", ANSWERS if kind == "permission" else [], ptype="shell", value="nmap")
+	waits.steps = [lambda: store.add("steer", "pending", content="change course now", _uuid="steer-1")]
+	_, answer = drive(frontend.ask(prompt), store)
+	assert answer == Answer("", steers=(Steer("change course now", "steer-1"),))
+	assert store.status(kind) == ["timed_out"]  # the prompt is over: the message is what comes next
+	assert store.status("steer") == ["pending"]  # read by whoever takes the message
+	assert frontend.run.permission_engine.approved_shell_commands == set()  # a message approves nothing
+
+
+def test_remote_after_a_stop_without_choices_only_a_message_is_waited_for(waits):
+	frontend, store = remote(timeout=10)
+	summary = Ai(content="All done.", ai_type="stopped")
+	frontend.adopt(summary)
+	assert summary.status != "pending" and store.updates == []
+	assert drive(frontend.ask(Prompt("stopped", "All done.", doc=summary)), store) == ([], None)  # no message: the end
+	assert waits == [5, 5]
+	assert all(query["ai_type"] == "steer" for query in store.searches)  # there is no answer to look for
+	waits.steps = [lambda: store.add("steer", "pending", content="one more thing", _uuid="u1")]
+	_, answer = drive(frontend.ask(Prompt("stopped", "All done.", doc=summary)), store)
+	assert answer == Answer("", steers=(Steer("one more thing", "u1"),))
+	frontend.park()
+	assert store.updates == []  # nothing of this run is pending
+
+
+@pytest.mark.parametrize("doc", [None, Ai(content="All done.", ai_type="stopped")])
+def test_remote_withdraw_of_nothing_pending_changes_nothing(doc):
+	frontend, store = remote()
+	store.add("stopped", "pending", extra_data={"prompt_uuid": "old"})
+	frontend.withdraw(doc)
+	assert store.updates == [] and store.status("stopped") == ["pending"]
+
+
+def test_remote_revoked_run_stops_waiting():
+	frontend, store = remote(aborted=lambda: True)
+	with pytest.raises(Aborted):
+		drive(frontend.ask(Prompt("stopped", "What next?")), store)
+	assert store.status("stopped") == ["pending"]
+
+
+# --- Remote: the store may fail -----------------------------------------------------------------------------------
+
+def test_remote_store_error_is_no_doc_this_time(waits):
+	frontend, store = remote(timeout=10)
+	prompt = Prompt("stopped", "What next?")
+	store.error = RuntimeError("store down")
+
+	def recover():
+		store.error = None
+		store.answer(prompt.uuid, "back")
+
+	waits.steps = [recover]
+	with patch.object(interactivity.console, "print") as printed:
+		assert frontend.steers() == []
+		assert drive(frontend.ask(prompt), store)[1] == Answer("back")  # asked again at the next poll
+	assert printed.call_count == 0
+
+
+def test_remote_store_error_never_ends_the_run(waits):
+	frontend, store = remote(timeout=5)
+	store.error = RuntimeError("store down")
+	with pytest.raises(UserInputTimeout):  # the same end as a prompt nobody answered
+		drive(frontend.ask(Prompt("stopped", "What next?")), store)
+	item = Ai(content="All done.", ai_type="stopped")
+	for nothing in (frontend.consume(Steer("x", "u1")), frontend.withdraw(item), frontend.park()):
+		assert nothing is None
+	assert len(store.updates) == 3  # replace, consume, park: each was tried
+
+
+def test_remote_rejected_credentials_are_reported():
+	from secator.query._base import QueryBackendError
+	frontend, store = remote()
+	store.error = QueryBackendError("rejected credentials")
+	with patch.object(interactivity.console, "print") as printed:
+		assert frontend.steers() == []
+	warning, = printed.call_args.args
+	assert isinstance(warning, Warning) and "Store poll failed" in warning.message
+	assert "rejected credentials" in warning.message
+
+
+# --- Remote: the end of the run -----------------------------------------------------------------------------------
+
+def test_remote_park_stamps_the_pending_prompts_of_this_run(waits):
+	"""They stay pending (answerable while no run waits); one update per prompt."""
+	frontend, store = remote(timeout=5)
+	waits.steps = [lambda: store.answer("u3", "go on")]
+	drive(frontend.ask(Prompt("stopped", "What next?", uuid="u3")), store)
+	frontend.timeout = 0  # the next two are never answered
+	for prompt in (Prompt("stopped", "And now?", uuid="u2"), Prompt("permission", "Allow?", ANSWERS, uuid="u1")):
+		with pytest.raises(UserInputTimeout):
+			drive(frontend.ask(prompt), store)
+	store.add("stopped", "pending", extra_data={"prompt_uuid": "of-an-earlier-run"})
+	del store.updates[:]
+	frontend.park()
+	assert store.updates == [
+		({"_type": "ai", "_context.session_id": SESSION, "status": "pending", "extra_data.prompt_uuid": uuid},
+		 {"$set": {"extra_data.run_ended": True}}) for uuid in ("u1", "u2", "u3")]
+	states = {d["extra_data"]["prompt_uuid"]: (d["status"], d["extra_data"].get("run_ended")) for d in store.docs}
+	assert states == {
+		"u3": ("answered", None), "u2": ("pending", True), "u1": ("pending", True),
+		"of-an-earlier-run": ("pending", None)}
+	before = [dict(doc, extra_data=dict(doc["extra_data"])) for doc in store.docs]
+	frontend.park()
+	assert store.docs == before  # parking twice changes nothing more
+
+
+# --- the agent and its front end: the end of a turn ------------------------------------------------------------------
+
+class Scripted(Frontend):
+	"""A front end whose user answers from a script."""
+
+	def __init__(self, interactive, persistent, answers=()):
+		self.interactive, self.persistent, self.answers = interactive, persistent, list(answers)
+
+	def ask(self, prompt):
+		yield from ()
+		return self.answers.pop(0)
+
+
+@pytest.mark.parametrize("frontend, state", [
+	(Scripted(False, False), State.DONE),   # nobody to wait for
+	(Scripted(True, False), State.WAIT),
+	(Scripted(True, True), State.WAIT),
+])
+def test_iteration_cap_ends_the_turn_like_any_other(tmp_path, frontend, state):
+	"""A run that can be answered waits for its user at the cap: it is not cut off."""
+	run = make_run(frontend, Store(), budget=Budget(limit=1, used=1), workspace=str(tmp_path), mode="chat")
+	agent = Agent(run)
+	assert drive(agent.prepare())[1] is State.SETTLE
+	assert drive(agent.settle()) == ([], state)
+
+
+def test_message_sent_before_the_end_of_the_turn_resumes_it(tmp_path):
+	"""The user already said what is next: the run does not wait on its `stop`."""
+	frontend, store = remote(workspace=str(tmp_path))
+	store.add("steer", "pending", content="also check port 8443", _uuid="u1")
+	run = frontend.run
+	assert drive(Agent(run).settle()) == ([], State.PREPARE)
+	assert run.history.messages[-1] == {"role": "user", "content": STEER_PREFIX + "also check port 8443"}
+	assert frontend.steers() == []
+	assert drive(Agent(run).settle()) == ([], State.WAIT)  # nothing more was sent: now it waits
+
+
+@pytest.mark.parametrize("persistent, answer, state", [
+	(False, Answer(DISMISS_ANSWER), State.WAIT),   # a local run can only get its next message here
+	(True, Answer(DISMISS_ANSWER), State.DONE),    # there, the next message starts a run
+	(False, None, State.DONE),
+	(True, None, State.DONE),
+])
+def test_wait_on_a_dismissed_or_unanswered_prompt(persistent, answer, state):
+	frontend = Scripted(True, persistent, [answer])
+	run = make_run(frontend, Store(), question="Here is my summary.")
+	assert drive(Agent(run).wait()) == ([], state)
+	assert [m for m in run.history.messages if m["role"] == "user"] == []

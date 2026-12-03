@@ -4,16 +4,21 @@
 name). The live view had a branch only for runner and finding tools, so these items reached
 the TUI and were dropped: the call left no trace until a resume replayed it. They now render
 as the same finished tool card the replay uses. External tools (loaded from a tools dir) only
-yield their results, so the shared dispatch path yields that display item for them.
+yield their results, so the pipeline yields that display item for them.
 """
 import asyncio
+import io
 from unittest.mock import patch
 
 import pytest
+import requests
+import urllib3
 
 pytest.importorskip("textual")
 
-from secator.ai.actions import ActionContext, dispatch_action  # noqa: E402
+from secator.ai.actions import ActionContext  # noqa: E402
+from secator.ai.tools.base import Call  # noqa: E402
+from secator.ai.tools.pipeline import dispatch  # noqa: E402
 from secator.output_types import Ai  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
 from secator.tui.widgets import ToolCallPanel  # noqa: E402
@@ -25,13 +30,23 @@ PAGE = {
 }
 
 
+def _page_response():
+	"""The HTTP response of PAGE, as the fetch helper returns it."""
+	html = "<html><head><title>Example Domain</title></head><body><p>This domain is for use in examples.</p></body></html>"
+	resp = requests.Response()
+	resp.status_code, resp.url, resp.encoding = PAGE["status"], PAGE["url"], "utf-8"
+	resp.headers["Content-Type"] = PAGE["content_type"]
+	resp.raw = urllib3.HTTPResponse(body=io.BytesIO(html.encode()), preload_content=False)
+	return resp
+
+
 def _tool_items(name, **args):
-	"""The items a real tool call yields, through the loop's dispatch path."""
-	action = {"action": name, "tool_call_id": f"call-{name}", "tool_call_name": name, **args}
+	"""The items a real tool call yields, through the pipeline's dispatch."""
+	call = Call(name, args, id=f"call-{name}")
 	ctx = ActionContext(targets=["example.com"], model="m")
-	with patch("secator.ai.tools.web.web_search", return_value=(HITS, "duckduckgo")):
-		with patch("secator.ai.tools.web.fetch_url", return_value=(PAGE, None)):
-			return list(dispatch_action(action, ctx))
+	with patch("secator.ai.tools.search.web_search", return_value=(HITS, "duckduckgo")):
+		with patch("secator.ai.tools.web.fetch", return_value=_page_response()):
+			return list(dispatch(call, ctx))
 
 
 async def _render(items):
@@ -95,12 +110,13 @@ def echo_tool(tmp_path, monkeypatch):
 	"""Load a tiny external tool from a temp tools dir, removed again afterwards."""
 	import sys
 	from secator import loader
-	from secator.ai import tools
+	from secator.ai.tools import base
 
 	def reset():
 		loader.discover_ai_tools.cache_clear()
-		tools.TOOLS[:] = [t for t in tools.TOOLS if not t.external]
-		tools._rebuild_registry()
+		for tool in [t for t in base.TOOLS if t.external]:
+			base.TOOLS.remove(tool)
+			del base.TOOLS_BY_NAME[tool.name], base.TOOLS_BY_ACTION[tool.action], base.TOOL_SCHEMAS[tool.name]
 		for key in [k for k in sys.modules if k.startswith("secator.ai.tools_ext.")]:
 			del sys.modules[key]
 
@@ -113,9 +129,7 @@ def echo_tool(tmp_path, monkeypatch):
 
 
 def test_external_tool_call_renders_a_tool_card(echo_tool):
-	from secator.ai.tools import tool_call_to_action
-	action = {**tool_call_to_action("echo_tool", {"msg": "hi"}), "tool_call_id": "c1", "tool_call_name": "echo_tool"}
-	items = list(dispatch_action(action, ActionContext(targets=["example.com"], model="m")))
+	items = list(dispatch(Call("echo_tool", {"msg": "hi"}, id="c1"), ActionContext(targets=["example.com"], model="m")))
 	ai = [i for i in items if isinstance(i, Ai)]
 	assert len(ai) == 1 and ai[0].ai_type == "echo_tool"
 	assert ai[0]._context["tool_call_id"] == "c1" and ai[0]._context["tool_call_name"] == "echo_tool"
@@ -124,10 +138,8 @@ def test_external_tool_call_renders_a_tool_card(echo_tool):
 
 
 def test_external_tool_call_with_description_is_titled_by_it(echo_tool):
-	from secator.ai.tools import tool_call_to_action
-	action = {**tool_call_to_action("echo_tool", {"msg": "hi", "description": "Say hi"}),
-	          "tool_call_id": "c1", "tool_call_name": "echo_tool"}
-	cards = asyncio.run(_render(list(dispatch_action(action, ActionContext(targets=[], model="m")))))
+	call = Call("echo_tool", {"msg": "hi", "description": "Say hi"}, id="c1")
+	cards = asyncio.run(_render(list(dispatch(call, ActionContext(targets=[], model="m")))))
 	assert len(cards) == 1 and cards[0][0] == "echo_tool" and cards[0][1] == "Say hi"
 
 

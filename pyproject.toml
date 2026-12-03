@@ -14,7 +14,7 @@ artifacts = [
 
 [project]
 name = 'secator'
-version = "0.59.0"
+version = "0.60.0"
 authors = [{ name = 'FreeLabz', email = 'sales@freelabz.com' }]
 readme = 'README.md'
 description = "The pentester's swiss knife."
@@ -74,6 +74,7 @@ dev = [
   'coverage < 8',
   'flake8 < 8',
   'pytest < 9',
+  'pytest-timeout < 3',
   'watchdog < 3',
   'pillow < 13',
   'mongomock < 5',
@@ -108,15 +109,15 @@ ai = [
 	# we don't use the proxy. Pin to the latest known-good pair for reproducible builds.
 	'litellm == 1.106.0',
 	'mcp >= 2.2.0, < 3',
-	'safecmd',
-	# safecmd shells out to the `shfmt` binary (via shutil.which); pin shfmt-py
-	# explicitly so `secator install addons ai` always ships the binary, not just
-	# the safecmd Python package. Without it the guardrail shell parser degrades.
+	# ships the `shfmt` binary the guardrail shell parser runs; without it shell commands are read
+	# roughly and asked
 	'shfmt-py',
 	# Textual TUI (default for `secator x ai` on a TTY); >= 6.6.0 for Widget.focus_on_click
 	# (choice prompt clicks), which also covers Static.update(layout=).
 	# Needs rich >= 14.2, hence the core `rich` pin bump above.
 	'textual >= 6.6.0, < 9',
+	# validates the international phone numbers `--sensitive` encrypts (numbering plan per country)
+	'phonenumberslite >= 9.0.44, < 10',
 ]
 
 [project.scripts]

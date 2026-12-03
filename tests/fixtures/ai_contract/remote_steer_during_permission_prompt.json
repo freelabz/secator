@@ -1,0 +1,256 @@
+{
+ "run": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:remote_steer_during_permission_prompt] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:remote_steer_during_permission_prompt] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "permission",
+    "choices": [
+     "allow",
+     "allow_all",
+     "deny"
+    ],
+    "content": "Target http://localhost:<PORT>/ requires approval",
+    "context": "",
+    "extra_data": {
+     "choices": [
+      "allow",
+      "allow_all",
+      "deny"
+     ],
+     "multiple": false,
+     "permission_type": "target",
+     "prompt_uuid": "<str>",
+     "value": "http://localhost:<PORT>/"
+    },
+    "message": null,
+    "status": "pending",
+    "stored": {
+     "status": "timed_out"
+    }
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] not run: the user sent a new message instead of answering the approval prompt",
+    "context": "",
+    "extra_data": {
+     "blocked": true,
+     "error": true,
+     "reason": "not run: the user sent a new message instead of answering the approval prompt",
+     "tool_name": "run_shell"
+    },
+    "message": {
+     "content": "{\"error\": \"Action not run: the user sent a new message instead of answering the approval prompt.\"}",
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "ask"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "done",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "done",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   },
+   {
+    "_type": "ai",
+    "ai_type": "stopped",
+    "content": "done",
+    "context": "",
+    "extra_data": {
+     "choices": [],
+     "multiple": false,
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "value": ""
+    },
+    "message": null,
+    "status": "pending",
+    "stored": {
+     "extra_data": {
+      "choices": [],
+      "multiple": false,
+      "permission_type": "",
+      "prompt_uuid": "<str>",
+      "run_ended": true,
+      "value": ""
+     }
+    }
+   }
+  ],
+  "requests": {
+   "remote_steer_during_permission_prompt": [
+    {
+     "new": [
+      {
+       "content": "[scenario:remote_steer_during_permission_prompt] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "cancel_background_job",
+      "change_mode",
+      "check_background_jobs",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "ask"
+      },
+      {
+       "content": "[User interjected]: Leave that host alone",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "done"
+     },
+     "roles": "suatu"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [
+   {
+    "_type": "ai",
+    "ai_type": "steer",
+    "content": "Leave that host alone",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -drivers -session_name -task_id",
+    "extra_data": {
+     "consumed_at": "<TS>"
+    },
+    "message": {
+     "content": "[User interjected]: Leave that host alone",
+     "role": "user"
+    },
+    "status": "consumed"
+   }
+  ],
+  "stored_order": [
+   "prompt",
+   "response",
+   "permission",
+   "steer",
+   "tool_result",
+   "response",
+   "stopped"
+  ],
+  "usage": {
+   "ai_completion_tokens": 100,
+   "ai_cost": 0.002,
+   "ai_prompt_tokens": 2000,
+   "ai_tokens": 2100,
+   "model_calls": 2,
+   "other_billed_calls": 0,
+   "response_docs": 2,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ }
+}

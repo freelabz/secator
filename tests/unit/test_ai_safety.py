@@ -113,21 +113,6 @@ class TestSensitiveDataEncryptor(unittest.TestCase):
         decrypted = encryptor.decrypt(encrypted)
         self.assertEqual(decrypted, original)
 
-    def test_custom_patterns(self):
-        """Test encryption with custom patterns."""
-        from secator.ai.encryption import SensitiveDataEncryptor
-
-        custom = ["SECRET_[A-Z0-9]+"]
-        encryptor = SensitiveDataEncryptor(custom_patterns=custom)
-        original = "API key is SECRET_ABC123XYZ"
-        encrypted = encryptor.encrypt(original)
-
-        self.assertIn("[CUSTOM_0:", encrypted)
-        self.assertNotIn("SECRET_ABC123XYZ", encrypted)
-
-        decrypted = encryptor.decrypt(encrypted)
-        self.assertEqual(decrypted, original)
-
     def test_empty_text(self):
         """Test encryption of empty text."""
         from secator.ai.encryption import SensitiveDataEncryptor

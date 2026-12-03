@@ -599,20 +599,25 @@ def test_choice_numeric_literal_via_input():
 
 
 async def _choice_escape_resumes_body():
-	from unittest.mock import MagicMock
-	from secator.ai.interactivity import TUIBackend
+	from secator.ai.agent import Run
+	from secator.ai.interactivity import Prompt, Tui
 	from secator.rich import set_tui
-	from secator.tasks.ai import ai as AiTask
-	fake = MagicMock()
-	fake.backend = TUIBackend()
-	fake.encryptor = None
-	fake.max_iterations = 10
-	fake._progress_actions = 0
-	fake._prompt_and_redetect = lambda *a, **kw: AiTask._prompt_and_redetect(fake, *a, **kw)
+	frontend = Tui()
 	out, done = {}, threading.Event()
 
+	def ask(prompt):
+		"""Drive the front end's `ask` generator to its answer."""
+		gen = frontend.ask(prompt)
+		try:
+			while True:
+				next(gen)
+		except StopIteration as stop:
+			return stop.value
+
 	def build():
-		out["result"] = AiTask._prompt_and_redetect(fake, ["scan port", "crawl web"], reason="What next?")
+		frontend.on_session(Run(targets=[], model="gpt-4o-mini", backend=frontend, session_id="s1"))
+		out["dismissed"] = ask(Prompt("stopped", "What next?", ["scan port", "crawl web"]))
+		out["answer"] = ask(Prompt("stopped", "What's next?"))
 		done.set()
 		yield from ()
 
@@ -624,13 +629,14 @@ async def _choice_escape_resumes_body():
 			assert app._active_choice is not None
 			await pilot.press("escape")
 			await pilot.pause(0.2)
-			# the run stays alive, waiting on a plain follow-up with the input restored
+			# escape dismisses the choices, it does not end the run: the next ask is a plain
+			# follow-up with the input restored
+			assert out["dismissed"].text == DISMISS_ANSWER
 			assert app._pending_ask is not None
 			assert app.query_one("#input-box").display is True
 			await app.on_prompt_input_submitted(PromptInput.Submitted("try the login page"))
-			assert await asyncio.to_thread(done.wait, 10), "no AI turn after the next message"
-			assert out["result"] is not None
-			fake.history.add_user.assert_called_once_with("try the login page")
+			assert await asyncio.to_thread(done.wait, 10), "no answer after the next message"
+			assert out["answer"].text == "try the login page"
 	finally:
 		set_tui(None)
 
@@ -849,6 +855,63 @@ def test_meta_bar_reports_cycles_and_subagent_readonly():
 	_run(_meta_bar_body())
 
 
+async def _meta_bar_workspace_body():
+	app = AITUI(None, session="ai", mode="scan")
+	async with app.run_test(size=(160, 40)) as pilot:
+		await pilot.pause(0.05)
+
+		def left():
+			return str(app.query_one("#meta-left").render())
+		# no workspace reported: the bar has no workspace segment
+		assert "workspace:" not in left()
+		# the runner reports its workspace: shown right after the mode
+		app._set_meta(None, None, None, None, False, None, workspace="acme-demo")
+		await pilot.pause(0.02)
+		assert "mode: scan (ctrl+t)   ·   workspace: acme-demo" in left()
+		# a later report without a workspace keeps it
+		app._set_meta(None, "chat", False, None, False, None)
+		assert left().endswith("mode: chat (ctrl+t)   ·   workspace: acme-demo")
+		# a long name is truncated with an ellipsis
+		app._set_meta(None, None, None, None, False, None, workspace="acme-" + "x" * 60)
+		assert left().endswith("workspace: acme-" + "x" * 18 + "…")
+		# a name is shown literally, never parsed as markup
+		app._set_meta(None, None, None, None, False, None, workspace="[bold]acme[/] [1]")
+		assert left().endswith("workspace: [bold]acme[/] [1]")
+		# the read-only subagent bar shows it too
+		app._viewing_subagent = "sub1"
+		app._render_meta()
+		assert left().endswith("mode: chat   ·   workspace: [bold]acme[/] [1]")
+
+
+def test_meta_bar_shows_workspace_next_to_mode():
+	_run(_meta_bar_workspace_body())
+
+
+async def _meta_bar_narrow_body():
+	app = AITUI(None, session="ai", mode="scan")
+	async with app.run_test(size=(80, 24)) as pilot:
+		await pilot.pause(0.05)
+		app._set_meta(None, None, None, 12.0, False, None, workspace="acme-demo")
+		await pilot.pause(0.02)
+		# too narrow for the key hints: they go, the workspace stays, on one line
+		left = app.query_one("#meta-left")
+		assert str(left.render()) == "▶▶ guardrails enforced   ·   mode: scan   ·   workspace: acme-demo"
+		assert left.size.height == 1 and app.query_one("#meta-right").region.right == 79
+		# widening the terminal brings the hints back
+		await pilot.resize_terminal(160, 24)
+		await pilot.pause(0.02)
+		assert "(shift+tab)" in str(left.render()) and "(ctrl+t)   ·   workspace: acme-demo" in str(left.render())
+		# a side panel narrows the bar the same way
+		await pilot.resize_terminal(130, 24)
+		app.query_one("#findings-panel").display = True
+		await pilot.pause(0.05)
+		assert str(left.render()) == "▶▶ guardrails enforced   ·   mode: scan   ·   workspace: acme-demo"
+
+
+def test_meta_bar_drops_key_hints_when_narrow():
+	_run(_meta_bar_narrow_body())
+
+
 async def _session_name_body():
 	app = AITUI(None, session="recon-acme", mode="scan")
 	async with app.run_test(size=(90, 25)) as pilot:
@@ -891,6 +954,7 @@ async def _blocked_no_failed_line_body():
 
 def test_blocked_denial_has_no_tool_call_failed_line():
 	_run(_blocked_no_failed_line_body())
+
 
 async def _runner_status_icon_body():
 	app = AITUI(None, session="ai", mode="scan")

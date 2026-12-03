@@ -1,0 +1,176 @@
+{
+ "run": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:text_only_reply_then_stop] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:text_only_reply_then_stop] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "I will now probe the lab.",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "I will now probe the lab.",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "stop"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "stopped",
+    "content": "Nothing to probe.",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "stop",
+    "extra_data": {
+     "choices": [],
+     "multiple": false,
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "value": ""
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   }
+  ],
+  "requests": {
+   "text_only_reply_then_stop": [
+    {
+     "new": [
+      {
+       "content": "[scenario:text_only_reply_then_stop] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "I will now probe the lab."
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "cancel_background_job",
+      "change_mode",
+      "check_background_jobs",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "content": "I will now probe the lab.",
+       "role": "assistant"
+      },
+      {
+       "content": "Continue: make the tool calls you announced now, or call `stop` if you are done or need the user's input.",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "stop"
+      ],
+      "content": ""
+     },
+     "roles": "suau"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt",
+   "response",
+   "response",
+   "stopped"
+  ],
+  "usage": {
+   "ai_completion_tokens": 100,
+   "ai_cost": 0.002,
+   "ai_prompt_tokens": 2000,
+   "ai_tokens": 2100,
+   "model_calls": 2,
+   "other_billed_calls": 0,
+   "response_docs": 2,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ }
+}

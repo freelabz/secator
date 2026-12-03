@@ -72,7 +72,8 @@ class ScriptedModel:
 		self.calls = 0
 		self.error = None
 
-	def __call__(self, messages, model, temp, api_base, api_key, tools=None):
+	def __call__(self, messages, model, temp, api_base, api_key, **kwargs):
+		from secator.ai.llm import Reply
 		# The tool results of the previous call: the tool messages after the last assistant turn
 		# (a per-turn status block may follow them).
 		tail = []
@@ -91,12 +92,12 @@ class ScriptedModel:
 			step = None
 		usage = {"tokens": 10, "prompt_tokens": 5, "completion_tokens": 5, "cost": 0.0}
 		if step is None:
-			return {"content": "Done.", "tool_calls": [], "usage": usage, "finish_reason": "stop"}
+			return Reply(content="Done.", usage=usage, model=model)
 		self.calls += 1
 		name, args = step
 		tc = SimpleNamespace(id=f"call_{self.calls}", type="function",
 		                     function=SimpleNamespace(name=name, arguments=json.dumps(args)))
-		return {"content": "", "tool_calls": [tc], "usage": usage, "finish_reason": "tool_calls"}
+		return Reply(tool_calls=[tc], usage=usage, model=model, stop="tools")
 
 
 def _path(url):
@@ -137,14 +138,8 @@ class TestAiPartialResults(unittest.TestCase):
 	def _run(self, script, targets):
 		from secator.tasks.ai import ai as AiTask
 		model = ScriptedModel(script)
-		patches = [
-			patch("secator.tasks.ai.call_llm", model),
-			patch("secator.tasks.ai.init_llm", lambda **k: None),
-			patch.object(AiTask, "_verify_model", lambda self: iter(())),
-		]
 		with ExitStack() as stack:
-			for p in patches:
-				stack.enter_context(p)
+			stack.enter_context(patch("secator.ai.agent.call_llm", model))
 			task = AiTask(targets, prompt="probe the targets", mode="scan", model="gpt-4o", api_key="test",
 			              interactive=False, dangerous=True, driver="json", max_iterations=40,
 			              sync=True, print_item=False, print_line=False, quiet=True)

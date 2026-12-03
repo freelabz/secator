@@ -96,6 +96,42 @@ def display_denial(description, reason, command="", subagent=None):
 	console.print(Warning(message=msg))
 
 
+def batch_progress():
+	"""A transient panel with one row per call of a parallel batch (fields: label, state, count, tokens)."""
+	from rich.padding import Padding
+	from rich.panel import Panel
+	from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
+	from secator.output_types import Error, OutputType
+	from secator.utils import format_token_count
+	rows = {}
+
+	class BatchProgress(Progress):
+		def get_renderables(self):
+			yield Padding(Panel(
+				self.make_tasks_table(self.tasks), title='[bold]Batch execution[/]', title_align='left',
+				border_style='bold gold3', expand=True, highlight=True), pad=(1, 0, 0, 0))
+
+		def add_call(self, key, label):
+			"""Add the row of a call that starts."""
+			rows[key] = self.add_task('', label=label, state='[bold cyan]RUNNING[/]', count='', tokens='')
+
+		def call_done(self, key, items):
+			"""Mark a call as ended, with the items it produced."""
+			state = '[red]FAILURE[/]' if any(isinstance(item, Error) for item in items) else '[green]SUCCESS[/]'
+			count = sum(1 for item in items if isinstance(item, OutputType))
+			self.update(rows[key], state=state, count=f'{count} results')
+
+		def call_tokens(self, key, usage):
+			"""Show the token use of a call: what it used of its context window."""
+			used, window = (format_token_count(usage.get(k, 0), compact=True) for k in ('tokens', 'context_window'))
+			self.update(rows[key], tokens=f'[gray42]{used}/[dim red]{window}[/][/]')
+
+	return BatchProgress(
+		SpinnerColumn('dots'), TextColumn('[bold cyan]{task.fields[label]}[/]'), TextColumn('{task.fields[state]:<12}'),
+		TimeElapsedColumn(), TextColumn('{task.fields[count]}'), TextColumn('{task.fields[tokens]}'),
+		auto_refresh=True, transient=True, console=console)
+
+
 def attach_display_hooks(hooks, runner_cls):
 	"""Append the display hooks (on_line for command output, on_item for findings) so a
 	child runner's command/output AND findings stream into the display when one is

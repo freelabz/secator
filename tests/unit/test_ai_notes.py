@@ -13,9 +13,12 @@ from unittest.mock import MagicMock
 from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
-	from secator.ai.actions import ActionContext, dispatch_action
+	from secator.ai.interactivity import Frontend
+	from secator.ai.actions import ActionContext
 	from secator.ai.tools.findings import _NOTE_IDENTITY_FIELDS
-	from secator.ai.tools import build_tool_schemas, tool_call_to_action
+	from secator.ai.tools import TOOLS_BY_NAME, build_tool_schemas
+	from secator.ai.tools.base import Call
+	from secator.ai.tools.pipeline import dispatch
 	from secator.ai.guardrails import PermissionEngine
 	from secator.output_types import Ai, Error
 
@@ -47,18 +50,15 @@ class TestAddNoteTool(unittest.TestCase):
 
 	def test_tool_exposed_in_active_modes_only(self):
 		for mode in ('scan', 'exploit', 'research'):
-			names = [s['function']['name'] for s in build_tool_schemas(mode)]
+			names = [s['function']['name'] for s in build_tool_schemas(mode, backend=Frontend())]
 			self.assertIn('add_note', names, f'add_note missing from {mode}')
-		chat_names = [s['function']['name'] for s in build_tool_schemas('chat')]
+		chat_names = [s['function']['name'] for s in build_tool_schemas('chat', backend=Frontend())]
 		self.assertNotIn('add_note', chat_names, 'add_note must not be in read-only chat')
-
-	def test_tool_call_maps_to_action(self):
-		a = tool_call_to_action('add_note', {'_uuid': 'u1', 'body': 'looks real'})
-		self.assertEqual(a['action'], 'add_note')
 
 	def test_guardrails_auto_allow(self):
 		engine = PermissionEngine(config={'allow': [], 'deny': [], 'ask': []}, in_scope=['only.example.com'])
-		self.assertEqual(engine.check_action({'action': 'add_note', '_uuid': 'u1'}).decision, 'allow')
+		request = TOOLS_BY_NAME['add_note'].permission(Call('add_note', {'_uuid': 'u1'}))
+		self.assertEqual(engine.check_action(request).decision, 'allow')
 
 	# ---- happy path ---------------------------------------------------------------
 
@@ -66,7 +66,7 @@ class TestAddNoteTool(unittest.TestCase):
 		finding = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'CVE-2016-20012',
 		           'id': 'CVE-2016-20012', 'matched_at': 'http://h'}
 		e = self._engine(finding)
-		out = list(dispatch_action({'action': 'add_note', '_uuid': 'u1', 'body': 'confirmed reachable'}, self._ctx(e)))
+		out = list(dispatch(Call('add_note', {'_uuid': 'u1', 'body': 'confirmed reachable'}), self._ctx(e)))
 		e.create_note.assert_called_once()
 		note = e.create_note.call_args.args[0]
 		self.assertEqual(note['target_type'], 'vulnerability')
@@ -81,7 +81,7 @@ class TestAddNoteTool(unittest.TestCase):
 		# port identity has int/str fields -> target_key stored as strings (matches the endpoint)
 		finding = {'_uuid': 'u2', '_type': 'port', 'port': 443, 'ip': '1.2.3.4', 'state': 'open'}
 		e = self._engine(finding)
-		list(dispatch_action({'action': 'add_note', '_uuid': 'u2', 'body': 'tls service'}, self._ctx(e)))
+		list(dispatch(Call('add_note', {'_uuid': 'u2', 'body': 'tls service'}), self._ctx(e)))
 		note = e.create_note.call_args.args[0]
 		self.assertEqual(note['target_key'], {'port': '443', 'ip': '1.2.3.4', 'state': 'open'})
 
@@ -99,7 +99,7 @@ class TestAddNoteTool(unittest.TestCase):
 		]
 		for finding, expected in cases:
 			e = self._engine({'_uuid': uid, **finding})
-			out = list(dispatch_action({'action': 'add_note', '_uuid': uid, 'body': 'b'}, self._ctx(e)))
+			out = list(dispatch(Call('add_note', {'_uuid': uid, 'body': 'b'}), self._ctx(e)))
 			ai = [o for o in out if isinstance(o, Ai) and o.ai_type == 'add_note'][0]
 			self.assertEqual(ai.content, f'Note added to {expected}')
 			self.assertNotIn(uid, ai.content)
@@ -108,7 +108,7 @@ class TestAddNoteTool(unittest.TestCase):
 	def test_add_note_label_falls_back_to_short_uuid(self):
 		uid = 'abf0d02a-b29f-4d36-84c4-91afda7e536d'
 		e = self._engine({'_uuid': uid, '_type': 'tag', 'name': '', 'value': '', 'match': '', 'category': 'general'})
-		out = list(dispatch_action({'action': 'add_note', '_uuid': uid, 'body': 'b'}, self._ctx(e)))
+		out = list(dispatch(Call('add_note', {'_uuid': uid, 'body': 'b'}), self._ctx(e)))
 		ai = [o for o in out if isinstance(o, Ai) and o.ai_type == 'add_note'][0]
 		self.assertEqual(ai.content, 'Note added to tag abf0d02a…')
 
@@ -116,7 +116,7 @@ class TestAddNoteTool(unittest.TestCase):
 		finding = {'_uuid': 'u3', '_type': 'url', 'url': 'http://h/a'}
 		e = self._engine(finding)
 		changes = [{'field': 'status_code', 'old': 200, 'new': 404}]
-		list(dispatch_action({'action': 'add_note', '_uuid': 'u3', 'body': 'gone', 'changes': changes}, self._ctx(e)))
+		list(dispatch(Call('add_note', {'_uuid': 'u3', 'body': 'gone', 'changes': changes}), self._ctx(e)))
 		note = e.create_note.call_args.args[0]
 		self.assertEqual(note['changes'], changes)
 
@@ -124,15 +124,15 @@ class TestAddNoteTool(unittest.TestCase):
 
 	def test_add_note_requires_uuid_and_body(self):
 		e = self._engine({'_uuid': 'u1', '_type': 'url', 'url': 'http://h'})
-		no_uuid = list(dispatch_action({'action': 'add_note', 'body': 'x'}, self._ctx(e)))
+		no_uuid = list(dispatch(Call('add_note', {'body': 'x'}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in no_uuid))
-		no_body = list(dispatch_action({'action': 'add_note', '_uuid': 'u1', 'body': '  '}, self._ctx(e)))
+		no_body = list(dispatch(Call('add_note', {'_uuid': 'u1', 'body': '  '}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in no_body))
 		e.create_note.assert_not_called()
 
 	def test_add_note_missing_finding_errors(self):
 		e = self._engine(None)
-		out = list(dispatch_action({'action': 'add_note', '_uuid': 'nope', 'body': 'x'}, self._ctx(e)))
+		out = list(dispatch(Call('add_note', {'_uuid': 'nope', 'body': 'x'}), self._ctx(e)))
 		self.assertTrue(any(isinstance(o, Error) for o in out))
 		e.create_note.assert_not_called()
 
@@ -148,8 +148,7 @@ class TestAddNoteTool(unittest.TestCase):
 		]
 		for bad in bad_cases:
 			e = self._engine({'_uuid': 'u1', '_type': 'url', 'url': 'http://h'})
-			action = {'action': 'add_note', '_uuid': 'u1', 'body': 'x', 'changes': bad}
-			out = list(dispatch_action(action, self._ctx(e)))
+			out = list(dispatch(Call('add_note', {'_uuid': 'u1', 'body': 'x', 'changes': bad}), self._ctx(e)))
 			self.assertTrue(any(isinstance(o, Error) for o in out), f'expected Error for changes={bad!r}')
 			e.create_note.assert_not_called()
 

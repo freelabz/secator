@@ -7,16 +7,16 @@ change the history, the encryptor's placeholder map, or anything the runner is s
 import asyncio
 import copy
 import json
-from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("textual")
 
-from secator.ai.encryption import SensitiveDataEncryptor, maybe_encrypt  # noqa: E402
+from secator.ai.agent import Run  # noqa: E402
+from secator.ai.encryption import SensitiveDataEncryptor  # noqa: E402
 from secator.ai.history import ChatHistory  # noqa: E402
+from secator.ai.interactivity import Tui  # noqa: E402
 from secator.ai.prompts import format_continue  # noqa: E402
-from secator.tasks.ai import ai as AiTask  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
 from secator.tui.app import TUIApp  # noqa: E402
 from secator.tui.model_view import (  # noqa: E402
@@ -33,18 +33,21 @@ EMAIL = "admin@example.com"
 def _history(enc):
 	"""A short session built like the loop builds it: every message through the encryptor."""
 	h = ChatHistory()
-	h.set_system(maybe_encrypt(f"You test {HOST} only.", enc))
-	h.add_user(maybe_encrypt(f"scan {HOST} and {IP}, report to {EMAIL}", enc))
-	h.add_assistant_with_tool_calls(maybe_encrypt("Probing it.", enc), [{
+	h.set_system(enc.encrypt(f"You test {HOST} only."))
+	h.add_user(enc.encrypt(f"scan {HOST} and {IP}, report to {EMAIL}"))
+	h.messages.append({"role": "assistant", "content": enc.encrypt("Probing it."), "tool_calls": [{
 		"id": "c1", "type": "function",
-		"function": {"name": "run_task", "arguments": json.dumps({"name": "httpx", "targets": [enc.encrypt(HOST)]})}}])
-	h.add_tool_result("run_task", "c1", maybe_encrypt(f"{HOST} [200] title=Login on {IP}", enc))
-	h.add_user(maybe_encrypt(format_continue(1, 10, "continue"), enc))
+		"function": {"name": "run_task", "arguments": json.dumps({"name": "httpx", "targets": [enc.encrypt(HOST)]})}}]})
+	h.add_tool_result("run_task", "c1", enc.encrypt(f"{HOST} [200] title=Login on {IP}"))
+	h.add_user(enc.encrypt(format_continue(1, 10, "continue")))
 	return h
 
 
 def _source(h, enc):
-	return lambda: AiTask._model_view_snapshot(SimpleNamespace(history=h, encryptor=enc))
+	"""The model source the front end of a run registers with the application."""
+	frontend = Tui()
+	frontend.run = Run(targets=[], model="gpt-4o-mini", history=h, encryptor=enc)
+	return frontend._model_view
 
 
 def _clear_values_absent(text):
@@ -185,10 +188,9 @@ async def _toggle_body():
 		assert app.tui_poll_steers() == []
 
 		# new history is followed (incremental append)
-		h.add_assistant(maybe_encrypt(f"{HOST} looks live.", enc))
+		h.add_assistant(enc.encrypt(f"{HOST} looks live."))
 		guard.take()
 		await app._refresh_model_view()
-		await app._tick_model_view()
 		await pilot.pause(0.05)
 		guard.check()
 		bodies = _panel_bodies(app)

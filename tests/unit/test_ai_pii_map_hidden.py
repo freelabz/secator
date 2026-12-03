@@ -146,13 +146,14 @@ class TestApiBackendSendsExclusion(unittest.TestCase):
 class TestModelFacingPaths(unittest.TestCase):
 
 	def test_union_live_results_drops_the_map_from_disk_and_live(self):
-		from secator.ai.utils import _union_live_results
+		from secator.ai.tools.findings import _union_live_results
 		out = _union_live_results([dict(PII), dict(PORT)], [dict(PII), dict(RESPONSE)], {}, 0)
 		self.assertEqual(sorted(r["_uuid"] for r in out), ["ai-1", "port-1"])
 
 	def test_query_workspace_tool_never_yields_the_map(self):
 		from secator.ai.actions import ActionContext
-		from secator.ai.tools.findings import QueryWorkspace
+		from secator.ai.tools import Call
+		from secator.ai.tools.pipeline import dispatch
 		from secator.query.json import JsonBackend
 		tmp = tempfile.mkdtemp()
 		try:
@@ -166,21 +167,23 @@ class TestModelFacingPaths(unittest.TestCase):
 			engine.backend.reports_dir = Path(tmp)
 			for q in PROBES:
 				with self.subTest(query=q):
-					out = list(QueryWorkspace().run({"query": q, "limit": 50}, ctx))
+					out = list(dispatch(Call("query_workspace", {"query": q, "limit": 50}), ctx))
 					dicts = [o for o in out if isinstance(o, dict)]
 					self.assertFalse(any(is_internal_doc(o) for o in dicts))
 					self.assertNotIn(SECRET, json.dumps(dicts, default=str))
 		finally:
 			shutil.rmtree(tmp)
 
-	def test_restore_history_never_feeds_the_map_to_the_model(self):
-		from secator.ai.session import restore_history_from_db
+	def test_loaded_session_never_feeds_the_map_to_the_model(self):
+		from secator.ai.session import load
 
 		class Engine:
 			def search(self, query, **kw):
 				return [dict(RESPONSE, message={"role": "assistant", "content": "hello"}), dict(PII)]
-		h = restore_history_from_db("s1", Engine())
-		self.assertNotIn(SECRET, json.dumps(h.messages))
+		session = load("s1", Engine())
+		self.assertEqual(session.pii_map, PII["extra_data"]["pii_map"])
+		self.assertEqual(session.history.messages, [{"role": "assistant", "content": "hello"}])
+		self.assertNotIn(SECRET, json.dumps(session.history.to_messages()))
 
 	def test_session_results_printout_skips_the_map(self):
 		from secator.ai.session import print_session_results

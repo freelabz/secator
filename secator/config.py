@@ -510,6 +510,8 @@ class AiAddon(StrictModel):
 	inline_max_targets: int = Field(default=10, ge=1)
 	context_window: int = Field(default=128_000, ge=1)
 	user_response_timeout: int = 600
+	# Background jobs (background tool calls and subagents) running at once. Jobs have no timeout of their own.
+	background_max_jobs: int = Field(default=3, ge=1)
 	# Times a reply with text but no tool call is sent back once to the model ("make the tool
 	# calls you announced, or call `stop`") before it ends the turn. Some models announce work
 	# in text and stop there. Each nudge is one more LLM call, also after a real final answer.
@@ -536,21 +538,25 @@ class AiAddon(StrictModel):
 	isolated_container_image: str = 'freelabz/secator:{version}-lite'
 	permissions: Dict = {
 		'allow': [
+			# Code hosts (GitHub, GitLab, Bitbucket) need no rule: the engine allows them unless a
+			# deny rule or an out-of-scope entry names them.
 			'target({targets})',
-			# GitHub is always in scope for the AI: public PoC/exploit repos are
-			# cloned/fetched from here, and those URLs are covered by a public mandate
-			# but never land in a run's in_scope/out_of_scope — so without this they'd
-			# hit the target(*) ask on every clone. Checked AFTER both deny layers
-			# (config deny + mandate out_of_scope), so an org can still exclude it.
-			'target(github.com,*.github.com,*.githubusercontent.com)',
-			'read({workspace}/*,/dev/null,/tmp/*)',
+			# Public name servers a lookup may be sent to (`dig @1.1.1.1 name`): not targets.
+			'resolver(1.1.1.1,1.0.0.1,8.8.8.8,8.8.4.4,9.9.9.9)',
+			'read({workspace}/*,/dev/null,/tmp/*,/usr/share/wordlists/*,/usr/share/seclists/*,/usr/share/nmap/*,'
+			'/etc/hosts,/etc/resolv.conf,/etc/os-release)',
 			'write({workspace}/.outputs/*,/dev/null,/tmp/*)',
-			'shell(curl,wget,dig,whois,host,grep,cat,ls,head,tail,jq,wc,find,'
+			'shell(curl,wget,dig,whois,host,nslookup,grep,cat,ls,head,tail,jq,wc,find,'
 			'cd,git,diff,stat,du,df,tree,sort,uniq,cut,tr,echo,realpath,readlink,'
-			'file,strings,xxd,base64,for,while,which,true,timeout,'
+			'file,strings,xxd,base64,for,while,read,which,true,timeout,pwd,id,whoami,date,sleep,test,[,'
+			'uname,hostname,sha256sum,sha1sum,md5sum,tar,unzip,'
 			'tee,cp,mv,mkdir,touch,chmod,sed,awk,xargs,docker,printf,'
 			'redis-cli,nc,ncat,nmap,sqlmap,nikto,gobuster,feroxbuster,ffuf,'
-			'socat,telnet,openssl,ssh,scp,rsync,ping,traceroute,tcpdump,ss,netstat)',
+			'socat,telnet,openssl,ssh,scp,rsync,ping,traceroute,tcpdump,ss,netstat,'
+			# secator itself and the tools it ships tasks for: their targets are read from the task definitions.
+			'secator,httpx,httpx-toolkit,nuclei,subfinder,naabu,dnsx,katana,gau,gospider,cariddi,dalfox,arjun,'
+			'x8,wafw00f,wpscan,wpprobe,testssl.sh,ssh-audit,fping,mapcidr,urlfinder,xurlfind3r,searchsploit,'
+			'bup,getasn,jswhois,whoisdomain,h8mail,maigret,grype,trivy,gitleaks,trufflehog)',
 			'task(*)',
 			'workflow(*)',
 		],

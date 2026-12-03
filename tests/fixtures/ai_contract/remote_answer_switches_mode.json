@@ -1,0 +1,236 @@
+{
+ "run": {
+  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:remote_answer_switches_mode] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:remote_answer_switches_mode] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "What next?",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "What next?",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   },
+   {
+    "_type": "ai",
+    "ai_type": "stopped",
+    "content": "What next?",
+    "context": "",
+    "extra_data": {
+     "choices": [],
+     "multiple": false,
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "value": ""
+    },
+    "message": null,
+    "status": "pending",
+    "stored": {
+     "answer": "exploit the login page",
+     "status": "answered",
+     "switch_mode": "exploit"
+    }
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "exploit the login page",
+    "context": "",
+    "extra_data": {
+     "by_role": "<dict>",
+     "context_window": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "exploit the login page",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "mode_changed",
+    "content": "exploit",
+    "context": "",
+    "extra_data": {},
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "Exploiting.",
+    "context": "",
+    "extra_data": {
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 21,
+     "prompt_tokens": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "Exploiting.",
+     "role": "assistant"
+    },
+    "mode": "exploit",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   },
+   {
+    "_type": "ai",
+    "ai_type": "stopped",
+    "content": "Exploiting.",
+    "context": "",
+    "extra_data": {
+     "choices": [],
+     "multiple": false,
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "value": ""
+    },
+    "message": null,
+    "status": "pending",
+    "stored": {
+     "extra_data": {
+      "choices": [],
+      "multiple": false,
+      "permission_type": "",
+      "prompt_uuid": "<str>",
+      "run_ended": true,
+      "value": ""
+     }
+    }
+   }
+  ],
+  "requests": {
+   "remote_answer_switches_mode": [
+    {
+     "new": [
+      {
+       "content": "[scenario:remote_answer_switches_mode] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "What next?"
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "cancel_background_job",
+      "change_mode",
+      "check_background_jobs",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "content": "[scenario:remote_answer_switches_mode] run the scenario",
+       "role": "user"
+      },
+      {
+       "content": "What next?",
+       "role": "assistant"
+      },
+      {
+       "content": "exploit the login page",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "Exploiting."
+     },
+     "rewritten_from": 0,
+     "roles": "suau"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt",
+   "response",
+   "stopped",
+   "prompt",
+   "mode_changed",
+   "response",
+   "stopped"
+  ],
+  "usage": {
+   "ai_completion_tokens": 100,
+   "ai_cost": 0.002,
+   "ai_prompt_tokens": 2000,
+   "ai_tokens": 2100,
+   "model_calls": 2,
+   "other_billed_calls": 0,
+   "response_docs": 2,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ }
+}

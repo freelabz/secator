@@ -57,18 +57,35 @@ SCHEMA = [
 ]
 
 
+def _alive(thread):
+	"""``thread.is_alive()``; a dummy thread (e.g. a gevent greenlet) raises instead of returning False."""
+	try:
+		return thread.is_alive()
+	except RuntimeError:
+		return False
+
+
 def get_sqlite_conn(db_path=None):
-	"""Get or create a cached SQLite connection (one per db path) with schema + REGEXP."""
-	key = str(db_path) if db_path else str(_get_db_path())
+	"""Get or create a cached SQLite connection (one per db path and thread) with schema + REGEXP.
+
+	Two threads must not share a connection: interleaved statements and commits fail with
+	``InterfaceError``. WAL mode and busy_timeout serialize writers across connections. The key holds the
+	thread object, not its ident, which a new thread can reuse; connections of ended threads are closed
+	when a new one is opened.
+	"""
+	path = str(db_path) if db_path else str(_get_db_path())
+	key = (path, threading.current_thread())
 	conn = _conns.get(key)
 	if conn is None:
 		with _conn_lock:
+			for stale in [k for k in _conns if not _alive(k[1])]:
+				_conns.pop(stale).close()
 			conn = _conns.get(key)
 			if conn is None:
-				db_file = Path(key)
+				db_file = Path(path)
 				db_file.parent.mkdir(parents=True, exist_ok=True)
 				timeout = CONFIG.addons.sqlite.busy_timeout_ms / 1000
-				conn = sqlite3.connect(key, check_same_thread=False, timeout=timeout)
+				conn = sqlite3.connect(path, check_same_thread=False, timeout=timeout)
 				try:
 					conn.execute('PRAGMA journal_mode=WAL')
 					conn.execute(f'PRAGMA busy_timeout={CONFIG.addons.sqlite.busy_timeout_ms}')

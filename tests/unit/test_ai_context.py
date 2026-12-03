@@ -185,35 +185,38 @@ def test_profile_include_accepts_path_basename(ctx_dir):
 
 # === subagent inheritance of forced includes (decision #2) ===
 
-class _FakeProfile(dict):
-	"""Stand-in for a TemplateLoader (DotMap) exposing `.get('ai_context')`."""
-
-
-def _resolve(runner):
+def _wire(profiles=(), context=None):
+	"""The run the real task builds for these ad-hoc profiles and this inherited context; and the task."""
 	from secator.tasks.ai import ai
-	return ai._resolve_context_includes(runner)
+	from secator.template import TemplateLoader
+	loaded = [TemplateLoader(input={'name': f'p{i}', 'type': 'profile', 'ai_context': names, 'opts': {}})
+	          for i, names in enumerate(profiles)]
+	task = ai([], prompt='hi', mode='chat', profiles=loaded, context=dict(context or {}))
+	run, _ = task._wire()
+	return run, task
 
 
 def test_resolve_includes_publishes_to_context_for_subagents():
-	from types import SimpleNamespace
-	ctx = {}
-	parent = SimpleNamespace(profiles=[_FakeProfile(ai_context='eng.md')], context=ctx)
-	assert _resolve(parent) == ['eng.md']
+	run, parent = _wire(profiles=['eng.md'])
+	assert run.context_includes == ['eng.md']
 	# published into the shared context so a spawned subagent inherits it
-	assert ctx['ai_context_includes'] == ['eng.md']
+	assert parent.context['ai_context_includes'] == ['eng.md']
 
 	# a child with NO ad-hoc profiles but the inherited context key still resolves it
-	child = SimpleNamespace(profiles=[], context={'ai_context_includes': ['eng.md']})
-	assert _resolve(child) == ['eng.md']
+	run, _ = _wire(context={'ai_context_includes': ['eng.md']})
+	assert run.context_includes == ['eng.md']
 
 
 def test_resolve_includes_dedups_profile_and_inherited():
-	from types import SimpleNamespace
-	runner = SimpleNamespace(
-		profiles=[_FakeProfile(ai_context=['a.md', 'b.md'])],
-		context={'ai_context_includes': ['a.md']})
+	run, _ = _wire(profiles=[['a.md', 'b.md']], context={'ai_context_includes': ['a.md']})
 	# inherited first, then profile, de-duplicated, order preserved
-	assert _resolve(runner) == ['a.md', 'b.md']
+	assert run.context_includes == ['a.md', 'b.md']
+
+
+def test_no_includes_publishes_nothing():
+	run, task = _wire()
+	assert run.context_includes == []
+	assert 'ai_context_includes' not in task.context
 
 
 # === type + per-file tag wrapping ===

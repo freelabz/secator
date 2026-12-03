@@ -3,6 +3,8 @@ import shutil
 import sys
 import tempfile
 
+import pytest
+
 from secator.config import CONFIG
 
 # Canonical secator.* module generation, captured lazily at the first test's setup (once collection
@@ -30,6 +32,21 @@ CONFIG.dirs.reports = _REPORTS
 _NO_CVE_NAMES = os.path.join(_REPORTS, 'no_cve_names.tsv')
 os.environ['SECATOR_CVE_NAMES_PATH'] = _NO_CVE_NAMES
 CONFIG.cve_names.path = _NO_CVE_NAMES
+
+
+def pytest_configure(config):
+	config.addinivalue_line(
+		'markers', 'shell_parser: the test needs shell commands read by the parser (the `shfmt` binary on PATH)')
+
+
+def pytest_collection_modifyitems(config, items):
+	"""Without the parser the permission engine reads commands roughly and asks: such tests are skipped."""
+	if shutil.which('shfmt'):
+		return
+	skip = pytest.mark.skip(reason='shfmt binary not on PATH: the shell parser is not available')
+	for item in items:
+		if item.get_closest_marker('shell_parser'):
+			item.add_marker(skip)
 
 
 def pytest_runtest_setup(item):

@@ -1,10 +1,13 @@
 import unittest
 
 from secator.ai.actions import ActionContext
-from secator.ai.tools.findings import QueryWorkspace
-
-_handle_query = QueryWorkspace().run  # the query tool's handler
+from secator.ai.tools.base import Call
+from secator.ai.tools.pipeline import dispatch
 from secator.output_types import Error, Info
+
+
+def _handle_query(args, ctx):
+	return dispatch(Call('query_workspace', args), ctx)
 
 
 class _FakeBackend:
@@ -58,8 +61,8 @@ class TestPagination(unittest.TestCase):
 	def test_offset_threads_into_backend(self):
 		findings = [_vuln(str(i), f'v{i}', f'h{i}') for i in range(10)]
 		engine = _FakeEngine(findings)
-		action = {'query': {'_type': 'vulnerability'}, 'limit': 3, 'offset': 3}
-		out = list(_handle_query(action, _ctx(engine)))
+		args = {'query': {'_type': 'vulnerability'}, 'limit': 3, 'offset': 3}
+		out = list(_handle_query(args, _ctx(engine)))
 		self.assertEqual(engine.search_calls[0]['offset'], 3)
 		self.assertEqual(engine.search_calls[0]['limit'], 3)
 		uuids = [r['_uuid'] for r in out if isinstance(r, dict) and r.get('_type') == 'vulnerability']
@@ -114,8 +117,8 @@ class TestGrouping(unittest.TestCase):
 	def test_group_without_single_type_errors(self):
 		engine = _FakeEngine([])
 		# _type is operator-wrapped (ambiguous) -> clear Error, no results.
-		action = {'query': {'_type': {'$in': ['vulnerability', 'port']}}, 'group': True}
-		out = list(_handle_query(action, _ctx(engine)))
+		args = {'query': {'_type': {'$in': ['vulnerability', 'port']}}, 'group': True}
+		out = list(_handle_query(args, _ctx(engine)))
 		errors = [o for o in out if isinstance(o, Error)]
 		self.assertEqual(len(errors), 1)
 		self.assertIn('_type', errors[0].message)

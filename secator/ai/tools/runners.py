@@ -1,788 +1,365 @@
-"""AI tools that launch and list runners.
+"""run_task and run_workflow, and what every child runner of the ai task shares."""
+import json
+import signal
+import uuid
+from dataclasses import dataclass
 
-* ``run_task`` / ``run_workflow`` — run a secator task / workflow.
-* ``run_shell`` — run a shell command (optionally in the sandbox container).
-* ``run_subagent`` — delegate to a child ``ai`` task.
-* ``list_runners`` — list the workspace run history.
+from secator.ai.prompts import AI_MAX_RESULTS
+from secator.ai.tools.base import (
+	BaseTool, ToolError, _BACKGROUND_SCHEMA, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA, _function, _param, result_context)
+from secator.config import CONFIG
+from secator.output_types import Ai, Info
+from secator.runners import Task, Workflow
+from secator.runners.task import TaskNotFoundError
+from secator.template import TemplateLoader
+from secator.tree import build_runner_tree, get_flat_node_list
+from secator.utils import debug
 
-The runner execution machinery they share lives in ``_runner.py`` (and ``_sandbox.py``
-for ``run_shell``).
-"""
-from typing import Dict, Generator
-from secator.output_types import Error, Ai, Info, Warning
-from secator.ai.actions import ActionContext, _get_result_context
-from secator.ai.tools._runner import _run_runner, resolves_to_ai_task, _child_preamble, _child_run_opts, _record_spawn
-from secator.ai.tools.base import BaseTool, _TARGETS_SCHEMA, _DESCRIPTION_SCHEMA
-from secator.runners import Task
-from secator.ai.utils import _denied_secret_read, _sanitized_env, _scrub_secrets, _truncate
-from secator.ai.tools._sandbox import _ensure_sandbox_container, _sandbox_container_name, _wrap_docker_exec
-from secator.ai.prompts import normalize_mode
-from secator.query._base import RUNNER_ORDER_DESC
+# Tasks that run an arbitrary command: only reachable through run_shell and its permission layers.
+_SHELL_COMMAND_TASKS = ("command", "msfconsole")
+# Options the model may not set on a child: they would lift a restriction or redirect its output.
+_FORBIDDEN_CHILD_OPT_KEYS = frozenset({
+	"dangerous", "interactive", "hooks", "sync", "subagent", "tty", "dry_run", "exporters", "enable_reports",
+	"isolated", "output_path", "reports_folder", "cwd", "in_scope", "out_of_scope", "env", "pii_map",
+})
+_MAX_CHILD_ITERATIONS = 25
 
 
-# ---------- run_task ----------
+@dataclass
+class Child:
+	"""A child runner about to start."""
+	runner_type: str
+	name: str
+	template: TemplateLoader
+	runner_cls: type
+	opts: dict
+
+
+def resolves_to_ai_task(name):
+	"""Whether a task name is the ai task or one of its variants (`ai/<suffix>`)."""
+	return str(name or "").split("/")[0].strip().lower() == "ai"
+
+
+def _sanitize_child_opts(opts):
+	"""Options the model gave for a child, without the keys it may not set."""
+	from secator.loader import discover_tasks
+	if not isinstance(opts, dict):
+		return {}
+	shorts = {
+		conf["short"] for cls in discover_tasks() for name, conf in cls.opts.items()
+		if name == "output_path" and conf.get("short")}
+	clean = {
+		key: value for key, value in opts.items()
+		if str(key) not in _FORBIDDEN_CHILD_OPT_KEYS and str(key) not in shorts
+		and not str(key).startswith("print_") and not str(key).endswith((".output_path", "_output_path"))}
+	cap = clean.pop("max_iterations", None)
+	if isinstance(cap, (int, float)) and not isinstance(cap, bool):
+		clean["max_iterations"] = max(1, min(int(cap), _MAX_CHILD_ITERATIONS))
+	return clean
+
+
+def _is_heavy_runner(runner_type, name, opts=None, targets=None):
+	"""Whether a child is dispatched to its own worker instead of running inside the ai task."""
+	from secator.runners._helpers import resolve_task_queue
+	if runner_type != "task":
+		return True
+	if resolves_to_ai_task(name):
+		return False
+	try:
+		cls = Task.get_task_class(name)
+	except Exception:
+		return False
+	targets, opts = list(dict.fromkeys(targets or [])), opts or {}
+	if len(targets) > CONFIG.addons.ai.inline_max_targets:
+		return True
+	if opts.get("parent_scope") or any(str(key).endswith("_") and str(key).rstrip("_") == "targets" for key in opts):
+		return True
+	if cls.would_chunk(targets, True, opts) or cls.would_chunk(targets, False, opts):
+		return True
+	try:
+		profile = resolve_task_queue(cls, opts)
+	except Exception:  # an unresolvable queue: dispatch rather than block the ai task's worker
+		return True
+	return profile in set(CONFIG.addons.ai.dispatch_profiles or [])
+
+
+def _build_hooks_from_context(context):
+	"""Driver hooks of the run's drivers, rebuilt for a child (hook functions do not travel in a context)."""
+	from secator.loader import discover_external_drivers, get_available_drivers, order_drivers
+	from secator.utils import deep_merge_dicts, import_dynamic
+	drivers = list(context.get("drivers", []))
+	if not drivers:
+		return {}
+	discover_external_drivers()
+	supported = set(get_available_drivers())
+	hooks = [import_dynamic(f"secator.hooks.{driver}", "HOOKS") for driver in order_drivers(drivers)
+	         if driver in supported]
+	hooks = [h for h in hooks if h]
+	return deep_merge_dicts(*hooks) if hooks else {}
+
+
+def child_context(call, ctx, runner_type="task", context=None):
+	"""Context and driver hooks of a child runner: its own id, the run's drivers."""
+	context = result_context(call, ctx) if context is None else context
+	context[f"{runner_type}_id"] = str(uuid.uuid4())
+	if ctx.subagent:
+		context["subagent"] = ctx.context.get("subagent", True)
+	# A run that persists must never start a child that would not: its findings would be lost.
+	try:
+		hooks = _build_hooks_from_context(context)
+	except Exception as e:
+		if not context.get("drivers"):
+			return context, {}
+		raise ToolError(f"Subagent spawn denied: persistence hook rebuild failed — {type(e).__name__}: {e}", "warning")
+	if context.get("drivers") and not hooks:
+		raise ToolError("Subagent spawn denied: parent has persistence drivers but child hook rebuild "
+		                "was empty (would silently drop findings/docs)", "warning")
+	return context, hooks
+
+
+def child_run_opts(ctx):
+	"""Run options every child gets: quiet, reported, under the run's scope and sandbox."""
+	opts = {
+		"print_item": not ctx.silent,
+		"print_line": ctx.verbose and not ctx.silent,
+		"print_progress": False,
+		"print_reports_message": False,
+		"enable_reports": True,
+		"exporters": [],
+		"sync": ctx.sync,
+		"has_parent": True,
+		"isolated": ctx.isolated,
+	}
+	if not ctx.dangerous:
+		opts.update({key: value for key in ("in_scope", "out_of_scope") if (value := getattr(ctx, key))})
+	return opts
+
+
+def resolve_task(name, tool="run_task"):
+	"""The child for a task name; raises ``ToolError`` when it does not exist or runs arbitrary commands."""
+	from secator.loader import discover_tasks, find_templates
+	try:
+		task_cls = Task.get_task_class(name)
+	except TaskNotFoundError:
+		if name in {t["name"] for t in find_templates() if t.get("type") == "workflow"}:
+			hint = f" '{name}' IS a workflow — call it with run_workflow, not run_task."
+		else:
+			available = sorted(t.__name__ for t in discover_tasks() if t.__name__ not in _SHELL_COMMAND_TASKS)
+			hint = f" Pick one of the available tasks: {', '.join(available)}."
+		raise ToolError(f"Task '{name}' not found — not a valid secator task.{hint}")
+	_refuse_shell_tasks(name, [task_cls], tool)
+	template = TemplateLoader(input={
+		"type": "task",
+		"name": name,
+		"description": (task_cls.__doc__ or "").strip() or None,
+		"input_types": list(task_cls.input_types or []),
+		"tags": list(task_cls.tags or []),
+	})
+	return Child("task", name, template, Task, {})
+
+
+def resolve_workflow(name):
+	"""The child for a workflow name; raises ``ToolError`` when it does not exist or holds a command task."""
+	from secator.loader import find_templates
+	template = TemplateLoader(name=f"workflows/{name}")
+	if not template.get("name"):
+		available = sorted(t["name"] for t in find_templates() if t.get("type") == "workflow")
+		raise ToolError(f"Workflow '{name}' not found — not a valid secator workflow. "
+		                f"Pick one of the available workflows: {', '.join(available)}.")
+	try:
+		tree = build_runner_tree(template)
+	except Exception:  # a malformed template cannot be vetted: refuse it
+		tree = None
+	classes = None
+	if tree is not None and not isinstance(tree, str):
+		classes = []
+		for node in get_flat_node_list(tree):
+			if node.type == "task":
+				try:
+					classes.append(Task.get_task_class(node.name))
+				except TaskNotFoundError:
+					pass
+	_refuse_shell_tasks(name, classes, "run_workflow")
+	return Child("workflow", name, template, Workflow, {})
+
+
+def _refuse_shell_tasks(name, classes, tool):
+	shell_classes = tuple(Task.get_task_class(n) for n in _SHELL_COMMAND_TASKS)
+	if classes is None or any(issubclass(cls, shell_classes) for cls in classes):
+		raise ToolError(f"'{name}' cannot run via {tool}: use run_shell to run shell or msfconsole commands.")
+
+
+def build_runner(child, targets, call, ctx, context=None):
+	"""Construct a child runner wired to the run's drivers; returns it and its context."""
+	from secator.rich import attach_display_hooks
+	loud = not ctx.silent and not ctx.subagent
+	run_opts = {
+		**child_run_opts(ctx),
+		"print_cmd": loud,
+		"print_cmd_icon": "└",
+		"tty": not ctx.subagent and ctx.sync and not ctx.backend.owns_display,
+		**child.opts,
+		"description": call.description,
+	}
+	if child.runner_type == "workflow":
+		run_opts.update(print_start=loud, print_end=loud)
+	# Heavy work leaves the ai task's worker: it is dispatched and its results are polled.
+	if run_opts["sync"] and _is_heavy_runner(child.runner_type, child.name, child.opts, targets):
+		from secator.celery import IN_WORKER
+		if IN_WORKER:
+			run_opts.update(sync=False, tty=False)
+	context, hooks = child_context(call, ctx, child.runner_type, context)
+	attach_display_hooks(hooks, child.runner_cls)
+	try:
+		runner = child.runner_cls(child.template, targets, run_opts=run_opts, hooks=hooks, context=context)
+	except TaskNotFoundError as e:
+		raise ToolError(str(e))
+	ctx.record_runner(runner, context[f"{child.runner_type}_id"])
+	return runner, context
+
+
+def runner_card(child, targets, call, runner_id, context, **extra):
+	"""The item that shows a child runner starting."""
+	return Ai(content=child.name, ai_type=child.runner_type, _context=context, extra_data={
+		"targets": targets,
+		"opts": {k: v for k, v in child.opts.items() if k not in ("api_key", "api_base", "pii_map")},
+		"runner_id": runner_id,
+		"runner_type": child.runner_type,
+		"description": call.description,
+		**extra})
+
+
+def stop_runner(runner):
+	"""Stop a live child: a dispatched one through its Celery tasks, a local one through its process. The child
+	ends REVOKED.
+
+	Returns how it was stopped, or '' when it has nothing to stop or cannot stop it.
+	"""
+	if runner.sync and getattr(runner, "process", None) is None and not resolves_to_ai_task(runner.config.name):
+		return ""  # in-process, not ai: nothing here reaches the commands it runs
+	runner.revoked = True
+	if not runner.sync and runner.celery_ids_map:
+		runner.stop_celery_tasks()
+		return "revoked its Celery tasks"
+	if getattr(runner, "process", None) is not None:
+		runner.stop_process(exit_ok=True, sig=signal.SIGTERM)
+		return "killed its running command"
+	if runner.celery_ids_map:
+		# Eager tasks of this process: marked revoked where a running ai task looks, it stops at its next step.
+		from celery.worker import state
+		state.revoked.update(list(runner.celery_ids_map))  # a dict would be read as a revoke message
+		return "revoked its in-process tasks"
+	return ""
+
+
+def stop_children(ctx, call_id=None):
+	"""Stop the children this run started that still run: all of them, or those of one call."""
+	for runner in {id(r): r for r in list(ctx.spawned_runners.values())}.values():  # a job thread may add one
+		if not runner.done and call_id in (None, runner.context.get("tool_call_id")):
+			try:
+				stop_runner(runner)
+			except Exception as e:  # noqa: BLE001 - the other children are still stopped
+				debug(f'could not stop {runner.unique_name}: {e}', sub='runner.ai')
+
+
+def follow(runner, ctx):
+	"""The child's items; a child the caller stops reading is stopped. Its reports become readable."""
+	items = iter(runner)
+	try:
+		for item in items:
+			yield item
+	except BaseException as e:
+		if not runner.done:
+			stop_runner(runner)
+		if isinstance(e, GeneratorExit):
+			# An interrupted runner still yields what its tasks returned: it is read to its end, so that it ends
+			# in a final state. Closing it instead is refused by its generator.
+			try:
+				items.throw(e)
+				for _ in items:
+					pass
+			except (GeneratorExit, StopIteration):
+				pass
+		raise
+	if runner.reports_folder:
+		folder = str(runner.reports_folder)
+		ctx.permission_engine.add_runtime_allow([("read", f"{folder}/*"), ("read", folder)])
+
+
+def _runner_schema(name, description, name_description, opts_description):
+	return _function(name, description, {
+		"name": _param("string", name_description),
+		"targets": _TARGETS_SCHEMA,
+		"description": _DESCRIPTION_SCHEMA,
+		"background": _BACKGROUND_SCHEMA,
+		"opts": _param("object", opts_description),
+	}, ["name", "targets", "description"])
+
 
 class RunTask(BaseTool):
 	name = "run_task"
-	action = "task"
-	schema = {
-		"type": "function",
-		"function": {
-			"name": "run_task",
-			"description": "Run a secator security task (e.g. nmap, httpx, nuclei) against targets. To spawn an AI subagent use run_subagent (NOT name='ai'). "  # noqa: E501
-			               "Shell and Metasploit console commands go through run_shell (the command and msfconsole tasks are refused here). "  # noqa: E501
-			               "Example (good): run_task(name='nmap', targets=['10.0.0.1'], opts={'ports':'1-1000'}, description='Scan common ports'). "  # noqa: E501
-			               "Bad: run_task(name='nmap') — no targets; run_task() — no args.",
-			"parameters": {
-				"type": "object",
-				"properties": {
-					"name": {
-						"type": "string",
-						"description": "The task name (e.g. nmap, httpx, nuclei, ffuf)."
-					},
-					"targets": _TARGETS_SCHEMA,
-					"description": _DESCRIPTION_SCHEMA,
-					"opts": {
-						"type": "object",
-						"description": "Optional task-specific options (e.g. ports, rate_limit). Control/security flags are ignored."
-					}
-				},
-				"required": ["name", "targets", "description"]
-			}
-		}
-	}
+	action = runner_type = "task"
+	untrusted = stored = True
+	background = False
+	schema = _runner_schema("run_task", (
+		"Run a secator security task (e.g. nmap, httpx, nuclei) against targets. To spawn an AI subagent use run_subagent (NOT name='ai'). "  # noqa: E501
+		"Shell and Metasploit console commands go through run_shell (the command and msfconsole tasks are refused here). "  # noqa: E501
+		"Example (good): run_task(name='nmap', targets=['10.0.0.1'], opts={'ports':'1-1000'}, description='Scan common ports'). "  # noqa: E501
+		"Bad: run_task(name='nmap') — no targets; run_task() — no args."
+	), "The task name (e.g. nmap, httpx, nuclei, ffuf).",
+		"Optional task-specific options (e.g. ports, rate_limit). Control/security flags are ignored.")
 
-	def run(self, action: Dict, ctx: ActionContext) -> Generator:
-		"""Execute a secator task. Spawning an AI subagent goes through run_subagent, not
-		run_task(name="ai") — reject the latter with a clear pointer."""
-		if resolves_to_ai_task(action.get("name")):
-			yield Error(
-				message="To spawn an AI subagent, use the run_subagent tool, not run_task(name=\"ai\").",
-				_context=_get_result_context(action, ctx),
-			)
-			return
-		yield from _run_runner(action, ctx, "task")
+	def display(self, call):
+		parts = [f"{self.action}: {call.get('name', '')}"]
+		return " ".join(parts + [f"{key}={call[key]}" for key in ("targets", "opts") if call.get(key)])
 
+	def label(self, call):
+		opts, targets = call.get("opts", {}), call.get("targets", [])
+		if isinstance(opts, dict) and opts.get("session_name"):
+			return opts["session_name"]
+		return f"{call.get('name', '?')} on {targets[0] if len(targets) == 1 else f'{len(targets)} targets'}"
 
-# ---------- run_workflow ----------
+	def reread(self, runner_id, count):
+		if not runner_id:
+			return super().reread(runner_id, count)
+		kind, note = self.runner_type, ""
+		scope = f'query_workspace(query={{"_context.{kind}_id": "{runner_id}"'
+		if count > AI_MAX_RESULTS:
+			note = "\n" + json.dumps({"runner_id": runner_id, "runner_type": kind, "hint": (
+				f'Only the first {AI_MAX_RESULTS} of {count} findings from {kind} '
+				f'"{runner_id}" are shown; all are stored in the workspace. To read the rest, do '
+				f'NOT re-run — query scoped to this runner: {scope}}}) (add "_type"/filters to narrow).'
+			)}, separators=(",", ":"))
+		return note, (
+			f'\nThe full results are stored as workspace findings. Read them with a TARGETED query scoped to '
+			f'this run — {scope}, "_type": "<type>"}}) — and narrow further (severity/name/...). '
+			f'Do NOT re-run the {kind}.')
 
-class RunWorkflow(BaseTool):
-	name = "run_workflow"
-	action = "workflow"
-	schema = {
-		"type": "function",
-		"function": {
-			"name": "run_workflow",
-			"description": "Run a secator workflow (a composed sequence of tasks) against one or more targets.",
-			"parameters": {
-				"type": "object",
-				"properties": {
-					"name": {
-						"type": "string",
-						"description": "The workflow name."
-					},
-					"targets": _TARGETS_SCHEMA,
-					"description": _DESCRIPTION_SCHEMA,
-					"opts": {
-						"type": "object",
-						"description": "Optional workflow options (e.g. profiles). Control/security flags are ignored."
-					}
-				},
-				"required": ["name", "targets", "description"]
-			}
-		}
-	}
+	def resolve(self, name):
+		if resolves_to_ai_task(name):
+			raise ToolError('To spawn an AI subagent, use the run_subagent tool, not run_task(name="ai").')
+		return resolve_task(name)
 
-	def run(self, action: Dict, ctx: ActionContext) -> Generator:
-		"""Execute a secator workflow."""
-		yield from _run_runner(action, ctx, "workflow")
+	def preflight(self, call, ctx):
+		call.state = self.resolve(call.get("name", ""))
+		call.state.opts = {**_sanitize_child_opts(call.get("opts", {})), "dangerous": False}
 
-
-# ---------- run_shell ----------
-
-# Cap shell stdout before it enters AI history so a huge command can't blow up
-# the next prompt's token budget; head+tail keeps both the start and the result.
-_MAX_SHELL_OUTPUT_CHARS = 4000
-
-
-# Fallback default timeout (seconds) for ad-hoc AI shell commands when no config is
-# available. The real default is CONFIG.security.shell_default_timeout (30s); see
-# _resolve_shell_timeout. Applied as an instance attribute post-construction (see
-# RunShell.run) since max_timeout is not a run_opts-settable field.
-_SHELL_TIMEOUT = 30
-
-
-def _resolve_shell_timeout(action: Dict) -> int:
-	"""Effective max_timeout (seconds) for a single AI shell command.
-
-	Settable range is ``[default, ceiling]``:
-	- ``default = CONFIG.security.shell_default_timeout`` (30s) — the per-command default so an
-	  interactive user doesn't wait forever when the model runs a command;
-	- ``ceiling = CONFIG.celery.task_max_timeout`` — the SAME global max-task-timeout cap every
-	  task honors (``-1`` = no cap), so a long command can still complete where the operator
-	  allows long tasks, but the model can't exceed that bound.
-
-	The model passes ``timeout`` on run_shell to raise a slow command toward the ceiling (and
-	re-run after a timeout). A value below the default is floored to it; above the ceiling is
-	capped. Absent/non-numeric falls back to the default. run_shell-only; other runners resolve
-	their timeout through the normal config path, unchanged.
-	"""
-	from secator.config import CONFIG
-	default = getattr(getattr(CONFIG, "security", None), "shell_default_timeout", _SHELL_TIMEOUT) or _SHELL_TIMEOUT
-	requested = action.get("timeout")
-	base = default
-	if requested is not None:
-		try:
-			base = int(requested)
-		except (TypeError, ValueError):
-			base = default
-	base = max(base, default)  # floor: never below the per-command default
-	ceiling = CONFIG.celery.task_max_timeout
-	if ceiling is not None and ceiling > 0:
-		base = min(base, ceiling)  # cap: never above the global task-timeout ceiling
-	return base
-
-
-class RunShell(BaseTool):
-	name = "run_shell"
-	action = "shell"
-	schema = {
-		"type": "function",
-		"function": {
-			"name": "run_shell",
-			"description": "Run an arbitrary shell command for exploration, exploitation, or data analysis. "
-			               "Commands default to a 30s timeout; if one times out and just needs longer (a slow "
-			               "install, a long scan), re-run it with a higher `timeout`. "
-			               "Example (good): run_shell(command='curl -sk https://10.0.0.1/ | head -50', description='Grab the HTTP banner'). "  # noqa: E501
-			               "Bad: run_shell() — no command.",
-			"parameters": {
-				"type": "object",
-				"properties": {
-					"command": {
-						"type": "string",
-						"description": "The shell command to execute."
-					},
-					"timeout": {
-						"type": "integer",
-						"description": "Optional max run time in seconds for THIS command (default 30). Raise it for a "
-						               "slow command (install, long scan) and re-run after a timeout. Capped at the "
-						               "server's configured maximum task timeout; values below the default are floored."  # noqa: E501
-					},
-					"description": _DESCRIPTION_SCHEMA
-				},
-				"required": ["command", "description"]
-			}
-		}
-	}
-
-	def run(self, action: Dict, ctx: ActionContext) -> Generator:
-		"""Execute a shell command as a `command` task runner.
-
-		Dispatches the built-in `command` task (a Command subclass that runs an arbitrary
-		shell command line verbatim) through the normal runner lifecycle, instead of a raw
-		`subprocess.run`. This makes the shell invocation persist as a runner doc (via the
-		driver hooks rebuilt from `context['drivers']`) and appear in history, parented
-		under the conversation via `context['session_id']` — exactly like `_run_runner`
-		does for AI-spawned tasks/workflows.
-
-		Args:
-			action: Action dict with command
-			ctx: Action context
-		"""
-		command = action.get("command", "")
-		context = _get_result_context(action, ctx)
-
-		if ctx.encryptor:
-			command = ctx.encryptor.decrypt(command)
-
-		# Unconditional secret-source deny (holds even when dangerous=True disables the
-		# permission engine): never let the AI read secator's config/.env or /proc environ.
-		# Skipped when --isolated: the command runs in the container, which has none of the
-		# worker's config/.env/secrets, so the deny is moot (and would over-block in-container reads).
-		if not ctx.isolated:
-			secret_denial = _denied_secret_read(command)
-			if secret_denial:
-				yield Ai(content=command, ai_type="shell", _context=context)
-				yield Ai(content=f"[denied] {secret_denial}", ai_type="shell_output", _context=context)
-				return
-
+	def run(self, call, ctx):
+		child, targets = call.state, call.get("targets", ctx.targets)
 		if ctx.dry_run:
-			where = f" (in sandbox {_sandbox_container_name(ctx, context)})" if ctx.isolated else ""
-			yield Info(message=f"[DRY RUN]{where} Would run: {command}", _context=context)
+			yield Info(message=f"[DRY RUN] Would run {child.runner_type}: {child.name} on {targets}")
 			return
-
-		# --isolated: run the command inside a per-runner Kali container via `docker exec`. The Ai
-		# transcript still shows the ORIGINAL command; only what CommandTask executes is wrapped.
-		exec_command = command
-		if ctx.isolated:
-			try:
-				exec_command = _wrap_docker_exec(_ensure_sandbox_container(ctx, context), command)
-			except Exception as e:
-				yield Ai(content=command, ai_type="shell", _context=context)
-				yield Ai(content=f"[sandbox error] could not start isolation container: {e}",
-				         ai_type="shell_output", _context=context)
-				return
-
-		try:
-			# Don't silently run a persistence-less child when the parent has drivers
-			# (same guard _run_runner uses for spawned tasks/workflows).
-			hooks, denial = _child_preamble(ctx, context)
-			if denial is not None:
-				yield denial
-				return
-
-			# hooks is CLASS-keyed ({Task: {...}}); we bypass the Task wrapper with a direct
-			# `command(...)` instantiation, so extract hooks[Task] ourselves — else register_hooks
-			# finds no match and the runner doc is silently never persisted (no error, no doc).
-			hooks = hooks.get(Task, {})
-
-			# Mirrors _run_runner's wiring: quiet, reports enabled, never dangerous (defense
-			# in depth). `env` is the sanitized process env so `env`/`printenv` can't leak secrets.
-			run_opts = {
-				**_child_run_opts(ctx),
-				"print_cmd": False,
-				"dangerous": False,
-				"env": _sanitized_env(),
-				# Never let an AI-issued command block the loop on an interactive prompt. tty=False
-				# makes Command._prompt_sudo take its non-interactive path: a sudo command with no
-				# passwordless/configured sudo fails fast with an actionable error instead of
-				# hanging on getpass (the stall in a --dangerous, non-isolated TTY session). The
-				# session_context block already tells the model whether sudo is usable.
-				"tty": False,
-			}
-			# Human-readable description the LLM supplied (shown by clients instead of the
-			# bare "command" name). See _run_runner for the run_opts['description'] mapping.
-			if action.get("description"):
-				run_opts["description"] = action["description"]
-
-			# Instantiate `command` directly (bypasses the Task wrapper, which discards `.output`)
-			# so stdout survives while persist hooks still fire. Spread **run_opts, not `run_opts=`
-			# (would nest and drop `env`); import locally to avoid a circular import.
-			from secator.tasks.command import command as CommandTask
-			runner = CommandTask([exec_command], hooks=hooks, context=context, **run_opts)
-			_record_spawn(ctx, runner, context.get("task_id"))
-
-			# Per-command timeout. max_timeout is NOT run_opts-settable (Command.__init__ resolves
-			# it from CONFIG.tasks.overrides); setting the instance attribute here is honored by
-			# get_max_timeout(). Defaults to CONFIG.security.shell_default_timeout (30s); the model
-			# can raise it via run_shell(timeout=...), bounded by CONFIG.celery.task_max_timeout.
-			effective_timeout = _resolve_shell_timeout(action)
-			runner.max_timeout = effective_timeout
-			# Check the timeout at least once a second: the default monitor cadence is
-			# stat_update_frequency (tens of seconds), which would let a short shell timeout
-			# lapse unenforced. Stats stay gated to their own frequency (no extra overhead).
-			runner.monitor_poll_interval = min(1.0, effective_timeout)
-
-			# Emit the command Ai now that the runner exists: its on_init hook has
-			# stamped the runner id into context, so clients can link this item to the
-			# persisted runner doc (mirrors _run_runner:688-699).
-			yield Ai(
-				content=command,
-				ai_type="shell",
-				extra_data={
-					# The command's run is keyed on its own task_id (see _child_preamble).
-					"runner_id": context.get("task_id", "") or runner.id,
-					"runner_type": "task",
-					# LLM-supplied human-readable description, rendered in the AI chat row.
-					"description": action.get("description", ""),
-				},
-				_context=context,
-			)
-
-			# Run to completion in-process (fires persist hooks like a normal task/workflow).
-			# Do NOT `yield from runner` — raw stdout lines aren't separate transcript items;
-			# the single shell_output below is the contract.
-			runner.run()
-
-			# Scrub secrets BEFORE truncating (a secret in the middle would survive if we
-			# truncated first), then cap so it can't blow up history.
-			output = _truncate(_scrub_secrets(runner.output or "(no output)"), _MAX_SHELL_OUTPUT_CHARS)
-			# On timeout, tell the model it can re-run with a higher `timeout` (and the cap), so it
-			# retries deliberately instead of giving up or blindly re-running the same command.
-			# `is True` (not just truthy): the real runner always sets a bool, and this avoids a
-			# test MagicMock's auto-created attribute reading as "timed out".
-			if getattr(runner, "timed_out", False) is True:
-				from secator.config import CONFIG
-				ceiling = CONFIG.celery.task_max_timeout
-				cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""
-				output += (
-					f"\n\n[timed out after {effective_timeout}s] If this command just needs longer, "
-					f"re-run it with a higher `timeout`{cap}; otherwise change the approach."
-				)
-			yield Ai(
-				content=output,
-				ai_type="shell_output",
-				# Same runner id as the `shell` item above, so a frontend routes this stdout to
-				# the command's OWN panel by id — NOT to whatever panel is "current" (in a parallel
-				# batch several actions stream at once, so `current` may be a sibling task's panel).
-				extra_data={
-					"runner_id": context.get("task_id", "") or runner.id,
-				},
-				_context=context,
-			)
-
-		except Exception as e:
-			yield Error(message=f"Shell command failed: {e}", _context=context)
+		runner, context = build_runner(child, targets, call, ctx)
+		yield runner_card(child, targets, call, context[f"{child.runner_type}_id"], context)
+		yield from follow(runner, ctx)
 
 
-# ---------- run_subagent ----------
+class RunWorkflow(RunTask):
+	name = "run_workflow"
+	action = runner_type = "workflow"
+	schema = _runner_schema(
+		"run_workflow", "Run a secator workflow (a composed sequence of tasks) against one or more targets.",
+		"The workflow name.", "Optional workflow options (e.g. profiles). Control/security flags are ignored.")
 
-class RunSubagent(BaseTool):
-	name = "run_subagent"
-	action = "subagent"
-	auto_allow = True
-	schema = {
-		"type": "function",
-		"function": {
-			"name": "run_subagent",
-			"description": (
-				"Spawn an autonomous AI subagent with a fresh context window that works the objective "
-				"non-interactively, on the same model as you, and hands back a summary — the ONLY way to spawn a subagent (do NOT "
-				"use run_task with name='ai'). Use it to parallelize or offload a focused sub-task.\n"
-				"Mode: in an AUTO or scan session you MAY set `mode` to pick the subagent's mode "
-				"(e.g. hand a confirmed vuln to an `exploit` subagent). In a user-PINNED read-only `chat` "
-				"session the subagent is forced to `chat`; do NOT set a different `mode` there.\n"
-				"Example (good): run_subagent(objective='Validate and exploit CVE-2021-41773 on "
-				"10.0.0.9, record a PoC', targets=['10.0.0.9'], commands=['curl', 'python3'], "
-				"description='Exploit the Apache path traversal', mode='exploit'). "
-				"Bad: run_subagent(objective='do stuff') — no targets, vague objective."
-			),
-			"parameters": {
-				"type": "object",
-				"properties": {
-					"objective": {
-						"type": "string",
-						"description": "The subagent's goal, with ALL context it needs (target details, "
-						               "relevant findings as raw JSON, credentials/versions). It has a fresh "
-						               "context window and sees only what you pass here."
-					},
-					"targets": _TARGETS_SCHEMA,
-					"commands": {
-						"type": "array",
-						"items": {"type": "string"},
-						"description": "Shell commands (plain binary names, e.g. ['nmap', 'curl']) the subagent will "
-						               "run with run_shell. The subagent can't ask the user for approval: the user is "
-						               "asked ONCE, before the spawn, for the declared commands and targets that need "
-						               "it; anything not declared and not already allowed is denied to the subagent."
-					},
-					"description": _DESCRIPTION_SCHEMA,
-					"mode": {
-						"type": "string",
-						"enum": ["chat", "scan", "exploit"],
-						"description": "Optional mode for the subagent (chat/scan/exploit). Honored only in an "
-						               "auto or scan session; ignored/forced to chat in a pinned chat session. "
-						               "Omit to inherit the current mode."
-					}
-				},
-				"required": ["objective", "targets", "description"]
-			}
-		}
-	}
-
-	def run(self, action: Dict, ctx: ActionContext) -> Generator:
-		"""Spawn an AI subagent (the ONLY subagent entrypoint).
-
-		Mode policy:
-		- A user-PINNED read-only ``chat`` session forces the subagent to ``chat``; if the
-		  model asks for a different mode, refuse and tell it to have the user switch to
-		  ``auto`` (a read-only session must not spawn an acting subagent behind the user).
-		- An ``auto`` or ``scan`` session may set the subagent's ``mode`` (e.g. hand a vuln
-		  to an ``exploit`` subagent); omitted means inherit the parent's current mode.
-		``exploit`` mode isn't given this tool at all (see MODES), so a focused exploit run
-		can't fan out."""
-		# What the user approved for this subagent before its spawn (see _subagent_preflight):
-		# taken out first, so a refused spawn can't leave it for another call to pick up.
-		granted = ctx.subagent_grants.pop(action.get("tool_call_id"), None)
-		requested_mode = normalize_mode(action.get("mode") or "") or None
-		pinned_chat = (not getattr(ctx, "mode_is_auto", True)) and ctx.mode == "chat"
-		if pinned_chat:
-			if requested_mode and requested_mode != "chat":
-				yield Error(
-					message=(
-						"A subagent cannot be spawned in a different mode than the current 'chat' mode. "
-						"Ask the user to change the current mode to 'auto' so the subagent can pick its mode."
-					),
-					_context=_get_result_context(action, ctx),
-				)
-				return
-			child_mode = "chat"
-		else:
-			child_mode = requested_mode or ctx.mode or "chat"
-		objective = action.get("objective") or action.get("prompt") or ""
-		# No `model` here: a subagent always runs on its parent's model (forced in
-		# `_run_runner`), so the tool neither exposes nor forwards one.
-		opts = {"prompt": objective, "mode": child_mode}
-		task_action = {
-			"action": "task",
-			"name": "ai",
-			"targets": action.get("targets", ctx.targets),
-			"description": action.get("description", ""),
-			"opts": opts,
-			"tool_call_id": action.get("tool_call_id"),
-			"tool_call_name": action.get("tool_call_name"),
-		}
-		yield from _run_runner(task_action, ctx, "task", granted=granted)
-
-
-# ---------- list_runners ----------
-
-class ListRunners(BaseTool):
-	name = "list_runners"
-	action = "list_runners"
-	auto_allow = True  # read-only run-history lookup; no mutation, no target/path egress
-	schema = {
-		"type": "function",
-		"function": {
-			"name": "list_runners",
-			"description": (
-				"List the run history of this workspace — the scans / workflows / tasks that have run, "
-				"newest first, with their status, targets and timing. Use it to answer questions like "
-				"'which scans ran in the last 24h?' or 'what failed recently?'. This lists RUN activity; "
-				"use query_workspace for the findings those runs produced."
-			),
-			"parameters": {
-				"type": "object",
-				"properties": {
-					"runner_type": {
-						"type": "string",
-						"enum": ["scan", "workflow", "task"],
-						"description": "Filter to one runner type (e.g. 'scan'). Omit to list all types."
-					},
-					"since": {
-						"type": "string",
-						"description": "Only runners started within this window: a relative age like '24h', '7d', '30m', '2w', or an ISO-8601 date/datetime. Omit for no time filter."  # noqa: E501
-					},
-					"status": {
-						"type": "string",
-						"description": "Filter by run status (e.g. 'SUCCESS', 'FAILURE', 'RUNNING'). Omit for any."
-					},
-					"include_children": {
-						"type": "boolean",
-						"description": "Include nested child runners (a scan's sub-workflows/tasks). Default false = top-level runs only."  # noqa: E501
-					},
-					"limit": {
-						"type": "integer",
-						"description": "Maximum runners to return (default 50).",
-						"default": 50
-					}
-				},
-				"required": []
-			}
-		}
-	}
-
-	def run(self, action: Dict, ctx: ActionContext) -> Generator:
-		"""List the workspace's runner run-history (scans/workflows/tasks), newest first.
-
-		Read-only observation tool: reads run metadata (status/targets/timing) via
-		``QueryEngine.list_runners`` — it does NOT read findings (use query_workspace for those)
-		and touches no targets, so it is auto-allowed like query. Results are surfaced to the
-		model only (marked ``ai_query_result``); nothing is persisted.
-		"""
-		from secator.ai.runner_history import filter_runners
-		context = _get_result_context(action, ctx)
-
-		runner_type = action.get("runner_type") or None
-		if runner_type:
-			runner_type = str(runner_type).strip().lower() or None
-		since = action.get("since")
-		status = action.get("status")
-		limit = action.get("limit", 50)
-		# Default to outermost runs only (a scan, not its many sub-tasks); include_children opens it up.
-		has_parent = None if action.get("include_children") else False
-
-		workspace_id = ctx.context.get("workspace_id", "")
-		engine = ctx.get_query_engine()
-		is_local = getattr(engine.backend, "name", "") == "json"
-		if not is_local and not workspace_id:
-			yield Warning(message="No workspace available to list runners", _context=context)
-			return
-
-		try:
-			# Most recent first: the output can be truncated (limit, context budget), so the most
-			# recent runs, the most useful ones, must lead the response.
-			runners = engine.list_runners(
-				workspace_id=workspace_id or None, runner_type=runner_type, has_parent=has_parent,
-				order=RUNNER_ORDER_DESC)
-		except Exception as e:
-			yield Error(message=f"Failed to list runners: {e}", _context=context)
-			return
-
-		try:
-			summaries = filter_runners(runners, since=since, status=status, limit=limit)
-		except ValueError as e:
-			yield Error(message=str(e), _context=context)
-			return
-		# Signal truncation so the model can tell "exactly limit" from "more exist".
-		try:
-			limit_int = int(limit)
-		except (TypeError, ValueError):
-			limit_int = 50
-		has_more = bool(limit_int > 0 and len(summaries) >= limit_int)
-		yield Ai(
-			content=(f"{runner_type or 'runner'} history"
-			         + (f" since {since}" if since else "")
-			         + (f" status={status}" if status else "")),
-			ai_type="list_runners",
-			extra_data={"runners": summaries, "count": len(summaries), "has_more": has_more,
-			            "runner_type": runner_type, "since": since, "status": status},
-			_context=context,
-		)
-		if not summaries:
-			yield Info(
-				message=("No runners found"
-				         + (f" of type {runner_type}" if runner_type else "")
-				         + (f" since {since}" if since else "")
-				         + (f" with status {status}" if status else "") + "."),
-				_context=context,
-			)
-			return
-		for row in summaries:
-			row = dict(row)
-			row.setdefault("_type", "runner")
-			row["_context"] = {**context, "ai_query_result": True}
-			yield row
-
-
-# ---------- get_runner / stop_runner ----------
-
-_RUNNER_ID_SCHEMA = {
-	"type": "string",
-	"description": "The runner id: a run card's / run result's runner_id, or `run_id`/`_id` from list_runners.",
-}
-_RUNNER_TYPE_SCHEMA = {
-	"type": "string",
-	"enum": ["task", "workflow", "scan"],
-	"description": "The runner type, if known (faster lookup). Omit to search all types.",
-}
-# Context keys naming the ai task itself or the runners it runs under.
-_SELF_ID_KEYS = ("task_id", "task_chunk_id", "workflow_id", "scan_id")
-
-
-def _runner_lookup(action, ctx):
-	"""``(engine, doc, runner_type, workspace_id)`` for the runner an action names; doc is
-	None when not found (or the run has no store)."""
-	from secator.ai.runner_history import find_runner_doc
-	workspace_id = ctx.context.get("workspace_id", "") or None
-	try:
-		engine = ctx.get_query_engine()
-	except Exception:  # noqa: BLE001 - no store: nothing to look up
-		return None, None, None, workspace_id
-	doc, rtype = find_runner_doc(engine, action.get("runner_id"), action.get("runner_type"), workspace_id)
-	return engine, doc, rtype, workspace_id
-
-
-def _stop_live_runner(runner):
-	"""Stop a runner object held by this process through the paths that actually end it:
-	the Celery revoke of its tasks when it runs asynchronously (``Runner.stop_celery_tasks``),
-	else a SIGTERM to its running command process. Returns ``(how, revoked_ids)``; ``how`` is
-	"" when neither applies (e.g. an in-process workflow between commands): nothing stopped."""
-	import signal
-	if not getattr(runner, "sync", True) and getattr(runner, "celery_ids_map", None):
-		revoked = list(runner.celery_ids_map)
-		runner.stop_celery_tasks()
-		return "revoked its Celery tasks", revoked
-	if getattr(runner, "process", None) is not None and callable(getattr(runner, "stop_process", None)):
-		runner.stop_process(exit_ok=True, sig=signal.SIGTERM)
-		return "killed its running command", []
-	return "", []
-
-
-class GetRunner(BaseTool):
-	name = "get_runner"
-	action = "get_runner"
-	auto_allow = True  # read-only runner-doc lookup, like list_runners
-	schema = {
-		"type": "function",
-		"function": {
-			"name": "get_runner",
-			"description": (
-				"Get the LIVE status of one task / workflow / scan, running or finished: status, "
-				"progress, targets, timing, child runners (workflows/scans), counts of what it found "
-				"so far by type, its errors/warnings, and the `query` that scopes query_workspace to "
-				"its findings. Example: get_runner(runner_id='<id>', runner_type='scan')."
-			),
-			"parameters": {
-				"type": "object",
-				"properties": {"runner_id": _RUNNER_ID_SCHEMA, "runner_type": _RUNNER_TYPE_SCHEMA},
-				"required": ["runner_id"],
-			}
-		}
-	}
-
-	def run(self, action: Dict, ctx: ActionContext) -> Generator:
-		"""Read one runner's doc from the store (every driver persists it during the run) and
-		return a compact live view. Read-only, surfaced to the model only (``ai_query_result``)."""
-		from secator.ai.runner_history import runner_live_view
-		context = _get_result_context(action, ctx)
-		runner_id = str(action.get("runner_id") or "").strip()
-		if not runner_id:
-			yield Error(message="get_runner needs a runner_id.", _context=context)
-			return
-		engine, doc, rtype, workspace_id = _runner_lookup(action, ctx)
-		if doc is None:
-			yield Error(message=(
-				f"Runner {runner_id!r} not found in this workspace. Use a runner_id from a run result "
-				f"or list_runners (`run_id`)."), _context=context)
-			return
-		view = runner_live_view(engine, doc, rtype, workspace_id=workspace_id)
-		yield {"_type": "runner_status", **view, "_context": {**context, "ai_query_result": True}}
-
-
-class StopRunner(BaseTool):
-	name = "stop_runner"
-	action = "stop_runner"
-	# The guardrail layer allows the CALL; the ownership gate lives in the handler, which
-	# needs the store: a runner this ai task (or one of its subagents) started is stopped
-	# directly, any other runner only after the user approves (a permission prompt; a
-	# non-interactive run denies it).
-	auto_allow = True
-	schema = {
-		"type": "function",
-		"function": {
-			"name": "stop_runner",
-			"description": (
-				"Stop a RUNNING task / workflow / scan by id (from a run result, get_runner or "
-				"list_runners). Stopping a runner you started is immediate; stopping any other runner "
-				"asks the user first. What it already found stays stored. "
-				"Example: stop_runner(runner_id='<id>', runner_type='task', reason='no live hosts left to probe')."
-			),
-			"parameters": {
-				"type": "object",
-				"properties": {
-					"runner_id": _RUNNER_ID_SCHEMA,
-					"runner_type": _RUNNER_TYPE_SCHEMA,
-					"reason": {"type": "string", "description": "Why you stop it (shown to the user)."},
-				},
-				"required": ["runner_id", "reason"],
-			}
-		}
-	}
-
-	def run(self, action: Dict, ctx: ActionContext) -> Generator:
-		from secator.ai.actions import _ask_and_check
-		from secator.ai.interactivity import RemoteBackend
-		from secator.ai.runner_history import TERMINAL_STATUSES, runner_scope, _own_ids
-		context = _get_result_context(action, ctx)
-		runner_id = str(action.get("runner_id") or "").strip()
-		reason = str(action.get("reason") or "").strip()
-		if not runner_id:
-			yield Error(message="stop_runner needs a runner_id.", _context=context)
-			return
-		self_ids = {str(ctx.context.get(k)) for k in _SELF_ID_KEYS if ctx.context.get(k)}
-		if runner_id in self_ids:
-			yield Error(message="That runner is this AI run itself (or runs it): end your turn with stop instead.",
-			            _context=context)
-			return
-		live = ctx.spawned_runners.get(runner_id)
-		engine, doc, rtype, _ = _runner_lookup(action, ctx)
-		if doc is None and live is None:
-			yield Error(message=(
-				f"Runner {runner_id!r} not found in this workspace. Use a runner_id from a run result, "
-				f"get_runner or list_runners (`run_id`)."), _context=context)
-			return
-		rtype = rtype or getattr(getattr(live, "config", None), "type", "") or "task"
-		doc_ctx = (doc or {}).get("context") or {}
-		own_ai_celery = ctx.context.get("celery_id")
-		runs_me = bool(own_ai_celery) and doc_ctx.get("celery_id") == own_ai_celery and not (doc or {}).get("has_parent")
-		if doc is not None and (_own_ids(doc, rtype) & self_ids or runs_me):
-			yield Error(message="That runner is this AI run itself (or runs it): end your turn with stop instead.",
-			            _context=context)
-			return
-		if live is None and doc is not None:  # found by another of its ids
-			live = next((ctx.spawned_runners[i] for i in _own_ids(doc, rtype) if i in ctx.spawned_runners), None)
-		doc_id = runner_scope(doc, rtype)[0] if doc else runner_id
-		name = (doc or {}).get("name") or getattr(getattr(live, "config", None), "name", "") or runner_id
-		status = str((doc or {}).get("status") or "").upper()
-		if status in TERMINAL_STATUSES or (live is not None and getattr(live, "done", False) is True):
-			yield self._result(context, doc_id, rtype, name, status or "DONE", stopped=False,
-			                   message=f"{rtype} {name} already finished ({status or 'done'}): nothing to stop.")
-			return
-
-		# Ownership: spawned by this ai task (recorded with its run card), or directly by a
-		# subagent this ai task spawned (the runner belongs to that subagent's conversation).
-		# Anything else (incl. runners of earlier ai runs or nested subagents) asks the user.
-		owned = live is not None or (
-			bool(doc_ctx.get("session_id")) and doc_ctx.get("session_id") in ctx.subagent_sessions)
-		if not owned:
-			is_remote = isinstance(ctx.backend, RemoteBackend)
-			denial = yield from _ask_and_check(
-				ctx, is_remote,
-				question=(f"Stop {rtype} {name} ({doc_id})? It was not started by this AI run. "
-				          f"Reason: {reason or 'none given'}"),
-				permission_type="stop_runner",
-				value=doc_id,
-				deny_message=f"Not stopped: the user did not approve stopping {rtype} {name}.",
-				command=f"stop_runner {rtype} {name} ({doc_id})",
-				reason=reason)
-			if denial:
-				yield Warning(message=denial, _context=context)
-				return
-
-		# Stop through the existing paths: a runner object this process holds is stopped in
-		# place (stop flag, Celery revoke of its tasks, process kill); a runner known only from
-		# the store gets its Celery tasks revoked (what Runner.stop_celery_tasks revokes, plus
-		# its own task id for a top-level runner; a child's celery_id may be its parent's).
-		revoked, how = [], ""
-		if live is not None:
-			try:
-				how, revoked = _stop_live_runner(live)
-			except Exception as e:  # noqa: BLE001 - report the failure, never break the loop
-				yield Warning(message=f"Could not stop {rtype} {name}: {e}", _context=context)
-				return
-		else:
-			from secator.celery import revoke_task
-			celery_ids = list(doc_ctx.get("celery_ids") or [])
-			if not doc.get("has_parent") and doc_ctx.get("celery_id"):
-				celery_ids.append(doc_ctx["celery_id"])
-			celery_ids = [i for i in dict.fromkeys(celery_ids) if i and i != own_ai_celery]
-			for cid in celery_ids:
-				try:
-					revoke_task(cid, name)
-					revoked.append(cid)
-				except Exception as e:  # noqa: BLE001 - report what could not be revoked
-					yield Warning(message=f"Could not revoke Celery task {cid}: {e}", _context=context)
-			how = "revoked its Celery tasks" if revoked else ""
-		if not how:
-			if live is not None and getattr(live, "sync", False):
-				# A synchronous runner (e.g. a Task from run_task) runs its commands inside this
-				# turn: it holds no command process or Celery task this tool can reach.
-				where = "it runs synchronously in this turn and cannot be stopped from here yet"
-			elif live is not None:
-				where = "it runs in this process with no command or Celery task to stop right now"
-			else:
-				where = "it runs inside another process and has no Celery task to revoke"
-			hint = " Stop the runner it runs under instead." if (doc or {}).get("has_parent") else ""
-			yield self._result(context, doc_id, rtype, name, status or "RUNNING", stopped=False, message=(
-				f"Could not stop {rtype} {name}: {where}.{hint}"), refused=where)
-			return
-		new_status = None
-		if engine is not None:
-			from secator.ai.runner_history import find_runner_doc
-			try:
-				after, _ = find_runner_doc(engine, doc_id, rtype, ctx.context.get("workspace_id") or None)
-				new_status = str((after or {}).get("status") or "").upper() or None
-			except Exception:  # noqa: BLE001
-				new_status = None
-		msg = f"Stop requested for {rtype} {name}: {how}"
-		if revoked:
-			msg += f" ({len(revoked)} Celery task(s) revoked)"
-		msg += "."
-		if new_status and new_status not in TERMINAL_STATUSES:
-			msg += (f" Its stored status still reads {new_status}: it updates once the runner "
-			        f"handles the stop, so check again with get_runner before relying on it.")
-		yield self._result(context, doc_id, rtype, name, new_status or "STOPPING", stopped=True,
-		                   message=msg, revoked=revoked, reason=reason)
-
-	@staticmethod
-	def _result(context, runner_id, rtype, name, status, stopped, message, revoked=None, reason="", refused=""):
-		out = {"_type": "runner_stop", "runner_id": runner_id, "runner_type": rtype, "name": name,
-		       "stopped": stopped, "status": status, "message": message}
-		if refused:
-			out["refused_reason"] = refused
-		if revoked:
-			out["revoked_celery_ids"] = revoked
-		if reason:
-			out["reason"] = reason
-		out["_context"] = {**context, "ai_query_result": True}
-		return out
+	def resolve(self, name):
+		return resolve_workflow(name)
