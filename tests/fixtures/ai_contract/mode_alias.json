@@ -75,6 +75,7 @@
       "get_runner",
       "list_runners",
       "mark_vuln_exploit_failed",
+      "mark_vuln_exploit_in_progress",
       "mark_vuln_exploited",
       "mark_vuln_false_positive",
       "mark_vuln_fixed",
