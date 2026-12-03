@@ -327,25 +327,21 @@ class PromptInput(TextArea):
 
 
 def _usage_line(usage: dict) -> "Text | None":
-	"""A compact 'subagent usage: N tokens (C cached, P% of input) · $cost' line, or None if nothing was billed."""
+	"""A compact 'subagent usage: N tokens · $cost' line, or None if nothing was billed."""
 	usage = usage or {}
-
-	def number(key, cast):
-		try:
-			return cast(usage.get(key) or 0)
-		except (TypeError, ValueError):
-			return cast(0)
-
-	tokens, cost = number("tokens", int), number("cost", float)
+	try:
+		tokens = int(usage.get("tokens") or 0)
+	except (TypeError, ValueError):
+		tokens = 0
+	try:
+		cost = float(usage.get("cost") or 0.0)
+	except (TypeError, ValueError):
+		cost = 0.0
 	if not tokens and not cost:
 		return None
 	parts = []
 	if tokens:
-		part = f"{tokens:,} tokens"
-		cached, prompt = number("cached_tokens", int), number("prompt_tokens", int)
-		if cached and prompt:
-			part += f" ({cached:,} cached, {cached * 100 // prompt}% of input)"
-		parts.append(part)
+		parts.append(f"{tokens:,} tokens")
 	if cost:
 		parts.append(f"${cost:.4f}")
 	return Text.from_markup(f"[#6b7187]subagent usage: {escape(' · '.join(parts))}[/]")

@@ -188,11 +188,11 @@
    "ai_prompt_tokens": 2000,
    "ai_tokens": 2100,
    "model_calls": 2,
+   "other_billed_calls": 0,
    "response_docs": 2,
    "subagent_calls": 0,
    "unbilled_calls": 0,
-   "uncosted_calls": 0,
-   "usage_docs": 0
+   "uncosted_calls": 0
   }
  }
 }

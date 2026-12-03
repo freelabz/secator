@@ -357,11 +357,11 @@
    "ai_prompt_tokens": 3000,
    "ai_tokens": 3150,
    "model_calls": 3,
+   "other_billed_calls": 0,
    "response_docs": 3,
    "subagent_calls": 0,
    "unbilled_calls": 0,
-   "uncosted_calls": 0,
-   "usage_docs": 0
+   "uncosted_calls": 0
   }
  }
 }

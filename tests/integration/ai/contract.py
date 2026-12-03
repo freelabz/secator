@@ -357,7 +357,7 @@ def snapshot(run, model, lab, start, unbilled=0, uncosted=0, child_tags=(), extr
 	for key, context_key, _ in USAGE_COUNTERS:
 		assert round(sum(r['extra_data'][key] or 0 for r in records), 6) == round(context[context_key] or 0, 6), key
 	record['usage']['response_docs'] = sum(r['ai_type'] == 'response' for r in records)
-	record['usage']['usage_docs'] = sum(r['ai_type'] == 'usage' for r in records)
+	record['usage']['other_billed_calls'] = sum(r['ai_type'] == 'usage' for r in records)
 	record['usage']['subagent_calls'] = child_calls
 	return record
 

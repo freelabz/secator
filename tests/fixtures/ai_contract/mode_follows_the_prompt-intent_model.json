@@ -33,7 +33,7 @@
      "cost": "<float>",
      "prompt_tokens": "<int>",
      "provider_cost": null,
-     "purpose": "intent",
+     "purpose": "intent detection",
      "tokens": "<int>"
     },
     "message": null,
@@ -142,11 +142,11 @@
    "ai_prompt_tokens": 2000,
    "ai_tokens": 2100,
    "model_calls": 2,
+   "other_billed_calls": 1,
    "response_docs": 1,
    "subagent_calls": 0,
    "unbilled_calls": 0,
-   "uncosted_calls": 0,
-   "usage_docs": 1
+   "uncosted_calls": 0
   }
  }
 }

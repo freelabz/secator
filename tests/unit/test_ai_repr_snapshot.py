@@ -21,7 +21,7 @@ AI_TYPES = [
 	'pii_map', 'turn_completed', 'mode_changed', 'chat_compacted', 'note', 'plan', 'shell', 'shell_output', 'query',
 	'add_finding', 'update_finding', 'mark_vuln_exploited', 'mark_vuln_false_positive', 'mark_vuln_exploit_failed',
 	'mark_vuln_fixed', 'add_note', 'list_runners', 'web_search', 'fetch_url', 'steer', 'title', 'error',
-	'follow_up', 'add_vuln_poc', 'some_plugin_tool', 'usage',
+	'follow_up', 'add_vuln_poc', 'some_plugin_tool',
 ]
 
 USAGE = {'iteration': 2, 'max_iterations': 10, 'tokens': 1234, 'cost': 0.0123, 'context_window': 200000,

@@ -841,11 +841,11 @@
    "ai_prompt_tokens": 9000,
    "ai_tokens": 9450,
    "model_calls": 9,
+   "other_billed_calls": 0,
    "response_docs": 9,
    "subagent_calls": 0,
    "unbilled_calls": 0,
-   "uncosted_calls": 0,
-   "usage_docs": 0
+   "uncosted_calls": 0
   }
  }
 }

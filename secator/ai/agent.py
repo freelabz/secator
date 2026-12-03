@@ -145,7 +145,7 @@ class Agent:
 			while state not in TERMINAL:
 				self.state = state
 				state = State.ABORTED if self.ctx.aborted() else (yield from self.steps[state]())
-				yield from self._records()
+				yield from self._records()  # in the stream, so they carry the totals of their time
 		except UserInputTimeout as e:
 			state = State.PARKED
 			self.frontend.say(Warning(message=str(e)))  # the prompt stays pending: answering it starts the task again
@@ -286,8 +286,7 @@ class Agent:
 
 			def classify(text):
 				with self.frontend.status("[bold orange3]Detecting intent...[/]"):
-					return self._side(
-						f"{selection}\n{ctx.encryptor.encrypt(text)}", ctx.intent_model, "intent detection", "intent")
+					return self._side(f"{selection}\n{ctx.encryptor.encrypt(text)}", ctx.intent_model, "intent detection")
 
 			ctx.mode, notice = detect_mode(text, ctx.mode, classify)
 			if notice:
@@ -364,7 +363,7 @@ class Agent:
 		status = f"[bold orange3]Compacting chat history...[/] [gray42] • {format_token_count(old, icon='arrow_up')}[/]"
 		with self.frontend.status(status):
 			summary, kept, error = history.compact(
-				ctx.model, lambda prompt: self._side(prompt, ctx.model, "compaction", "compaction"), force=force, window=ctx.window)
+				ctx.model, lambda prompt: self._side(prompt, ctx.model, "compaction"), force=force, window=ctx.window)
 		ctx.compact_failed = old if error else 0
 		if error:
 			yield Warning(message=f"The chat history could not be summarised ({error}): going on without a summary.")
@@ -396,15 +395,15 @@ class Agent:
 		for usage_key, context_key, cast in USAGE_COUNTERS:
 			self.ctx.context[context_key] = cast(self.ctx.context.get(context_key) or 0) + cast(usage.get(usage_key) or 0)
 
-	def _side(self, prompt, model, purpose, record):
-		"""A model call outside the conversation (intent, summary), accounted and recorded (purpose ``record``)."""
+	def _side(self, prompt, model, purpose):
+		"""A model call outside the conversation (intent, summary), accounted and recorded like any other."""
 		ctx = self.ctx
 		reply = call_llm(
 			[{"role": "user", "content": prompt}], model, 0.3, ctx.api_base, ctx.api_key, purpose=purpose,
 			wait=self.pause)
 		self.account(reply.usage)
 		if reply.usage:
-			ctx.records.append(self._usage(reply, record))
+			ctx.records.append(self._usage(reply, purpose))
 		return reply
 
 	def _records(self):

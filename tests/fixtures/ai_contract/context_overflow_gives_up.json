@@ -134,11 +134,11 @@
    "ai_prompt_tokens": 0,
    "ai_tokens": 0,
    "model_calls": 4,
+   "other_billed_calls": 0,
    "response_docs": 0,
    "subagent_calls": 0,
    "unbilled_calls": 4,
-   "uncosted_calls": 0,
-   "usage_docs": 0
+   "uncosted_calls": 0
   }
  }
 }

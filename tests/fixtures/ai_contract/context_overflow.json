@@ -454,11 +454,11 @@
    "ai_prompt_tokens": 4000,
    "ai_tokens": 4200,
    "model_calls": 5,
+   "other_billed_calls": 1,
    "response_docs": 3,
    "subagent_calls": 0,
    "unbilled_calls": 1,
-   "uncosted_calls": 0,
-   "usage_docs": 1
+   "uncosted_calls": 0
   }
  }
 }

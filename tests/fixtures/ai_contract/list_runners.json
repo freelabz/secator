@@ -770,11 +770,11 @@
    "ai_prompt_tokens": 6000,
    "ai_tokens": 6300,
    "model_calls": 6,
+   "other_billed_calls": 0,
    "response_docs": 6,
    "subagent_calls": 0,
    "unbilled_calls": 0,
-   "uncosted_calls": 0,
-   "usage_docs": 0
+   "uncosted_calls": 0
   }
  },
  "tool_results": {

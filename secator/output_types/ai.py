@@ -156,8 +156,6 @@ class Ai(OutputType):
 			part = format_token_count(tokens, icon=icon, compact=True)
 			if extra.get('context_window'):
 				part += f'/[dim red]{format_token_count(extra["context_window"], compact=True)}[/]'
-			if extra.get('cached_tokens'):
-				part += f' ([dim]{format_token_count(extra["cached_tokens"], compact=True)} cached[/])'
 			parts.append(f' • {part}')
 		roles = [
 			f'[orange4]{role}[/]:{format_token_count(by_role[role], compact=True)}'

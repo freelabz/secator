@@ -43,8 +43,7 @@ def _function(name, description, properties, required, **parameters):
 		"type": "object", "properties": properties, "required": required, **parameters}}}
 
 
-# (LLM usage key, runner context key, type) of the totals the ai task keeps on its context. Prompt tokens include
-# the ones read from the prompt cache (cached) and written to it (cache write).
+# (LLM usage key, runner context key, type) of the totals the ai task keeps on its context.
 USAGE_COUNTERS = (
 	("tokens", "ai_tokens", int),
 	("prompt_tokens", "ai_prompt_tokens", int),

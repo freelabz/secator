@@ -345,7 +345,7 @@ class TestMode:
 		assert '10.20.30.40' not in call.messages[0]['content']
 		assert run.context['ai_tokens'] == USAGE['tokens']
 		[record] = run.records  # yielded after the state
-		assert (record.ai_type, record.extra_data) == ('usage', {'purpose': 'intent', **USAGE})
+		assert (record.ai_type, record.extra_data) == ('usage', {'purpose': 'intent detection', **USAGE})
 
 	@pytest.mark.parametrize('floor, limit, expected', [(0, 5, CEILING), (-1, 5, CEILING), (7, 2000, 2000)])
 	def test_iteration_cap_follows_the_detected_mode(self, tmp_path, floor, limit, expected):
@@ -1365,14 +1365,14 @@ class TestDriver:
 		items = list(Agent(run).run())
 		records = [i for i in items if isinstance(i, Ai) and i.ai_type in ('response', 'usage')]
 		assert [(i.ai_type, i.extra_data.get('purpose'), i.model) for i in records] == [
-			('usage', 'intent', 'intent-model'), ('usage', 'main', MODEL), ('response', None, MODEL)]
+			('usage', 'intent detection', 'intent-model'), ('usage', 'main', MODEL), ('response', None, MODEL)]
 		for key, context_key, _ in USAGE_COUNTERS:
 			assert sum(i.extra_data[key] for i in records) == run.context[context_key]
 
 	def test_records_left_by_a_run_that_ended_early_are_stored(self, tmp_path):
 		run = make_run(tmp_path)
 		agent = started(run)
-		run.records.append(agent._usage(Reply(usage=USAGE, model=MODEL), 'intent'))
+		run.records.append(agent._usage(Reply(usage=USAGE, model=MODEL), 'intent detection'))
 		agent.finish(State.ABORTED)
 		assert [d['ai_type'] for d in run.get_query_engine().docs] == ['usage'] and run.records == []
 
