@@ -17,7 +17,7 @@ def _lab(n=1):
 
 
 def batch(suffix):
-	"""One turn: an in-process task, a shell and a dispatched workflow, run in parallel."""
+	"""One turn: an in-process task, a shell and a dispatched workflow, run in parallel (all in the foreground)."""
 	return [
 		tools(
 			call('run_task', id='inproc', name='httpx', targets=[f'{_lab()}/slow?s=3&id=inproc{suffix}'],
@@ -25,7 +25,7 @@ def batch(suffix):
 			call('run_shell', id='sh', command=f"curl -s '{_lab()}/slow?s=3&id=sh{suffix}' >/dev/null; echo worker-shell",
 			     description='Shell'),
 			call('run_workflow', id='wf', name=WORKFLOW, targets=[f'{_lab(2)}/slow?s=3&id=wf{suffix}'],
-			     description='Workflow'),
+			     description='Workflow', background=False),
 		),
 		say('done'),
 	]
@@ -34,7 +34,8 @@ def batch(suffix):
 def chunked(suffix):
 	"""A task on 2 targets with input_chunk_size=1: dispatched and split into chunks."""
 	return [
-		tools(call('run_task', id='chunked', name='httpx', targets=[_lab(), f'{_lab(2)}/login'], description='Chunks')),
+		tools(call('run_task', id='chunked', name='httpx', targets=[_lab(), f'{_lab(2)}/login'], description='Chunks',
+		           background=False)),
 		say('done'),
 	]
 
@@ -119,7 +120,7 @@ def revoke(suffix):
 			call('run_shell', id='sh', command=f'sleep {REVOKE_CHILD_S}', description='Long shell'),
 			call('run_task', id='chunked', name='httpx',
 			     targets=[f'{_lab()}/slow?s={REVOKE_CHILD_S}', f'{_lab(2)}/slow?s={REVOKE_CHILD_S}'],
-			     description='Long chunks'),
+			     description='Long chunks', background=False),
 		),
 		say('never reached'),
 	]
@@ -129,7 +130,7 @@ def revoke_chunked(suffix):
 	"""Only a long chunked task (dispatched chunks): the client revokes the ai task under it."""
 	return [
 		tools(call('run_task', id='chunked', name='httpx', targets=[f'{_lab()}/slow?s=90', f'{_lab(2)}/slow?s=90'],
-		           description='Long chunks')),
+		           description='Long chunks', background=False)),
 		say('never reached'),
 	]
 

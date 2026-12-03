@@ -77,6 +77,10 @@ class TestIsHeavyRunner(unittest.TestCase):
 			self.assertFalse(_is_heavy_runner('task', 'httpx', {}, ['a', 'b', 'c']))
 			self.assertTrue(_is_heavy_runner('task', 'httpx', {}, ['a', 'b', 'c', 'd']))
 
+	def test_a_string_target_is_one_target(self):
+		with self._cfg(max_targets=3):
+			self.assertFalse(_is_heavy_runner('task', 'httpx', {}, 'http://127.0.0.1:8080'))
+
 	def test_subagent_runs_inline(self):
 		with self._cfg(max_targets=1):
 			self.assertFalse(_is_heavy_runner('task', 'ai', {}, ['a', 'b', 'c']))

@@ -470,7 +470,8 @@ tasks:
 def test_workflow(scenario, lab):
 	install_workflow('ai_contract_probe', WORKFLOW)
 	scenario.run([
-		tools(call('run_workflow', id='wf', name='ai_contract_probe', targets=[lab.url], description='Probe')),
+		tools(call('run_workflow', id='wf', name='ai_contract_probe', targets=[lab.url], description='Probe',
+		           background=False)),
 		say('done'),
 	])
 	scenario.check()

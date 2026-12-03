@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from secator.ai.prompts import AI_MAX_RESULTS
 from secator.ai.tools.base import (
-	BaseTool, ToolError, _BACKGROUND_SCHEMA, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA, _function, _param, result_context)
+	BaseTool, ToolError, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA, _function, _param, result_context)
 from secator.config import CONFIG
 from secator.output_types import Ai, Info
 from secator.runners import Task, Workflow
@@ -69,6 +69,7 @@ def _is_heavy_runner(runner_type, name, opts=None, targets=None):
 		cls = Task.get_task_class(name)
 	except Exception:
 		return False
+	targets = [targets] if isinstance(targets, str) else targets  # one target given as a string, not its characters
 	targets, opts = list(dict.fromkeys(targets or [])), opts or {}
 	if len(targets) > CONFIG.addons.ai.inline_max_targets:
 		return True
@@ -291,7 +292,12 @@ def _runner_schema(name, description, name_description, opts_description):
 		"name": _param("string", name_description),
 		"targets": _TARGETS_SCHEMA,
 		"description": _DESCRIPTION_SCHEMA,
-		"background": _BACKGROUND_SCHEMA,
+		"background": _param("boolean", (
+			"Run this call as a BACKGROUND job: it is approved like any call, started, and your turn goes on WITHOUT "
+			"waiting for it. When omitted, heavy runs default to the background (every workflow, and a task that is "
+			"long-running, chunked or on many targets, e.g. nuclei, or ffuf with a big wordlist) and light ones run "
+			"in the foreground. Read a job's results with check_background_jobs; stop it with cancel_background_job. "
+			"Pass false only for a quick check whose result you need right now.")),
 		"opts": _param("object", opts_description),
 	}, ["name", "targets", "description"])
 
@@ -300,7 +306,7 @@ class RunTask(BaseTool):
 	name = "run_task"
 	action = runner_type = "task"
 	untrusted = stored = True
-	background = False
+	background = False   # set per call in preflight: a call without `background` runs a heavy child as a job
 	schema = _runner_schema("run_task", (
 		"Run a secator security task (e.g. nmap, httpx, nuclei) against targets. To spawn an AI subagent use run_subagent (NOT name='ai'). "  # noqa: E501
 		"Shell and Metasploit console commands go through run_shell (the command and msfconsole tasks are refused here). "  # noqa: E501
@@ -317,6 +323,7 @@ class RunTask(BaseTool):
 		opts, targets = call.get("opts", {}), call.get("targets", [])
 		if isinstance(opts, dict) and opts.get("session_name"):
 			return opts["session_name"]
+		targets = [targets] if isinstance(targets, str) else targets
 		return f"{call.get('name', '?')} on {targets[0] if len(targets) == 1 else f'{len(targets)} targets'}"
 
 	def reread(self, runner_id, count):
@@ -343,6 +350,12 @@ class RunTask(BaseTool):
 	def preflight(self, call, ctx):
 		call.state = self.resolve(call.get("name", ""))
 		call.state.opts = {**_sanitize_child_opts(call.get("opts", {})), "dangerous": False}
+		# Heavy work runs as a background job unless the model says otherwise: a long scan must not block the turn.
+		# A subagent keeps waiting for its children: it is a job of its parent already. A dynamic profile (e.g. a
+		# fuzzer's wordlist size) is worked out here, at admission.
+		if ctx.jobs is not None and not ctx.subagent and call.get("background") is None:
+			call.background = _is_heavy_runner(
+				call.state.runner_type, call.state.name, call.state.opts, call.get("targets", ctx.targets))
 
 	def run(self, call, ctx):
 		child, targets = call.state, call.get("targets", ctx.targets)

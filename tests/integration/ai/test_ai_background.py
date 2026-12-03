@@ -56,6 +56,28 @@ def test_background_task_while_the_model_keeps_working(run_ai):
 	assert _records(run, 'done'), _records(run)
 
 
+def test_heavy_run_is_a_background_job_by_default(run_ai, lab):
+	"""A workflow called without `background` starts as a job next to a light task that runs in the foreground; the
+	run waits for the job, the model reads its results with a check, and the run ends cleanly."""
+	install_workflow('ai_e2e_probe', PROBE)
+	run = run_ai('bg_heavy_default', [
+		tools(call('run_workflow', id='wf', name='ai_e2e_probe', targets=[f'{lab.url2}/slow?s=3'], description='Probe'),
+		      call('run_task', id='t', name='httpx', targets=[lab.url], description='Quick probe')),
+		say('Waiting for the workflow.'),  # ends the turn: the run waits for the job, then gives a turn
+		tools(call('check_background_jobs', id='chk', job_ids=['bg-1'])),
+		say('done'),
+	])
+	r1 = run.requests[1]
+	assert 'Started background job bg-1' in r1.tool_result('wf')
+	assert 'Started background job' not in r1.tool_result('t') and 'Lab home' in r1.tool_result('t')
+	assert 'ENDED since you last read them: bg-1' in run.requests[2].text()
+	result = run.tool_result('chk')
+	assert 'Slow 3.0' in result and '"status":"done"' in result.replace(' ', ''), result
+	assert run.status == 'SUCCESS'
+	assert {c['status'] for c in run.children('ai_e2e_probe')} <= set(FINAL_STATUSES)
+	assert _records(run, 'done'), _records(run)
+
+
 @pytest.mark.parametrize('order', ['check_first', 'query_first'])
 def test_check_and_query_in_one_turn_on_the_json_driver(run_ai, order):
 	"""A query next to a job check reads this run's unsaved items, objects until the batch ends (json store)."""
