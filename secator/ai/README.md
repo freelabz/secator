@@ -116,8 +116,10 @@ later ones are not run).
 
 ## Background jobs
 
-A tool with `background` set (not `None`) can run a call as a job: `run_task`, `run_workflow`
-and `run_shell` when the call says `background: true`, `run_subagent` unless it says `false`.
+A tool with `background` set (not `None`) can run a call as a job: `run_shell` when the call
+says `background: true`, `run_subagent` unless it says `false`, and `run_task` / `run_workflow`
+when the call says `true` or, when it says nothing, when its child is heavy (`_is_heavy_runner`:
+every workflow, a long, chunked or wide task; set in their `preflight`, not in a subagent).
 The run keeps its jobs in `Run.jobs` (`tools/jobs.py`); a context without them (a plugin, a
 context built by hand) runs every call in the foreground.
 

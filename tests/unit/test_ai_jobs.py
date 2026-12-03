@@ -161,6 +161,53 @@ class TestSubmit:
 		assert not ctx.jobs.jobs
 
 
+class TestHeavyDefault:
+	"""A child runner call without `background` is a job when its child is heavy (as the ai task dispatches it)."""
+
+	@pytest.fixture(autouse=True)
+	def heavy(self):
+		with mock.patch.dict(CONFIG.addons.ai, {'dispatch_profiles': ['large', 'extra_large'], 'inline_max_targets': 10}):
+			yield
+
+	def call(self, ctx, tool, name, **args):
+		_, outcome = run([tool_call('c1', tool, {'name': name, 'targets': ['example.com'], 'description': 'x', **args})],
+		                 ctx)
+		return outcome.results[0].content
+
+	@pytest.mark.parametrize('tool,name,args,background', [
+		('run_task', 'nuclei', {}, True),
+		('run_task', 'httpx', {}, False),
+		('run_workflow', 'host_recon', {}, True),
+		('run_task', 'nuclei', {'background': False}, False),
+		('run_task', 'httpx', {'background': True}, True),
+	], ids=['heavy_task', 'light_task', 'workflow', 'heavy_opts_out', 'light_opts_in'])
+	def test_the_default_follows_the_weight_of_the_child(self, tool, name, args, background):
+		ctx = jobs_context(dangerous=True, dry_run=True)
+		content = self.call(ctx, tool, name, **args)
+		assert ('Started background job bg-1' in content) is background
+		if background:
+			job = ended(ctx.jobs.jobs['bg-1'])
+			assert job.status == 'done'
+			assert 'ENDED since you last read them: bg-1' in ctx.jobs.status()  # reaches the model next turn
+		else:
+			assert not ctx.jobs.jobs
+
+	def test_null_is_no_answer(self):
+		ctx = jobs_context(dangerous=True, dry_run=True)
+		assert 'Started background job bg-1' in self.call(ctx, 'run_task', 'nuclei', background=None)
+		ended(ctx.jobs.jobs['bg-1'])
+
+	def test_a_subagent_waits_for_its_children(self):
+		ctx = jobs_context(dangerous=True, dry_run=True, subagent=True)
+		assert 'Started background job' not in self.call(ctx, 'run_task', 'nuclei')
+		assert not ctx.jobs.jobs
+
+	def test_nothing_changes_without_jobs(self):
+		ctx = context(dangerous=True, dry_run=True)
+		assert 'Started background job' not in self.call(ctx, 'run_task', 'nuclei')
+		assert 'Started background job' not in self.call(ctx, 'run_workflow', 'host_recon')
+
+
 # --- reading, cancelling, recording ---------------------------------------------------------------------------
 
 class TestRead:
