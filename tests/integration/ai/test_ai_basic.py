@@ -82,7 +82,8 @@ tasks:
 def test_workflow(run_ai, lab):
 	install_workflow('ai_e2e_probe', WORKFLOW)
 	run = run_ai('basic_workflow', [
-		tools(call('run_workflow', id='wf1', name='ai_e2e_probe', targets=[lab.url, lab.url2], description='Probe')),
+		tools(call('run_workflow', id='wf1', name='ai_e2e_probe', targets=[lab.url, lab.url2], description='Probe',
+		           background=False)),
 		say('done'),
 	])
 	assert run.status == 'SUCCESS'

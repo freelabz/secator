@@ -338,6 +338,17 @@ def install_workflow(name, body):
 	loader.get_configs_by_type.cache_clear()
 
 
+def overrun_message(tag, requests):
+	"""Why a scenario ran out of scripted turns, short: the turn it ran out at, the calls before it and their results
+	(clipped). The full output of the run, prompts included, is printed with SECATOR_TEST_AI_DEBUG=1."""
+	lines = [f'scenario {tag!r} ran out of scripted turns at request {requests[-1].index if requests else "?"}']
+	for prev, req in list(zip(requests, requests[1:]))[-2:]:
+		calls = ', '.join(f"{c['name']}({c['id']})" for c in (prev.reply or {}).get('calls', [])) or 'none'
+		lines.append(f'  request {prev.index}: calls {calls}, text {((prev.reply or {}).get("content") or "")[:120]!r}')
+		lines += [f"    -> {m.get('tool_call_id')}: {(m.get('content') or '')[:300]!r}" for m in req.new_tool_messages(prev)]
+	return '\n'.join(lines)
+
+
 def assert_clean_log(log: str):
 	for marker in LOG_FORBIDDEN:
 		assert marker not in log, f'{marker!r} found in the run output:\n{log[-4000:]}'
@@ -386,14 +397,14 @@ def run_ai(model, lab, capfd):
 		elapsed = time.monotonic() - start
 		out, err = capfd.readouterr()
 		log = out + err
-		# Keep the output visible on failure.
-		print(log[-20000:])
+		# Keep the output visible on failure: its end, or all of it (prompts included) with SECATOR_TEST_AI_DEBUG=1.
+		print(log if os.environ.get('SECATOR_TEST_AI_DEBUG') == '1' else log[-4000:])
 		# this run's requests only (a resumed session reuses its tag across runs)
 		run = AiRun(task=task, items=items, requests=[r for r in model.for_tag(tag) if r.t >= start],
 		            elapsed=elapsed, log=log, side_requests=[r for r in model.requests if r.side and r.t >= start])
 		if check_log:
 			assert_clean_log(log)
-		assert tag not in model.overruns, f'scenario {tag!r} ran out of scripted turns'
+		assert tag not in model.overruns, overrun_message(tag, run.requests)
 		return run
 
 	return _run

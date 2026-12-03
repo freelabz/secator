@@ -69,6 +69,7 @@ def _is_heavy_runner(runner_type, name, opts=None, targets=None):
 		cls = Task.get_task_class(name)
 	except Exception:
 		return False
+	targets = [targets] if isinstance(targets, str) else targets  # one target given as a string, not its characters
 	targets, opts = list(dict.fromkeys(targets or [])), opts or {}
 	if len(targets) > CONFIG.addons.ai.inline_max_targets:
 		return True
@@ -322,6 +323,7 @@ class RunTask(BaseTool):
 		opts, targets = call.get("opts", {}), call.get("targets", [])
 		if isinstance(opts, dict) and opts.get("session_name"):
 			return opts["session_name"]
+		targets = [targets] if isinstance(targets, str) else targets
 		return f"{call.get('name', '?')} on {targets[0] if len(targets) == 1 else f'{len(targets)} targets'}"
 
 	def reread(self, runner_id, count):
