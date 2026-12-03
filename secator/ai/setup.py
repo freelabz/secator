@@ -127,7 +127,7 @@ _NON_CHAT_MODES = {
 }
 
 
-# Rows the model table prints at once; the others stay reachable by filtering.
+# Rows the model table prints at once; `+` prints the next ones, filtering narrows the list.
 _MODEL_ROWS = 40
 
 
@@ -301,8 +301,11 @@ def _fmt_flag(value):
 	return {True: '✓', False: '✗'}.get(value, '—')
 
 
-def _print_models(models, default=None, title=''):
-	"""Print ``models`` as a numbered table: context, price per 1M tokens, tool / reasoning support."""
+def _print_models(models, default=None, title='', start=0):
+	"""Print ``models`` as a numbered table: context, price per 1M tokens, tool / reasoning support.
+
+	Prints one page of rows from ``start``; numbers continue across pages. Returns how many rows are now shown.
+	"""
 	from rich.table import Table
 	table = Table(box=None, padding=(0, 1), header_style='dim')
 	table.add_column('#', justify='right', style='dim')
@@ -311,7 +314,8 @@ def _print_models(models, default=None, title=''):
 		table.add_column(col, justify='right')
 	table.add_column('Tools', justify='center')
 	table.add_column('Reasoning', justify='center')
-	for i, m in enumerate(models[:_MODEL_ROWS], 1):
+	end = min(len(models), start + _MODEL_ROWS)
+	for i, m in enumerate(models[start:end], start + 1):
 		info = _model_info(m)
 		route, _, rest = m.rpartition('/')
 		name = f'[dim]{escape(route)}/[/]{escape(rest)}' if route else escape(m)
@@ -322,18 +326,22 @@ def _print_models(models, default=None, title=''):
 			_fmt_price(info.get('input_cost_per_token')), _fmt_price(info.get('output_cost_per_token')),
 			_fmt_flag(info.get('supports_function_calling')), _fmt_flag(info.get('supports_reasoning')),
 		)
-	console.print(f"  [dim]{len(models)} model{'s' if len(models) != 1 else ''}{escape(title)}[/]")
+	if not start:
+		console.print(f"  [dim]{len(models)} model{'s' if len(models) != 1 else ''}{escape(title)}[/]")
 	console.print(table, highlight=False)
-	if len(models) > _MODEL_ROWS:
-		console.print(f"  [dim]… {len(models) - _MODEL_ROWS} more: type text to filter.[/]")
+	if end < len(models):
+		more = len(models) - end
+		console.print(f"  [dim]… {more} more: type + to show the next {min(more, _MODEL_ROWS)}, or text to filter.[/]")
+	return end
 
 
 def _pick_model(models, route, default=None, label='Model', shown=None):
 	"""Choose a model by number, id or filter text; Enter keeps ``default``. Returns ``(model, shown)``.
 
 	With no ``models`` (nothing could be listed), any typed id is accepted; otherwise an unlisted
-	id is used after a confirmation. ``shown`` is the table already on screen (numbers refer to its
-	rows); without it the full table is printed first.
+	id is used after a confirmation. ``+`` prints the next page of the current list. ``shown`` is the
+	rows already on screen (numbers refer to them); without it the first page is printed. The
+	returned ``shown`` is the rows on screen once the model is chosen.
 	"""
 	keep = f"keep {default.split('/', 1)[-1]}" if default else None
 	if not models:
@@ -341,38 +349,44 @@ def _pick_model(models, route, default=None, label='Model', shown=None):
 			raw = _ask(f"{label} id", default=default, enter=keep, help='Type the model id, e.g. my-model.')
 			if raw:
 				return (raw if raw == default else _with_route(route, raw)), []
+	# `listed` is the list being paged (all models or the last filter's matches); its first `end` rows are on screen.
 	if shown is None:
-		shown = models
-		_print_models(models, default)
+		listed, end = models, _print_models(models, default)
+	else:
+		# Rows from the top of the full list (not a filter's matches): `+` pages on through all models.
+		listed, end = (models if shown == models[:len(shown)] else shown), len(shown)
 	while True:
 		raw = _ask(label, default=default, enter=keep, help='Type a number, an id, or text to filter the list.')
 		if not raw:
-			shown = models
-			_print_models(models)
+			listed, end = models, _print_models(models)
 			continue
 		if raw == default:
-			return default, shown
+			return default, listed[:end]
+		if raw == '+':
+			if end < len(listed):
+				end = _print_models(listed, default, start=end)
+			else:
+				console.print(f"  [dim]All {len(listed)} rows are shown: type text to filter.[/]")
+			continue
 		# A number picks a shown row; any other number is filter text (e.g. "405").
-		if raw.isdigit() and 1 <= int(raw) <= min(len(shown), _MODEL_ROWS):
-			return shown[int(raw) - 1], shown
+		if raw.isdigit() and 1 <= int(raw) <= end:
+			return listed[int(raw) - 1], listed[:end]
 		low = raw.lower()
 		exact = [m for m in models if low in (m.lower(), m.split('/', 1)[-1].lower())]
 		if exact:
-			return exact[0], shown
+			return exact[0], listed[:end]
 		matches = [m for m in models if low in m.lower()]
 		# Filter text picks its only match; a full id (with a "/") must match exactly.
 		if len(matches) == 1 and '/' not in raw:
-			return matches[0], shown
+			return matches[0], listed[:end]
 		# Not listed (e.g. newer than LiteLLM's bundled list): the typed id can still be used.
 		if len(matches) == 1:
-			shown = matches
-			_print_models(matches, default, f' matching "{raw}"')
+			listed, end = matches, _print_models(matches, default, f' matching "{raw}"')
 		if len(matches) <= 1:
 			if _yes(f'"{escape(raw)}" is not listed. Use it as the model id?', default=False):
-				return _with_route(route, raw), shown
+				return _with_route(route, raw), listed[:end]
 			continue
-		shown = matches
-		_print_models(matches, default, f' matching "{raw}"')
+		listed, end = matches, _print_models(matches, default, f' matching "{raw}"')
 
 
 def _settings_rows(state):
