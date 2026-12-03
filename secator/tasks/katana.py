@@ -104,6 +104,14 @@ class katana(HttpCrawler):
 		self._techs = {}
 
 	@staticmethod
+	def on_cmd_opts(self, opts):
+		# Browser flags need headless mode: katana refuses to start with -no-sandbox alone, and -system-chrome does nothing
+		if not self.get_opt_value('headless'):
+			opts.pop('no_sandbox', None)
+			opts.pop('system_chrome', None)
+		return opts
+
+	@staticmethod
 	def on_json_loaded(self, item):
 		response = item.get('response', {})
 		parsed_url = urlparse(item['request']['endpoint'])

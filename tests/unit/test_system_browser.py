@@ -76,3 +76,24 @@ class TestSystemBrowserDecision(unittest.TestCase):
 	def test_musl_never_downloads(self):
 		self.assertEqual(self._build(katana, headless=True, musl=True, installed=False), (1, []))
 		self.assertEqual(self._build(katana, CHROMIUM, headless=True, musl=True), (1, []))
+
+
+class TestKatanaHeadlessOnlyFlags(unittest.TestCase):
+
+	def _cmd(self, **opts):
+		with mock.patch.object(katana, 'is_installed', return_value=True):
+			task = katana('http://example.com', sync=True, print_cmd=False, run=False, **opts)
+		return task.cmd.split()
+
+	def test_no_sandbox_dropped_without_headless(self):
+		cmd = self._cmd(no_sandbox=True, headless=False)
+		self.assertNotIn('-no-sandbox', cmd)
+		self.assertNotIn('-headless', cmd)
+
+	def test_system_chrome_dropped_without_headless(self):
+		self.assertNotIn('-system-chrome', self._cmd(system_chrome=True))
+
+	def test_no_sandbox_kept_with_headless(self):
+		cmd = self._cmd(no_sandbox=True, headless=True)
+		self.assertIn('-no-sandbox', cmd)
+		self.assertIn('-headless', cmd)
