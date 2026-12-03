@@ -123,17 +123,18 @@ class TUIApp(App):
 
 	Markdown { background: transparent; margin: 0; padding: 0; }
 	#status { height: 1; color: #d7a93b; padding: 0 1; }
-	/* neutral, no background — just a lighter top rule to set off the chat box. grows with
-	   the multi-line input (1 line by default, up to a few). */
+	/* neutral, no background — just a lighter top rule to set off the chat box. No padding:
+	   the prompt line sits right between the two rules. Grows with the multi-line input
+	   (1 line by default, up to a few). */
 	#input-box {
-		border: none; border-top: solid #47516b; background: transparent; height: auto; padding: 1 0;
+		border: none; border-top: solid #47516b; background: transparent; height: auto; padding: 0;
 		border-title-align: right; border-title-color: #6b7187; border-title-background: transparent;
 	}
 	/* the choice box takes the input box's place while a choice ask is active — same top rule
 	   so the delimiter doesn't move (hidden otherwise) */
 	#choice-host {
 		border: none; border-top: solid #47516b; background: transparent;
-		height: auto; display: none; padding: 1 1 0 1;
+		height: auto; display: none; padding: 0 1;
 		border-title-align: right; border-title-color: #6b7187; border-title-background: transparent;
 	}
 	/* the top rule lights up in the accent colour while the prompt has focus */
@@ -153,7 +154,7 @@ class TUIApp(App):
 	#input-field { width: 1fr; height: auto; layers: field hint; }
 	#prompt-input {
 		layer: field; width: 1fr; height: auto; max-height: 8;
-		border: none; background: transparent; color: #e6ecf5; padding: 0 1;
+		border: none; background: transparent; color: #e6ecf5; padding: 0 1 0 0;
 	}
 	#prompt-input:focus { border: none; background: transparent; }
 	/* TextArea paints the cursor's line + gutter with $boost (a dark bar) once you start
@@ -164,13 +165,14 @@ class TUIApp(App):
 	   text-style: none kills the theme's default `reverse`, which would otherwise swap these
 	   and render a near-black block (what made the cursor look black). */
 	#prompt-input .text-area--cursor { background: #e6ecf5; color: #11141b; text-style: none; }
-	#input-placeholder { layer: hint; width: 1fr; height: 1; padding: 0 1; }
+	#input-placeholder { layer: hint; width: 1fr; height: 1; padding: 0 1 0 0; }
 	/* meta bar under the input: dangerous + mode on the left, context % on the right.
-	   a top rule separates it from the input/choice box above (the "bottom delimiter"). */
-	#meta-bar { height: auto; padding: 1 1 0 1; background: transparent;
+	   a top rule separates it from the input/choice box above (the "bottom delimiter"); the
+	   bar is the very next row under it, with the same 1-column gutter as the prompt. */
+	#meta-bar { height: auto; padding: 0 1; background: transparent;
 		border: none; border-top: solid #47516b; }
 	#meta-left { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
-	#meta-right { width: auto; height: 1; content-align: right top; color: #6b7187; }
+	#meta-right { width: auto; height: 1; padding: 0 0 0 2; content-align: right top; color: #6b7187; }
 	"""
 	BINDINGS = [
 		# Ctrl+C copies when text is selected (never quits/cancels the run then), else quits.
@@ -969,7 +971,8 @@ class TUIApp(App):
 		for hints in ((" [#5b6070](shift+tab)[/]", " [#5b6070](ctrl+t)[/]"), ("", "")):
 			left_text = Text.from_markup(
 				f"{danger}{hints[0]}   [#3a4150]·[/]   {mode_seg}{hints[1]}{workspace}{extra}")
-			if left_text.cell_len <= left.parent.content_size.width - right_text.cell_len:
+			# the right side's gap (its padding) counts too
+			if left_text.cell_len <= left.parent.content_size.width - right_text.cell_len - right.styles.gutter.width:
 				break
 		left.update(left_text)
 		right.update(right_text)
