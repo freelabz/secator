@@ -171,9 +171,9 @@ class AITUI(TUIApp):
 		await self._set_model_view(not self._model_view_on)
 
 	async def _slash_retry_fallback(self, text: str) -> None:
-		"""`/retry-fallback`: the answer to the end-of-turn prompt; the run checks there is a turn and a fallback."""
-		pend = self._pending_ask
-		if pend is None or pend[3] != "stopped":
+		"""`/retry-fallback`: the answer to the end-of-turn prompt (not the first one); the run checks the fallback."""
+		pend, (messages, _, _) = self._pending_ask, self._model_snapshot() or ([], [], False)
+		if pend is None or pend[3] != "stopped" or not any(m.get("role") == "assistant" for m in messages):
 			await self._append_note(Text("Nothing to retry yet: wait for the turn to end.", style="#6b7187"))
 			return
 		if self._active_choice is not None:

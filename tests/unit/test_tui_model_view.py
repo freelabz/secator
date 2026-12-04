@@ -298,18 +298,26 @@ def test_help_and_completion_headless():
 
 
 async def _retry_fallback_body():
+	h = ChatHistory()
+	h.add_user("exploit example.com")
 	app = AITUI(None, session="ai", mode="chat")
+	app.tui_set_model_source(_source(h, SensitiveDataEncryptor()))
 	async with app.run_test(size=(120, 40)) as pilot:
 		await pilot.pause(0.05)
 		app._awaiting_first_prompt = False
-		# a turn running (no end-of-turn prompt): nothing to retry
-		await _type(pilot, app, "/retry-fallback")
-		assert "Nothing to retry yet" in str(list(app._convo().query(".note"))[-1].render())
 		holder = {}
 		app._show_prompt("next?", (threading.Event(), holder, [], "stopped"))
+		# the first prompt (no reply yet): nothing to retry, and never sent as the request
+		await _type(pilot, app, "/retry-fallback")
+		assert "Nothing to retry yet" in str(list(app._convo().query(".note"))[-1].render())
+		assert holder == {} and app._pending_ask is not None
+		h.add_assistant("I cannot do that.")
 		await _type(pilot, app, "/retry-fallback")
 		assert holder == {"value": "/retry-fallback"} and app._pending_ask is None
 		assert app.tui_poll_steers() == []
+		# a turn running (no end-of-turn prompt): nothing to retry
+		await _type(pilot, app, "/retry-fallback")
+		assert "Nothing to retry yet" in str(list(app._convo().query(".note"))[-1].render())
 
 
 def test_retry_fallback_answers_only_an_ended_turn():
