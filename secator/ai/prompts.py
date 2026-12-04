@@ -352,10 +352,11 @@ def _shell_proxy_prefix(proxy_url: str) -> str:
 	credentials supplied to run_shell out of band, not through this guidance.
 
 	socks proxies get ``ALL_PROXY`` (git/curl honour it for socks natively — no PySocks, unlike
-	the requests path) AND ``http_proxy``/``https_proxy`` (wget, Go's module fetch and other
-	HTTP-proxy-env tools ignore ALL_PROXY); http/https proxies get ``http_proxy``/``https_proxy``.
-	Each prefix also clears ``no_proxy``/``NO_PROXY`` for that one command: egress is proxy-only,
-	so an inherited exclusion would make the fetch connect directly and fail with no DNS."""
+	the requests path); http/https proxies get the standard HTTP proxy vars. Both the lower- and
+	UPPER-case names are set (wget/Go/others differ, and Go prefers the upper-case ones), so an
+	inherited conflicting value cannot win. Each prefix also clears ``no_proxy``/``NO_PROXY`` for
+	that one command: egress is proxy-only, so an inherited exclusion would make the fetch connect
+	directly and fail with no DNS."""
 	from urllib.parse import urlparse, urlunparse
 	from secator.ai.tools.web import _PROXY_SCHEMES
 	try:
@@ -373,10 +374,15 @@ def _shell_proxy_prefix(proxy_url: str) -> str:
 		host = f'[{host}]'
 	netloc = f'{host}:{port}' if port else host
 	safe_url = urlunparse((parts.scheme, netloc, parts.path, parts.params, parts.query, parts.fragment))
-	clear = 'no_proxy= NO_PROXY='
+	assignments = ['no_proxy=', 'NO_PROXY=']  # clear inherited exclusions for this command only
 	if scheme.startswith('socks'):
-		return f'{clear} ALL_PROXY={safe_url} http_proxy={safe_url} https_proxy={safe_url}'
-	return f'{clear} http_proxy={safe_url} https_proxy={safe_url}'
+		assignments.append(f'ALL_PROXY={safe_url}')
+	# set lower- AND upper-case so an inherited conflicting var can't take precedence (Go reads
+	# the upper-case names first); explicit assignment is safe — the HTTP_PROXY CGI-hijack risk is
+	# about TRUSTING an inherited value, not about setting our own.
+	for name in ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'):
+		assignments.append(f'{name}={safe_url}')
+	return ' '.join(assignments)
 
 
 def build_shell_proxy_guidance() -> str:

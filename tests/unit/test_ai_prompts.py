@@ -706,6 +706,13 @@ class TestShellProxyGuidance(unittest.TestCase):
 			g = self._guidance(url)
 			self.assertIn('no_proxy= NO_PROXY=', g)
 
+	def test_prefix_sets_lower_and_upper_proxy_vars(self):
+		# both cases are set so an inherited conflicting value (Go reads the upper-case names
+		# first) cannot take precedence over the configured proxy.
+		g = self._guidance('http://proxy.example:3128')
+		for var in ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'):
+			self.assertIn(f'{var}=http://proxy.example:3128', g)
+
 	def test_empty_proxy_adds_no_guidance(self):
 		self.assertEqual(self._guidance(''), '')
 
