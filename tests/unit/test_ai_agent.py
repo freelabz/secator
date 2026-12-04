@@ -925,6 +925,24 @@ class TestModel:
 		assert run.context['ai_tokens'] == 2 * USAGE['tokens']
 		assert [m['role'] for m in run.history.messages] == ['system', 'user', 'assistant']
 
+	def test_each_call_sends_the_request_fields_of_its_model(self, tmp_path, llm):
+		params = {MODEL: {'route': 'a'}, 'other': {'route': 'b'}, 'intent-model': {'route': 'c'}}
+		agent, run = self.agent(tmp_path, dict(fallback_model='other', model_params=params, intent_model='intent-model'))
+		for n in range(4):
+			run.history.add_user(f'question {n}')
+			run.history.add_assistant(f'answer {n}')
+		llm.replies = [Reply(content='scan', usage=USAGE), Reply(content='summary', usage=USAGE), refusal(),
+		               Reply(content='fine', model='other', usage=USAGE)]
+		run.mode_is_auto = True
+		agent._follow('please handle it')
+		with mock.patch.object(ChatHistory, 'should_compact', return_value=True):
+			step(agent, State.PREPARE)
+		run.history.add_user('do it')
+		step(agent, State.MODEL)
+		step(agent, State.MODEL)
+		assert [(call.model, call.extra_body) for call in llm.calls] == [
+			('intent-model', {'route': 'c'}), (MODEL, {'route': 'a'}), (MODEL, {'route': 'a'}), ('other', {'route': 'b'})]
+
 	def test_overflow_sends_three_quarters_of_what_was_sent(self, tmp_path, llm):
 		agent, run = self.agent(tmp_path, dict(window=100000))
 		sent = min(run.history.count_tokens(MODEL), run.history._trim_budget(100000))

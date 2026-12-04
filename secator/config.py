@@ -489,6 +489,11 @@ class AiAddon(StrictModel):
 	# Model a turn the main model declines (safety refusal) is retried on once, with a notice.
 	# Empty: no fallback. Uses the same api_base / credentials as the main model.
 	fallback_model: str = ''
+	# Extra request body fields sent with every call to a model, keyed by model name: provider
+	# options LiteLLM does not model (passed as its `extra_body`), e.g. a gateway's routing
+	# preferences. Merged with (and overridden per model by) the run's `model_params` option.
+	# Matched on the exact model name the run uses (`openrouter/x/y` and `openai/y` differ).
+	model_params: Dict[str, Dict[str, Any]] = {}
 	max_tokens_total: int = 100000
 	# Max agent loop iterations for an AI run. Env-overridable via
 	# SECATOR_ADDONS_AI_MAX_ITERATIONS (autonomous exploitation needs many steps —

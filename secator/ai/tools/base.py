@@ -189,6 +189,7 @@ class ActionContext:
 	api_key: str = ""
 	api_base: str = ""
 	fallback_model: str = ""
+	model_params: Dict = field(default_factory=dict)  # model -> extra request body fields
 	encryptor: Any = field(default_factory=NullEncryptor)
 	dry_run: bool = False
 	verbose: bool = False

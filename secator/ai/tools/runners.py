@@ -21,6 +21,7 @@ _SHELL_COMMAND_TASKS = ("command", "msfconsole")
 _FORBIDDEN_CHILD_OPT_KEYS = frozenset({
 	"dangerous", "interactive", "hooks", "sync", "subagent", "tty", "dry_run", "exporters", "enable_reports",
 	"isolated", "output_path", "reports_folder", "cwd", "in_scope", "out_of_scope", "env", "pii_map",
+	"model_params",  # changes what a call costs: a subagent gets its parent's, forced
 })
 _MAX_CHILD_ITERATIONS = 25
 
@@ -223,7 +224,7 @@ def runner_card(child, targets, call, runner_id, context, **extra):
 	"""The item that shows a child runner starting."""
 	return Ai(content=child.name, ai_type=child.runner_type, _context=context, extra_data={
 		"targets": targets,
-		"opts": {k: v for k, v in child.opts.items() if k not in ("api_key", "api_base", "pii_map")},
+		"opts": {k: v for k, v in child.opts.items() if k not in ("api_key", "api_base", "pii_map", "model_params")},
 		"runner_id": runner_id,
 		"runner_type": child.runner_type,
 		"description": call.description,

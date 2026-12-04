@@ -400,7 +400,7 @@ class Agent:
 		ctx = self.ctx
 		reply = call_llm(
 			[{"role": "user", "content": prompt}], model, 0.3, ctx.api_base, ctx.api_key, purpose=purpose,
-			wait=self.pause)
+			wait=self.pause, extra_body=ctx.model_params.get(model))
 		self.account(reply.usage)
 		if reply.usage:
 			ctx.records.append(self._usage(reply, purpose))
@@ -424,7 +424,8 @@ class Agent:
 		model, ctx.model_once = ctx.model_once or ctx.model, ""
 		with self.frontend.status(status):
 			reply = call_llm(
-				messages, model, ctx.temperature, ctx.api_base, ctx.api_key, tools=ctx.schemas, wait=self.pause)
+				messages, model, ctx.temperature, ctx.api_base, ctx.api_key, tools=ctx.schemas, wait=self.pause,
+				extra_body=ctx.model_params.get(model))
 		self.account(reply.usage)
 		return (yield from self.replies[reply.stop](reply))
 

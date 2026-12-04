@@ -42,6 +42,8 @@ OPTS = [
 	('intent_model', {'type': str, 'default': CONFIG.addons.ai.intent_model}, 'Model for intent detection'),
 	('fallback_model', {'type': str, 'default': CONFIG.addons.ai.fallback_model},
 	 'Model a declined (safety-refused) turn is retried on once'),
+	('model_params', {'type': dict, **INTERNAL, 'display': False},
+	 'Extra request body fields per model name, merged over addons.ai.model_params'),
 	('extra_tools', {'type': 'list', 'default': None},
 	 "Extra AI tools to add on top of the mode baseline: comma-separated names or globs (e.g. "
 	 "'sysreptor_*,add_suggestion'); globs match external tools only"),
@@ -114,8 +116,8 @@ def wire(task):
 
 class TestOptions:
 
-	def test_the_29_options_in_order(self):
-		assert list(ai.opts) == [name for name, _, _ in OPTS] and len(OPTS) == 29
+	def test_the_30_options_in_order(self):
+		assert list(ai.opts) == [name for name, _, _ in OPTS] and len(OPTS) == 30
 
 	@pytest.mark.parametrize('name, definition, text', OPTS, ids=[name for name, _, _ in OPTS])
 	def test_option(self, name, definition, text):
@@ -271,6 +273,13 @@ class TestWire:
 		assert (run.workspace, run.workspace_name) == (str(tmp_path), task.workspace_name)
 		assert run.permission_engine.targets == ['example.com'] and run.permission_engine.workspace == str(tmp_path)
 		assert run.results == [] and run.aborted() is False
+
+	def test_model_params_of_the_run_override_the_config_per_model(self, make_task):
+		config = {'model-a': {'route': 'a'}, 'model-c': {'route': 'c'}}
+		with mock.patch.dict(CONFIG.addons.ai.__dict__, {'model_params': config}):
+			run = wire(make_task(model_params={'model-a': {'route': 'b'}}))
+		assert run.model_params == {'model-a': {'route': 'b'}, 'model-c': {'route': 'c'}}
+		assert wire(make_task()).model_params == {}
 
 	@pytest.mark.parametrize('opts, expected', [
 		({'max_iterations': 0}, ('limit', CEILING)),

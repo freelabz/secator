@@ -342,13 +342,14 @@ def _usage(response, model, messages, content, tool_calls):
 
 def call_llm(messages: List[Dict], model: str, temperature: float = 0.7, api_base: Optional[str] = None,
              api_key: Optional[str] = None, tools: Optional[List[Dict]] = None, purpose: str = 'main',
-             wait=time.sleep) -> Reply:
+             wait=time.sleep, extra_body: Optional[Dict] = None) -> Reply:
 	"""One model call. Never raises: a failure is a ``Reply`` whose ``stop`` says which.
 
-	``purpose`` names the call in errors; ``wait(seconds)`` is the pause between the retries of a transient error.
+	``purpose`` names the call in errors; ``wait(seconds)`` is the pause between the retries of a transient error;
+	``extra_body`` are extra request body fields for the provider (``addons.ai.model_params``).
 	"""
 	try:
-		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait)
+		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, extra_body)
 	except Exception as e:  # noqa: BLE001
 		return _failure(e, model)
 
@@ -381,7 +382,7 @@ def _retry_after(error):
 	return seconds if seconds > 0 else 0  # NaN too
 
 
-def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait):
+def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, extra_body):
 	init_llm(api_key=api_key)
 	kwargs = dict(
 		model=model,
@@ -402,6 +403,8 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait)
 		kwargs["api_key"] = endpoint._oauth2_tokens.get()
 	if tools is not None:
 		kwargs["tools"] = tools  # tool_choice left unset: "auto" is the default with tools
+	if extra_body:
+		kwargs["extra_body"] = extra_body
 
 	response = _complete(kwargs, purpose, use_oauth2, wait)
 	content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)

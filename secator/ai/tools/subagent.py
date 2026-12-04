@@ -246,9 +246,9 @@ class RunSubagent(BaseTool):
 			child.opts = opts = {
 				"prompt": build_subagent_prompt(objective, targets, _evidence(ctx, targets)),
 				"mode": call.state["mode"], "subagent": True, "interactive": False}
-			# The child runs on the parent's model and credentials, whatever it was told.
-			opts.update({
-				key: value for key in ("model", "fallback_model", "api_key", "api_base") if (value := getattr(ctx, key))})
+			# The child runs on the parent's model, request fields and credentials, whatever it was told.
+			opts.update({key: value for key in ("model", "fallback_model", "model_params", "api_key", "api_base")
+			             if (value := getattr(ctx, key))})
 			opts["sensitive"] = ctx.encryptor.enabled
 			if ctx.encryptor.enabled:
 				opts.update(prompt=ctx.encryptor.encrypt_known(opts["prompt"]), pii_map=dict(ctx.encryptor.pii_map))
