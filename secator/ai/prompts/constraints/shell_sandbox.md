@@ -26,6 +26,6 @@ unavailable for this run: report it instead of retrying the same command in a lo
 $sandbox_loopback
 Tasks and workflows do NOT run in the sandbox, so do not point them at loopback.
 
-The permission engine still gates every other network target, and the host-safety rules in
+${shell_proxy}The permission engine still gates every other network target, and the host-safety rules in
 <guardrails> always apply (never touch host secrets/env/protected paths).
 </shell_environment>

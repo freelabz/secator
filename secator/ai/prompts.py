@@ -341,15 +341,58 @@ def build_sandbox_loopback() -> str:
 	)
 
 
+def _shell_proxy_prefix(proxy_url: str) -> str:
+	"""Env-var prefix that routes a child process's EXTERNAL fetches through ``proxy_url``, or ''
+	when the scheme is not one secator supports (parity with ``web.check_proxy_url``, so a
+	mis-set proxy skips the guidance instead of handing the model a broken prefix).
+
+	socks proxies are exported as ``ALL_PROXY`` (git/curl honour it for socks natively — no
+	PySocks needed, unlike the requests path); http/https proxies as ``http_proxy`` /
+	``https_proxy``."""
+	from urllib.parse import urlparse
+	from secator.ai.tools.web import _PROXY_SCHEMES
+	try:
+		scheme = urlparse(proxy_url).scheme.lower()
+	except ValueError:
+		scheme = ''
+	if scheme not in _PROXY_SCHEMES:
+		return ''
+	if scheme.startswith('socks'):
+		return f'ALL_PROXY={proxy_url}'
+	return f'http_proxy={proxy_url} https_proxy={proxy_url}'
+
+
+def build_shell_proxy_guidance() -> str:
+	"""run_shell proxy guidance, rendered into ``<shell_environment>`` ONLY when a usable web proxy
+	is configured (``addons.ai.web_proxy_url`` with a supported scheme); empty otherwise, so the
+	common no-proxy prompt is unchanged. Tells the model to route run_shell's EXTERNAL/INTERNET
+	fetches through the proxy — NOT its traffic to in-scope scan targets."""
+	from secator.ai.tools.web import web_proxy
+	prefix = _shell_proxy_prefix(web_proxy())
+	if not prefix:
+		return ''
+	return (
+		"Outbound internet egress for run_shell is available ONLY through a configured web proxy. "
+		"Commands that FETCH EXTERNAL/INTERNET resources (git clone, curl, wget, pip install, "
+		"go install, package/tool downloads, …) have no direct DNS or egress and fail with "
+		'"could not resolve host" unless you prefix them with the proxy env, e.g.:\n'
+		f"    {prefix} git clone https://example.com/org/repo\n"
+		"Use this ONLY for fetching external resources — do NOT route traffic aimed at in-scope "
+		"scan targets through this proxy (those are reached directly, through the permission "
+		"engine).\n\n"
+	)
+
+
 def build_shell_environment(isolated: bool) -> str:
 	"""The ``<shell_environment>`` block for where run_shell runs: the sandbox container or the host."""
+	proxy = build_shell_proxy_guidance()
 	if not isolated:
-		return load_prompt("constraints/shell_host.md")
+		return Template(load_prompt("constraints/shell_host.md")).safe_substitute(shell_proxy=proxy)
 	from secator.ai.tools.shell import _sandbox_image
 	image = _sandbox_image()
 	return Template(load_prompt("constraints/shell_sandbox.md")).safe_substitute(
 		sandbox_image=image, sandbox_packages=build_sandbox_packages(image),
-		sandbox_loopback=build_sandbox_loopback())
+		sandbox_loopback=build_sandbox_loopback(), shell_proxy=proxy)
 
 
 def build_subagent_permissions(engine, isolated: bool = False, max_unapproved: int = 0) -> str:
