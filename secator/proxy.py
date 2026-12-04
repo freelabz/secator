@@ -249,10 +249,15 @@ def _report_saved(name, cfg):
 	console.print(f"  Use it with:  [bold cyan]secator w host-recon <target> {flag} {name}[/]")
 	resolved = resolve_profile(cfg)
 	if resolved['needs_fence']:
-		console.print(
-			f"  [yellow]Note:[/] this profile needs {resolved['reason']} (the sealed egress "
-			f"backend), which is not available yet — it will refuse to run until then. For a "
-			f"connection-level proxy now, re-run setup and choose enforcement [bold]Fail-closed[/].")
+		from secator.egress import detect_backend
+		backend = detect_backend()
+		if backend['mode']:
+			console.print("  [dim]Runs inside the sealed egress fence; traffic the upstream can't "
+				"carry (raw scans, ICMP) is dropped + audited, never sent direct.[/]")
+		else:
+			console.print(
+				f"  [yellow]Note:[/] the sealed egress fence is unavailable here ({backend['reason']}); "
+				f"this profile refuses to run until that's resolved — it never sends traffic direct.")
 	elif cfg.get('upstream') in ('tor', 'url', 'free'):
 		console.print(
 			"  [dim]Raw port scans (nmap -sS / masscan) and ping can't go through a proxy; "
