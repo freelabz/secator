@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.61.0](https://github.com/freelabz/secator/compare/v0.60.0...v0.61.0) (2026-12-04)
+
+
+### Features
+
+* **ai:** record each LLM call's cache usage and provider-reported cost ([#1841](https://github.com/freelabz/secator/issues/1841)) ([12ced50](https://github.com/freelabz/secator/commit/12ced50a3e70c62159c0d6a51710bfc0d814bbb1))
+* **ai:** run heavy child runners as background jobs by default ([#1856](https://github.com/freelabz/secator/issues/1856)) ([8a739f8](https://github.com/freelabz/secator/commit/8a739f8410ff00fc191195c3c4f5a17a4356051a))
+* **ai:** track in-progress exploit attempts ([#1849](https://github.com/freelabz/secator/issues/1849)) ([1c6be9f](https://github.com/freelabz/secator/commit/1c6be9f45cd7d7666efa3a72ba27fc5d835df4ed))
+* **tui:** compact input box and bottom bar in the AI chat ([#1857](https://github.com/freelabz/secator/issues/1857)) ([ca653cf](https://github.com/freelabz/secator/commit/ca653cf89a1867853ef8cd9d00cd6789afdee788))
+
+
+### Bug Fixes
+
+* **ai:** page through the full model list in ai setup ([#1854](https://github.com/freelabz/secator/issues/1854)) ([8d39dfa](https://github.com/freelabz/secator/commit/8d39dfa876722344c84169fff9a0cf4fff9d9602))
+* **cli:** keep installed addons' dependencies on secator update ([#1852](https://github.com/freelabz/secator/issues/1852)) ([7297239](https://github.com/freelabz/secator/commit/729723939799b33ced0c0527caa6400572169ac5))
+* **katana:** only pass -no-sandbox with headless mode ([#1855](https://github.com/freelabz/secator/issues/1855)) ([e2a0b2f](https://github.com/freelabz/secator/commit/e2a0b2fa42807c25ee974e6caaa63d3c36607c04))
+* **nmap:** keep a vulners CVE that no provider knows ([#1834](https://github.com/freelabz/secator/issues/1834)) ([a7b53b5](https://github.com/freelabz/secator/commit/a7b53b5d78c7843bb0e5596b4285c8ba934579ef))
+* **output_types:** add extra_data to Certificate ([#1835](https://github.com/freelabz/secator/issues/1835)) ([4fe957c](https://github.com/freelabz/secator/commit/4fe957cc5e61e05ee588b8c6a6cd3da40f00aca6))
+* **profiles:** give the stealth profile a real description ([#1837](https://github.com/freelabz/secator/issues/1837)) ([e79e918](https://github.com/freelabz/secator/commit/e79e918679b243558cac5b349dd5f69990677234))
+
 ## [0.60.0](https://github.com/freelabz/secator/compare/v0.59.0...v0.60.0) (2026-12-02)
 
 
