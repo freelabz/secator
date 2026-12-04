@@ -135,8 +135,10 @@ class TestSubmit:
 	def test_the_limit_refuses_a_job_with_a_typed_answer(self, slow):
 		ctx = jobs_context()
 		with mock.patch.object(ctx.jobs, 'limit', 1):
-			_, outcome = run([tool_call(f'c{i}', 'slow_test', {'background': True}) for i in (1, 2)], ctx)
-		assert 'Too many background jobs running (1/1)' in outcome.results[1].content
+			# One call per batch: the calls of one batch submit from parallel threads, in no set order.
+			run([tool_call('c1', 'slow_test', {'background': True})], ctx)
+			_, outcome = run([tool_call('c2', 'slow_test', {'background': True})], ctx)
+		assert 'Too many background jobs running (1/1)' in outcome.results[0].content
 		assert list(ctx.jobs.jobs) == ['bg-1']
 
 	def test_the_calls_of_a_batch_get_one_job_each(self, slow):
