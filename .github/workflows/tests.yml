@@ -106,6 +106,8 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
+      with:
+        fetch-depth: 0  # need history to diff the PR against its base (changed-AI-files detection below)
 
     - name: Install secator
       uses: ./.github/actions/install
@@ -179,11 +181,38 @@ jobs:
     - name: Install the redis client (ai worker scenarios)
       run: pipx runpip secator install 'celery[redis] < 6'
 
-    # The ai integration tests (tests/integration/ai/, test_ai_running_runner.py) take ~20 min:
-    # run them only on the release PR, not on every feature PR commit.
+    # The ai integration tests (tests/integration/ai/, test_ai_running_runner.py) take ~20 of the
+    # ~32 min integration run. Run them only when the change touches AI code or tests, and always
+    # on the release PR as a safety net (it re-runs the whole suite before every release).
+    - name: Detect changed AI files
+      id: ai_changed
+      run: |
+        if [ "${{ github.event_name }}" = "pull_request" ]; then
+          BASE="origin/${{ github.base_ref }}"
+          RANGE="$BASE...HEAD"
+        else
+          BASE="${{ github.event.before }}"
+          # First push of a new branch has an all-zero before-sha: treat as "run" (can't diff).
+          case "$BASE" in 0000000000000000000000000000000000000000|"") RANGE="" ;; *) RANGE="$BASE HEAD" ;; esac
+        fi
+        if [ -z "$RANGE" ]; then
+          echo "No diff base available; running AI tests."
+          echo "run_ai=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        CHANGED=$(git diff --name-only $RANGE)
+        echo "Changed files:"; echo "$CHANGED"
+        if echo "$CHANGED" | grep -qE '^(secator/ai/|secator/tasks/ai\.py$|tests/integration/ai/|tests/integration/test_ai_running_runner\.py$)'; then
+          echo "AI files changed -> running AI integration tests."
+          echo "run_ai=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "No AI files changed -> skipping AI integration tests."
+          echo "run_ai=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Run integration tests
       run: |
-        secator test integration --test test_celery,test_worker,test_tasks,test_mongodb${{ startsWith(github.head_ref, 'release-please--') && ',test_ai' || '' }}
+        secator test integration --test test_celery,test_worker,test_tasks,test_mongodb${{ (steps.ai_changed.outputs.run_ai == 'true' || startsWith(github.head_ref, 'release-please--')) && ',test_ai' || '' }}
       env:
         SECATOR_ADDONS_MONGODB_URL: mongodb://localhost:27017
         SECATOR_TEST_MONGODB: '1'  # fail, rather than skip, if the mongo service is unreachable
