@@ -211,7 +211,7 @@ def test_request_arguments(completion):
 	_call(api_base="http://localhost:8000")
 	completion.assert_called_once_with(
 		model=MODEL, messages=HI, temperature=0.7, drop_params=True, api_base="http://localhost:8000",
-		max_tokens=8192, timeout=1800)
+		max_tokens=8192, timeout=300)
 
 
 def test_tools_are_sent_without_a_tool_choice(completion):
