@@ -112,7 +112,8 @@ class TestDeclinedCall:
 		with patch.object(litellm, "client_session", client), patch("litellm.completion_cost", return_value=0.002):
 			reply, _ = _call(HI, model, api_base=f"https://declined-{name.replace('_', '-')}.example.com/v1", api_key="x")
 		assert reply.stop == "refusal"
-		assert reply.usage == {"tokens": 9, "prompt_tokens": 9, "completion_tokens": 0, "cost": 0.002}
+		assert reply.usage == {"tokens": 9, "prompt_tokens": 9, "completion_tokens": 0, "cached_tokens": 0,
+		                       "cache_write_tokens": 0, "cost": 0.002, "provider_cost": None}
 
 	@pytest.mark.parametrize("finish_reason", ["refusal", "content_filter"])
 	def test_usage_of_a_declined_empty_answer_has_its_cost(self, finish_reason):
@@ -120,7 +121,8 @@ class TestDeclinedCall:
 		with patch("litellm.completion", return_value=response), patch("litellm.completion_cost", return_value=0.001):
 			reply, _ = _call()
 		assert reply.stop == "refusal"
-		assert reply.usage == {"tokens": 1050, "prompt_tokens": 1000, "completion_tokens": 50, "cost": 0.001}
+		assert reply.usage == {"tokens": 1050, "prompt_tokens": 1000, "completion_tokens": 50, "cached_tokens": 0,
+		                       "cache_write_tokens": 0, "cost": 0.001, "provider_cost": None}
 
 
 def _long_history(task):

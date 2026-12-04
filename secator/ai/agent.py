@@ -46,6 +46,8 @@ FAILURES = {
 	               'Check api_base and connectivity: `secator config set addons.ai.api_base <URL>`'),
 	"error": ("{error}",),
 }
+# The usage a call's record carries: the keys of the run's totals, and the charge the provider reported.
+CALL_USAGE = tuple(key for key, _, _ in USAGE_COUNTERS) + ("provider_cost",)
 EMPTY_GIVE_UP = (
 	"{n} consecutive empty responses — {reason}. Not a lack of tool-calling support. If it persists, try a "
 	"different model or provider — e.g. route Anthropic directly instead of via OpenRouter, which can moderate "
@@ -119,6 +121,7 @@ class Run(ActionContext):
 	progress: int = 0             # tool calls run so far
 	last_answer: tuple = ("", -1)   # the last answer and the progress it was given at
 	map_size: int = 0             # size of the placeholder map when it was last stored
+	records: list = field(default_factory=list)   # `usage` items of the calls made outside a state's output
 
 
 class Agent:
@@ -142,6 +145,7 @@ class Agent:
 			while state not in TERMINAL:
 				self.state = state
 				state = State.ABORTED if self.ctx.aborted() else (yield from self.steps[state]())
+				yield from self._records()  # in the stream, so they carry the totals of their time
 		except UserInputTimeout as e:
 			state = State.PARKED
 			self.frontend.say(Warning(message=str(e)))  # the prompt stays pending: answering it starts the task again
@@ -157,7 +161,8 @@ class Agent:
 		"""End the run whatever ended it. Never yields: it also runs when the generator is closed."""
 		ctx = self.ctx
 		self.state = state if state in TERMINAL else State.ABORTED
-		steps = [lambda: ctx.jobs.close(ctx), self.frontend.save, self.frontend.park]
+		steps = [lambda: [ctx.emit(item) for item in self._records()], lambda: ctx.jobs.close(ctx), self.frontend.save,
+		         self.frontend.park]
 		if self.state is State.ABORTED:  # what the run started does not outlive it
 			steps.insert(0, lambda: stop_children(ctx))
 		if ctx.isolated:
@@ -391,13 +396,25 @@ class Agent:
 			self.ctx.context[context_key] = cast(self.ctx.context.get(context_key) or 0) + cast(usage.get(usage_key) or 0)
 
 	def _side(self, prompt, model, purpose):
-		"""A model call outside the conversation (intent, summary), accounted like any other."""
+		"""A model call outside the conversation (intent, summary), accounted and recorded like any other."""
 		ctx = self.ctx
 		reply = call_llm(
 			[{"role": "user", "content": prompt}], model, 0.3, ctx.api_base, ctx.api_key, purpose=purpose,
 			wait=self.pause)
 		self.account(reply.usage)
+		if reply.usage:
+			ctx.records.append(self._usage(reply, purpose))
 		return reply
+
+	def _records(self):
+		"""The ``usage`` items of the calls made outside a state's output, once each."""
+		while self.ctx.records:
+			yield self.ctx.records.pop(0)
+
+	def _usage(self, reply, purpose):
+		"""The ``usage`` item of a model call that no ``response`` item records."""
+		return Ai(content='', ai_type='usage', model=reply.model, extra_data={
+			'purpose': purpose, **{key: reply.usage.get(key) for key in CALL_USAGE}})
 
 	def model(self):
 		ctx = self.ctx
@@ -426,7 +443,7 @@ class Agent:
 		budget = self.ctx.budget
 		return Ai(content=content, ai_type="response", mode=self.ctx.mode, model=reply.model, extra_data={
 			"iteration": budget.used, "max_iterations": budget.limit,
-			**{key: reply.usage.get(key) for key in ("tokens", "prompt_tokens", "completion_tokens", "cost")}}, **fields)
+			**{key: reply.usage.get(key) for key in CALL_USAGE}}, **fields)
 
 	def _assistant(self, reply):
 		"""Add the reply to the history; its ``response`` item."""
@@ -464,6 +481,8 @@ class Agent:
 		return State.SETTLE
 
 	def _on_empty(self, reply):
+		if reply.usage:
+			yield self._usage(reply, "main")
 		yield Warning(message=f"LLM returned an {reply.error}")
 		if self.ctx.budget.strike("empty"):
 			yield Error(message=EMPTY_GIVE_UP.format(n=LIMITS["empty"], reason=reply.error))
@@ -515,6 +534,8 @@ class Agent:
 		return State.PREPARE
 
 	def _on_failure(self, reply):
+		if reply.usage:  # a response that is not a chat completion
+			yield self._usage(reply, "main")
 		for text in FAILURES[reply.stop]:
 			yield Error(message=text.format(model=reply.model, error=reply.error))
 		return State.FAILED

@@ -48,6 +48,8 @@ USAGE_COUNTERS = (
 	("tokens", "ai_tokens", int),
 	("prompt_tokens", "ai_prompt_tokens", int),
 	("completion_tokens", "ai_completion_tokens", int),
+	("cached_tokens", "ai_cached_tokens", int),
+	("cache_write_tokens", "ai_cache_write_tokens", int),
 	("cost", "ai_cost", float),
 )
 # Keys that describe one run: a child must not inherit its parent's identity or accounting.
@@ -260,7 +262,7 @@ TOOLS = []
 TOOLS_BY_NAME = {}
 TOOLS_BY_ACTION = {}
 TOOL_SCHEMAS = {}   # the tools a mode can offer: everything but the injected `stop`
-_RESERVED_NAMES = ("tool_result", "token_usage", "mode_changed", "turn_completed", "error")
+_RESERVED_NAMES = ("tool_result", "token_usage", "usage", "mode_changed", "turn_completed", "error")
 
 
 def _add(tool):

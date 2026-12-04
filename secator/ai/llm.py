@@ -305,16 +305,26 @@ def _complete(kwargs, purpose, use_oauth2, wait):
 
 
 def _usage(response, model, messages, content, tool_calls):
-	"""Usage of a reply as ``{tokens, prompt_tokens, completion_tokens, cost}``; counted here when it reports none."""
+	"""Usage of a reply, cache split and reported cost included; counted here when it reports none."""
 	import litellm
 	usage = getattr(response, 'usage', None)
 	if usage:
-		try:
-			cost = litellm.completion_cost(completion_response=response)
-		except Exception:
-			cost = None
+		reported = getattr(usage, 'cost', None)
+		cost = provider_cost = float(reported) if isinstance(reported, (int, float)) else None
+		if cost is None:
+			try:
+				cost = litellm.completion_cost(completion_response=response)
+			except Exception:
+				cost = None
 		prompt, completion = getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None)
-		return {"tokens": usage.total_tokens, "prompt_tokens": prompt, "completion_tokens": completion, "cost": cost}
+		details = getattr(usage, 'prompt_tokens_details', None)
+		# Prompt tokens include the ones read from the cache and written to it.
+		return {
+			"tokens": usage.total_tokens or (prompt or 0) + (completion or 0),
+			"prompt_tokens": prompt, "completion_tokens": completion,
+			"cached_tokens": getattr(details, 'cached_tokens', None) or 0,
+			"cache_write_tokens": getattr(details, 'cache_write_tokens', None) or 0,
+			"cost": cost, "provider_cost": provider_cost}
 
 	def count(**kw):
 		try:
@@ -326,7 +336,8 @@ def _usage(response, model, messages, content, tool_calls):
 	prompt = count(messages=messages)
 	completion = count(text=(content or "") + "".join(f" {tc.function.name} {tc.function.arguments}" for tc in tool_calls))
 	console.print(Warning(message=f"LLM response missing usage; estimated ~{prompt + completion} tokens for metering."))
-	return {"tokens": prompt + completion, "prompt_tokens": prompt, "completion_tokens": completion, "cost": None}
+	return {"tokens": prompt + completion, "prompt_tokens": prompt, "completion_tokens": completion, "cached_tokens": 0,
+	        "cache_write_tokens": 0, "cost": None, "provider_cost": None}
 
 
 def call_llm(messages: List[Dict], model: str, temperature: float = 0.7, api_base: Optional[str] = None,

@@ -1,10 +1,10 @@
 {
  "run": {
-  "context_keys": "ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "context_keys": "ai_cache_write_tokens ai_cached_tokens ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
   "items": [
    {
     "_type": "target",
-    "context": "-ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "context": "-ai_cache_write_tokens -ai_cached_tokens -ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
     "name": "127.0.0.1",
     "stored": "no"
    },
@@ -22,6 +22,26 @@
     "stored": "yes"
    },
    {
+    "_type": "ai",
+    "ai_type": "usage",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "purpose": "intent detection",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
     "_type": "info",
     "context": "",
     "message": "Using model: gpt-4o-mini, mode: scan",
@@ -33,11 +53,14 @@
     "content": "On it.",
     "context": "",
     "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
      "completion_tokens": "<int>",
      "cost": "<float>",
      "iteration": 1,
      "max_iterations": 100,
      "prompt_tokens": "<int>",
+     "provider_cost": null,
      "tokens": "<int>"
     },
     "message": {
@@ -110,6 +133,7 @@
   "status": "SUCCESS",
   "stored_only": [],
   "stored_order": [
+   "usage",
    "prompt",
    "response"
   ],

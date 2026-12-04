@@ -13,6 +13,7 @@ import threading
 import time
 from pathlib import Path
 
+from secator.ai.tools.base import USAGE_COUNTERS
 from tests.integration.ai.conftest import store_for
 from tests.integration.ai.scripted import parse_tool_result
 
@@ -300,8 +301,8 @@ def snapshot(run, model, lab, start, unbilled=0, uncosted=0, child_tags=(), extr
 	scripted model calls that raised (nothing to bill), ``uncosted`` the number of declined calls
 	(billed tokens, no cost); ``child_tags`` are the scenario tags of
 	the subagents it spawned. Asserts the billing invariant: the
-	usage totals on the run context are the sum of every answered model call, and each
-	``response`` doc carries its own call's usage.
+	usage totals on the run context are the sum of every answered model call, and each such call
+	has one record: its ``response`` doc, or a ``usage`` doc when it has none.
 	"""
 	norm = Normalizer(lab, extra=extra_literals)
 	context = run.task.context
@@ -349,14 +350,14 @@ def snapshot(run, model, lab, start, unbilled=0, uncosted=0, child_tags=(), extr
 	assert usage['ai_prompt_tokens'] == PROMPT_TOKENS * billed, usage
 	assert usage['ai_completion_tokens'] == COMPLETION_TOKENS * billed, usage
 	assert usage['ai_cost'] == round(COST * (billed - uncosted), 6), usage
-	responses = [i for i in items if i.get('ai_type') == 'response' and 'tokens' in (i.get('extra_data') or {})
-	             and (i.get('_context') or {}).get('session_id') == session]
-	assert all(r['extra_data']['tokens'] == TOKENS for r in responses), [r['extra_data'] for r in responses]
-	other_calls = billed - len(responses)
-	assert other_calls >= 0, (billed, len(responses))
-	assert sum(r['extra_data']['tokens'] for r in responses) + TOKENS * other_calls == usage['ai_tokens']
-	record['usage']['response_docs'] = len(responses)
-	record['usage']['other_billed_calls'] = other_calls
+	records = [i for i in items if i.get('ai_type') in ('response', 'usage') and 'tokens' in (i.get('extra_data') or {})
+	           and (i.get('_context') or {}).get('session_id') == session]
+	assert all(r['extra_data']['tokens'] == TOKENS for r in records), [r['extra_data'] for r in records]
+	assert len(records) == billed, (billed, len(records))
+	for key, context_key, _ in USAGE_COUNTERS:
+		assert round(sum(r['extra_data'][key] or 0 for r in records), 6) == round(context[context_key] or 0, 6), key
+	record['usage']['response_docs'] = sum(r['ai_type'] == 'response' for r in records)
+	record['usage']['other_billed_calls'] = sum(r['ai_type'] == 'usage' for r in records)
 	record['usage']['subagent_calls'] = child_calls
 	return record
 
