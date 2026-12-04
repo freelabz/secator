@@ -6,7 +6,7 @@ from secator.definitions import MAC_ADDRESS
 from secator.definitions import IBAN
 from secator.definitions import GCS_URL
 from secator.definitions import GIT_REPOSITORY
-from secator.definitions import STRING
+from secator.definitions import STRING, HOST_PATH
 
 
 class TestExtractRootDomain(unittest.TestCase):
@@ -72,7 +72,7 @@ class TestExtractRootDomain(unittest.TestCase):
 			("testuniformstring", SLUG),
 			("test uniform string with spaces", STRING),
 			("https://github.com/example/example.git", URL),
-			("github.com/example/example.git", STRING),
+			("github.com/example/example.git", HOST_PATH),
 			("gs://example/example.txt", GCS_URL),
 			("a" * 255, SLUG),
 		]
@@ -154,9 +154,11 @@ Content-Type: text/html"""
 		self.assertEqual(result, {})
 
 
+import socket
+import threading
 from unittest import mock
 import dns.resolver
-from secator.utils import canonicalize_target, split_targets, classify_target, _target_host
+from secator.utils import canonicalize_target, split_targets, classify_target, resolve_host, _target_host
 
 
 class TestCanonicalizeTarget(unittest.TestCase):
@@ -308,6 +310,21 @@ class TestClassifyTarget(unittest.TestCase):
 					host = _target_host(canonicalize_target(token), info.type)
 					self.assertEqual(host, real_host)
 					self.assertNotEqual(host, absorbed)
+
+
+class TestResolveHostSystem(unittest.TestCase):
+	"""resolve_host(system=True) uses getaddrinfo (hosts file, NSS) with a timeout; never the DNS-only resolver."""
+
+	def test_resolves_fails_and_times_out(self):
+		release = threading.Event()
+		with mock.patch.object(dns.resolver.Resolver, 'resolve', side_effect=AssertionError('DNS called')):
+			with mock.patch('socket.getaddrinfo', return_value=[mock.MagicMock()]):
+				self.assertTrue(resolve_host('dc01', 2, system=True))
+			with mock.patch('socket.getaddrinfo', side_effect=socket.gaierror):
+				self.assertFalse(resolve_host('dc01', 2, system=True))
+			with mock.patch('socket.getaddrinfo', side_effect=lambda *_: release.wait(5)):
+				self.assertFalse(resolve_host('dc01', 0.05, system=True))
+			release.set()
 
 
 from secator.utils import remove_duplicates

@@ -42,7 +42,7 @@ import yaml
 
 # fmt: off
 from secator.definitions import (DEBUG, VERSION, DEV_PACKAGE, IP, HOST, CIDR_RANGE,
-								 MAC_ADDRESS, SLUG, UUID, EMAIL, IBAN, URL, PATH, HOST_PORT, GCS_URL)
+								 MAC_ADDRESS, SLUG, UUID, EMAIL, IBAN, URL, PATH, HOST_PORT, HOST_PATH, GCS_URL)
 # fmt: on
 from secator.config import CONFIG, ROOT_FOLDER, LIB_FOLDER, download_file
 from secator.rich import console
@@ -1203,7 +1203,7 @@ def is_host_port(target):
 	Returns:
 		bool: True if the target is a host:port, False otherwise.
 	"""
-	host, port = _split_host_port(target)
+	host, port = split_host_port(target)
 	if not port:
 		return False
 	# rfc_2782=True permits underscores (cloud reverse-DNS hosts) — mirrors autodetect_type.
@@ -1218,7 +1218,7 @@ def is_host_port(target):
 	return True
 
 
-def _split_host_port(target):
+def split_host_port(target):
 	"""Split a host:port token into (host, port_str), unwrapping a bracketed IPv6 host.
 
 	[2001:db8::1]:443 -> ('2001:db8::1', '443') -- the brackets, not the last colon, delimit the
@@ -1270,6 +1270,13 @@ def autodetect_type(target):
 		return UUID
 	elif len(target) < 255 and Path(target).exists():
 		return PATH
+	elif (
+		(host_path := re.fullmatch(r'(\[[\w.]*:[\w:.]*\]|[\w.-]+)(?::([0-9]{1,5}))?/[^\s,;~]*', target))
+		and autodetect_type(host_path[1].strip('[]')) in (HOST, IP)
+		and (not host_path[2] or 0 < int(host_path[2]) < 65536)
+	):
+		# Scheme-less 'example.com:80/admin' or '10.0.0.1/admin': a web target the tool picks the scheme for.
+		return HOST_PATH
 	elif validators.slug(target):
 		return SLUG
 
@@ -1288,7 +1295,7 @@ def validate_cidr_range(target):
 
 # Network types that name a routable target (as opposed to slug / email / iban / ...).
 # HOST covers both bare hostnames and registrable domains (autodetect_type returns HOST for both).
-NETWORK_TYPES = (IP, CIDR_RANGE, HOST, HOST_PORT, URL)
+NETWORK_TYPES = (IP, CIDR_RANGE, HOST, HOST_PORT, HOST_PATH, URL)
 
 
 @dataclass
@@ -1395,14 +1402,31 @@ def split_targets(raw):
 	return [t.strip() for t in re.split(r'[,\n]', str(raw)) if t.strip()]
 
 
-def _resolve_host(host, timeout):
-	"""DNS-resolve a hostname (A then AAAA) with a short timeout. Network I/O.
+def resolve_host(host, timeout, system=False):
+	"""Resolve a hostname (DNS A then AAAA, or the system resolver) with a short timeout. Network I/O.
+
+	Args:
+		host (str): Hostname to resolve.
+		timeout (float): Seconds before giving up (per DNS query, or overall with system=True).
+		system (bool): Use the system resolver instead (hosts file, NSS, search domains), as tools do.
 
 	Returns:
 		bool: True if it resolves, False on NXDOMAIN / no answer / timeout / any DNS error.
 	"""
 	if not host:
 		return False
+	if system:  # getaddrinfo has no timeout: run it in a daemon thread and give up after `timeout`
+		resolved = []
+
+		def lookup():
+			try:
+				resolved.append(socket.getaddrinfo(host, None))
+			except (OSError, UnicodeError):
+				pass
+		thread = threading.Thread(target=lookup, daemon=True)
+		thread.start()
+		thread.join(timeout)
+		return bool(resolved)
 	resolver = dns.resolver.Resolver()
 	resolver.timeout = timeout
 	resolver.lifetime = timeout
@@ -1427,12 +1451,14 @@ def _is_ip_literal(host):
 
 
 def _target_host(canonical, ttype):
-	"""Extract the DNS-resolvable host from a canonical url / host / host:port token. Pure."""
-	if ttype == URL:
-		return (urlparse(canonical).hostname or '')
-	if ttype == HOST_PORT:
-		return _split_host_port(canonical)[0]
-	return canonical
+	"""Extract the DNS-resolvable host from a canonical url / host / host:port / host_path token. Pure."""
+	if ttype in (URL, HOST_PATH):
+		host = urlparse(canonical if ttype == URL else '//' + canonical).hostname or ''
+	elif ttype == HOST_PORT:
+		host = split_host_port(canonical)[0]
+	else:
+		host = canonical
+	return host if host.isascii() else _idna_encode(host)  # 'bücher.de:80/x' -> its xn-- form, like a bare host
 
 
 def classify_target(token, *, resolve=True, timeout=2.0):
@@ -1466,16 +1492,16 @@ def classify_target(token, *, resolve=True, timeout=2.0):
 	elif ttype == CIDR_RANGE:
 		info.root = str(ipaddress.ip_network(canonical, strict=False).network_address)
 		info.is_network = info.reachable = True
-	elif ttype in (URL, HOST, HOST_PORT):
+	elif ttype in (URL, HOST, HOST_PORT, HOST_PATH):
 		host = _target_host(canonical, ttype)
-		if ttype == URL:
+		if ttype in (URL, HOST_PATH):
 			info.root = host
 		if _is_ip_literal(host):
 			# An IP literal hiding in url/host:port (8.8.8.8:443, http://8.8.8.8/) is network
 			# BY CONSTRUCTION -- never gate its network-ness on DNS (it won't resolve as a name).
 			info.is_network = info.reachable = True
 		elif resolve:
-			ok = _resolve_host(host, timeout)
+			ok = resolve_host(host, timeout)
 			info.is_network = info.reachable = ok
 		# genuine hostname + resolve=False -> pure path: leave is_network/reachable False (unverified).
 
