@@ -318,6 +318,7 @@ class Agent:
 			yield Ai(content='', ai_type="token_usage", extra_data={
 				"tokens": ctx.history.count_tokens(ctx.model), "context_window": get_context_window(ctx.model)})
 		self._save_map()
+		self.frontend.save()  # every step, not only at the end of a turn: a run killed mid-turn resumes from here
 		self.frontend.report()
 		return State.MODEL
 
@@ -400,7 +401,7 @@ class Agent:
 		ctx = self.ctx
 		reply = call_llm(
 			[{"role": "user", "content": prompt}], model, 0.3, ctx.api_base, ctx.api_key, purpose=purpose,
-			wait=self.pause)
+			wait=self.pause, notify=self.frontend.say)
 		self.account(reply.usage)
 		if reply.usage:
 			ctx.records.append(self._usage(reply, purpose))
@@ -424,7 +425,8 @@ class Agent:
 		model, ctx.model_once = ctx.model_once or ctx.model, ""
 		with self.frontend.status(status):
 			reply = call_llm(
-				messages, model, ctx.temperature, ctx.api_base, ctx.api_key, tools=ctx.schemas, wait=self.pause)
+				messages, model, ctx.temperature, ctx.api_base, ctx.api_key, tools=ctx.schemas, wait=self.pause,
+				notify=self.frontend.say)
 		self.account(reply.usage)
 		return (yield from self.replies[reply.stop](reply))
 
@@ -546,6 +548,8 @@ class Agent:
 		ctx = self.ctx
 		ctx.result_budget = ctx.history.get_action_budget(ctx.model)
 		ctx.stop = None
+		self._save_map()     # the reply's placeholders are stored before the history that references them
+		self.frontend.save()  # the reply that asked for the calls outlives a run killed while they run
 		outcome = yield from self._watch(execute(ctx.calls, ctx))
 		for result in outcome.results:
 			ctx.history.add_tool_result(

@@ -130,6 +130,22 @@ def test_shell_output_visible_and_error_nested():
 	_run(_shell_body())
 
 
+async def _queued_lines_body():
+	app = AITUI(None, session="ai", mode="auto")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		# a command's reader thread queues its lines without waiting on the display, before and after its card
+		await asyncio.to_thread(lambda: [app.tui_render_line(f"line {i}", "command", "r1") for i in range(2)])
+		await app._render({**_card("shell", "seq 3"), "extra_data": {"runner_id": "r1"}})
+		await asyncio.to_thread(app.tui_render_line, "line 2", "command", "r1")
+		await pilot.pause(0.1)
+		assert _panels(app, "shell")[0]._raw_text.plain == "line 0\nline 1\nline 2"
+
+
+def test_queued_command_lines_reach_their_card_in_order():
+	_run(_queued_lines_body())
+
+
 async def _batch_shell_output_body():
 	# PARALLEL batch: a shell command and a task stream together. The shell's stdout
 	# (shell_output) must land in the SHELL panel — NOT in whatever panel is "current"

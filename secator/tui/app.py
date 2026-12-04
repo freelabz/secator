@@ -407,12 +407,13 @@ class TUIApp(App):
 	def tui_render(self, item) -> None:
 		self.call_from_thread(self._render, item)
 
-	# the child-runner on_line hook feeds the task's command + raw stdout (display-only)
+	# the child-runner on_line hook feeds the task's command + raw stdout (display-only). Queued without
+	# waiting: a command's output never waits on the display, and a burst of it never blocks the run.
 	def tui_set_command(self, cmd: str, source: str = "", rid: str = "") -> None:
-		self.call_from_thread(self._set_command, cmd, source, rid)
+		self.call_later(self._set_command, cmd, source, rid)
 
 	def tui_render_line(self, line: str, source: str = "", rid: str = "") -> None:
-		self.call_from_thread(self._render_line, line, source, rid)
+		self.call_later(self._render_line, line, source, rid)
 
 	# a guardrail-denied action — shown as a collapsible "Blocked <desc>" entry
 	def tui_render_block(self, description: str, reason: str = "", command: str = "", subagent=None) -> None:
@@ -1533,13 +1534,15 @@ class TUIApp(App):
 			out, self._steers = self._steers, []
 		return out
 
-	def tui_ask_user(self, question, choices, prompt_type="stopped", multiple=False, command="", **context):
+	def tui_ask_user(self, question, choices, prompt_type="stopped", multiple=False, command="", poll=None, **context):
+		"""Wait for the user's answer; ``poll()`` is called every second meanwhile (in this thread)."""
 		ev = threading.Event()
 		holder: dict = {}
 		self.call_from_thread(
 			self._show_prompt, question, (ev, holder, list(choices or []), prompt_type), bool(multiple),
 			command or "", bool(context.get("solo", False)))
-		ev.wait()
+		while not ev.wait(None if poll is None else 1):
+			poll()
 		return {"answer": holder.get("value")}
 
 	def _show_prompt(self, question, pending, multiple=False, command="", solo=False) -> None:

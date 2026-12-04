@@ -506,6 +506,9 @@ class AiAddon(StrictModel):
 	inline_max_targets: int = Field(default=10, ge=1)
 	context_window: int = Field(default=128_000, ge=1)
 	user_response_timeout: int = 600
+	# Total seconds one LLM request may take before it is retried (not idle time: it caps the whole call, so a slow
+	# local model answering a long turn may need this raised). A backstop for a hung connection, not litellm's 6000s.
+	request_timeout: int = Field(default=1800, ge=1)
 	# Background jobs (background tool calls and subagents) running at once. Jobs have no timeout of their own.
 	background_max_jobs: int = Field(default=3, ge=1)
 	# Times a reply with text but no tool call is sent back once to the model ("make the tool

@@ -224,11 +224,13 @@ def load(session_id, engine, encryptor=NullEncryptor(), celery_id='', saved=None
 	docs = [d for d in docs if d.get("ai_type") != "pii_map"]
 	session.found = bool(docs)
 	session.history.messages = _transcript(docs, encryptor)
-	if saved is not None and not docs:
-		messages = _read_json(saved["history_path"])
-		session.found = isinstance(messages, list)
-		session.history.messages = messages if session.found else []
-		maps = compat.saved_maps(engine, saved.get("store_session_id"))
+	# The run saves its history file at every step, but a store such as an end-of-run report can hold an older
+	# state of the conversation: the newer of the two is resumed.
+	newer = saved is not None and saved.get("mtime", 0) > max(map(_order, docs), default=0)
+	messages = _read_json(saved["history_path"]) if saved is not None and (newer or not docs) else None
+	if isinstance(messages, list):
+		session.found, session.history.messages = True, messages
+		maps = maps or compat.saved_maps(engine, saved.get("store_session_id"))
 	for doc in maps:
 		session.pii_map.update((doc.get("extra_data") or {}).get("pii_map") or {})
 		session.hash_map.update((doc.get("extra_data") or {}).get("hash_map") or {})

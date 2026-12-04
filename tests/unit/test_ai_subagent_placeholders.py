@@ -39,7 +39,7 @@ class ScriptedModel:
 		self.child_messages = []
 		self.child_shell_result = None
 
-	def __call__(self, messages, model, temperature, api_base, api_key, tools=None, purpose='main', wait=None):
+	def __call__(self, messages, model, temperature, api_base, api_key, tools=None, purpose='main', **kwargs):
 		self.calls += 1
 		turn = sum(1 for m in messages if m.get("role") == "assistant")
 		if "<subagent>" in messages[0]["content"]:

@@ -1,4 +1,5 @@
 """Front ends of the ai task: what each one yields and returns for a prompt, and what it hears from its user."""
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -12,7 +13,7 @@ from secator.ai import interactivity  # noqa: E402
 from secator.ai.interactivity import (  # noqa: E402
 	DISMISS_ANSWER, Aborted, Answer, Cli, Frontend, Prompt, Remote, Steer, Tui, UserInputTimeout, approve,
 	create_frontend, pause)
-from secator.output_types import Ai, Warning  # noqa: E402
+from secator.output_types import Ai, Info, Warning  # noqa: E402
 from secator.rich import set_tui  # noqa: E402
 
 MODEL = "gpt-4o-mini"
@@ -86,6 +87,7 @@ class FakeTui:
 
 	def __init__(self):
 		self.calls, self.answers, self.steers, self.control, self.model_source = [], [], [], None, None
+		self.rendered, self._parent_source = [], "ai"
 
 	def set_findings_source(self, workspace_id, context, session_id):
 		self.calls.append(("findings_source", workspace_id, context, session_id))
@@ -93,9 +95,14 @@ class FakeTui:
 	def tui_set_model_source(self, source):
 		self.model_source = source
 
-	def tui_ask_user(self, question, choices, prompt_type="stopped", multiple=False, command="", **context):
+	def tui_ask_user(self, question, choices, prompt_type="stopped", multiple=False, command="", poll=None, **context):
 		self.calls.append(("ask", question, choices, prompt_type, multiple, command, context))
+		if poll is not None:  # the user takes a while to answer
+			poll()
 		return self.answers.pop(0)
+
+	def tui_render(self, item):
+		self.rendered.append(item)
 
 	def tui_poll_steers(self):
 		steers, self.steers = self.steers, []
@@ -251,13 +258,15 @@ def test_initial_prompt_is_asked_on_the_terminal_only(in_worker, expected):
 	assert shown == ([] if in_worker else ["What do you want to do? (scanme.example.com)"])
 
 
-def test_say_prints_a_notice_except_where_the_front_end_draws():
-	notice = Warning(message="heads up")
+def test_say_prints_a_notice_except_where_the_front_end_draws(tui):
+	notice, info = Warning(message="heads up"), Info(message="switched mode")
 	with patch.object(interactivity.console, "print") as printed:
 		Tui().say(notice)
+		Tui().say(info)  # notices that have an item of their own in the conversation are not drawn twice
 		assert printed.call_count == 0
 		Cli().say(notice)
 	printed.assert_called_once_with(notice)
+	assert tui.rendered == [notice] and notice._source == "ai"  # a line of the run itself
 
 
 # --- pause and approve ---------------------------------------------------------------------------------------
@@ -459,6 +468,17 @@ def test_tui_permission_prompt_grants_what_the_answer_allows(tui, picked, answer
 	assert [(rule.ptype, rule.pattern) for rule in run.permission_engine.runtime_allow] == rules
 	assert run.permission_engine.approved_shell_commands == ({"nmap -sV"} if answer == "allow" else set())
 	assert (run.permission_engine.check_value("shell", "nmap").decision == "allow") is name_allowed
+
+
+def test_tui_end_of_turn_prompt_shows_background_job_items_while_it_waits(tui):
+	frontend, emitted, card = Tui(), [], Ai(content="nmap", ai_type="task")
+	run = make_run(frontend)
+	run.emit, run.jobs = emitted.append, SimpleNamespace(drain=lambda ctx: iter([card]))
+	tui.answers = [{"answer": "go on"}, {"answer": "allow"}]
+	assert drive(frontend.ask(Prompt("stopped", "What next?")))[1] == Answer("go on")
+	assert emitted == [card]  # stored and shown before the user answered
+	drive(frontend.ask(Prompt("permission", "Allow?", ANSWERS, ptype="shell", value="id")))
+	assert emitted == [card]  # an approval is asked from inside a batch: the jobs are left to the next turn
 
 
 def test_tui_permission_prompt_dismissed_is_no_answer(tui):
