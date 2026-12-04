@@ -671,11 +671,23 @@ class TestShellProxyGuidance(unittest.TestCase):
 		# external fetches only — never force in-scope scan targets through the proxy
 		self.assertIn('scan targets', g)
 
-	def test_socks_proxy_exports_all_proxy(self):
+	def test_socks_proxy_exports_all_proxy_and_http(self):
+		# socks: ALL_PROXY for git/curl + http_proxy/https_proxy so wget/Go (which ignore
+		# ALL_PROXY) also route through it.
 		g = self._guidance('socks5h://proxy.example:1080')
 		self.assertIn('ALL_PROXY=socks5h://proxy.example:1080', g)
-		self.assertNotIn('http_proxy=', g)
-		self.assertNotIn('https_proxy=', g)
+		self.assertIn('http_proxy=socks5h://proxy.example:1080', g)
+		self.assertIn('https_proxy=socks5h://proxy.example:1080', g)
+
+	def test_credentials_are_stripped_from_prompt(self):
+		# the system prompt reaches the model provider, so the proxy password must never be in it.
+		for url in ('http://alice:s3cret@proxy.example:3128', 'socks5h://bob:hunter2@proxy.example:1080'):
+			g = self._guidance(url)
+			self.assertNotIn('s3cret', g)
+			self.assertNotIn('hunter2', g)
+			self.assertNotIn('alice', g)
+			self.assertNotIn('bob', g)
+			self.assertIn('proxy.example:', g)  # host:port is still shown
 
 	def test_empty_proxy_adds_no_guidance(self):
 		self.assertEqual(self._guidance(''), '')

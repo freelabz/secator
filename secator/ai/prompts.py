@@ -346,20 +346,30 @@ def _shell_proxy_prefix(proxy_url: str) -> str:
 	when the scheme is not one secator supports (parity with ``web.check_proxy_url``, so a
 	mis-set proxy skips the guidance instead of handing the model a broken prefix).
 
-	socks proxies are exported as ``ALL_PROXY`` (git/curl honour it for socks natively — no
-	PySocks needed, unlike the requests path); http/https proxies as ``http_proxy`` /
-	``https_proxy``."""
-	from urllib.parse import urlparse
+	Userinfo (``user:pass@``) is stripped: this prefix is rendered into the system prompt, which
+	is sent to the model provider, so a proxy password must never travel in it (host:port only is
+	also shell-safe, no metacharacters to quote). An authenticated proxy therefore needs its
+	credentials supplied to run_shell out of band, not through this guidance.
+
+	socks proxies get ``ALL_PROXY`` (git/curl honour it for socks natively — no PySocks, unlike
+	the requests path) AND ``http_proxy``/``https_proxy`` (wget, Go's module fetch and other
+	HTTP-proxy-env tools ignore ALL_PROXY); http/https proxies get ``http_proxy``/``https_proxy``."""
+	from urllib.parse import urlparse, urlunparse
 	from secator.ai.tools.web import _PROXY_SCHEMES
 	try:
-		scheme = urlparse(proxy_url).scheme.lower()
+		parts = urlparse(proxy_url)
+		scheme = parts.scheme.lower()
+		port = parts.port
 	except ValueError:
-		scheme = ''
+		return ''
 	if scheme not in _PROXY_SCHEMES:
 		return ''
+	host = parts.hostname or ''
+	netloc = f'{host}:{port}' if port else host
+	safe_url = urlunparse((parts.scheme, netloc, parts.path, parts.params, parts.query, parts.fragment))
 	if scheme.startswith('socks'):
-		return f'ALL_PROXY={proxy_url}'
-	return f'http_proxy={proxy_url} https_proxy={proxy_url}'
+		return f'ALL_PROXY={safe_url} http_proxy={safe_url} https_proxy={safe_url}'
+	return f'http_proxy={safe_url} https_proxy={safe_url}'
 
 
 def build_shell_proxy_guidance() -> str:
