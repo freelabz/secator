@@ -109,8 +109,10 @@ class Stop(BaseTool):
 		"choices": {
 			"type": "array",
 			"items": {"type": "string"},
-			"description": "Optional list of concrete actions you can execute as-is, or known options to pick from. "
-			               "Never a choice that asks the user to provide input (e.g. 'Provide a target')."
+			"minItems": 2,
+			"description": "Optional list of 2 or more concrete actions you can execute as-is, or known options to "
+			               "pick from. Never a choice that asks the user to provide input (e.g. 'Provide a target'). "
+			               "With only one next step, propose it in `reason` and omit `choices`."
 		},
 		"multiple": {
 			"type": "boolean",
