@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.62.0](https://github.com/freelabz/secator/compare/v0.61.0...v0.62.0) (2026-12-04)
+
+
+### Features
+
+* **ai:** /retry-fallback to retry the last turn on the fallback model ([#1859](https://github.com/freelabz/secator/issues/1859)) ([0d8a3fc](https://github.com/freelabz/secator/commit/0d8a3fc93b47419ca6b9ed72783778ffde4f9bee))
+
+
+### Bug Fixes
+
+* **ai:** ask the stop tool for two or more choices, never a one-item menu ([#1858](https://github.com/freelabz/secator/issues/1858)) ([d2d154e](https://github.com/freelabz/secator/commit/d2d154e2c9ed5551d5d2aa4427c5b00075910efb))
+* **ai:** robust TUI refresh, visible retries and reliable resume ([#1863](https://github.com/freelabz/secator/issues/1863)) ([518f89b](https://github.com/freelabz/secator/commit/518f89b24c8abab9a5a7814c8149b9bcfd8556f7))
+
 ## [0.61.0](https://github.com/freelabz/secator/compare/v0.60.0...v0.61.0) (2026-12-04)
 
 
