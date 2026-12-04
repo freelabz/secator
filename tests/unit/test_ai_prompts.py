@@ -689,6 +689,16 @@ class TestShellProxyGuidance(unittest.TestCase):
 			self.assertNotIn('bob', g)
 			self.assertIn('proxy.example:', g)  # host:port is still shown
 
+	def test_ipv6_proxy_host_keeps_brackets(self):
+		# parts.hostname drops the brackets an IPv6 authority needs; the prefix must put them back.
+		g = self._guidance('http://[::1]:3128')
+		self.assertIn('http_proxy=http://[::1]:3128', g)
+		self.assertIn('https_proxy=http://[::1]:3128', g)
+		self.assertNotIn('::1:3128', g)  # malformed (unbracketed) form must not appear
+		gs = self._guidance('socks5h://[2001:db8::1]:1080')
+		self.assertIn('ALL_PROXY=socks5h://[2001:db8::1]:1080', gs)
+		self.assertIn('http_proxy=socks5h://[2001:db8::1]:1080', gs)
+
 	def test_empty_proxy_adds_no_guidance(self):
 		self.assertEqual(self._guidance(''), '')
 

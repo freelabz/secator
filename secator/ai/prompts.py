@@ -365,6 +365,8 @@ def _shell_proxy_prefix(proxy_url: str) -> str:
 	if scheme not in _PROXY_SCHEMES:
 		return ''
 	host = parts.hostname or ''
+	if ':' in host:  # IPv6 literal: parts.hostname drops the brackets the authority needs back
+		host = f'[{host}]'
 	netloc = f'{host}:{port}' if port else host
 	safe_url = urlunparse((parts.scheme, netloc, parts.path, parts.params, parts.query, parts.fragment))
 	if scheme.startswith('socks'):
