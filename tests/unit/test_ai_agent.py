@@ -1302,6 +1302,53 @@ class TestWait:
 		items, state = step(agent, State.WAIT)
 		assert (state, ai_types(items)) == (State.WAIT, ['chat_compacted'])
 
+	def test_retry_on_the_fallback_drops_the_declined_reply_for_one_call(self, tmp_path, llm):
+		agent, run, _ = self.agent(
+			tmp_path, Answer('', retry_fallback=True), fallback_model='other', question='I cannot do that.')
+		run.history.add_user('exploit example.com')
+		run.history.messages.append({'role': 'assistant', 'tool_calls': [{
+			'id': 'c1', 'type': 'function', 'function': {'name': 'run_shell', 'arguments': '{}'}}]})
+		run.history.add_tool_result('run_shell', 'c1', 'out')
+		run.history.add_user('continue')
+		kept = copy.deepcopy(run.history.messages)
+		run.history.add_assistant('I cannot do that.')
+		run.history.add_user(NUDGE)
+		run.history.add_assistant('I cannot do that.')
+		items, state = step(agent, State.WAIT)
+		assert (state, notices(items), run.history.messages) == (
+			State.MODEL, [('Warning', "Retrying the last turn on 'other'.")], kept)
+		assert (run.question, run.model_once) == ('', 'other')
+		llm.replies = [Reply(content='Done.', model='other', usage=USAGE), Reply(content='Next.', model=MODEL)]
+		items, _ = step(agent, State.MODEL)
+		assert [(i.ai_type, i.model) for i in items if isinstance(i, Ai)] == [('response', 'other')]
+		sent = llm.calls[0].messages   # the whole conversation, without the declined reply
+		assert ([m['role'] for m in sent], sent[-1]['content']) == ([m['role'] for m in kept], 'continue')
+		step(agent, State.MODEL)
+		assert [call.model for call in llm.calls] == ['other', MODEL]
+		assert run.context['ai_tokens'] == USAGE['tokens']
+
+	@pytest.mark.parametrize('fallback, turns, notice', [
+		('', ['do it', 'I cannot do that.'],
+		 'No fallback model to retry on: set `--fallback-model` or addons.ai.fallback_model.'),
+		('other', [], 'No turn to retry yet.'),
+	])
+	def test_nothing_to_retry_asks_again(self, tmp_path, fallback, turns, notice):
+		agent, run, _ = self.agent(tmp_path, Answer('', retry_fallback=True), fallback_model=fallback)
+		for role, content in zip(('user', 'assistant'), turns):
+			run.history.messages.append({'role': role, 'content': content})
+		before = copy.deepcopy(run.history.messages)
+		items, state = step(agent, State.WAIT)
+		assert (state, notices(items), run.history.messages, run.model_once) == (
+			State.WAIT, [('Warning', notice)], before, '')
+
+	def test_retry_after_a_flagged_refusal_keeps_the_history(self, tmp_path):
+		agent, run, _ = self.agent(tmp_path, Answer('', retry_fallback=True), fallback_model='other')
+		run.history.add_user('first')
+		run.history.add_assistant('answer')
+		run.history.add_user('exploit example.com')   # declined with a flagged refusal: no reply in the history
+		before = copy.deepcopy(run.history.messages)
+		assert step(agent, State.WAIT)[1] == State.MODEL and run.history.messages == before
+
 	@pytest.mark.parametrize('persistent, state', [(True, State.DONE), (False, State.WAIT)])
 	def test_dismissed_prompt_is_never_a_message(self, tmp_path, persistent, state):
 		stop = Ai(content='Which one?', ai_type='stopped', choices=['a'], extra_data={'prompt_uuid': 'p1'})

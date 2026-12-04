@@ -60,6 +60,11 @@ class AITUI(TUIApp):
 			"every tool result. With sensitive-data encryption on, hosts, IPs and emails appear "
 			"as the [TYPE:hash] placeholders the model received. Display only: nothing sent or "
 			"saved changes. Run it again to return to the conversation."),
+		"/retry-fallback": SlashCommand(
+			"", "retry the last turn on the fallback model",
+			"Sends the last turn again, with the whole conversation, to the fallback model "
+			"(--fallback-model / addons.ai.fallback_model), without the reply the model declined it "
+			"with. One turn only: the next one is back on the model."),
 	}
 	CSS = TUIApp.CSS + """
 	#model-view { display: none; }
@@ -164,6 +169,16 @@ class AITUI(TUIApp):
 	async def _slash_model_view(self, text: str) -> None:
 		"""`/model-view`: toggle the model view (display only: nothing sent or stored changes)."""
 		await self._set_model_view(not self._model_view_on)
+
+	async def _slash_retry_fallback(self, text: str) -> None:
+		"""`/retry-fallback`: the answer to the end-of-turn prompt; the run checks there is a turn and a fallback."""
+		pend = self._pending_ask
+		if pend is None or pend[3] != "stopped":
+			await self._append_note(Text("Nothing to retry yet: wait for the turn to end.", style="#6b7187"))
+			return
+		if self._active_choice is not None:
+			self._restore_input()
+		self._resolve_pending(text)
 
 	async def _set_model_view(self, on: bool) -> None:
 		view = self._model_view()
