@@ -469,6 +469,28 @@ class Command(Runner):
 		TODO: Move this to a subclass of Command, or to a configurable attribute to pass to derived classes as it's not
 		related to core functionality.
 		"""
+		# Expand a named egress profile (`--proxy <name>`) into connection-level proxy mechanics.
+		# A profile that needs the netns egress fence (sealed / scope / rotating pool / vpn) is
+		# never silently downgraded to a direct connection: inside a workflow/scan the task is
+		# skipped when the profile says so, otherwise the run is refused. See secator/proxy.py.
+		egress_on_unsupported = None
+		from_egress_profile = False
+		if self.proxy and isinstance(self.proxy, str) and self.proxy in (CONFIG.http.egress_profiles or {}):
+			from secator.proxy import get_profile, resolve_profile
+			resolved = resolve_profile(get_profile(self.proxy))
+			egress_on_unsupported = resolved['on_unsupported']
+			from_egress_profile = True
+			if resolved['needs_fence']:
+				if getattr(self, 'caller', None) and egress_on_unsupported == 'skip':
+					self.add_result(Info(message=f'{self.unique_name} skipped: egress profile needs {resolved["reason"]} (the sealed egress backend), not available yet'))  # noqa: E501
+					self.skipped = True
+				else:
+					self.add_result(Error(message=f'Egress profile needs {resolved["reason"]} (the sealed egress backend), which is not available yet. Refusing to run {self.unique_name}.'))  # noqa: E501
+				return
+			self.proxy = resolved['proxy'] or False
+			if not self.proxy:
+				return
+
 		opt_key_map = self.opt_key_map
 		meta_opts = self.meta_opts
 		proxy_opt = opt_key_map.get('proxy', False) or 'proxy' in meta_opts
@@ -498,6 +520,12 @@ class Command(Runner):
 			# but no proxy URL is configured, fail closed rather than silently sending
 			# traffic direct to the target. Routes the task does not support keep the
 			# existing warning (there is nothing to configure).
+			if from_egress_profile and egress_on_unsupported == 'skip' and getattr(self, 'caller', None):
+				# An explicit egress profile said to skip tasks it can't cover: skip inside a
+				# workflow/scan instead of warning, so no task silently goes direct.
+				self.add_result(Info(message=f'{self.unique_name} skipped: egress profile route not supported by this task'))  # noqa: E501
+				self.skipped = True
+				return
 			requested_route_supported = (
 				(self.proxy in ['auto', 'socks5'] and self.proxy_socks5) or
 				(self.proxy in ['auto', 'http'] and self.proxy_http) or
