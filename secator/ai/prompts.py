@@ -353,7 +353,9 @@ def _shell_proxy_prefix(proxy_url: str) -> str:
 
 	socks proxies get ``ALL_PROXY`` (git/curl honour it for socks natively — no PySocks, unlike
 	the requests path) AND ``http_proxy``/``https_proxy`` (wget, Go's module fetch and other
-	HTTP-proxy-env tools ignore ALL_PROXY); http/https proxies get ``http_proxy``/``https_proxy``."""
+	HTTP-proxy-env tools ignore ALL_PROXY); http/https proxies get ``http_proxy``/``https_proxy``.
+	Each prefix also clears ``no_proxy``/``NO_PROXY`` for that one command: egress is proxy-only,
+	so an inherited exclusion would make the fetch connect directly and fail with no DNS."""
 	from urllib.parse import urlparse, urlunparse
 	from secator.ai.tools.web import _PROXY_SCHEMES
 	try:
@@ -365,13 +367,16 @@ def _shell_proxy_prefix(proxy_url: str) -> str:
 	if scheme not in _PROXY_SCHEMES:
 		return ''
 	host = parts.hostname or ''
+	if not host:  # scheme-only URL (e.g. "http://"): no usable proxy, skip the guidance
+		return ''
 	if ':' in host:  # IPv6 literal: parts.hostname drops the brackets the authority needs back
 		host = f'[{host}]'
 	netloc = f'{host}:{port}' if port else host
 	safe_url = urlunparse((parts.scheme, netloc, parts.path, parts.params, parts.query, parts.fragment))
+	clear = 'no_proxy= NO_PROXY='
 	if scheme.startswith('socks'):
-		return f'ALL_PROXY={safe_url} http_proxy={safe_url} https_proxy={safe_url}'
-	return f'http_proxy={safe_url} https_proxy={safe_url}'
+		return f'{clear} ALL_PROXY={safe_url} http_proxy={safe_url} https_proxy={safe_url}'
+	return f'{clear} http_proxy={safe_url} https_proxy={safe_url}'
 
 
 def build_shell_proxy_guidance() -> str:

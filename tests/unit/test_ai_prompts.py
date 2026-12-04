@@ -699,6 +699,13 @@ class TestShellProxyGuidance(unittest.TestCase):
 		self.assertIn('ALL_PROXY=socks5h://[2001:db8::1]:1080', gs)
 		self.assertIn('http_proxy=socks5h://[2001:db8::1]:1080', gs)
 
+	def test_prefix_clears_inherited_no_proxy(self):
+		# egress is proxy-only, so an inherited no_proxy/NO_PROXY exclusion must not let the
+		# external fetch connect directly; the prefix clears both for that one command.
+		for url in ('http://proxy.example:3128', 'socks5h://proxy.example:1080'):
+			g = self._guidance(url)
+			self.assertIn('no_proxy= NO_PROXY=', g)
+
 	def test_empty_proxy_adds_no_guidance(self):
 		self.assertEqual(self._guidance(''), '')
 
@@ -707,6 +714,11 @@ class TestShellProxyGuidance(unittest.TestCase):
 		# guidance rather than emit a broken prefix the model would paste verbatim.
 		self.assertEqual(self._guidance('proxy.example:3128'), '')
 		self.assertEqual(self._guidance('ftp://proxy.example:3128'), '')
+
+	def test_hostless_proxy_adds_no_guidance(self):
+		# a scheme-only URL has no usable host: skip rather than emit "http_proxy=http://".
+		self.assertEqual(self._guidance('http://'), '')
+		self.assertEqual(self._guidance('socks5h://'), '')
 
 	def test_rendered_blocks_gate_on_proxy(self):
 		# proxy set -> both host and sandbox blocks carry the env prefix
