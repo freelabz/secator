@@ -11,6 +11,7 @@ Textual is an OPTIONAL dependency — this module is only imported on the TUI pa
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 
@@ -260,6 +261,10 @@ class TUIApp(App):
 		self._findings_loading = False
 		self._findings_seen: set = set()   # finding _uuids already shown (incremental refresh)
 		self._line_buffers: dict = {}      # source -> {cmd, lines} buffered until its card renders
+		self._pending_output: dict = {}    # (source, rid) -> {cmd, lines} not yet flushed to the display
+		self._output_lock = threading.Lock()
+		self._output_flush_queued = False
+		self._output_flushing = asyncio.Lock()   # a render's flush and the queued one never interleave
 		self._parent_source: str = ""      # the top-level runner's source (set by the item feed);
 		#                                    its OWN notes/errors render top-level, not buffered
 		self._shown_uuids: set = set()     # findings already rendered inline (skip dups, e.g. a
@@ -407,13 +412,37 @@ class TUIApp(App):
 	def tui_render(self, item) -> None:
 		self.call_from_thread(self._render, item)
 
-	# the child-runner on_line hook feeds the task's command + raw stdout (display-only). Queued without
-	# waiting: a command's output never waits on the display, and a burst of it never blocks the run.
+	# the child-runner on_line hook feeds the task's command + raw stdout (display-only). Batched per
+	# runner with at most one flush queued: a command's output never waits on the display, and a flood
+	# of it never piles up in the event queue ahead of key presses.
 	def tui_set_command(self, cmd: str, source: str = "", rid: str = "") -> None:
-		self.call_later(self._set_command, cmd, source, rid)
+		self._queue_output(source, rid, cmd=cmd)
 
 	def tui_render_line(self, line: str, source: str = "", rid: str = "") -> None:
-		self.call_later(self._render_line, line, source, rid)
+		if isinstance(line, str) and line.strip():
+			self._queue_output(source, rid, line=line)
+
+	def _queue_output(self, source: str, rid: str, cmd: str = "", line: str = "") -> None:
+		with self._output_lock:
+			buf = self._pending_output.setdefault((source, rid), {"cmd": "", "lines": []})
+			if cmd:
+				buf["cmd"] = cmd
+			if line and len(buf["lines"]) < 500:   # a panel keeps at most 500 raw lines
+				buf["lines"].append(line)
+			if self._output_flush_queued:
+				return
+			self._output_flush_queued = True
+		self.call_later(self._flush_output)
+
+	async def _flush_output(self) -> None:
+		async with self._output_flushing:
+			with self._output_lock:
+				pending, self._pending_output = self._pending_output, {}
+				self._output_flush_queued = False
+			for (source, rid), buf in pending.items():
+				await self._set_command(buf["cmd"], source, rid)
+				for line in buf["lines"]:
+					await self._render_line(line, source, rid)
 
 	# a guardrail-denied action — shown as a collapsible "Blocked <desc>" entry
 	def tui_render_block(self, description: str, reason: str = "", command: str = "", subagent=None) -> None:
@@ -491,8 +520,6 @@ class TUIApp(App):
 			self._buffer(source)["cmd"] = cmd
 
 	async def _render_line(self, line: str, source: str = "", rid: str = "") -> None:
-		if not (isinstance(line, str) and line.strip()):
-			return
 		if rid:
 			panel = self._leaf_panels.get(rid)
 			if panel is not None:
@@ -1057,6 +1084,7 @@ class TUIApp(App):
 		return False
 
 	async def _render(self, item) -> None:
+		await self._flush_output()   # a card's streamed output lands before the card itself or its end
 		d = item.toDict() if hasattr(item, "toDict") else dict(item)
 		self._write = await self._route_write(d)
 		if await self._render_domain(d):

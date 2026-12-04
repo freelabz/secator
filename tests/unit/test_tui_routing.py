@@ -146,6 +146,29 @@ def test_queued_command_lines_reach_their_card_in_order():
 	_run(_queued_lines_body())
 
 
+async def _output_flood_body():
+	app = AITUI(None, session="ai", mode="auto")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		await app._render({**_card("shell", "seq 50000"), "extra_data": {"runner_id": "r1"}})
+		queued = []
+		call_later = app.call_later
+		app.call_later = lambda *a, **k: (queued.append(a[0]), call_later(*a, **k))[1]
+		# the command floods while the event loop is busy: its output must queue ONE flush, not a callback per line
+		reader = threading.Thread(target=lambda: [app.tui_render_line(str(i), "command", "r1") for i in range(50000)])
+		reader.start()
+		reader.join()
+		assert queued == [app._flush_output]
+		await pilot.press("x")
+		assert app.query_one("#prompt-input", PromptInput).text == "x"
+		raw = _panels(app, "shell")[0]._raw_text.plain.splitlines()
+		assert raw == [str(i) for i in range(499)] + ["… (output truncated)"]
+
+
+def test_output_flood_keeps_key_presses_responsive():
+	_run(_output_flood_body())
+
+
 async def _batch_shell_output_body():
 	# PARALLEL batch: a shell command and a task stream together. The shell's stdout
 	# (shell_output) must land in the SHELL panel — NOT in whatever panel is "current"
