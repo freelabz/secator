@@ -261,7 +261,7 @@ class RunShell(BaseTool):
 			ceiling = CONFIG.celery.task_max_timeout
 			cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""
 			output += (f"\n\n[timed out after {timeout}s] If this command just needs longer, "
-			           f"re-run it with a higher `timeout`{cap}. A server or a listener never returns: run it with "
+			           f"re-run it with a higher `timeout`{cap}. A server or a listener does not return: run it with "
 			           "`background: true`, bound to an address the target can reach (not 127.0.0.1). Otherwise "
 			           "change the approach.")
 		yield Ai(content=output, ai_type="shell_output", extra_data={"runner_id": context["task_id"]}, _context=context)
