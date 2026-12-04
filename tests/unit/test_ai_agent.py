@@ -1376,6 +1376,27 @@ class TestDriver:
 		agent.finish(State.ABORTED)
 		assert [d['ai_type'] for d in run.get_query_engine().docs] == ['usage'] and run.records == []
 
+	def test_each_step_is_on_disk_before_the_next_one_starts(self, tmp_path, monkeypatch):
+		"""A run killed mid-turn never reaches `finish`: what it resumes from is what each step saved."""
+		run, on_disk = make_run(tmp_path, mode='scan', prompt='scan the target'), []
+		replies = [Reply(tool_calls=[tool_call(command='id')], stop='tools', usage=USAGE, model=MODEL),
+		           Reply(stop='error', error='provider down', model=MODEL)]
+
+		def snapshot():
+			on_disk.append([m['role'] for m in json.loads((tmp_path / 'history.json').read_text())])
+
+		def execute(calls, ctx):
+			snapshot()
+			yield from ()
+			return Outcome(results=[result(content='uid=0')], ran=[Call('run_shell')])
+		monkeypatch.setattr(agent_module, 'call_llm', lambda *args, **kwargs: snapshot() or replies.pop(0))
+		monkeypatch.setattr(agent_module, 'execute', execute)
+		list(Agent(run).run())
+		assert on_disk == [
+			['system', 'user'],                              # first model call
+			['system', 'user', 'assistant'],                 # the tools run: the reply that asked for them is kept
+			['system', 'user', 'assistant', 'tool', 'user']]  # next model call: the results are kept
+
 	def test_one_turn_from_start_to_done(self, tmp_path, llm, monkeypatch):
 		frontend = Script()
 		run = make_run(tmp_path, frontend, mode='scan', prompt='scan the target')

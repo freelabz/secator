@@ -25,14 +25,14 @@ def test_shell_timeout(run_ai, monkeypatch):
 	from secator.config import CONFIG
 	monkeypatch.setattr(CONFIG.security, 'shell_default_timeout', 2)
 	run = run_ai('limit_shell_timeout', [
-		tools(call('run_shell', id='sh', command='echo begin; sleep 20; echo never', description='Hangs')),
+		tools(call('run_shell', id='sh', command='echo begin; sleep 20; echo AFTER_SLEEP', description='Hangs')),
 		tools(call('run_shell', id='next', command='echo next', description='Carry on')),
 		say('done'),
 	])
 	gap = run.requests[1].t - run.requests[0].t
 	assert gap < 10, f'the command was not killed at its timeout ({gap:.1f}s)'
 	output = run.tool_json('sh')['results'][0]['content']
-	assert 'begin' in output and 'never' not in output
+	assert 'begin' in output and 'AFTER_SLEEP' not in output
 	assert 'timed out after 2s' in output and 'higher `timeout`' in output
 	assert 'next' in run.tool_result('next')
 
