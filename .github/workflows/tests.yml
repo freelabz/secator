@@ -179,9 +179,11 @@ jobs:
     - name: Install the redis client (ai worker scenarios)
       run: pipx runpip secator install 'celery[redis] < 6'
 
+    # The ai integration tests (tests/integration/ai/, test_ai_running_runner.py) take ~20 min:
+    # run them only on the release PR, not on every feature PR commit.
     - name: Run integration tests
       run: |
-        secator test integration --test test_celery,test_worker,test_tasks,test_mongodb,test_ai
+        secator test integration --test test_celery,test_worker,test_tasks,test_mongodb${{ startsWith(github.head_ref, 'release-please--') && ',test_ai' || '' }}
       env:
         SECATOR_ADDONS_MONGODB_URL: mongodb://localhost:27017
         SECATOR_TEST_MONGODB: '1'  # fail, rather than skip, if the mongo service is unreachable
