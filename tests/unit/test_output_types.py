@@ -69,6 +69,19 @@ class TestVulnerabilityStatus(unittest.TestCase):
 		assert vuln1._compare_key() == vuln2._compare_key()
 
 
+class TestAiCallRecords(unittest.TestCase):
+
+	def test_call_records_are_never_duplicates(self):
+		from secator.hooks._dedup import compute_duplicate_updates
+		from secator.output_types import Ai
+		calls = [Ai(content='', ai_type=t, _uuid=str(i)) for i, t in enumerate(('usage', 'usage', 'response', 'response'))]
+		updates = compute_duplicate_updates([], calls)
+		assert len(updates) == 4
+		assert all(not u['_context.workspace_duplicate'] and not u['_related'] for u in updates.values())
+		prompts = [Ai(content='hi', ai_type='prompt', _uuid=str(i)) for i in range(2)]
+		assert prompts[0]._compare_key() == prompts[1]._compare_key()  # other ai items are unchanged
+
+
 class TestVulnerabilityRich(unittest.TestCase):
 
 	CPES = ['cpe:/a:redhat:enterprise_linux:8::appstream'] * 2 + [
@@ -304,3 +317,46 @@ class TestTagRich(unittest.TestCase):
 		self.assertIn('value', long_tag.__rich__())
 		self.assertIn(long_val, long_tag.__rich__())
 
+
+class TestCertificateExtraData(unittest.TestCase):
+
+	def test_load_without_extra_data(self):
+		from secator.output_types import Certificate
+		cert = Certificate.load({'_type': 'certificate', 'host': 'example.com', 'fingerprint_sha256': 'ab' * 32})
+		self.assertEqual(cert.extra_data, {})
+		self.assertEqual(cert.toDict()['extra_data'], {})
+
+	def test_load_with_extra_data_round_trip(self):
+		from secator.output_types import Certificate
+		extra = {'tls_version': 'tls13', 'cipher': 'TLS_AES_128_GCM_SHA256'}
+		cert = Certificate(host='example.com', fingerprint_sha256='ab' * 32, extra_data=extra)
+		loaded = Certificate.load(cert.toDict())
+		self.assertEqual(loaded.extra_data, extra)
+		self.assertEqual(loaded, cert)
+		self.assertEqual(Certificate.load({**cert.toDict(), 'extra_data': {}}), cert)  # not part of identity
+
+	def test_rich_shows_extra_data(self):
+		from secator.output_types import Certificate
+		cert = Certificate(host='example.com', extra_data={'tls_version': 'tls13'})
+		plain = Text.from_markup(cert.__rich__()).plain
+		self.assertIn('tls_version: tls13', plain)
+		bare = Text.from_markup(Certificate(host='example.com').__rich__()).plain
+		self.assertNotIn('tls_version', bare)
+
+	def test_httpx_puts_tls_handshake_in_extra_data(self):
+		from types import SimpleNamespace
+		from secator.output_types import Certificate
+		from secator.tasks.httpx import httpx
+		fake = SimpleNamespace(
+			_preprocess_url=lambda item: {'url': item['url']},
+			_techs={},
+			add_result=lambda *a, **kw: None,
+			_create_subdomain_from_tls_cert=lambda *a: iter(()),
+		)
+		item = {
+			'url': 'https://example.com',
+			'tls': {'host': 'example.com', 'tls_version': 'tls13', 'cipher': 'TLS_AES_128_GCM_SHA256', 'jarm_hash': ''},
+		}
+		certs = [r for r in httpx.on_json_loaded(fake, item) if isinstance(r, Certificate)]
+		self.assertEqual(len(certs), 1)
+		self.assertEqual(certs[0].extra_data, {'tls_version': 'tls13', 'cipher': 'TLS_AES_128_GCM_SHA256'})

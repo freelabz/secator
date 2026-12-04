@@ -7,10 +7,14 @@ from unittest import mock
 from celery import signals
 
 from secator import celery_signals
-from secator.ai import utils
-from secator.ai.tools import _runner
-from secator.ai.utils import _is_heavy_runner
+from secator.ai.interactivity import Tui
+from secator.ai.tools import runners
+from secator.ai.tools.base import ActionContext, Call
+from secator.ai.tools.pipeline import dispatch
+from secator.ai.tools.runners import _is_heavy_runner
 from secator.celery import app
+from secator.config import CONFIG
+from secator.output_types import Error, Info
 
 
 @app.task
@@ -22,13 +26,8 @@ class TestIsHeavyRunner(unittest.TestCase):
 
 	@contextmanager
 	def _cfg(self, profiles=('large', 'extra_large'), max_targets=10):
-		ai = utils.CONFIG.addons.ai
-		prev = ai.dispatch_profiles, ai.inline_max_targets
-		ai.dispatch_profiles, ai.inline_max_targets = list(profiles), max_targets
-		try:
+		with mock.patch.dict(CONFIG.addons.ai, {'dispatch_profiles': list(profiles), 'inline_max_targets': max_targets}):
 			yield
-		finally:
-			ai.dispatch_profiles, ai.inline_max_targets = prev
 
 	def test_workflow_always_dispatched(self):
 		with self._cfg():
@@ -58,9 +57,7 @@ class TestIsHeavyRunner(unittest.TestCase):
 			self.assertTrue(_is_heavy_runner('task', 'whois', {}, ['a', 'b']))
 
 	def test_chunk_size_override_is_honored(self):
-		real = utils.CONFIG
-		cfg = SimpleNamespace(addons=real.addons, tasks=SimpleNamespace(overrides={'httpx': {'input_chunk_size': 2}}))
-		with self._cfg(), mock.patch.object(utils, 'CONFIG', cfg), mock.patch('secator.runners._helpers.CONFIG', cfg):
+		with self._cfg(), mock.patch.dict(CONFIG.tasks.overrides, {'httpx': {'input_chunk_size': 2}}):
 			self.assertFalse(_is_heavy_runner('task', 'httpx', {}, ['a', 'b']))
 			self.assertTrue(_is_heavy_runner('task', 'httpx', {}, ['a', 'b', 'c']))
 
@@ -79,6 +76,10 @@ class TestIsHeavyRunner(unittest.TestCase):
 		with self._cfg(max_targets=3):
 			self.assertFalse(_is_heavy_runner('task', 'httpx', {}, ['a', 'b', 'c']))
 			self.assertTrue(_is_heavy_runner('task', 'httpx', {}, ['a', 'b', 'c', 'd']))
+
+	def test_a_string_target_is_one_target(self):
+		with self._cfg(max_targets=3):
+			self.assertFalse(_is_heavy_runner('task', 'httpx', {}, 'http://127.0.0.1:8080'))
 
 	def test_subagent_runs_inline(self):
 		with self._cfg(max_targets=1):
@@ -266,40 +267,33 @@ class TestWouldChunkParity(unittest.TestCase):
 						task_cls.runtime_chunk_attrs.__func__, Command.runtime_chunk_attrs.__func__)
 
 
-class TestRunRunnerDispatch(unittest.TestCase):
+class TestRunTaskDispatch(unittest.TestCase):
 
-	def _run(self, targets, in_worker=True, fail=False):
-		"""Drive _run_runner on a fake child; returns (generator, child runner, run_opts)."""
+	def _run(self, targets, in_worker=True, fail=False, **ctx_opts):
+		"""Drive run_task on a fake child, up to its card; returns (generator, child runner, run_opts)."""
 		child = mock.MagicMock(done=False, reports_folder=None)
 
 		def items():
-			yield 'x'
+			yield Info(message='x')
 			if fail:
 				raise RuntimeError('boom')
-			yield 'y'
+			yield Info(message='y')
 		child.__iter__.side_effect = lambda: items()
-		ctx = SimpleNamespace(
-			targets=targets, encryptor=None, dry_run=False, silent=True, subagent=False, sync=True,
-			verbose=False, isolated=False, dangerous=False, in_scope=None, out_of_scope=None,
-			permission_engine=None)
-		action = {'name': 'nmap', 'targets': targets}
-		patches = [
-			mock.patch.object(_runner, '_get_result_context', return_value={}),
-			mock.patch.object(_runner, '_child_preamble', return_value=({}, None)),
-			mock.patch.object(_runner, 'Task', mock.MagicMock(return_value=child)),
-			mock.patch('secator.celery.IN_WORKER', in_worker),
-		]
-		for p in patches:
+		task_cls = mock.MagicMock(return_value=child, get_task_class=runners.Task.get_task_class)
+		for p in (mock.patch.object(runners, 'Task', task_cls), mock.patch('secator.celery.IN_WORKER', in_worker)):
 			p.start()
 			self.addCleanup(p.stop)
-		gen = _runner._run_runner(action, ctx, 'task')
+		ctx = ActionContext(targets=targets, model='m', silent=True, **ctx_opts)
+		gen = dispatch(Call('run_task', {'name': 'nmap', 'targets': targets}), ctx)
 		next(gen)  # the runner card
-		return gen, child, _runner.Task.call_args.kwargs['run_opts']
+		child.sync = task_cls.call_args.kwargs['run_opts']['sync']
+		return gen, child, task_cls.call_args.kwargs['run_opts']
 
 	def test_wide_task_dispatched_in_worker(self):
 		gen, child, run_opts = self._run(['a', 'b'])
 		self.assertFalse(run_opts['sync'])
-		self.assertEqual(list(gen), ['x', 'y'])
+		self.assertFalse(run_opts['tty'])
+		self.assertEqual([item.message for item in gen], ['x', 'y'])
 		child.stop_celery_tasks.assert_not_called()
 
 	def test_single_target_runs_in_process(self):
@@ -310,6 +304,15 @@ class TestRunRunnerDispatch(unittest.TestCase):
 		_, _, run_opts = self._run(['a', 'b'], in_worker=False)
 		self.assertTrue(run_opts['sync'])
 
+	def test_child_gets_the_terminal_without_a_full_screen_display(self):
+		_, _, run_opts = self._run(['a'], in_worker=False)
+		self.assertTrue(run_opts['tty'])
+
+	def test_child_never_gets_the_terminal_of_a_full_screen_display(self):
+		"""The display reads the keys: a child asking on the terminal (sudo password) would freeze the session."""
+		_, _, run_opts = self._run(['a'], in_worker=False, backend=Tui())
+		self.assertFalse(run_opts['tty'])
+
 	def test_dispatched_child_revoked_when_parent_stops_following(self):
 		gen, child, _ = self._run(['a', 'b'])
 		next(gen)
@@ -318,9 +321,34 @@ class TestRunRunnerDispatch(unittest.TestCase):
 
 	def test_dispatched_child_revoked_on_error(self):
 		gen, child, _ = self._run(['a', 'b'], fail=True)
-		with self.assertRaises(RuntimeError):
-			list(gen)
+		items = list(gen)
+		self.assertIsInstance(items[-1], Error)
+		self.assertIn('boom', items[-1].message)
 		child.stop_celery_tasks.assert_called_once()
+
+	def test_runner_that_yields_after_it_is_interrupted_is_read_to_its_end(self):
+		"""A runner answers an interruption with its last results: closing it would be refused."""
+		drained = []
+
+		def stubborn():
+			try:
+				yield Info(message='x')
+				yield Info(message='y')
+			except BaseException:
+				yield Info(message='last results')
+				drained.append(True)
+
+		child = mock.MagicMock(done=False, reports_folder=None, sync=True, process=None)
+		child.__iter__.side_effect = stubborn
+		gen = runners.follow(child, ActionContext(targets=[], model='m'))
+		next(gen)
+		gen.close()   # no "generator ignored GeneratorExit"
+		self.assertEqual(drained, [True])
+
+	def test_in_process_child_is_not_revoked(self):
+		gen, child, _ = self._run(['a'], fail=True)
+		list(gen)
+		child.stop_celery_tasks.assert_not_called()
 
 
 class TestPostrunEagerChild(unittest.TestCase):

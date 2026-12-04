@@ -487,6 +487,39 @@ def render_yaml(data, dump_kwargs=None, **syntax_kwargs):
 	return Syntax(yaml_str, 'yaml', **opts)
 
 
+_ANSI_ESCAPE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+
+
+def strip_ansi(text):
+	"""Remove ANSI escape sequences (colours, cursor moves) from a string.
+
+	Args:
+		text (str): Text.
+
+	Returns:
+		str: Text without ANSI escape sequences.
+	"""
+	return _ANSI_ESCAPE.sub('', text)
+
+
+def strip_ansi_deep(value):
+	"""Remove ANSI escape sequences from every string of a nested dict / list structure.
+
+	Args:
+		value (Any): A string, a dict, a list, or any other value (returned as is).
+
+	Returns:
+		Any: The same structure without ANSI escape sequences.
+	"""
+	if isinstance(value, str):
+		return strip_ansi(value)
+	if isinstance(value, dict):
+		return {k: strip_ansi_deep(v) for k, v in value.items()}
+	if isinstance(value, list):
+		return [strip_ansi_deep(v) for v in value]
+	return value
+
+
 def rich_to_ansi(text):
 	"""Convert text formatted with rich markup to standard string.
 

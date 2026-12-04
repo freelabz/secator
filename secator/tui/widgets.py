@@ -13,7 +13,7 @@ from typing import NamedTuple
 from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import HorizontalGroup, Vertical, VerticalScroll
+from textual.containers import Horizontal, HorizontalGroup, Vertical, VerticalScroll
 from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import OptionList, SelectionList, Static, TextArea
@@ -1091,6 +1091,12 @@ class BackBar(Static):
 	"""Clickable bar shown while viewing a secondary (subagent) view; returns to main."""
 	def on_click(self) -> None:
 		self.app._show_main()
+
+
+class MetaBar(Horizontal):
+	"""The bar under the input; its content adapts to the width it gets."""
+	def on_resize(self, _event) -> None:
+		self.app._render_meta()
 
 
 class Grip(Static):

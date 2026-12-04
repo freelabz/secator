@@ -118,7 +118,7 @@ class TestMongoDBDriver(unittest.TestCase):
 		):
 			tool = TOOLS_BY_NAME[name]
 			for attempt in (1, 2):
-				out = list(tool.run({'action': tool.action, **args}, ctx))
+				out = list(tool.handle({'action': tool.action, **args}, ctx))
 				self.assertEqual([o.message for o in out if o._type == 'error'], [], f'{name} (run {attempt})')
 
 		engine = self._engine()
@@ -154,7 +154,7 @@ class TestMongoDBDriver(unittest.TestCase):
 
 		def run(name, **args):
 			tool = TOOLS_BY_NAME[name]
-			return list(tool.run({'action': tool.action, **args}, ctx))
+			return list(tool.handle({'action': tool.action, **args}, ctx))
 
 		# update_finding: $set on an existing doc, non-UTC offset / epoch / $date inputs -> UTC BSON dates.
 		target = datetime(2026, 11, 21, 20, 10, 23, tzinfo=utc)

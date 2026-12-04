@@ -6,17 +6,25 @@ from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
 	from secator.ai.prompts import (
-		SYSTEM_SCAN,
-		SYSTEM_CHAT,
-		SYSTEM_EXPLOIT,
-		SYSTEM_MONITOR,
 		MODES,
 		get_system_prompt,
 		get_mode_config,
 		format_tool_result,
 		format_continue,
 		build_scope_section,
+		load_prompt,
+		tool_matches_mode,
 	)
+	from secator.ai.tools import TOOLS
+
+	SYSTEM_SCAN, SYSTEM_CHAT, SYSTEM_EXPLOIT, SYSTEM_MONITOR = (
+		MODES[m]["system_prompt"] for m in ("scan", "chat", "exploit", "monitor"))
+	COMMON_RULES = load_prompt("constraints/common.md")
+
+
+def mode_actions(mode):
+	"""The actions of the built-in tools a mode exposes."""
+	return {t.action for t in TOOLS if tool_matches_mode(t.name, MODES[mode]["tools"], external=t.external)}
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -237,8 +245,8 @@ class TestPrompts(unittest.TestCase):
 	# === Reference builders ===
 
 	def test_build_tasks_reference_format(self):
-		from secator.ai.prompts import build_tasks_reference
-		result = build_tasks_reference()
+		from secator.ai.prompts import build_runner_reference
+		result = build_runner_reference('task')
 		lines = result.strip().split('\n')
 		self.assertTrue(len(lines) > 0)
 		first_line = lines[0]
@@ -246,13 +254,13 @@ class TestPrompts(unittest.TestCase):
 		self.assertGreaterEqual(len(parts), 4, f"Expected 4+ parts (name|desc|tags|opts[|meta:...]), got: {first_line}")
 
 	def test_build_tasks_reference_includes_ai(self):
-		from secator.ai.prompts import build_tasks_reference
-		result = build_tasks_reference()
+		from secator.ai.prompts import build_runner_reference
+		result = build_runner_reference('task')
 		self.assertIn('ai|', result)
 
 	def test_build_workflows_reference_format(self):
-		from secator.ai.prompts import build_workflows_reference
-		result = build_workflows_reference()
+		from secator.ai.prompts import build_runner_reference
+		result = build_runner_reference('workflow')
 		if result:
 			lines = result.strip().split('\n')
 			first_line = lines[0]
@@ -316,11 +324,11 @@ class TestPrompts(unittest.TestCase):
 		outcome with add_note, corrects a changed finding (update_finding), retires a gone one
 		(mark_vuln_false_positive) or closes a remediated exploited vuln (mark_vuln_fixed) — but it
 		never runs tasks/workflows, adds findings, exploits, or self-escalates."""
-		actions = MODES["monitor"]["allowed_actions"]
+		actions = mode_actions("monitor")
 		self.assertEqual(
 			set(actions),
 			{"query", "shell", "mark_vuln_false_positive", "mark_vuln_fixed",
-			 "update_finding", "add_note", "stop"})
+			 "update_finding", "add_note", "check_background_jobs", "cancel_background_job", "stop"})
 		for a in ["task", "workflow", "add_finding", "mark_vuln_exploited",
 		          "mark_vuln_exploit_failed", "subagent", "change_mode"]:
 			self.assertNotIn(a, actions)
@@ -340,12 +348,11 @@ class TestPrompts(unittest.TestCase):
 		self.assertIn("monitor", MODES)
 
 	def test_exploit_mode_config_has_correct_allowed_actions(self):
-		exploit_config = MODES["exploit"]
 		# "query" is included so the model can pull existing exploit intel before
 		# exploiting; `stop` ends the turn / asks (confirm before a state-changing
 		# action / hand back after a PoC). Subset check (not an
 		# exact list) so adding tools doesn't break this.
-		actions = exploit_config["allowed_actions"]
+		actions = mode_actions("exploit")
 		for a in ["task", "workflow", "shell", "query", "add_finding",
 		          "mark_vuln_exploited", "mark_vuln_false_positive", "mark_vuln_exploit_failed",
 		          "update_finding", "stop"]:
@@ -357,15 +364,13 @@ class TestPrompts(unittest.TestCase):
 		self.assertEqual(exploit_config["max_iterations"], 5)
 
 	def test_scan_mode_config_has_correct_allowed_actions(self):
-		scan_config = MODES["scan"]
-		actions = scan_config["allowed_actions"]
+		actions = mode_actions("scan")
 		for a in ["task", "workflow", "shell", "query", "add_finding",
 		          "mark_vuln_exploited", "mark_vuln_false_positive", "stop"]:
 			self.assertIn(a, actions)
 
 	def test_chat_mode_config_has_correct_allowed_actions(self):
-		chat_config = MODES["chat"]
-		actions = chat_config["allowed_actions"]
+		actions = mode_actions("chat")
 		# Chat is strictly read-only: read (query), gather read-only context (fetch_url,
 		# web_search, list_runners), plan (update_plan), delegate a same-mode helper
 		# (subagent), stop. `change_mode` lets an AUTO-resolved chat turn self-escalate — it
@@ -375,7 +380,7 @@ class TestPrompts(unittest.TestCase):
 		self.assertEqual(
 			set(actions),
 			{"query", "fetch_url", "web_search", "list_runners", "get_runner", "update_plan",
-			 "subagent", "change_mode", "stop"},
+			 "subagent", "check_background_jobs", "cancel_background_job", "change_mode", "stop"},
 		)
 		for a in ["shell", "task", "workflow", "add_finding", "update_finding", "stop_runner",
 		          "mark_vuln_exploited", "mark_vuln_false_positive", "mark_vuln_exploit_failed"]:
@@ -413,7 +418,6 @@ class TestPrompts(unittest.TestCase):
 	def test_common_rules_has_xml_tags(self):
 		"""COMMON_RULES holds the UNIVERSAL blocks (safe for read-only chat too).
 		The run_*/shell-specific blocks live in runners.txt now (scan/exploit only)."""
-		from secator.ai.prompts import COMMON_RULES, load_prompt
 		self.assertIn("<tool_calling>", COMMON_RULES)
 		self.assertIn("<response_style>", COMMON_RULES)
 		self.assertIn("<encrypted_data>", COMMON_RULES)
@@ -475,7 +479,6 @@ class TestPrompts(unittest.TestCase):
 
 	def test_common_rules_has_no_shouting(self):
 		"""COMMON_RULES should not have excessive ALL CAPS directives."""
-		from secator.ai.prompts import COMMON_RULES
 		# Aggressive NEVER/ALWAYS at start of sentences should be toned down
 		self.assertNotIn("NEVER INVENT", COMMON_RULES)
 		self.assertNotIn("ALWAYS provide", COMMON_RULES)
@@ -499,9 +502,9 @@ class TestPrompts(unittest.TestCase):
 
 	def test_rendered_prompts_have_no_phantom_run_query_tool(self):
 		"""Examples must call the real query_workspace tool, never a phantom run_query (D1)."""
-		from secator.ai.tools import TOOL_ACTION_MAP
-		self.assertEqual(TOOL_ACTION_MAP["query_workspace"], "query")
-		self.assertNotIn("run_query", TOOL_ACTION_MAP)
+		from secator.ai.tools import TOOLS_BY_NAME
+		self.assertEqual(TOOLS_BY_NAME["query_workspace"].action, "query")
+		self.assertNotIn("run_query", TOOLS_BY_NAME)
 		for mode in ("scan", "chat", "exploit", "monitor"):
 			prompt = get_system_prompt(mode)
 			self.assertNotIn("run_query", prompt, f"phantom run_query in {mode!r} prompt")
@@ -511,7 +514,7 @@ class TestPrompts(unittest.TestCase):
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestIsolationPrompts(unittest.TestCase):
 	"""Isolation is a run setting: with --isolated, run_shell already runs in the per-run
-	sandbox container (secator.ai.tools.runners). The <shell_environment> block is picked
+	sandbox container (secator.ai.tools.shell). The <shell_environment> block is picked
 	from that runtime state (sandbox vs host), with the sandbox image from config and its
 	package manager derived from the image name."""
 
@@ -521,12 +524,13 @@ class TestIsolationPrompts(unittest.TestCase):
 		with patch("secator.ai.context.load_context_blocks", return_value=[]):
 			if image is None:
 				return get_system_prompt(mode, workspace_path="/tmp/ws", isolated=isolated)
-			with patch("secator.ai.tools._sandbox._sandbox_image", return_value=image):
+			with patch("secator.ai.tools.shell._sandbox_image", return_value=image):
 				return get_system_prompt(mode, workspace_path="/tmp/ws", isolated=isolated)
 
 	@staticmethod
 	def _block(prompt):
-		return "Shell isolation" + prompt.split("<shell_environment>\nShell isolation", 1)[1].split("\n</shell_environment>", 1)[0]
+		block = prompt.split("<shell_environment>\nShell isolation", 1)[1].split("\n</shell_environment>", 1)[0]
+		return "Shell isolation" + block
 
 	def test_guardrails_has_no_container_retry_hint(self):
 		from secator.ai.prompts import load_prompt
@@ -573,8 +577,8 @@ class TestIsolationPrompts(unittest.TestCase):
 
 	def test_sandbox_error_string_matches_run_shell(self):
 		import inspect
-		from secator.ai.tools import runners
-		self.assertIn("could not start isolation container", inspect.getsource(runners))
+		from secator.ai.tools import shell
+		self.assertIn("[sandbox error] could not start isolation container", inspect.getsource(shell))
 
 	def test_package_manager_variants(self):
 		"""The default image (Alpine, unprivileged `secator` user with sudo for `apk add`) gets
@@ -671,7 +675,6 @@ class TestScopeInPrompt(unittest.TestCase):
 		self.assertIn("hostname", section)
 		self.assertIn("not its resolved IP", section)
 
-
 	def test_current_mode_banner_is_programmatic(self):
 		"""Every mode's rendered prompt starts with a registry-derived current-mode
 		statement, so the model always knows its mode. Adding a mode to MODES gets this
@@ -683,7 +686,7 @@ class TestScopeInPrompt(unittest.TestCase):
 			self.assertIn(f"operating in {m.upper()} mode", prompt)
 		# programmatic: a mode name not in MODES still yields a correct banner.
 		banner = build_mode_banner("monitor", {"description": "re-verify the attack surface",
-		                                        "allowed_actions": ["query", "stop"]})
+		                                       "tools": ["query_workspace", "stop"]})
 		self.assertIn("operating in MONITOR mode", banner)
 		self.assertIn("re-verify the attack surface", banner)
 		# no change_mode in that mode -> no change_mode hint
@@ -713,7 +716,7 @@ class TestScopeInPrompt(unittest.TestCase):
 class TestContributeMode(unittest.TestCase):
 	"""The contribute mode prompt: library-enabled, WORKS in the isolated sandbox (secator is
 	installed there), reproducible-test + lab + memory-handoff + security guidance present, the
-	deliverable branches local-vs-hosted, and the parallel-subagent block strips for subagents."""
+	deliverable depends on where the run is, and the parallel-subagent block strips for subagents."""
 
 	def test_contribute_prompt_builds_fully(self):
 		from secator.ai.prompts import get_system_prompt
@@ -732,15 +735,15 @@ class TestContributeMode(unittest.TestCase):
 		self.assertIn("Memory limit", p)               # memory/OOM hand-off (real run_shell wording)
 		self.assertIn("PUBLIC", p)                     # never leak confidential/org data
 
-	def test_contribute_deliverable_branches_local_vs_hosted(self):
+	def test_contribute_deliverable_depends_on_a_local_front_end(self):
 		from secator.ai.prompts import build_contribute_deliverable
-		from secator.ai.interactivity import CLIBackend, AutoBackend
-		# Local CLI/TUI: can fork + open the PR.
-		self.assertIn("OFFER to fork", build_contribute_deliverable(CLIBackend()))
-		# Non-interactive / hosted: inline files only, no PR attempt.
-		hosted = build_contribute_deliverable(AutoBackend())
-		self.assertNotIn("OFFER to fork", hosted)
-		self.assertIn("CANNOT open a PR", hosted)
+		from secator.ai.interactivity import Cli, Frontend
+		# A local front end: can fork + open the PR.
+		self.assertIn("OFFER to fork", build_contribute_deliverable(Cli()))
+		# Not on the user's machine: inline files only, no PR attempt.
+		elsewhere = build_contribute_deliverable(Frontend())
+		self.assertNotIn("OFFER to fork", elsewhere)
+		self.assertIn("CANNOT open a PR", elsewhere)
 
 	def test_contribute_subagent_strips_delegation(self):
 		from secator.ai.prompts import get_system_prompt
@@ -905,23 +908,22 @@ class TestSessionContext(unittest.TestCase):
 	def test_package_manager_override(self):
 		# SECATOR_PACKAGE_MANAGER forces the package manager shown to the model.
 		from secator.ai import prompts
-		prompts._SHELL_ENV_CACHE.clear()
+		prompts._host_shell_env.cache_clear()
 		with patch.dict("os.environ", {"SECATOR_PACKAGE_MANAGER": "apk"}):
 			blk = prompts.build_session_context(isolated=False)
-		prompts._SHELL_ENV_CACHE.clear()
+		prompts._host_shell_env.cache_clear()
 		self.assertIn("Package manager: apk — install packages with `apk add --no-cache <pkg>`.", blk)
 
 	# --- sudo status branches (no real sudo call) ---
 
 	def _sudo_lines(self, *, euid=1000, which="/usr/bin/sudo", rc=1, configured=""):
 		from secator.ai import prompts
-		import types
-		fake_cfg = types.SimpleNamespace(security=types.SimpleNamespace(sudo_password=configured))
+		from secator.config import CONFIG
 		with patch("os.geteuid", return_value=euid, create=True), \
 		     patch("shutil.which", return_value=which), \
-		     patch("secator.config.CONFIG", fake_cfg), \
+		     patch.dict(CONFIG.security, {"sudo_password": configured}), \
 		     patch("subprocess.run", return_value=type("R", (), {"returncode": rc})()):
-			return "\n".join(prompts._sudo_status_lines())
+			return prompts._sudo_status()
 
 	def test_sudo_root(self):
 		self.assertIn("running as root", self._sudo_lines(euid=0))
@@ -1053,19 +1055,6 @@ class TestModeToolPatterns(unittest.TestCase):
 		self.assertTrue(ex("run_shell", ["*", "!run_*"]))
 		self.assertFalse(ex("run_task", ["*"]))
 		self.assertFalse(ex("query_workspace", ["*", "!change_mode"]))
-
-	def test_patterns_match_allowed_actions(self):
-		"""The declared `tools:` globs resolve (over the real tool registry) to exactly each
-		mode's allowed_actions — the consistency guard that keeps the single source of truth
-		(frontmatter `tools:`) and the authz mirror (allowed_actions) from drifting apart."""
-		from secator.ai.tools import TOOLS
-		from secator.ai.prompts import MODES, tool_matches_mode
-		name2action = {t.name: t.action for t in TOOLS}
-		names = [t.name for t in TOOLS]
-		for mode, cfg in MODES.items():
-			exposed = {n for n in names if tool_matches_mode(n, cfg["tools"], external=False)}
-			actions = {name2action[n] for n in exposed}
-			self.assertEqual(actions, set(cfg["allowed_actions"]), f"{mode}: tools globs != allowed_actions")
 
 	def test_every_include_pattern_matches_a_known_tool(self):
 		"""Validation: a mode include pattern that matches no known tool is a bug."""

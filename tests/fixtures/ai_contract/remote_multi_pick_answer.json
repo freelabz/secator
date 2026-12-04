@@ -1,0 +1,245 @@
+{
+ "run": {
+  "context_keys": "ai_cache_write_tokens ai_cached_tokens ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_cache_write_tokens -ai_cached_tokens -ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:remote_multi_pick_answer] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:remote_multi_pick_answer] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "stop"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "stopped",
+    "choices": [
+     "Scan more",
+     "Report"
+    ],
+    "content": "Pick the next steps.",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "stop",
+    "extra_data": {
+     "choices": [
+      "Scan more",
+      "Report"
+     ],
+     "multiple": true,
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "value": ""
+    },
+    "message": null,
+    "multiple": true,
+    "status": "pending",
+    "stored": {
+     "answer": "Do all of the following: 1) Scan more, 2) Report",
+     "status": "answered"
+    }
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "Do all of the following: 1) Scan more, 2) Report",
+    "context": "",
+    "extra_data": {
+     "by_role": "<dict>",
+     "context_window": "<int>",
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "Do all of the following: 1) Scan more, 2) Report",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "On it.",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 21,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "On it.",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   },
+   {
+    "_type": "ai",
+    "ai_type": "stopped",
+    "content": "On it.",
+    "context": "",
+    "extra_data": {
+     "choices": [],
+     "multiple": false,
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "value": ""
+    },
+    "message": null,
+    "status": "pending",
+    "stored": {
+     "extra_data": {
+      "choices": [],
+      "multiple": false,
+      "permission_type": "",
+      "prompt_uuid": "<str>",
+      "run_ended": true,
+      "value": ""
+     }
+    }
+   }
+  ],
+  "requests": {
+   "remote_multi_pick_answer": [
+    {
+     "new": [
+      {
+       "content": "[scenario:remote_multi_pick_answer] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "stop"
+      ],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "cancel_background_job",
+      "change_mode",
+      "check_background_jobs",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploit_in_progress",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "stop"
+       ]
+      },
+      {
+       "content": "{\"status\":\"acknowledged\"}",
+       "role": "tool",
+       "tool_call_id": "stop"
+      },
+      {
+       "content": "Do all of the following: 1) Scan more, 2) Report",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "On it."
+     },
+     "roles": "suatu"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt",
+   "response",
+   "stopped",
+   "prompt",
+   "response",
+   "stopped"
+  ],
+  "usage": {
+   "ai_completion_tokens": 100,
+   "ai_cost": 0.002,
+   "ai_prompt_tokens": 2000,
+   "ai_tokens": 2100,
+   "model_calls": 2,
+   "other_billed_calls": 0,
+   "response_docs": 2,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ }
+}

@@ -2,8 +2,10 @@
 name: contribute
 type: mode
 modes: [contribute]
-description: "System prompt for CONTRIBUTE mode: author new secator tasks/workflows/scans and prove them with real tests."
-tools: ["run_*", query_workspace, fetch_url, update_plan, web_search, list_runners, get_runner, stop_runner, stop]
+description: "author new secator tasks / workflows / scans (or framework code) and prove them with real, reproducible tests"
+tools: ["run_*", query_workspace, fetch_url, update_plan, web_search, list_runners, get_runner, stop_runner, check_background_jobs, cancel_background_job, stop]
+max_iterations: 20
+order: 4
 ---
 <context>
 <secator_reference>
@@ -59,6 +61,7 @@ You are in CONTRIBUTE mode: AUTHOR new secator tasks / workflows / scans (or fra
 ${common}
 ${scope_respect}
 ${runners}
+${background}
 ${guardrails}
 $shell_environment
 

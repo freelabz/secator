@@ -36,7 +36,7 @@ class TestAiTuiQuitReports(unittest.TestCase):
 		import click.testing
 		from secator.cli import cli
 		from secator.rich import console
-		from secator.tasks.ai import ai as AiTask
+		from secator.ai.interactivity import Tui
 		from secator.tui.ai import AITUI
 		asked, released = threading.Event(), threading.Event()
 		app_run = AITUI.run
@@ -45,6 +45,10 @@ class TestAiTuiQuitReports(unittest.TestCase):
 		def wait_for_user(*args, **kwargs):
 			asked.set()
 			released.wait(30)
+
+		def wait_for_answer(*args, **kwargs):
+			yield from ()
+			wait_for_user()
 
 		def run_and_quit(app):
 			def quit_app():
@@ -55,11 +59,10 @@ class TestAiTuiQuitReports(unittest.TestCase):
 
 		with ExitStack() as stack:
 			for p in [
-				mock.patch('secator.tasks.ai.call_llm', side_effect=AssertionError('no LLM call expected')),
-				mock.patch.object(AiTask, '_verify_model', lambda self: iter(())),
-				mock.patch.object(AiTask, '_prompt_and_redetect', wait_for_user),
-				mock.patch('secator.ai.interactivity.TUIBackend.get_initial_prompt', wait_for_user),
-				mock.patch('secator.tasks.ai.pick_session_via_backend', lambda backend, sessions, **k: sessions[0]),
+				mock.patch('secator.ai.agent.call_llm', side_effect=AssertionError('no LLM call expected')),
+				mock.patch.object(Tui, 'ask', wait_for_answer),
+				mock.patch.object(Tui, 'initial_prompt', wait_for_user),
+				mock.patch.object(Tui, 'pick_session', lambda self, sessions: sessions[0]),
 				mock.patch.object(AITUI, 'run', run_and_quit),
 				mock.patch.object(click.testing._NamedTextIOWrapper, 'isatty', return_value=True, create=True),
 			]:

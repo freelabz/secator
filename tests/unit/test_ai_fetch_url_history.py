@@ -3,7 +3,7 @@ import unittest
 from secator.definitions import ADDONS_ENABLED
 
 if ADDONS_ENABLED['ai']:
-	from secator.ai.tools.web import is_safe_public_url, _ip_is_public
+	from secator.ai.tools.web import url_refusal, _ip_is_public
 	from secator.ai.runner_history import summarize_runner, filter_runners
 	import ipaddress
 
@@ -17,9 +17,8 @@ class TestFetchUrlSSRF(unittest.TestCase):
 		self.assertFalse(_ip_is_public(ipaddress.ip_address('100.100.100.200')))
 		self.assertFalse(_ip_is_public(ipaddress.ip_address('100.64.0.1')))
 
-	def test_is_safe_public_url_rejects_cgnat(self):
-		ok, reason = is_safe_public_url('http://100.100.100.200/')
-		self.assertFalse(ok)
+	def test_url_refusal_rejects_cgnat(self):
+		self.assertIn('blocked to prevent SSRF', url_refusal('http://100.100.100.200/'))
 
 	def test_link_local_and_metadata_rejected(self):
 		self.assertFalse(_ip_is_public(ipaddress.ip_address('169.254.169.254')))
@@ -33,8 +32,7 @@ class TestFetchUrlSSRF(unittest.TestCase):
 		self.assertTrue(_ip_is_public(ipaddress.ip_address('8.8.8.8')))
 
 	def test_non_http_scheme_rejected(self):
-		ok, _ = is_safe_public_url('file:///etc/passwd')
-		self.assertFalse(ok)
+		self.assertIn('http/https only', url_refusal('file:///etc/passwd'))
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')

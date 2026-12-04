@@ -612,6 +612,16 @@ class TestCeleryResultExtended(unittest.TestCase):
 		from secator.config import CONFIG
 		self.assertEqual(app.conf.result_extended, CONFIG.celery.result_extended)
 
+	def test_app_is_current_in_every_thread(self):
+		"""A result read in any thread goes through this app's backend, not Celery's default app."""
+		import threading
+		from celery import current_app
+		seen = []
+		thread = threading.Thread(target=lambda: seen.append(current_app._get_current_object()))
+		thread.start()
+		thread.join()
+		self.assertEqual(seen, [app])
+
 	def test_runner_init_does_not_touch_mongodb(self):
 		"""Prior results are added as-is: building a runner never imports the mongodb hooks, so an
 		unreachable MongoDB cannot fail a run that does not use the mongodb driver."""

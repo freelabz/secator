@@ -71,13 +71,13 @@ def _write_store(rng, path, n):
 
 def _reference(reports_dir, workspace, query):
 	"""The plain reference: parse every line, keep each _uuid's latest record (at its position),
-	then match; first runner dir read wins on a _uuid seen in several dirs."""
+	then match; on a _uuid seen in several dirs the oldest (lowest numbered) runner dir wins."""
 	out, seen = [], set()
 	ws = Path(reports_dir) / workspace
 	for runner_type in ['tasks', 'workflows', 'scans']:
 		if not (ws / runner_type).exists():
 			continue
-		for d in (ws / runner_type).iterdir():
+		for d in sorted((ws / runner_type).iterdir(), key=lambda d: (len(d.name), d.name)):
 			parsed = []
 			for line in (d / 'results.ndjson').read_bytes().splitlines():
 				try:

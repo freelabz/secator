@@ -1,0 +1,248 @@
+"""Background jobs: calls admitted like any other, then run in a thread while the agent goes on."""
+import threading
+import time
+from dataclasses import dataclass, field, replace
+
+from secator.ai.tools.base import BaseTool, ToolError, _function, _param, lookup, result_context
+from secator.config import CONFIG
+from secator.output_types import Ai, Error, OutputType
+
+RUNNING, DONE, FAILED, CANCELLED, LOST = "running", "done", "failed", "cancelled", "lost"
+_JOIN_TIMEOUT = 10   # seconds a cancel gives its jobs to unwind
+ENDED = (
+	"A background job ended while you waited. Read it with check_background_jobs and report what it found, "
+	"cancel the jobs you no longer need, then go on or stop.")
+
+
+@dataclass
+class Job:
+	"""One background call and what it produced so far."""
+	id: str
+	call: object
+	status: str = RUNNING
+	started: float = field(default_factory=time.monotonic)
+	ended: float = 0
+	items: list = field(default_factory=list)
+	drained: int = 0          # items passed on to the run's stream
+	read: int = 0             # items the model read
+	recorded: str = ""        # status of the last record stored
+	seen: bool = False        # the model read it after it ended: it leaves the status block
+	announced: bool = False   # a run with nobody to answer gave the model a turn for its end
+	thread: threading.Thread = None
+
+	@property
+	def running(self):
+		return self.status == RUNNING
+
+	def line(self):
+		"""One line of the status block."""
+		elapsed = int((self.ended or time.monotonic()) - self.started)
+		unread = len(self.items) - self.read
+		return (f"{self.id} [{self.status}, {elapsed}s] {lookup(self.call.name).label(self.call)} - "
+		        f"{self.call.description}" + (f" ({unread} unread item(s))" if unread else ""))
+
+	def record(self, context, content=""):
+		"""The ``background_job`` item of the job as it stands."""
+		return Ai(content=content or f"Background job {self.line()}", ai_type="background_job", _context=context,
+		          extra_data={"job_id": self.id, "status": self.status, "tool": self.call.name,
+		                      "description": self.call.description})
+
+
+class Jobs:
+	"""The background jobs of one run."""
+
+	def __init__(self):
+		self.limit = CONFIG.addons.ai.background_max_jobs
+		self.jobs = {}
+		self.lost = ""        # note about the jobs of an earlier run that never ended, until the model answers it
+		self.lock = threading.Lock()   # the calls of a batch submit and read from their own threads
+
+	def running(self):
+		return [job for job in self.jobs.values() if job.running]
+
+	def _unannounced(self):
+		return [job for job in self.jobs.values() if not job.running and not job.seen and not job.announced]
+
+	def pending(self):
+		"""Whether a run with nobody to answer has jobs to wait for or to report."""
+		return bool(self.running() or self._unannounced())
+
+	def submit(self, call, ctx):
+		"""Start an admitted call as a job; yields its first record, which is the call's result."""
+		with self.lock:
+			if len(self.running()) >= self.limit:
+				raise ToolError(
+					f"Too many background jobs running ({len(self.running())}/{self.limit}). Cancel one you no longer "
+					"need with cancel_background_job, run this call in the foreground (background=false), or start it "
+					"once a job has ended.")
+			job_id = f"bg-{len(self.jobs) + 1}"
+			job = Job(job_id, call, recorded=RUNNING)
+			# Quiet, and out of any batch: the job outlives the turn that started it. Set before the job is
+			# published, so a cancel that finds the job finds its thread.
+			job.thread = threading.Thread(
+				target=self._work, args=(job, replace(ctx, silent=True, in_batch=False)), name=f"secator-ai-{job.id}",
+				daemon=True)
+			self.jobs[job_id] = job
+		started = job.record(result_context(call, ctx), (
+			f"Started background job {job.id}: {lookup(call.name).label(call)}. It runs while you go on; read its "
+			f"results with check_background_jobs(job_ids=['{job.id}'])."))
+		job.thread.start()
+		yield started
+
+	def _work(self, job, ctx):
+		from secator.ai.tools.pipeline import _items
+		if not job.running:  # cancelled before it started
+			return
+		tool = lookup(job.call.name)
+		try:
+			# Read to its end even once cancelled: a stopped child still ends, and stores, its final state.
+			for item in _items(tool.run, tool, job.call, ctx):
+				job.items.append(item)
+		finally:
+			failed = job.call.failed or any(isinstance(item, Error) for item in job.items)
+			if job.running:
+				job.status = FAILED if failed else DONE
+			job.ended = job.ended or time.monotonic()
+
+	def cancel(self, job_ids, ctx):
+		"""Stop running jobs and wait (bounded) for their threads to end."""
+		from secator.ai.tools.runners import stop_children
+		jobs = [job for job in map(self.jobs.get, job_ids) if job is not None and job.running]
+		for job in jobs:
+			job.status, job.ended = CANCELLED, time.monotonic()
+		deadline = time.monotonic() + _JOIN_TIMEOUT
+		# Again until the thread ends: a child the call starts just now is not yet there to stop.
+		while time.monotonic() < deadline and any(job.thread.is_alive() for job in jobs):
+			for job in jobs:
+				stop_children(ctx, job.call.id)
+				job.thread.join(0.2)
+
+	def cancelled(self, call):
+		"""Whether the job running this call was cancelled."""
+		return any(job.call is call and job.status == CANCELLED for job in list(self.jobs.values()))
+
+	def read(self, job, ctx):
+		"""What the model has not read of a job; a job read after it ended leaves the status block."""
+		from secator.ai.tools.pipeline import _reads
+		with self.lock:
+			ended = not job.running  # before the items: a job ends after its last item
+			new = job.items[job.read:]
+			job.read += len(new)
+			job.seen = job.seen or ended
+		return [item for item in new if _reads(item, ctx)]
+
+	def drain(self, ctx):
+		"""Pass on what the jobs produced since the last drain, then a record of each job whose status changed."""
+		from secator.ai.tools.pipeline import _keep, as_dicts
+		seen = len(ctx.results)
+		for job in list(self.jobs.values()):
+			new = job.items[job.drained:]
+			job.drained += len(new)
+			for item in new:
+				if _keep(job.call, item, ctx):
+					yield item
+			if job.recorded != job.status:
+				job.recorded = job.status
+				yield job.record(result_context(job.call, ctx))
+		as_dicts(ctx.results, seen)
+
+	def wait(self, pause):
+		"""Wait until a job ends, unless one already ended that the model was not told about."""
+		while self.running() and not self._unannounced():
+			pause(1)
+		for job in self._unannounced():
+			job.announced = True
+
+	def close(self, ctx):
+		"""The run ends: its running jobs are cancelled, and what they produced is stored."""
+		self.cancel([job.id for job in self.running()], ctx)
+		for item in self.drain(ctx):
+			ctx.emit(item)
+
+	def lose(self, docs, ctx):
+		"""Record as lost the jobs an earlier run started and never saw end; the model is told until it answers."""
+		if not docs:
+			return
+		lines = []
+		for doc in docs:
+			extra, context = doc.get("extra_data") or {}, doc.get("_context") or {}
+			ctx.emit(Ai(content=f"Background job {extra.get('job_id')} lost: the run that started it ended first",
+			            ai_type="background_job", extra_data={**extra, "status": LOST}, _context={
+				            key: context[key] for key in ("tool_call_id", "tool_call_name") if key in context}))
+			lines.append(f"- {extra.get('job_id')} {extra.get('tool')} - {extra.get('description')} "
+			             f"(tool_call_id {context.get('tool_call_id')})")
+		self.lost = (
+			"<lost_background_jobs>\nThe run that started these background jobs ended before they did; this run "
+			"does not track them:\n" + "\n".join(lines) + "\nWhat they produced is stored: read it with "
+			"query_workspace and {\"_context.tool_call_id\": \"<id>\"}. A job dispatched to a worker may still run: "
+			"check with list_runners or get_runner before you run it again.\n</lost_background_jobs>")
+
+	def status(self):
+		"""The block the model gets at the start of each turn about the jobs it has not read to their end."""
+		jobs = [job for job in self.jobs.values() if not job.seen]
+		ended = [job.id for job in jobs if not job.running]
+		if not jobs:
+			return self.lost
+		block = "<background_jobs>\n" + "\n".join(job.line() for job in jobs) + "\n"
+		if ended:
+			block += (f"ENDED since you last read them: {', '.join(ended)}. Read them with check_background_jobs "
+			          "now, then tell the user in your message what each one found, with your analysis. Never let a "
+			          "job end unreported.\n")
+		block += ("Do not comment on jobs still running. Read results with check_background_jobs; stop a job you no "
+		          "longer need with cancel_background_job.\n</background_jobs>")
+		return "\n\n".join(filter(None, (self.lost, block)))
+
+
+def _registry(ctx):
+	if ctx.jobs is None:
+		raise ToolError("Background jobs are not available in this run.")
+	return ctx.jobs
+
+
+class CheckBackgroundJobs(BaseTool):
+	name = "check_background_jobs"
+	auto_allow = untrusted = True
+	schema = _function("check_background_jobs", (
+		"Check your background jobs (calls made with background=true, and subagents). Returns each job's status and "
+		"what it produced SINCE YOUR LAST CHECK (partial results while it runs; a subagent's handback once it "
+		"ended). It never waits: the status of your jobs is shown at the start of each turn. "
+		"Example: check_background_jobs(job_ids=['bg-1'])."
+	), {"job_ids": _param("array", "Job ids to check (e.g. ['bg-1']). Omit to check every job.", items={
+		"type": "string"})}, [])
+
+	def empty_result(self, call):
+		return "No background jobs."
+
+	def run(self, call, ctx):
+		jobs = _registry(ctx)
+		ids = call.get("job_ids") or list(jobs.jobs)
+		ids = [ids] if isinstance(ids, str) else ids
+		unknown = [i for i in ids if i not in jobs.jobs]
+		if unknown:
+			yield Error(message=f"Unknown background job(s): {unknown}. Jobs live as long as the run that started "
+			                    "them; what they stored can be read with query_workspace.")
+		context = {**result_context(call, ctx), "ai_query_result": True}
+		for job in (jobs.jobs[i] for i in ids if i in jobs.jobs):
+			items = jobs.read(job, ctx)
+			yield job.record(context)
+			for item in items:
+				item = item.toDict() if isinstance(item, OutputType) else dict(item)
+				yield {**item, "_context": {**(item.get("_context") or {}), **context}}
+
+
+class CancelBackgroundJob(BaseTool):
+	name = "cancel_background_job"
+	auto_allow = True
+	schema = _function("cancel_background_job", (
+		"Cancel a running background job (e.g. a server you no longer need, or a scan that is no longer useful). "
+		"What it already produced stays stored. Example: cancel_background_job(job_id='bg-2')."
+	), {"job_id": _param("string", "The job id to cancel (e.g. 'bg-2').")}, ["job_id"])
+
+	def run(self, call, ctx):
+		jobs, job_id = _registry(ctx), call.get("job_id", "")
+		if job_id not in jobs.jobs:
+			raise ToolError(f"Unknown background job {job_id!r}.")
+		jobs.cancel([job_id], ctx)
+		job = jobs.jobs[job_id]
+		job.seen = True  # the model ended it: nothing left to report
+		yield job.record({**result_context(call, ctx), "ai_query_result": True})

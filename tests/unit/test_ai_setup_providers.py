@@ -7,7 +7,7 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from secator.config import CONFIG
-from secator.ai import utils as u
+from secator.ai import setup as u
 
 
 class TestNormalizeApiBase:
@@ -436,6 +436,70 @@ class TestSetupWizard:
 		with patch.object(u, 'console', rec):
 			u._print_models(['openai/weird[/]id', 'openai/[bold]x'])
 		assert 'weird[/]id' in rec.export_text()
+
+
+class TestModelPaging:
+	"""`+` pages through a long model list; numbers continue across pages."""
+
+	MODELS = [f'openai/m-{i:03d}' for i in range(1, 60)]  # 59 rows: one full page + 19
+
+	def _pick(self, answers, models=None, **kwargs):
+		from rich.console import Console
+		rec = Console(record=True, width=150)
+		with patch.object(u, 'console', rec), patch('rich.prompt.Prompt.ask', side_effect=_asker(answers)):
+			model, shown = u._pick_model(models or self.MODELS, 'openai', **kwargs)
+		return model, shown, rec.export_text()
+
+	def test_first_page_says_how_to_see_more(self):
+		_, _, text = self._pick([('Model', '1')])
+		assert 'm-040' in text and 'm-041' not in text
+		assert '19 more: type + to show the next 19' in text
+
+	def test_plus_shows_next_page_and_its_numbers_pick(self):
+		model, shown, text = self._pick([('Model', '+'), ('Model', '55')])
+		assert model == 'openai/m-055'
+		assert shown == self.MODELS  # both pages on screen
+		assert 'm-059' in text and 'more:' not in text.split('m-041')[1]
+
+	def test_unshown_row_number_is_filter_text(self):
+		# Row 55 is not on screen yet: "55" filters (matches m-055) instead of picking a row.
+		model, shown, _ = self._pick([('Model', '55')])
+		assert model == 'openai/m-055'
+		assert shown == self.MODELS[:40]
+
+	def test_plus_at_the_end_says_all_shown(self):
+		model, _, text = self._pick([('Model', '+'), ('Model', '+'), ('Model', '2')])
+		assert model == 'openai/m-002'
+		assert 'All 59 rows are shown' in text
+
+	def test_plus_pages_filter_matches(self):
+		models = [f'openai/a-{i}' for i in range(50)] + ['openai/b-1']
+		model, shown, text = self._pick([('Model', 'a-'), ('Model', '+'), ('Model', '45')], models=models)
+		assert model == 'openai/a-44'
+		assert shown == models[:50]
+		assert '10 more: type + to show the next 10' in text
+
+	def test_enter_keeps_default(self):
+		model, _, _ = self._pick([('Model', '')], default='openai/m-050')
+		assert model == 'openai/m-050'
+
+	def test_shown_rows_from_a_previous_page_stay_pickable(self):
+		# The intent step reuses the rows the model step left on screen, and can page further.
+		model, _, _ = self._pick([('Intent', '45')], label='Intent', shown=self.MODELS[:50])
+		assert model == 'openai/m-045'
+		model, _, _ = self._pick([('Intent', '+'), ('Intent', '58')], label='Intent', shown=self.MODELS[:40])
+		assert model == 'openai/m-058'
+
+	def test_shown_filter_matches_cannot_be_paged_past(self):
+		shown = [self.MODELS[5], self.MODELS[9]]
+		model, _, text = self._pick([('Intent', '+'), ('Intent', '2')], label='Intent', shown=shown)
+		assert model == 'openai/m-010'
+		assert 'All 2 rows are shown' in text
+
+	def test_numbers_follow_a_new_filter_after_paging(self):
+		model, shown, _ = self._pick([('Model', '+'), ('Model', 'm-05'), ('Model', '2')])
+		assert model == 'openai/m-051'
+		assert shown == self.MODELS[49:59]
 
 
 class TestOAuth2Setup:

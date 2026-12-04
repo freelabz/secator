@@ -1,145 +1,43 @@
-# secator/ai/history.py
-"""Chat history management for AI task - litellm format."""
+"""Chat history of the `ai` task: messages, trimming, compaction, tool-call pairing."""
 import json
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+from secator.config import CONFIG
+from secator.output_types import Warning
+from secator.rich import console
 from secator.utils import debug
 
+OUTPUT_TOKEN_RESERVATION = 8192  # kept free for the model's reply
+COMPACTION_THRESHOLD_PCT = 85    # of the usable window
+MAX_ACTION_TOKENS = 10_000       # per tool result
+COMPACTION_KEEP_LAST = 4         # messages left as they are after the summary
 
-OUTPUT_TOKEN_RESERVATION = 8192  # Reserve for LLM response
-COMPACTION_THRESHOLD_PCT = 85    # Trigger compaction at 85% of usable context
-MAX_ACTION_TOKENS = 10_000       # Hard cap per action result
-
-# Hard cap on a persisted transcript message (BSON-safety backstop, well under
-# Mongo's 16MB doc limit) -- not primary truncation, which happens upstream via truncate_to_tokens.
+# Cap on a persisted message, to keep a stored doc far below the size limit of document stores.
 MAX_PERSISTED_MESSAGE_CHARS = 12000
-
-
-def _cap(text, max_chars):
-    if isinstance(text, str) and len(text) > max_chars:
-        return text[:max_chars] + '…[capped]'
-    return text
-
-
-def cap_message(msg: dict, max_chars: int = MAX_PERSISTED_MESSAGE_CHARS) -> dict:
-    """Return a copy of a litellm message with content + tool-call arguments
-    capped to max_chars (BSON-safety backstop). Non-string/short fields untouched."""
-    out = dict(msg)
-    if 'content' in out:
-        out['content'] = _cap(out['content'], max_chars)
-    if out.get('tool_calls'):
-        out['tool_calls'] = [
-            {**tc, 'function': {**tc.get('function', {}),
-                                'arguments': _cap(tc.get('function', {}).get('arguments'), max_chars)}}
-            if tc.get('function') else tc
-            for tc in out['tool_calls']
-        ]
-    return out
-
 
 # Prefixes the loop puts on user-role messages that are not typed by the user as-is.
 STEER_PREFIX = "[User interjected]: "
 SUMMARY_PREFIX = "Summary of previous iterations:"
 
+# Result of a call that ran and has nothing to report.
+TOOL_ACK_RESULT = '{"status":"acknowledged"}'
 
-def classify_user_message(content) -> Tuple[str, str]:
-    """Classify a ``user``-role history message for display: ``(kind, text)``.
+# Result of a call with none recorded. Every dispatched call records one, so this call was
+# interrupted; the acknowledgement would tell the model it ran.
+TOOL_NOT_RUN_RESULT = json.dumps({
+	"status": "not_run",
+	"error": (
+		"No result was recorded for this call: the run was interrupted before it returned "
+		"(e.g. it ended while waiting for a permission answer, or stopped mid-turn). It may "
+		"not have run, or may have run without its result reaching you. This is not an error "
+		"from the command itself, nor from running calls in parallel. Check for its effects "
+		"before re-issuing it (for a task, workflow or scan, query the workspace for its "
+		"findings)."),
+}, separators=(',', ':'))
 
-    The model-facing history mixes the user's own turns with messages the loop injects
-    under the ``user`` role, which a display must not show as if the user typed them.
-    Recognised from their (code-generated) shape, so it also works on sessions saved before
-    any marker existed, and the model-facing messages stay byte-identical:
-
-    - ``internal``: a per-iteration control message from ``format_continue`` — exactly
-      ``{"iteration": N, "max": M, "instruction": "..."}`` — never displayed;
-    - ``summary``: a compaction summary (``Summary of previous iterations: ...``);
-    - ``user``: a real user turn (a mid-run steer is shown without its prefix).
-    """
-    text = content if isinstance(content, str) else ""
-    stripped = text.strip()
-    if stripped.startswith("{") and '"instruction"' in stripped:
-        try:
-            data = json.loads(stripped)
-        except ValueError:
-            data = None
-        # the exact shape format_continue produces: {"iteration": int, "max": int|"unlimited",
-        # "instruction": str} — a user pasting JSON with only some of these stays visible
-        if (isinstance(data, dict) and set(data) == {"iteration", "max", "instruction"}
-                and isinstance(data["iteration"], int) and isinstance(data["instruction"], str)):
-            return "internal", ""
-    if stripped.startswith(SUMMARY_PREFIX):
-        return "summary", stripped[len(SUMMARY_PREFIX):].strip()
-    if text.startswith(STEER_PREFIX):
-        return "user", text[len(STEER_PREFIX):]
-    return "user", text
-
-
-def get_context_window(model: str) -> int:
-    """Get model's context window size from litellm.
-
-    Args:
-        model: LLM model name
-
-    Returns:
-        Context window size in tokens (falls back to CONFIG.addons.ai.context_window on error or empty info)
-    """
-    from secator.config import CONFIG
-    import litellm
-    try:
-        info = litellm.get_model_info(model)
-        if not info:
-            debug('context_window=config fallback (empty model info)', sub='runner.ai.context', obj={'model': model})
-            return CONFIG.addons.ai.context_window
-        context_window = info.get("max_input_tokens") or info.get("max_tokens") or CONFIG.addons.ai.context_window
-        debug(f'context_window={context_window}', sub='runner.ai.context', obj={'model': model})
-        return context_window
-    except Exception as e:  # noqa: BLE001 - get_model_info() raises generic Exception for unmapped models
-        debug(
-            'context_window=config fallback (exception)',
-            sub='runner.ai.context',
-            obj={'model': model, 'error_type': e.__class__.__name__, 'error': str(e)}
-        )
-        return CONFIG.addons.ai.context_window
-
-
-def truncate_to_tokens(
-    content: str,
-    max_tokens: int,
-    model: str,
-    hint: str = "",
-) -> str:
-    """Truncate content to fit within token budget.
-
-    Args:
-        content: Content to truncate
-        max_tokens: Maximum tokens allowed
-        model: LLM model name for token counting
-        hint: Optional guidance appended right after the [TRUNCATED] marker, telling
-            the model how to get the rest (the caller knows the result type — e.g. for
-            a task/workflow the findings are queryable by `_context.task_id`).
-
-    Returns:
-        Original content if under budget, or truncated with [TRUNCATED] marker
-    """
-    import litellm
-    current = litellm.token_counter(model=model, text=content)
-    if current <= max_tokens:
-        debug(f'no truncation needed: {current} <= {max_tokens} tokens', sub='runner.ai.context')
-        return content
-
-    debug(f'truncating: {current} > {max_tokens} tokens', sub='runner.ai.context')
-
-    # Truncate content (ratio-based with 10% safety margin)
-    ratio = max_tokens / current
-    truncate_at = int(len(content) * ratio * 0.9)
-    return content[:truncate_at] + f"\n\n[TRUNCATED]{hint}"
-
-
-def _usable_tokens(model: str) -> int:
-    """Model's context window minus the reserved output allowance."""
-    return get_context_window(model) - OUTPUT_TOKEN_RESERVATION
-
+# Tools that end the turn, so their call has no result (`follow_up`: `stop` in older transcripts).
+_RESULTLESS_TOOLS = frozenset({"stop", "follow_up"})
 
 SUMMARIZATION_PROMPT = """Summarize the following attack session history into a compact context.
 Keep ONLY the essential information:
@@ -159,431 +57,296 @@ Keep the summary under {max_words} words. Use markdown formatting.
 ## Summary:"""
 
 
+def _cap(text, max_chars):
+	if isinstance(text, str) and len(text) > max_chars:
+		return text[:max_chars] + '…[capped]'
+	return text
+
+
+def _cap_values(value, max_chars):
+	if isinstance(value, dict):
+		return {key: _cap_values(item, max_chars) for key, item in value.items()}
+	if isinstance(value, list):
+		return [_cap_values(item, max_chars) for item in value]
+	return _cap(value, max_chars)
+
+
+def _cap_arguments(arguments, max_chars):
+	"""Tool-call arguments capped value by value: what is stored is still the JSON a provider can read back."""
+	if not isinstance(arguments, str) or len(arguments) <= max_chars:
+		return arguments
+	try:
+		parsed = json.loads(arguments)
+	except ValueError:
+		parsed = {"malformed_arguments": arguments}
+	each = max_chars  # per value; halved until the whole fits (several long values, or escapes)
+	while len(arguments) > max_chars + 100 and each > 16:
+		arguments = json.dumps(_cap_values(parsed, each))
+		each //= 2
+	return arguments
+
+
+def cap_message(msg: dict, max_chars: int = MAX_PERSISTED_MESSAGE_CHARS) -> dict:
+	"""A copy of a message with its content and tool-call arguments capped to ``max_chars``."""
+	out = dict(msg)
+	if 'content' in out:
+		out['content'] = _cap(out['content'], max_chars)
+	if out.get('tool_calls'):
+		out['tool_calls'] = [
+			{**tc, 'function': {**tc['function'], 'arguments': _cap_arguments(tc['function'].get('arguments'), max_chars)}}
+			if tc.get('function') else tc
+			for tc in out['tool_calls']
+		]
+	return out
+
+
+def classify_user_message(content) -> Tuple[str, str]:
+	"""``(kind, text)`` of a user-role message: ``internal`` (loop control), ``summary`` or ``user``."""
+	text = content if isinstance(content, str) else ""
+	stripped = text.strip()
+	if stripped.startswith("{"):
+		try:
+			data = json.loads(stripped)
+		except ValueError:
+			data = None
+		# Only the exact shape of format_continue is internal: other JSON a user pastes stays visible.
+		if (isinstance(data, dict) and set(data) == {"iteration", "max", "instruction"}
+				and isinstance(data["iteration"], int) and isinstance(data["instruction"], str)):
+			return "internal", ""
+	if stripped.startswith(SUMMARY_PREFIX):
+		return "summary", stripped[len(SUMMARY_PREFIX):].strip()
+	return "user", text.removeprefix(STEER_PREFIX)
+
+
+def get_context_window(model: str) -> int:
+	"""The model's context window in tokens, from litellm, else ``addons.ai.context_window``."""
+	import litellm
+	try:
+		info = litellm.get_model_info(model) or {}
+	except Exception:  # noqa: BLE001 - raised for a model litellm does not know
+		info = {}
+	return info.get("max_input_tokens") or info.get("max_tokens") or CONFIG.addons.ai.context_window
+
+
+def _usable_tokens(model: str) -> int:
+	"""The model's context window minus the room kept for its reply."""
+	return get_context_window(model) - OUTPUT_TOKEN_RESERVATION
+
+
+def truncate_to_tokens(content: str, max_tokens: int, model: str, hint: str = "") -> str:
+	"""Cut ``content`` to ``max_tokens``, ending with a ``[TRUNCATED]`` marker followed by ``hint``."""
+	import litellm
+	current = litellm.token_counter(model=model, text=content)
+	if current <= max_tokens:
+		return content
+	debug(f'truncating: {current} > {max_tokens} tokens', sub='runner.ai.context')
+	# Characters per token vary: cut by ratio, with a 10% margin.
+	return content[:int(len(content) * max_tokens / current * 0.9)] + f"\n\n[TRUNCATED]{hint}"
+
+
+def _forget_token_count(msg):
+	msg.pop("_token_count", None)
+	msg.pop("_token_model", None)
+
+
 @dataclass
 class ChatHistory:
-    """Manages chat history in litellm message format.
+	"""The messages of a conversation, in the format sent to the model."""
 
-    This is a thin wrapper around a list of message dicts that can be
-    passed directly to litellm.completion().
+	messages: List[Dict[str, str]] = field(default_factory=list)
+	model: Optional[str] = None
 
-    Attributes:
-        messages: List of message dicts with 'role' and 'content' keys
-    """
+	def set_system(self, content: str) -> None:
+		"""Replace the system message, or insert one first."""
+		for msg in self.messages:
+			if msg["role"] == "system":
+				msg["content"] = content
+				_forget_token_count(msg)
+				return
+		self.messages.insert(0, {"role": "system", "content": content})
 
-    messages: List[Dict[str, str]] = field(default_factory=list)
-    model: Optional[str] = None
-    # Billed token/cost usage accrued by LLM calls this object makes internally
-    # (history summarization/compaction). The owning `ai` task drains these into
-    # context.ai_tokens so summarization is billed alongside the main loop.
-    billed_tokens: int = 0
-    billed_prompt_tokens: int = 0
-    billed_completion_tokens: int = 0
-    billed_cost: float = 0.0
+	def add_user(self, content: str) -> None:
+		self.messages.append({"role": "user", "content": content})
 
-    def set_system(self, content: str) -> None:
-        """Replace the first system message, or insert one at the start.
+	def add_assistant(self, content: str) -> None:
+		self.messages.append({"role": "assistant", "content": content})
 
-        Invalidates any cached token count for the system message.
-        """
-        for msg in self.messages:
-            if msg["role"] == "system":
-                msg["content"] = content
-                msg.pop("_token_count", None)  # Invalidate cache
-                msg.pop("_token_model", None)
-                return
-        self.messages.insert(0, {"role": "system", "content": content})
+	def add_tool_result(self, name: str, tool_call_id: str, content: str,
+						runner_id: str = "", runner_type: str = "") -> None:
+		"""Add a tool result; ``runner_id`` / ``runner_type`` let compaction stub it (see ``compact``)."""
+		msg = {"role": "tool", "tool_call_id": tool_call_id, "name": name, "content": content}
+		if runner_id and runner_type:
+			msg["_runner_id"] = runner_id
+			msg["_runner_type"] = runner_type
+		self.messages.append(msg)
 
-    def add_user(self, content: str) -> None:
-        self.messages.append({"role": "user", "content": content})
+	def to_messages(self, max_tokens_total: int = 0) -> List[Dict[str, str]]:
+		"""The messages to send: trimmed to the budget, every tool call paired with a result."""
+		budget = self._trim_budget(max_tokens_total)
+		msgs = list(self.trim(budget) if budget > 0 else self.messages)  # a copy: a result made up here is not history
+		_repair_orphan_tool_uses(msgs)
+		return msgs
 
-    def add_assistant(self, content: str) -> None:
-        self.messages.append({"role": "assistant", "content": content})
+	def _trim_budget(self, max_tokens_total: int = 0) -> int:
+		"""The trim budget: ``max_tokens_total`` capped to the model's usable window (the window alone when 0)."""
+		if not self.model:
+			return max_tokens_total
+		window = max(_usable_tokens(self.model), 1)
+		return min(max_tokens_total, window) if max_tokens_total > 0 else window
 
-    def add_assistant_with_tool_calls(self, content: Optional[str], tool_calls: list) -> None:
-        """Add an assistant message that includes tool calls.
+	def trim(self, max_tokens: int) -> List[Dict[str, str]]:
+		"""Drop the oldest messages until the history fits ``max_tokens``; the history keeps the result."""
+		from litellm.utils import trim_messages
+		import litellm
+		original_count = len(self.messages)
+		# trim_messages raises on a message without content (a tool-call-only assistant turn).
+		trimmed = [dict(m, content="") if m.get("content") is None else m for m in self.messages]
+		# The first user turn states the task: it stays, unless it alone takes half of the room.
+		first = next((m for m in trimmed if m.get("role") == "user"), None)
+		room = litellm.token_counter(model=self.model or "", messages=[first]) if first else max_tokens
+		pinned = [first] if room <= max_tokens // 2 else []
+		# The newest message is what the model is asked: it stays whatever the room (results with their call).
+		# A request it makes too large is refused by the provider, which is said, instead of answering an older turn.
+		cut = len(trimmed) - 1
+		while cut > 0 and trimmed[cut].get("role") == "tool":
+			cut -= 1
+		tail = [m for m in trimmed[cut:] if m is not first and m.get("role") != "system"]
+		trimmed = [m for m in trimmed if not (pinned and m is first) and not any(m is t for t in tail)]
+		room = (room if pinned else 0) + (litellm.token_counter(model=self.model or "", messages=tail) if tail else 0)
+		try:
+			trimmed = trim_messages(trimmed, max_tokens=max_tokens - room) if max_tokens > room else [
+				m for m in trimmed if m.get("role") == "system"]
+		except Exception as e:  # noqa: BLE001 - a trimming error must not end the run
+			console.print(Warning(
+				message=f'Chat history trim failed ({type(e).__name__}: {e}); using untrimmed history.'))
+		lead = next((i for i, m in enumerate(trimmed) if m.get("role") != "system"), len(trimmed))
+		trimmed[lead:lead] = pinned
+		trimmed += tail
+		# The cut ignores tool pairing: the window can start with results whose call was dropped.
+		_repair_orphan_tool_uses(trimmed, complete=False)
+		# Some Chat-to-Responses converters read a tool-call turn with content "" as text and drop
+		# its tool calls.
+		for m in trimmed:
+			if m.get("role") == "assistant" and m.get("tool_calls") and m.get("content") == "":
+				m.pop("content")
+		dropped = original_count - len(trimmed)
+		if dropped:
+			console.print(Warning(
+				message=f'Chat history trimmed: dropped {dropped} messages to fit under {max_tokens} tokens.'))
+		self.messages = trimmed
+		return trimmed
 
-        Args:
-            content: Optional text content (None when LLM returns only tool calls)
-            tool_calls: List of tool call dicts from the LLM response
-        """
-        msg = {"role": "assistant", "tool_calls": tool_calls}
-        if content is not None:
-            msg["content"] = content
-        self.messages.append(msg)
+	def count_tokens(self, model: str = None) -> int:
+		"""Tokens of the history for ``model``; each message caches its count."""
+		import litellm
+		model = model or self.model
+		if not model:
+			raise ValueError("Model required for token counting")
+		for msg in self.messages:
+			if msg.get("_token_count") is None or msg.get("_token_model") != model:
+				msg["_token_count"] = litellm.token_counter(model=model, messages=[msg])
+				msg["_token_model"] = model
+		return sum(msg["_token_count"] for msg in self.messages)
 
-    def add_tool_result(self, name: str, tool_call_id: str, content: str,
-                        runner_id: str = "", runner_type: str = "") -> None:
-        """Add a tool result message.
+	def count_tokens_by_role(self, model: str = None) -> Dict[str, int]:
+		"""Tokens per role, plus their ``total``."""
+		total = self.count_tokens(model)
+		by_role = {}
+		for msg in self.messages:
+			role = msg.get("role", "unknown")
+			by_role[role] = by_role.get(role, 0) + msg["_token_count"]
+		return {**by_role, "total": total}
 
-        Args:
-            name: Function name
-            tool_call_id: ID of the tool call this result responds to
-            content: The tool's output content
-            runner_id: For a store-backed runner tool (run_task/workflow/scan), the id its
-                findings are scoped by (``_context.<runner_type>_id``). Stamped as a
-                ``_runner_*`` message key (mirrors ``_token_count`` — ignored by providers,
-                persisted with the message) so compaction can STUB this result to a
-                recoverable workspace pointer instead of LLM-summarizing it.
-            runner_type: ``task`` / ``workflow`` / ``scan``.
-        """
-        msg = {"role": "tool", "tool_call_id": tool_call_id, "name": name, "content": content}
-        if name:
-            msg["name"] = name
-        if runner_id and runner_type:
-            msg["_runner_id"] = runner_id
-            msg["_runner_type"] = runner_type
-        self.messages.append(msg)
+	def should_compact(self, model: str) -> bool:
+		"""Whether the history is above the compaction threshold of the usable window."""
+		return self.count_tokens(model) > _usable_tokens(model) * COMPACTION_THRESHOLD_PCT / 100
 
-    def to_messages(self, max_tokens_total: int = 0) -> List[Dict[str, str]]:
-        """Return a copy of the messages list, trimming if over the effective budget.
+	def _stub_recoverable_tool_results(self, msgs: List[Dict[str, str]]) -> int:
+		"""Replace the results of child runners (stored in the workspace) by a pointer to re-read them."""
+		stubbed = 0
+		for m in msgs:
+			if m.get("role") != "tool" or not m.get("_runner_id"):
+				continue
+			# Popped: this is what keeps a stub from being stubbed again.
+			rid, rtype = m.pop("_runner_id"), m.pop("_runner_type", None) or "task"
+			m["content"] = json.dumps({
+				"aged_out": True,
+				"runner_id": rid,
+				"runner_type": rtype,
+				"note": (
+					f'Findings from {rtype} "{rid}" were cleared to save context but are '
+					f'stored in the workspace. Re-read them with query_workspace(query='
+					f'{{"_context.{rtype}_id": "{rid}"}}) (that key alone is enough; '
+					f'add "_type"/filters only to narrow).'),
+			}, separators=(',', ':'))
+			_forget_token_count(m)
+			stubbed += 1
+		return stubbed
 
-        Uses litellm's trim_messages which preserves system messages and recent
-        context while removing oldest messages first.
+	def compact(self, model: str, summarize, force: bool = False, window: int = 0) -> Tuple[Optional[Dict], int, str]:
+		"""Shrink the history: stub the results that can be read again, then put a summary in place of all but
+		the first user turn and the last messages. ``summarize(prompt)`` is the model call; it is sized to
+		``window`` tokens when that is smaller than the model's usable window.
 
-        Args:
-            max_tokens_total: Requested hard token limit (0 = no explicit cap).
-        """
-        from secator.ai.utils import _repair_orphan_tool_uses
-        budget = self._trim_budget(max_tokens_total)
-        msgs = self.trim(budget) if budget > 0 else self.messages.copy()
-        # Repair FORWARD orphan tool_uses before every LLM call: an assistant
-        # tool_call with no matching tool_result. `stop` never gets one (the turn ends
-        # on it), and a turn interrupted before its results were recorded leaves its
-        # calls unmatched. Providers reject/degrade on an unmatched tool_call, so
-        # synthesize a result: acknowledged for `stop`, "not run" for anything else
-        # (see _repair_orphan_tool_uses).
-        # Mutates the returned COPY only — self.messages (live history) is untouched,
-        # so the synthetic acks stay ephemeral (rebuilt each turn). trim() already
-        # handles LEADING orphans; this covers the forward ones on both paths.
-        _repair_orphan_tool_uses(msgs)
-        return msgs
+		Returns ``(summary message, kept, error)``: no message when stubbing was enough or the call failed;
+		``kept`` counts the assistant and tool messages left after the summary.
+		"""
+		first_user, *rest = [m for m in self.messages if m["role"] != "system"] or [None]
+		cut = len(rest) - COMPACTION_KEEP_LAST if len(rest) > COMPACTION_KEEP_LAST else len(rest)
+		if cut == len(rest) and rest and rest[-1]["role"] == "user":  # a short history keeps the request it ends on
+			cut -= 1
+		while 0 < cut < len(rest) and rest[cut]["role"] == "tool":  # a call stays with its results
+			cut -= 1
+		to_summarize, to_keep = rest[:cut], rest[cut:]
+		# Stubbing is free and lossless, and keeps the prefix stable for prompt caching: when it
+		# is enough, no summary is made.
+		self._stub_recoverable_tool_results(to_summarize)
+		if not to_summarize or not (force or self.should_compact(model)):
+			return None, 0, ""
+		room = min(window, _usable_tokens(model)) if window > 0 else _usable_tokens(model)
+		max_words = int(room * 0.3) // 2  # 30% of the window, at about two tokens per word
+		# The summary call has a window too.
+		history = truncate_to_tokens(json.dumps(to_summarize, indent=None), int(room * 0.8), model)
+		reply = summarize(SUMMARIZATION_PROMPT.format(history=history, max_words=max_words))
+		if not reply.content:
+			return None, 0, reply.error or "empty summary"
+		summary = {"role": "user", "content": f"{SUMMARY_PREFIX}\n\n{reply.content}"}
+		system = [m for m in self.messages if m["role"] == "system"][:1]
+		self.messages = [*system, first_user, summary, *to_keep]
+		return summary, sum(m["role"] in ("assistant", "tool") for m in to_keep), ""
 
-    def _trim_budget(self, max_tokens_total: int = 0) -> int:
-        """Effective trim budget, capped to the model's real context window.
+	def get_action_budget(self, model: str) -> int:
+		"""Token budget of one tool result: half of what is left in the window, at most MAX_ACTION_TOKENS."""
+		return min(MAX_ACTION_TOKENS, (_usable_tokens(model) - self.count_tokens(model)) // 2)
 
-        A flat max_tokens_total (e.g. 100k) ignores the model window and
-        fails with context_length_exceeded on smaller-window models. Cap it to
-        get_context_window(model) - OUTPUT_TOKEN_RESERVATION (headroom for the
-        response), and use that window-derived budget even when no explicit cap
-        is set. With no model known, keep the legacy caller-driven behavior.
-        """
-        if not self.model:
-            return max_tokens_total
-        window_budget = max(_usable_tokens(self.model), 1)
-        if max_tokens_total > 0:
-            return min(max_tokens_total, window_budget)
-        return window_budget
 
-    def trim(self, max_tokens: int) -> List[Dict[str, str]]:
-        """Trim messages to fit under max_tokens using litellm's trim_messages.
-
-        Preserves system messages and recent context, removing oldest messages first.
-        Also attempts to shorten individual messages before dropping them entirely.
-
-        Args:
-            max_tokens: Maximum token limit for the messages.
-
-        Returns:
-            Trimmed list of messages.
-        """
-        from litellm.utils import trim_messages
-        from secator.ai.utils import _strip_leading_orphan_tools
-        from secator.rich import console
-        from secator.output_types import Warning
-
-        original_count = len(self.messages)
-        # litellm's trim_messages does len(msg["content"]), which raises TypeError when an
-        # assistant turn carries only tool_calls (content=None/absent) -- coerce to "" first.
-        # Wrap the call so a trimmer bug degrades to untrimmed history instead of crashing.
-        sanitized = [dict(m, content="") if m.get("content") is None else m for m in self.messages]
-        try:
-            trimmed = trim_messages(sanitized, max_tokens=max_tokens)
-        except Exception as e:  # noqa: BLE001 - a token-trimming crash must never kill the AI loop
-            console.print(Warning(
-                message=f'Chat history trim failed ({type(e).__name__}: {e}); using untrimmed history.'
-            ))
-            trimmed = sanitized
-
-        # litellm drops the OLDEST messages with no tool-pairing awareness, so the
-        # kept window can START with an orphan tool_result whose assistant(tool_calls)
-        # parent was dropped — Anthropic/OpenAI reject that. Drop leading orphans.
-        _strip_leading_orphan_tools(trimmed)
-        # Undo the "" coercion on tool-call turns: an assistant message with tool_calls
-        # and content "" is read as a text message by some Chat-to-Responses converters,
-        # which then drop its tool calls and reject the following tool results.
-        for m in trimmed:
-            if m.get("role") == "assistant" and m.get("tool_calls") and m.get("content") == "":
-                m.pop("content")
-        dropped = original_count - len(trimmed)
-
-        if dropped:
-            console.print(Warning(
-                message=f'Chat history trimmed: dropped {dropped} messages to fit under {max_tokens} tokens.'
-            ))
-
-        # Update internal state with trimmed messages
-        self.messages = trimmed
-        return trimmed
-
-    def clear(self) -> None:
-        self.messages = []
-
-    def count_tokens(self, model: str = None) -> int:
-        """Count tokens using litellm, with per-message caching.
-
-        Args:
-            model: LLM model name (required if self.model not set)
-
-        Returns:
-            Total token count across all messages
-
-        Raises:
-            ValueError: If no model provided and self.model not set
-        """
-        import litellm
-        model = model or self.model
-        if not model:
-            raise ValueError("Model required for token counting")
-        total = 0
-        cache_hits = 0
-        for msg in self.messages:
-            cached = msg.get("_token_count")
-            cached_model = msg.get("_token_model")
-            if cached is not None and cached_model == model:
-                total += cached
-                cache_hits += 1
-            else:
-                tokens = litellm.token_counter(model=model, messages=[msg])
-                msg["_token_count"] = tokens
-                msg["_token_model"] = model
-                total += tokens
-        debug(
-            f'total={total} tokens, messages={len(self.messages)}, cache_hits={cache_hits}',
-            sub='runner.ai.context'
-        )
-        return total
-
-    def count_tokens_by_role(self, model: str = None) -> Dict[str, int]:
-        """Count tokens per message role, reusing per-message cache.
-
-        Calls count_tokens() first to ensure cache is populated,
-        then aggregates by role.
-
-        Args:
-            model: LLM model name (required if self.model not set)
-
-        Returns:
-            Dict mapping role to token count, plus 'total' key
-        """
-        self.count_tokens(model)
-        by_role: Dict[str, int] = {}
-        for msg in self.messages:
-            role = msg.get("role", "unknown")
-            by_role[role] = by_role.get(role, 0) + msg.get("_token_count", 0)
-        by_role["total"] = sum(by_role.values())
-        return by_role
-
-    def get_available_tokens(self, model: str) -> int:
-        """Return tokens available for new content.
-
-        Args:
-            model: LLM model name
-
-        Returns:
-            Available tokens (context - reservation - used)
-        """
-        context_window = get_context_window(model)
-        usable = _usable_tokens(model)
-        used = self.count_tokens(model)
-        available = usable - used
-        debug(
-            f'available={available} (context={context_window}, reserved={OUTPUT_TOKEN_RESERVATION}, used={used})',
-            sub='runner.ai.context'
-        )
-        return available
-
-    def should_compact(self, model: str) -> bool:
-        """Check if compaction needed based on % of context used.
-
-        Args:
-            model: LLM model name
-
-        Returns:
-            True if compaction needed
-        """
-        usable = _usable_tokens(model)
-        used = self.count_tokens(model)
-        threshold = usable * COMPACTION_THRESHOLD_PCT / 100
-        should = used > threshold
-        pct_used = (used / usable * 100) if usable > 0 else 0
-        debug(
-            f'should_compact={should} (used={used}, threshold={int(threshold)}, {pct_used:.1f}% of usable)',
-            sub='runner.ai.context'
-        )
-        return should
-
-    def maybe_summarize(self, model: str, api_base: Optional[str] = None,
-                        api_key: Optional[str] = None) -> Tuple[bool, int, int]:
-        """Summarize history if token usage exceeds percentage threshold.
-
-        Uses should_compact() to determine if compaction is needed based on
-        percentage of usable context (default 85%).
-
-        Args:
-            model: LLM model name
-            api_base: Optional API base URL
-            api_key: Optional API key
-
-        Returns:
-            tuple: (compacted, old_tokens, new_tokens)
-        """
-        old_tokens = self.count_tokens(model)
-        if not self.should_compact(model):
-            debug('skipping compaction: not needed', sub='runner.ai.context')
-            return False, old_tokens, old_tokens
-
-        debug(f'compacting: {old_tokens} tokens', sub='runner.ai.context')
-        self.compact(model, api_base, api_key)
-        new_tokens = self.count_tokens(model)
-        debug(f'compacted: {old_tokens} -> {new_tokens} tokens', sub='runner.ai.context')
-        return True, old_tokens, new_tokens
-
-    def _stub_recoverable_tool_results(self, msgs: List[Dict[str, str]]) -> int:
-        """Replace store-backed tool results (those stamped with `_runner_id` — the
-        run_task/workflow/scan findings that persist in the workspace) with a compact,
-        recoverable stub pointing at how to re-read them. Deterministic (no LLM), lossless
-        (``query_workspace`` rehydrates by runner id), and the tool message stays in place
-        so tool_call/result pairing is untouched. Mutates the given messages in place (they
-        are the same dict objects as ``self.messages``) and returns the count stubbed.
-        """
-        stubbed = 0
-        for m in msgs:
-            if m.get("role") != "tool" or not m.get("_runner_id"):
-                continue
-            if '"aged_out"' in (m.get("content") or ""):
-                continue  # already stubbed (idempotent across repeated compactions)
-            rid, rtype = m["_runner_id"], m.get("_runner_type") or "task"
-            m["content"] = json.dumps({
-                "aged_out": True,
-                "runner_id": rid,
-                "runner_type": rtype,
-                "note": (
-                    f'Findings from {rtype} "{rid}" were cleared to save context but are '
-                    f'stored in the workspace. Re-read them with query_workspace(query='
-                    f'{{"_context.{rtype}_id": "{rid}"}}) (that key alone is enough; '
-                    f'add "_type"/filters only to narrow).'),
-            }, separators=(',', ':'))
-            m.pop("_token_count", None)   # content changed -> invalidate the cached count
-            m.pop("_token_model", None)
-            stubbed += 1
-        return stubbed
-
-    def compact(self, model: str, api_base: Optional[str] = None,
-                api_key: Optional[str] = None) -> None:
-        """Summarize non-system messages using an LLM, keeping the initial system prompt
-        and the last few messages intact so the LLM retains recent context.
-
-        Args:
-            model: LLM model name
-            api_base: Optional API base URL
-            api_key: Optional API key
-        """
-        keep_last = 4
-        if len(self.messages) <= 2:
-            return
-
-        # Preserve system prompt and first user message, summarize the rest
-        system_msgs = [m for m in self.messages if m["role"] == "system"]
-        non_system_msgs = [m for m in self.messages if m["role"] != "system"]
-        initial_system = system_msgs[0] if system_msgs else None
-        first_user = non_system_msgs[0] if non_system_msgs else None
-        rest = non_system_msgs[1:] if len(non_system_msgs) > 1 else []
-
-        if not rest:
-            return
-
-        # Split rest into messages to summarize and recent messages to keep
-        if len(rest) > keep_last:
-            to_summarize = rest[:-keep_last]
-            to_keep = rest[-keep_last:]
-        else:
-            to_summarize = rest
-            to_keep = []
-
-        from secator.ai.utils import call_llm, _strip_leading_orphan_tools
-        from secator.rich import console
-        from secator.utils import format_token_count
-
-        # The blind keep_last tail cut can leave to_keep STARTING with a tool_result
-        # whose assistant(tool_calls) parent fell into to_summarize — strip those so
-        # the rebuilt window never begins on an orphan tool_result.
-        _strip_leading_orphan_tools(to_keep)
-
-        # Phase 1 — deterministic, recoverable stubbing. Store-backed tool results
-        # (run_task/workflow/scan, tagged with `_runner_id`) are the bulk of the window and
-        # are losslessly re-readable from the workspace, so clear them to a compact pointer
-        # for FREE (no LLM call) instead of summarizing. If that alone brings us back under
-        # the threshold, keep the (now-small) messages in place and skip the summary — it's
-        # cheaper, lossless, keeps tool_call/result pairing intact, and the prefix stays
-        # stable for prompt caching going forward. Only the OLD results (to_summarize) are
-        # touched; the kept tail stays full for the model to work with.
-        self._stub_recoverable_tool_results(to_summarize)
-        if not self.should_compact(model):
-            return
-
-        # Phase 2 — still over budget: summarize the remainder (shell output, reasoning,
-        # non-recoverable results; stubbed results now cost almost nothing to carry).
-        # Calculate target summary size based on available context
-        usable = _usable_tokens(model)
-        target_tokens = int(usable * 0.3)  # Target 30% of usable context
-        max_words = target_tokens // 2  # Rough tokens-to-words ratio
-
-        history_text = json.dumps(to_summarize, indent=None)
-        prompt = SUMMARIZATION_PROMPT.format(history=history_text, max_words=max_words)
-        token_str = format_token_count(self.count_tokens(model), icon='arrow_up')
-        with console.status(f"[bold orange3]Compacting chat history...[/] [gray42] • {token_str}[/]", spinner="dots"):
-            result = call_llm(
-                [{"role": "user", "content": prompt}], model, 0.3, api_base, api_key, purpose='compaction')
-
-        # Record billed usage of the summarization call so the owning task can
-        # roll it into context.ai_tokens. Missing usage counts as 0.
-        usage = result.get("usage") or {}
-        for attr, key, cast in (
-            ("billed_tokens", "tokens", int),
-            ("billed_prompt_tokens", "prompt_tokens", int),
-            ("billed_completion_tokens", "completion_tokens", int),
-            ("billed_cost", "cost", float),
-        ):
-            try:
-                setattr(self, attr, getattr(self, attr) + cast(usage.get(key) or 0))
-            except (TypeError, ValueError):
-                pass
-
-        self.messages = []
-        if initial_system:
-            self.messages.append(initial_system)
-        if first_user:
-            self.messages.append(first_user)
-        self.messages.append({"role": "user", "content": f"Summary of previous iterations:\n\n{result['content']}"})
-        self.messages.extend(to_keep)
-
-    def get_action_budget(self, model: str) -> int:
-        """Get max tokens allowed for a single action's combined output.
-
-        Returns the smaller of:
-        - MAX_ACTION_TOKENS (10k hard cap)
-        - 50% of available context
-
-        Args:
-            model: LLM model name
-
-        Returns:
-            Token budget for action result
-        """
-        available = self.get_available_tokens(model)
-        budget = min(MAX_ACTION_TOKENS, available // 2)
-        debug(
-            f'action_budget={budget} (max={MAX_ACTION_TOKENS}, 50% of available={available // 2})',
-            sub='runner.ai.context'
-        )
-        return budget
+def _repair_orphan_tool_uses(messages: List[Dict], complete: bool = True) -> int:
+	"""Keep after each message only the results of its tool calls, in place; returns the changes made."""
+	# With `complete`, duplicates go too and a call without a result gets one: providers reject a
+	# transcript where a call does not have exactly one result right after it.
+	out, changes, i = [], 0, 0
+	while i < len(messages):
+		calls = []
+		if messages[i].get("role") != "tool":  # else: results that follow no message
+			out.append(messages[i])
+			calls = (messages[i].get("role") == "assistant" and messages[i].get("tool_calls")) or []
+			i += 1
+		ids, seen = [tc.get("id") for tc in calls], set()
+		while i < len(messages) and messages[i].get("role") == "tool":
+			tc_id = messages[i].get("tool_call_id")
+			if tc_id in ids and not (complete and tc_id is not None and tc_id in seen):
+				seen.add(tc_id)
+				out.append(messages[i])
+			else:
+				changes += 1
+			i += 1
+		for tc in calls if complete else []:
+			if tc.get("id") and tc["id"] not in seen:
+				name = (tc.get("function") or {}).get("name", "")
+				# A turn-ending tool ran; any other call was interrupted.
+				content = TOOL_ACK_RESULT if name in _RESULTLESS_TOOLS else TOOL_NOT_RUN_RESULT
+				out.append({"role": "tool", "tool_call_id": tc["id"], "name": name, "content": content})
+				seen.add(tc["id"])
+				changes += 1
+	messages[:] = out
+	return changes

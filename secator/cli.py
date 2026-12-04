@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 
+from importlib.metadata import metadata
 from pathlib import Path
 from stat import S_ISFIFO
 
@@ -3045,10 +3046,14 @@ def update(all, data_only):
 	# Update secator
 	if do_update:
 		console.print(f'[bold gold3]:wrench: Updating secator from {VERSION} to {latest_version} ...[/]')
+		# Keep the installed addons' extras so new addon dependencies get installed too
+		extras = metadata('secator').get_all('Provides-Extra') or []
+		extras = ','.join(addon for addon, enabled in ADDONS_ENABLED.items() if enabled and addon in extras)
+		spec = f'secator[{extras}]=={latest_version}' if extras else f'secator=={latest_version}'
 		if 'pipx' in sys.executable:
-			ret = Command.execute(f'pipx install secator=={latest_version} --force')
+			ret = Command.execute(f'pipx install {spec} --force')
 		else:
-			ret = Command.execute(f'{sys.executable} -m pip install secator=={latest_version}')
+			ret = Command.execute(f'{sys.executable} -m pip install {spec}')
 		if not ret.return_code == 0:
 			sys.exit(1)
 

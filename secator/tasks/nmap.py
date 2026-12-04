@@ -528,7 +528,8 @@ class nmapData(dict):
 				)
 				if vuln_type == 'CVE' or vuln_type == 'PRION:CVE':
 					vuln2 = VulnMulti.lookup_cve(vuln_id, *cpes)
-					vuln.merge_with(vuln2)
+					if vuln2:
+						vuln.merge_with(vuln2)
 					yield vuln
 				else:
 					debug(f'Vulners parser for "{vuln_type}" is not implemented YET.', sub='cve.nmap')

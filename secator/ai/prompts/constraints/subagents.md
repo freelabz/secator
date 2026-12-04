@@ -15,6 +15,8 @@ Mode:
 - In an `auto` or `scan` session you MAY set `mode` to pick the subagent's mode (e.g. hand a confirmed vulnerability to a dedicated `exploit` subagent).
 - In a user-pinned read-only `chat` session the subagent is forced to `chat`; do not set a different mode (if the user wants an acting subagent, they switch the mode to `auto`).
 
+Background: run_subagent runs in the background BY DEFAULT. You keep working while the subagent runs, and its handback (summary and what it persisted) comes back through check_background_jobs once it ends. Pass `background: false` only when your very next step needs its result.
+
 Permissions: the subagent runs non-interactively, so it can't ask the user to approve anything — an action that needs approval is denied there. Declare up front, in `commands`, every shell command it will run with run_shell (plain binary names, e.g. `["nmap", "curl"]`) and pass every host it will reach in `targets`. The user is asked ONCE, before the spawn, for the ones that need approval; approved, they apply to that subagent only. If the user denies, the subagent is not spawned: do the work another way or ask the user. A subagent stopped early on unapproved actions hands back exactly what was blocked: get it approved, then re-run it declaring those, or do the work yourself.
 
 Put ALL context the subagent needs in `objective` (it only sees what you pass):

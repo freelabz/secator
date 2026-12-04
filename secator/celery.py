@@ -48,6 +48,9 @@ trace.LOG_SUCCESS = 'Task %(name)s[%(id)s] succeeded in %(runtime)ss'
 # ------------#
 
 app = Celery(__name__)
+# Celery makes an app current only in the thread that creates it: when another thread imports this module
+# first, results read in the main thread would go through Celery's default app, which has no result backend.
+app.set_default()
 app.conf.update(
 	{
 		# Content types

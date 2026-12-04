@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from secator.config import CONFIG
 from secator.definitions import CERTIFICATE_STATUS_UNKNOWN
 from secator.output_types import OutputType, Vulnerability
-from secator.utils import rich_to_ansi, to_datetime
+from secator.utils import format_object, rich_to_ansi, to_datetime
 
 
 @dataclass
@@ -27,6 +27,7 @@ class Certificate(OutputType):
 	keysize: int = field(default=None, compare=False)
 	serial_number: str = field(default='', compare=False)
 	ciphers: list[str] = field(default_factory=list, compare=False)
+	extra_data: dict = field(default_factory=dict, repr=True, compare=False)
 	# parent_certificate: 'Certificate' = None  # noqa: F821
 	confidence: str = field(default='high', compare=False)
 	confidence_nb: int = field(default=0, compare=False)
@@ -39,7 +40,7 @@ class Certificate(OutputType):
 	_tagged: bool = field(default=False, repr=True, compare=False)
 	_duplicate: bool = field(default=False, repr=True, compare=False)
 	_related: list = field(default_factory=list, compare=False)
-	_table_fields = ['ip', 'host']
+	_table_fields = ['ip', 'host', 'extra_data']
 	_sort_by = ('ip',)
 	_target_fields = ['host']
 	_group_by = ('host', 'fingerprint_sha256')  # one row per served certificate (same as its identity)
@@ -109,6 +110,8 @@ class Certificate(OutputType):
 		elif self.issuer_cn:
 			s += rf' \[[magenta][bold]issuer_cn[/]={self.issuer_cn}[/]]'
 		s += rf' \[[cyan][bold]fingerprint_sha256[/]={self.fingerprint_sha256[:10]}[/]]'
+		if self.extra_data:
+			s += format_object(self.extra_data, 'yellow')
 		return s
 
 	def __repr__(self) -> str:

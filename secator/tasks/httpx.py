@@ -186,6 +186,7 @@ class httpx(Http):
 				serial_number=tls.get('serial_number', None),
 				keysize=tls.get('keysize', None),
 				status=tls.get('status'),
+				extra_data={k: tls[k] for k in ('tls_version', 'cipher') if tls.get(k)},
 			)
 			yield cert
 			yield from cert.get_vulnerabilities()

@@ -1,7 +1,7 @@
 """Local history persistence: the session is saved at every end of turn, atomically.
 
 A local session used to write ``history.json`` only when the run EXITED cleanly. Quitting
-the interactive UI while it waited for the next prompt (or a crash / kill there) never
+the interactive front end while it waited for the next prompt (or a crash / kill there) never
 reached those exit paths, so every turn since the last clean exit was lost and a resume
 replayed a stale (or no) history. These tests run the REAL ai runner (scripted LLM, no
 network), kill it while it waits for the user, and resume from what was saved.
@@ -21,8 +21,9 @@ HAS_AI = ADDONS_ENABLED.get('ai', False)
 
 if HAS_AI:
 	from secator.ai.history import ChatHistory
-	from secator.ai.interactivity import InteractivityBackend
-	from secator.ai.session import list_sessions, save_history
+	from secator.ai.interactivity import Answer, Frontend
+	from secator.ai.llm import Reply
+	from secator.ai.session import list_sessions, save
 	from secator.config import CONFIG
 	from secator.tasks.ai import ai as AiTask
 
@@ -42,32 +43,43 @@ def _scripted_llm(calls):
 		calls.append([dict(m) for m in messages])
 		n = len(calls)
 		if n % 2 == 1:
-			return {"content": f"working on it ({n})", "usage": {}, "tool_calls": [NS(
+			return Reply(content=f"working on it ({n})", stop="tools", model="gpt-4o", tool_calls=[NS(
 				id=f"call_{n}", type="function",
-				function=NS(name="update_plan", arguments=json.dumps({"items": [{"text": f"step {n}"}]})))]}
-		return {"content": f"reply {n}", "tool_calls": [], "usage": {}}
+				function=NS(name="update_plan", arguments=json.dumps({"items": [{"text": f"step {n}"}]})))])
+		return Reply(content=f"reply {n}", model="gpt-4o")
 	return fake
 
 
 if HAS_AI:
-	class _Backend(InteractivityBackend):
-		interactive = True
+	class _Backend(Frontend):
+		"""A local user: answers the end-of-turn prompts, then leaves, or is killed while the run waits."""
+		interactive = local = True
 
 		def __init__(self, answers, kill_when_exhausted):
 			self.answers = list(answers)
 			self.kill = kill_when_exhausted
 
-		def get_initial_prompt(self, inputs, **context):
+		def initial_prompt(self):
 			return "first question"
 
-		def ask_user(self, question, choices, session_id, prompt_type="stopped", **context):
-			if prompt_type == "permission":
-				return {"answer": "allow"}
+		def ask(self, prompt):
+			yield from ()
+			if prompt.kind == "permission":
+				return self._granted(prompt, Answer("allow"))
 			if self.answers:
-				return {"answer": self.answers.pop(0)}
+				return Answer(self.answers.pop(0))
 			if self.kill:
 				raise _Killed()
 			return None
+
+		def pick_session(self, sessions):
+			return sessions[0]
+
+		def replay(self, saved):
+			pass
+
+		def say(self, item):
+			pass
 
 
 @unittest.skipUnless(HAS_AI, "ai addon not installed")
@@ -77,10 +89,10 @@ class TestSaveHistoryAtomic(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as tmp:
 			h = ChatHistory()
 			h.messages = [{"role": "user", "content": "kept"}]
-			save_history(h, tmp)
+			save(h, tmp)
 			h.messages = [{"role": "user", "content": "new"}]
 			with mock.patch("secator.ai.session.json.dump", side_effect=OSError("disk full")):
-				save_history(h, tmp, debug_fn=lambda *a, **k: None)
+				save(h, tmp)
 			self.assertEqual(json.loads((Path(tmp) / "history.json").read_text()), [{"role": "user", "content": "kept"}])
 			self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["history.json"])
 
@@ -88,9 +100,9 @@ class TestSaveHistoryAtomic(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as tmp:
 			h = ChatHistory()
 			h.messages = [{"role": "user", "content": "a" * 1000}]
-			save_history(h, tmp)
+			save(h, tmp)
 			h.messages = [{"role": "user", "content": "b"}]
-			save_history(h, tmp)
+			save(h, tmp)
 			self.assertEqual(json.loads((Path(tmp) / "history.json").read_text()), [{"role": "user", "content": "b"}])
 
 
@@ -100,11 +112,9 @@ class TestKilledSessionResume(unittest.TestCase):
 	def _run(self, backend, calls, resume=False):
 		aimod = sys.modules["secator.tasks.ai"]
 		with contextlib.ExitStack() as stack:
-			stack.enter_context(mock.patch.object(aimod, "call_llm", _scripted_llm(calls)))
-			stack.enter_context(mock.patch.object(aimod, "create_backend", lambda *a, **k: backend))
-			stack.enter_context(mock.patch.object(
-				aimod, "show_session_picker", lambda sessions=None: (sessions or list_sessions())[0]))
-			stack.enter_context(mock.patch.object(aimod.time, "sleep", lambda *a: None))
+			stack.enter_context(mock.patch("secator.ai.agent.call_llm", _scripted_llm(calls)))
+			stack.enter_context(mock.patch.object(aimod, "create_frontend", lambda *a, **k: backend))
+			stack.enter_context(mock.patch("secator.ai.interactivity.pause", lambda *a: None))
 			task = AiTask(
 				[], mode="chat", model="gpt-4o", interactive="local", headless=True, sync=True,
 				print_item=False, print_line=False, print_cmd=False, sensitive=False, resume=resume)
@@ -112,10 +122,10 @@ class TestKilledSessionResume(unittest.TestCase):
 				pass
 
 	def test_killed_while_waiting_then_resumed_keeps_all_turns_in_order(self):
-		with tempfile.TemporaryDirectory() as tmp, mock.patch.object(CONFIG.dirs, "reports", Path(tmp)):
+		with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(CONFIG.dirs, {"reports": Path(tmp)}):
 			# 3 turns (each: tool call + tool result + reply), killed waiting for the 4th prompt.
-			# (The runner core records the BaseException as an Error; the ai loop's own
-			# exit-path saves are never reached — same as a real kill/quit.)
+			# (The runner core records the BaseException as an Error; what is asserted below was
+			# saved at the end of each turn, before the wait.)
 			self._run(_Backend(["second question", "third question"], kill_when_exhausted=True), [])
 
 			sessions = list_sessions()
@@ -140,7 +150,7 @@ class TestKilledSessionResume(unittest.TestCase):
 		another store driver (api / mongodb / sqlite) that is killed never reaches the
 		end-of-run export, so its folder holds history.json alone. Listing must not crash and
 		the resume must hand the model the same full transcript as with the json driver."""
-		with tempfile.TemporaryDirectory() as tmp, mock.patch.object(CONFIG.dirs, "reports", Path(tmp)):
+		with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(CONFIG.dirs, {"reports": Path(tmp)}):
 			self._run(_Backend(["second question"], kill_when_exhausted=True), [])
 			for report in Path(tmp).glob("*/tasks/*/report*.json"):
 				report.unlink()
@@ -160,9 +170,9 @@ class TestKilledSessionResume(unittest.TestCase):
 	def test_session_aborted_before_first_message_is_not_resumable(self):
 		"""Quitting at the very first prompt leaves nothing to resume: it must not be listed."""
 		class _Abort(_Backend):
-			def get_initial_prompt(self, inputs, **context):
+			def initial_prompt(self):
 				return ""
-		with tempfile.TemporaryDirectory() as tmp, mock.patch.object(CONFIG.dirs, "reports", Path(tmp)):
+		with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(CONFIG.dirs, {"reports": Path(tmp)}):
 			self._run(_Abort([], kill_when_exhausted=True), [])
 			# whatever the run left behind, an empty / system-only history is never offered
 			folder = Path(tmp) / "default" / "tasks" / "99"

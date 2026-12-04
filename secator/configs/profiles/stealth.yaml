@@ -1,7 +1,7 @@
 type: profile
 name: stealth
 category: evasion
-description: "Stealth scan"
+description: "Quieter scans that are less likely to be logged or detected. Today: half-open TCP SYN port scans (needs root)."
 opts:
   tcp_syn_stealth: true
   nmap_light_tcp_syn_stealth: true

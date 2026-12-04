@@ -1,0 +1,106 @@
+# API key and token formats the `ai` task encrypts as secrets: one `name regex` per line.
+# Each format has a fixed, distinctive prefix or structure, so hashes, UUIDs and random base64
+# blobs are never matched. The `token` pattern of secator/ai/encryption.py joins them and adds
+# the boundaries; a regex here must not use capture groups or inline global flags.
+#
+# Most formats are adapted from the gitleaks rule set (config/gitleaks.toml at v8.30.0, commit
+# 6eaad039603a4de39fddd1cf5f727391efe9974e, https://github.com/gitleaks/gitleaks): boundaries
+# and keyword pre-filters dropped, mid-pattern `(?i)` rewritten as character classes, related
+# rules merged. Generic, keyword-only and entropy-only rules are not included, nor test-mode keys.
+#
+#   MIT License
+#
+#   Copyright (c) 2019 Zachary Rice
+#
+#   Permission is hereby granted, free of charge, to any person obtaining a copy
+#   of this software and associated documentation files (the "Software"), to deal
+#   in the Software without restriction, including without limitation the rights
+#   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+#   copies of the Software, and to permit persons to whom the Software is
+#   furnished to do so, subject to the following conditions:
+#
+#   The above copyright notice and this permission notice shall be included in all
+#   copies or substantial portions of the Software.
+#
+#   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+#   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+#   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+#   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+#   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+#   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+#   SOFTWARE.
+
+# Cloud providers
+aws-access-key-id            (?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}
+aws-bedrock-api-key          ABSK[A-Za-z0-9+/]{109,269}={0,2}
+google-api-key               AIza[0-9A-Za-z_-]{35}
+azure-ad-client-secret       [A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.-]{31,34}
+alibaba-access-key-id        LTAI[A-Za-z0-9]{20}
+digitalocean-token           do[opr]_v1_[a-f0-9]{64}
+databricks-api-token         dapi[a-f0-9]{32}(?:-[0-9])?
+heroku-api-key               HRKU-AA[0-9A-Za-z_-]{58}
+flyio-access-token           fo1_[A-Za-z0-9_-]{43}|fm1[ar]_[A-Za-z0-9+/]{100,}={0,3}|fm2_[A-Za-z0-9+/]{100,}={0,3}
+scalingo-api-token           tk-us-[A-Za-z0-9_-]{48}
+
+# Infrastructure and secret managers
+vault-token                  hvs\.[A-Za-z0-9_-]{90,120}|hvb\.[A-Za-z0-9_-]{138,300}
+terraform-cloud-token        [A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,70}
+pulumi-access-token          pul-[a-f0-9]{40}
+doppler-token                dp\.pt\.[A-Za-z0-9]{43}
+dynatrace-token              dt0c01\.[A-Za-z0-9]{24}\.[A-Za-z0-9]{64}
+planetscale-token            pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_=.-]{32,64}
+grafana-token                glc_[A-Za-z0-9+/]{32,400}={0,3}|glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}
+1password-service-token      ops_eyJ[A-Za-z0-9+/]{250,}={0,3}
+1password-secret-key         A3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}
+age-secret-key               AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}
+sentry-token                 sntryu_[a-f0-9]{64}|sntrys_eyJpYXQiO[A-Za-z0-9+/]{10,200}(?:LCJyZWdpb25fdXJs|InJlZ2lvbl91cmwi|cmVnaW9uX3VybCI6)[A-Za-z0-9+/]{10,200}={0,2}_[A-Za-z0-9+/]{43}
+new-relic-key                NRAK-[A-Za-z0-9]{27}|NRII-[A-Za-z0-9-]{32}
+
+# Source control and CI
+github-token                 gh[opsur]_[A-Za-z0-9]{36,}
+github-fine-grained-pat      github_pat_[A-Za-z0-9_]{22,}
+gitlab-token                 gl(?:pat|dt|rt|ptt|ft|ffct|imt|agent|oas|soat)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*
+gitlab-ci-job-token          glcbt-[0-9A-Za-z]{1,5}_[0-9A-Za-z_-]{20}
+gitlab-runner-registration   GR1348941[A-Za-z0-9_-]{20}
+atlassian-api-token          ATATT3[A-Za-z0-9_=-]{186}
+sourcegraph-token            sgp_(?:[a-fA-F0-9]{16}_|local_)?[a-fA-F0-9]{40}
+
+# Chat and webhooks
+slack-token                  xox[abeoprs]-[A-Za-z0-9-]{10,}
+slack-rotating-token         xoxe\.xox[bp]-[A-Za-z0-9-]{10,}
+slack-app-token              xapp-[0-9]-[A-Za-z0-9]+-[0-9]+-[A-Za-z0-9]+
+slack-webhook-url            (?:https?://)?hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9+/]{43,56}
+teams-webhook-url            https://[a-z0-9]+\.webhook\.office\.com/webhookb2/[a-z0-9-]{36}@[a-z0-9-]{36}/IncomingWebhook/[a-z0-9]{32}/[a-z0-9-]{36}
+
+# Payments and commerce
+stripe-key                   (?:sk|rk)_(?:live|prod)_[0-9A-Za-z]{10,}
+square-access-token          sq0atp-[A-Za-z0-9_-]{22,60}
+shopify-token                shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}
+shippo-api-token             shippo_live_[a-fA-F0-9]{40}
+easypost-api-key             EZAK[A-Za-z0-9]{54}
+duffel-api-token             duffel_live_[A-Za-z0-9_=-]{43}
+
+# Messaging and SaaS APIs
+twilio-api-key               SK[0-9a-fA-F]{32}
+sendgrid-api-key             SG\.[A-Za-z0-9_=.-]{66}
+brevo-api-key                xkeysib-[a-f0-9]{64}-[A-Za-z0-9]{16}
+notion-token                 ntn_[0-9]{11}[A-Za-z0-9]{35}
+linear-api-key               lin_api_[A-Za-z0-9]{40}
+postman-api-key              PMAK-[A-Fa-f0-9]{24}-[A-Fa-f0-9]{34}
+
+# Package registries
+npm-access-token             npm_[A-Za-z0-9]{36}
+pypi-upload-token            pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,1000}
+rubygems-api-token           rubygems_[a-f0-9]{48}
+clojars-api-token            CLOJARS_[A-Za-z0-9]{60}
+artifactory-api-key          AKCp[A-Za-z0-9]{69}
+
+# Model providers
+openai-api-key               sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}|sk-[A-Za-z0-9]{48}
+anthropic-api-key            sk-ant-[a-z]+[0-9]{2}-[A-Za-z0-9_-]{20,}
+perplexity-api-key           pplx-[A-Za-z0-9]{48}
+huggingface-token            hf_[A-Za-z]{34}|api_org_[A-Za-z]{34}
+prefect-api-key              pnu_[A-Za-z0-9]{36}
+
+# JSON Web Tokens (incl. unsigned)
+jwt                          eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*

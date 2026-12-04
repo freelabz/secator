@@ -1,0 +1,145 @@
+{
+ "run": {
+  "context_keys": "ai_cache_write_tokens ai_cached_tokens ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_cache_write_tokens -ai_cached_tokens -ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:context_overflow_gives_up] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:context_overflow_gives_up] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "warning",
+    "context": "",
+    "message": "Prompt over the context window of 'gpt-4o-mini': retrying with history compacted or trimmed to <N> tokens.",
+    "stored": "no"
+   },
+   {
+    "_type": "warning",
+    "context": "",
+    "message": "Prompt over the context window of 'gpt-4o-mini': retrying with history compacted or trimmed to <N> tokens.",
+    "stored": "no"
+   },
+   {
+    "_type": "warning",
+    "context": "",
+    "message": "Prompt over the context window of 'gpt-4o-mini': retrying with history compacted or trimmed to <N> tokens.",
+    "stored": "no"
+   },
+   {
+    "_type": "error",
+    "context": "",
+    "message": "ContextWindowExceededError: litellm.ContextWindowExceededError: litellm.BadRequestError: prompt is too long",
+    "stored": "no"
+   }
+  ],
+  "requests": {
+   "context_overflow_gives_up": [
+    {
+     "new": [
+      {
+       "content": "[scenario:context_overflow_gives_up] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": null,
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "cancel_background_job",
+      "change_mode",
+      "check_background_jobs",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploit_in_progress",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "content": "[scenario:context_overflow_gives_up] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": null,
+     "rewritten_from": 0,
+     "roles": "su"
+    },
+    {
+     "new": [
+      {
+       "content": "[scenario:context_overflow_gives_up] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": null,
+     "rewritten_from": 0,
+     "roles": "su"
+    },
+    {
+     "new": [
+      {
+       "content": "[scenario:context_overflow_gives_up] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": null,
+     "rewritten_from": 0,
+     "roles": "su"
+    }
+   ]
+  },
+  "status": "FAILURE",
+  "stored_only": [],
+  "stored_order": [
+   "prompt"
+  ],
+  "usage": {
+   "ai_completion_tokens": 0,
+   "ai_cost": 0,
+   "ai_prompt_tokens": 0,
+   "ai_tokens": 0,
+   "model_calls": 4,
+   "other_billed_calls": 0,
+   "response_docs": 0,
+   "subagent_calls": 0,
+   "unbilled_calls": 4,
+   "uncosted_calls": 0
+  }
+ }
+}

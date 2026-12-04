@@ -15,6 +15,9 @@ from unittest.mock import patch
 
 from secator.definitions import ADDONS_ENABLED
 
+if ADDONS_ENABLED['ai']:
+	from secator.ai.llm import Reply
+
 _USAGE = {"tokens": 10, "prompt_tokens": 5, "completion_tokens": 5, "cost": 0.0}
 _PH = r"\[{}:[0-9a-f]{{12}}\]"
 _PASSWORD = "Tr0ub4dor-synthetic"
@@ -23,7 +26,7 @@ _PASSWORD = "Tr0ub4dor-synthetic"
 def _call(n, name, args):
 	tc = SimpleNamespace(id=f"call_{n}", type="function",
 	                     function=SimpleNamespace(name=name, arguments=json.dumps(args)))
-	return {"content": "", "tool_calls": [tc], "usage": _USAGE, "finish_reason": "tool_calls"}
+	return Reply(tool_calls=[tc], usage=dict(_USAGE), model="gpt-4o", stop="tools")
 
 
 class ScriptedModel:
@@ -36,7 +39,7 @@ class ScriptedModel:
 		self.child_messages = []
 		self.child_shell_result = None
 
-	def __call__(self, messages, model, temp, api_base, api_key, tools=None):
+	def __call__(self, messages, model, temperature, api_base, api_key, tools=None, purpose='main', wait=None):
 		self.calls += 1
 		turn = sum(1 for m in messages if m.get("role") == "assistant")
 		if "<subagent>" in messages[0]["content"]:
@@ -53,7 +56,7 @@ class ScriptedModel:
 			ph = self.parent_ph
 			return _call(self.calls, "run_subagent", {
 				"objective": f"Log in to http://{ph['HOST']}:8080/admin as admin with {ph['PASSWORD']}",
-				"targets": [ph["HOST"]], "description": "Check admin login", "mode": "exploit"})
+				"targets": [ph["HOST"]], "description": "Check admin login", "mode": "exploit", "background": False})
 		return _call(self.calls, "stop", {"reason": "parent done"})
 
 
@@ -75,10 +78,8 @@ class TestSubagentPlaceholders(unittest.TestCase):
 		from secator.tasks.ai import ai as AiTask
 		model = ScriptedModel()
 		with ExitStack() as stack:
-			stack.enter_context(patch("secator.tasks.ai.call_llm", model))
-			stack.enter_context(patch("secator.tasks.ai.init_llm", lambda **k: None))
-			stack.enter_context(patch("secator.ai.tools._runner._gather_subagent_evidence", return_value=""))
-			stack.enter_context(patch.object(AiTask, "_verify_model", lambda self: iter(())))
+			stack.enter_context(patch("secator.ai.agent.call_llm", model))
+			stack.enter_context(patch("secator.ai.tools.subagent._evidence", return_value=""))
 			task = AiTask(["app.example.com"],
 			              prompt=f"Test app.example.com, db at 203.0.113.7, password={_PASSWORD}",
 			              mode="scan", model="gpt-4o", api_key="test", interactive=False, dangerous=True,
@@ -109,7 +110,7 @@ class TestSubagentPlaceholders(unittest.TestCase):
 		for card in cards:
 			self.assertNotIn("pii_map", card.extra_data.get("opts", {}))
 		# the subagent's runner doc stores its options with the map redacted
-		run_opts = [json.loads(p.read_text())["info"]["run_opts"] for p in Path(self.reports).rglob("report_ai.json")]
+		run_opts = [json.loads(p.read_text())["info"]["run_opts"] for p in Path(self.reports).rglob("report.json")]
 		self.assertTrue(any("pii_map" in opts for opts in run_opts))
 		for opts in run_opts:
 			self.assertEqual(opts.get("pii_map", "[REDACTED]"), "[REDACTED]")

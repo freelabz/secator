@@ -1,25 +1,48 @@
-# secator/ai/session.py
-"""AI session management - save, list, pick, replay."""
+"""Session of an ai run: what it saves, what a run starts or resumes from, and the local session picker."""
 import glob
 import json
 import os
+import shutil
 import tempfile
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from secator.ai import compat
+from secator.ai.encryption import NullEncryptor
+from secator.ai.history import ChatHistory
+from secator.ai.prompts import MODES, normalize_mode
 from secator.config import CONFIG
-from secator.output_types import Error, Warning
+from secator.output_types import Ai, Warning
 from secator.rich import console
-from secator.utils import get_workspace_folder_name
+from secator.utils import debug, get_workspace_folder_name
 
-
-# Small sidecar written next to history.json: the session identity the store docs are stamped
-# with. The report file holds it too, but only the json driver writes that report live.
+# Written next to history.json: the session id the store docs carry. Only the json driver writes a live report.
 SESSION_FILE = 'session.json'
+# Answer of a prompt the user dismissed: it ends the turn and is never a message.
+DISMISS_ANSWER = "__dismiss__"
 
+
+@dataclass
+class Session:
+	"""What a run starts from."""
+	history: ChatHistory = field(default_factory=ChatHistory)
+	found: bool = False       # an earlier conversation was read
+	completed: bool = False   # this delivery already ran to its end: nothing to do
+	delivered: bool = False   # this delivery already recorded its prompt: it is no new turn
+	mode: str = ''            # the mode the conversation was last in
+	pinned: bool = False      # the user chose that mode: it is not detected again
+	pii_map: dict = field(default_factory=dict)
+	hash_map: dict = field(default_factory=dict)
+	approvals: list = field(default_factory=list)   # (permission type, value, answer) the user allowed
+	lost_jobs: list = field(default_factory=list)   # records of background jobs whose end no run recorded
+	answer: str = ''          # answer given to the last prompt after its run ended: the last user turn, not stored yet
+
+
+# --- saving -------------------------------------------------------------------------------------------------
 
 def _atomic_write_json(path, obj):
-	"""Write ``obj`` as JSON to ``path`` atomically (temp file + fsync + ``os.replace``)."""
+	"""Write through a temp file and ``os.replace``: a kill mid-save leaves the previous file intact."""
 	path = Path(path)
 	path.parent.mkdir(parents=True, exist_ok=True)
 	fd, tmp_path = tempfile.mkstemp(prefix=f'.{path.stem}.', suffix='.json.tmp', dir=str(path.parent))
@@ -29,128 +52,247 @@ def _atomic_write_json(path, obj):
 			f.flush()
 			os.fsync(f.fileno())
 		os.replace(tmp_path, path)
-		tmp_path = None
-	finally:
-		if tmp_path is not None:
-			try:
-				os.unlink(tmp_path)
-			except OSError:
-				pass
+	except BaseException:
+		Path(tmp_path).unlink(missing_ok=True)
+		raise
 
 
-def save_history(history, reports_folder, debug_fn=None, session_id=None):
-	"""Save chat history to reports folder, atomically.
-
-	Called at every end of turn (not only when the run exits), so it must never leave a
-	half-written file behind: the JSON is written to a temp file in the same folder,
-	fsync'd, then swapped in with ``os.replace`` (atomic on POSIX and Windows). A crash or
-	kill mid-save leaves the previous ``history.json`` intact.
-
-	Args:
-		history: ChatHistory instance.
-		reports_folder: Path to reports folder.
-		debug_fn: Optional debug function for logging.
-		session_id: Optional session id the run's store docs are stamped with. Saved to
-			``session.json`` next to the history so a resume can find the session's store
-			docs (e.g. its placeholder map) whatever drivers wrote them.
-	"""
+def save(history, reports_folder, session_id=None):
+	"""Save the history, and the session id its store docs carry, to the reports folder."""
 	history_path = Path(reports_folder) / 'history.json'
 	try:
 		_atomic_write_json(history_path, history.messages)
-		if session_id:
-			session_path = history_path.parent / SESSION_FILE
-			if _as_dict(_read_json(session_path)).get('session_id') != session_id:
-				_atomic_write_json(session_path, {'session_id': session_id})
-		if debug_fn:
-			debug_fn(f'Saved history to {history_path}', sub='llm')
+		session_path = history_path.parent / SESSION_FILE
+		if session_id and _as_dict(_read_json(session_path)).get('session_id') != session_id:
+			_atomic_write_json(session_path, {'session_id': session_id})
 	except (OSError, TypeError, ValueError) as e:
-		if debug_fn:
-			debug_fn(f'Failed to save history: {e}', sub='llm')
-		else:
-			console.print(Warning(message=f'Failed to save history: {e}'))
+		console.print(Warning(message=f'Failed to save history: {e}'))
 
+
+def pii_map_update(engine, session_id, encryptor):
+	"""Store the placeholder map of the session; returns the ``pii_map`` item to add when it has none yet."""
+	payload = {"pii_map": dict(encryptor.pii_map), "hash_map": dict(encryptor.hash_map)}
+	if engine.update({**_query(session_id), "ai_type": "pii_map"}, {"$set": {"extra_data": payload}}):
+		return None
+	return Ai(content="", ai_type="pii_map", extra_data=payload)
+
+
+def turn_marker(celery_id, status="completed", **extra):
+	"""The item that records a delivery as taken (``running``) or done, so the same delivery is not run twice."""
+	return Ai(content="", ai_type="turn_completed", status=status, extra_data={"turn_uuid": celery_id, **extra})
+
+
+def claim_turn(engine, session_id, celery_id, claim, emit):
+	"""Record that this run took a delivery; False when another run took it first.
+
+	The store has no insert-if-absent: the claim is written, then read back, and the oldest claim wins.
+	"""
+	emit(turn_marker(celery_id, "running", claim=claim))
+	marker = _query(session_id, **{"ai_type": "turn_completed", "extra_data.turn_uuid": celery_id})
+	won = False
+	try:
+		claims = sorted((d.get("_timestamp") or 0, d["extra_data"].get("claim", ""))
+		                for d in engine.search({**marker, "status": "running"}))
+		won = not claims or claims[0][1] == claim
+	finally:
+		if not won:
+			_update(engine, {**marker, "extra_data.claim": claim}, status="aborted")
+	return won
+
+
+def release_turn(engine, session_id, celery_id, claim, completed, emit):
+	"""Record how the delivery this run claimed ended. One that did not complete can be delivered again."""
+	marker = _query(session_id, **{"ai_type": "turn_completed", "extra_data.claim": claim})
+	if not _update(engine, marker, status="completed" if completed else "aborted") and completed:
+		emit(turn_marker(celery_id))  # the claim never reached the store
+
+
+# --- loading ------------------------------------------------------------------------------------------------
+
+def _query(session_id, **match):
+	return {"_type": "ai", "_context.session_id": session_id, **match}
+
+
+class StoreError(Exception):
+	"""The store could not be read: what the run would start from is unknown."""
+
+
+def _search(engine, query, tolerant=False, **kwargs):
+	"""Docs of the store. A failed read is an error: it is never a session without docs, unless ``tolerant``."""
+	try:
+		return engine.search(query, **kwargs) or []
+	except Exception as e:  # noqa: BLE001
+		if not tolerant:
+			raise StoreError(f'Failed to restore session from DB: {e}') from e
+		console.print(Warning(message=f'Failed to restore session from DB: {e}'))
+		return []
+
+
+def _update(engine, query, **values):
+	"""Set ``values`` on the docs of ``query``; how many it reached. A failed write leaves them as they are."""
+	try:
+		return engine.update(query, {"$set": values})
+	except Exception as e:  # noqa: BLE001
+		debug(f'store update failed: {e}', sub='runner.ai.session')
+		return 0
+
+
+def _expire_parked(engine, session_id, tolerant):
+	"""Prompts an ended run left unanswered are superseded by the message that starts this one."""
+	parked = _query(session_id, **{"status": "pending", "extra_data.run_ended": True})
+	found = _search(engine, parked, tolerant)
+	# One update per prompt: some drivers update a single matching doc per call.
+	for prompt_uuid in sorted({(d.get("extra_data") or {}).get("prompt_uuid") for d in found} - {None}):
+		_update(engine, {**parked, "extra_data.prompt_uuid": prompt_uuid}, status="timed_out")
+
+
+def _order(doc):
+	"""A steer takes its place in the conversation when the run reads it, not when it was written."""
+	return (doc.get("extra_data") or {}).get("consumed_at") or doc.get("_timestamp") or 0
+
+
+def _entries(docs, encryptor):
+	"""``(doc, message)`` of the docs that are a message of the conversation, in the order the model got them."""
+	entries, anchor = [], 0
+	for doc in docs:
+		message, stored = doc.get("message"), True
+		if not (isinstance(message, dict) and message.get("role")):
+			message, stored = compat.message(doc, encryptor), False
+		if message is None:
+			continue
+		# A turn read from a doc without a message (a steer) reached the model after the results of the calls
+		# that were running: those results go before it.
+		at = anchor if message["role"] == "tool" else len(entries)
+		entries.insert(at, (doc, compat.repaired(message)))
+		anchor = anchor + 1 if message["role"] == "tool" else len(entries) if stored else anchor
+	return entries
+
+
+def _transcript(docs, encryptor):
+	"""Messages of the stored docs: the first user turn, the last compaction summary, and what follows it."""
+	entries = _entries(docs, encryptor)
+
+	def turns(part):
+		return [dict(msg) for doc, msg in part if doc.get("ai_type") != "chat_compacted"]
+
+	cut = next((i for i in range(len(entries) - 1, -1, -1) if entries[i][0].get("ai_type") == "chat_compacted"
+	            and "kept_from" in (entries[i][0].get("extra_data") or {})), None)
+	if cut is None:
+		return turns(entries)
+	before, kept = turns(entries[:cut]), entries[cut][0]["extra_data"]["kept_from"]
+	start = len(before)
+	while kept > 0 and start > 0:  # `kept_from` counts the assistant and tool messages kept before the summary
+		start -= 1
+		kept -= before[start]["role"] in ("assistant", "tool")
+	first_user = [m for m in before[:start] if m["role"] == "user"][:1]
+	return first_user + [dict(entries[cut][1])] + before[start:] + turns(entries[cut + 1:])
+
+
+def _answered_tail(docs):
+	"""Answer of the last end-of-turn prompt when no turn follows it: it was given after the run ended."""
+	answered = [d for d in docs if d.get("ai_type") in compat.END_PROMPT_TYPES and d.get("status") == "answered"
+	            and d.get("answer") and d["answer"] != DISMISS_ANSWER]
+	if not answered:
+		return ''
+	# The results of a batch are recorded after the `stopped` doc of a `stop` in it: they are no turn.
+	later = [d for d in docs if _order(d) > _order(answered[-1])]
+	# A subagent handback is a tool result: a background one is stored whenever its job ends.
+	turn = any((d.get("message") or {}).get("role") in ("user", "assistant")
+	           or (not d.get("message") and d.get("ai_type") in ("prompt", "response", "steer")
+	               and "subagent_session_id" not in (d.get("extra_data") or {})) for d in later)
+	return '' if turn else answered[-1]["answer"]
+
+
+def load(session_id, engine, encryptor=NullEncryptor(), celery_id='', saved=None):
+	"""What a run starts from: the store docs of ``session_id``, or of a ``saved`` session, else its history file."""
+	session, tolerant = Session(), saved is not None  # a saved session also has its history file
+	if celery_id and _search(engine, _query(session_id, **{
+			"ai_type": "turn_completed", "status": "completed", "extra_data.turn_uuid": celery_id}), limit=1):
+		session.completed = True
+		return session
+	if saved is not None:
+		session_id = saved.get("session_id") or ''
+	docs = []
+	if session_id:
+		_expire_parked(engine, session_id, tolerant)
+		docs = sorted(_search(engine, _query(session_id), tolerant, include_internal=True), key=_order)
+	# A subagent stores its own conversation under the same workspace: it is not this one. Nor is a turn marker.
+	docs = [d for d in docs if not (d.get("_context") or {}).get("subagent") and d.get("ai_type") != "turn_completed"]
+	session.delivered = bool(celery_id) and any(
+		d.get("ai_type") == "prompt" and (d.get("_context") or {}).get("celery_id") == celery_id for d in docs)
+	maps = [d for d in docs if d.get("ai_type") == "pii_map"]
+	docs = [d for d in docs if d.get("ai_type") != "pii_map"]
+	session.found = bool(docs)
+	session.history.messages = _transcript(docs, encryptor)
+	if saved is not None and not docs:
+		messages = _read_json(saved["history_path"])
+		session.found = isinstance(messages, list)
+		session.history.messages = messages if session.found else []
+		maps = compat.saved_maps(engine, saved.get("store_session_id"))
+	for doc in maps:
+		session.pii_map.update((doc.get("extra_data") or {}).get("pii_map") or {})
+		session.hash_map.update((doc.get("extra_data") or {}).get("hash_map") or {})
+	session.answer = _answered_tail(docs)
+	if session.answer:
+		session.history.add_user(encryptor.encrypt(session.answer))
+	session.approvals = [
+		((d.get("extra_data") or {}).get("permission_type"), (d.get("extra_data") or {}).get("value") or "", d["answer"])
+		for d in docs if d.get("ai_type") == "permission" and d.get("status") == "answered"
+		and d.get("answer") in ("allow", "allow_all")]
+	session.lost_jobs = _lost_jobs(docs)
+	pin = next((d["_context"]["ai_mode_is_auto"] for d in reversed(docs)
+	            if "ai_mode_is_auto" in (d.get("_context") or {})), True)
+	session.pinned = pin is False
+	modes = (normalize_mode(d.get("mode") if d.get("ai_type") == "response" else d.get("content"))
+	         for d in reversed(docs) if d.get("ai_type") in ("response", "mode_changed"))
+	session.mode = next((mode for mode in modes if mode in MODES), '')
+	return session
+
+
+def _lost_jobs(docs):
+	"""The background jobs (by their call) with no record of their end: no run saw them end."""
+	jobs = {}
+	for doc in docs:
+		if doc.get("ai_type") == "background_job":
+			call_id = (doc.get("_context") or {}).get("tool_call_id")
+			if call_id not in jobs or doc["extra_data"]["status"] != "running":  # an end wins, whatever its order
+				jobs[call_id] = doc
+	return [doc for doc in jobs.values() if doc["extra_data"]["status"] == "running"]
+
+
+# --- local sessions -----------------------------------------------------------------------------------------
 
 def _read_json(path):
-	"""Best-effort JSON load; None on a missing path, a missing file or a corrupt file.
-
-	``path`` may be None / empty (e.g. a session folder with no report file): that is
-	treated as "no data", never as an error.
-	"""
+	"""The JSON of a file; None when there is no path, no file, or no JSON in it."""
 	if not path:
 		return None
 	try:
 		with open(path, encoding='utf-8') as f:
 			return json.load(f)
-	except (ValueError, OSError, TypeError):  # ValueError covers JSONDecodeError + bad encoding
+	except (ValueError, OSError, TypeError):
 		return None
 
 
 def _as_dict(value):
-	"""``value`` when it is a dict, else an empty dict (tolerates malformed metadata)."""
 	return value if isinstance(value, dict) else {}
 
 
-def _has_conversation(messages):
-	"""True when a saved history holds at least one user or assistant turn.
-
-	A run aborted before the first message leaves nothing to resume (at most a system
-	prompt), so such a session is not offered by the pickers.
-	"""
-	if not isinstance(messages, list):
-		return False
-	return any(isinstance(m, dict) and m.get('role') in ('user', 'assistant') for m in messages)
-
-
-def _first_user_message(messages):
-	"""The first `user` message content in a list of history messages."""
-	if not isinstance(messages, list):
-		return ''
-	for msg in messages:
-		if isinstance(msg, dict) and msg.get('role') == 'user':
-			return msg.get('content') or ''
-	return ''
-
-
 def list_sessions(max_sessions=20, workspace=None):
-	"""Scan reports folders for resumable AI sessions.
-
-	A session IS its history.json (that's what a resume replays). It is written locally by
-	every run whatever drivers are active. The sibling report file is only read for nicer
-	metadata (name / prompt / targets / session_id) and is optional: it is absent when the
-	run had no json driver (e.g. only the api, mongodb or sqlite driver) and was interrupted
-	before the end-of-run export, and legacy sessions don't stamp `_context.session_id` in
-	it. Those sessions still resume fine via the history replay, so a missing or unreadable
-	report never drops (or crashes) the listing.
-
-	Sessions whose history holds no conversation (a run aborted before the first message)
-	or can't be read are skipped: there is nothing to resume.
-
-	Args:
-		max_sessions: Maximum number of sessions to return.
-		workspace: Only list the sessions of this workspace name (all workspaces when None).
-
-	Returns:
-		list: Session dicts sorted by mtime (most recent first), capped at max_sessions.
-	"""
+	"""Resumable local sessions (one per saved history that holds a conversation), most recent first."""
 	workspace_folder = glob.escape(get_workspace_folder_name(workspace)) if workspace else '*'
-	pattern = str(Path(CONFIG.dirs.reports) / workspace_folder / 'tasks/*/history.json')
 	candidates = []
-	for history_path_str in glob.glob(pattern):
+	for path in glob.glob(str(Path(CONFIG.dirs.reports) / workspace_folder / 'tasks/*/history.json')):
 		try:
-			candidates.append((os.stat(history_path_str).st_mtime, Path(history_path_str)))
+			candidates.append((os.stat(path).st_mtime, Path(path)))
 		except OSError:  # removed between the glob and the stat
 			continue
-	# Most recent first, and stop once enough resumable sessions are found: only the
-	# histories that can make the cut are read.
-	candidates.sort(key=lambda c: c[0], reverse=True)
-
 	sessions = []
-	for mtime, history_path in candidates:
+	for mtime, history_path in sorted(candidates, key=lambda c: c[0], reverse=True):
 		if len(sessions) >= max_sessions:
 			break
 		try:
 			session = _load_session(history_path, mtime)
-		except Exception:  # noqa: BLE001 - one odd folder must never break the listing
+		except Exception:  # noqa: BLE001 - one odd folder must not break the listing
 			session = None
 		if session is not None:
 			sessions.append(session)
@@ -158,376 +300,86 @@ def list_sessions(max_sessions=20, workspace=None):
 
 
 def _load_session(history_path, mtime):
-	"""Build one session dict from a history.json path, or None when not resumable."""
+	"""One session of the listing, or None when its history holds no conversation."""
 	messages = _read_json(history_path)
-	if not _has_conversation(messages):
+	turns = [m for m in messages if isinstance(m, dict)] if isinstance(messages, list) else []
+	if not any(m.get('role') in ('user', 'assistant') for m in turns):
 		return None
 	folder = history_path.parent
-	# The report filename has varied across versions (report.json / report_ai.json);
-	# prefer the generic name, else fall back to any report*.json for metadata.
-	report_path = next(
-		(p for p in [folder / 'report.json', *sorted(folder.glob('report*.json'))] if p.is_file()),
-		None,
-	)
+	report_path = compat.report_path(folder)
 	data = _as_dict(_read_json(report_path))
 	info = _as_dict(data.get('info'))
-	ai_items = _as_dict(data.get('results')).get('ai')
-	if not isinstance(ai_items, list):
-		ai_items = []
-
-	# First user prompt + session name, and the first stamped `_context.session_id`
-	# (a resumed run adopts it) — single pass, stop once both are found.
-	first_prompt = ''
-	session_name = ''
-	session_id = ''
-	for item in ai_items:
-		if not isinstance(item, dict):
-			continue
-		ctx = _as_dict(item.get('_context'))
-		if not first_prompt and item.get('ai_type') == 'prompt':
-			first_prompt = item.get('content') or ''
-			session_name = ctx.get('session_name', '') or ctx.get('name', '')
-		if not session_id:
-			session_id = ctx.get('session_id', '')
-		if first_prompt and session_id:
-			break
-
-	# No `ai` results (legacy session, or no local report): take the prompt from the run
-	# opts, else the first user turn recorded in the history itself.
-	if not first_prompt:
-		first_prompt = _as_dict(info.get('run_opts')).get('prompt') or _first_user_message(messages)
-	if not isinstance(first_prompt, str):
-		first_prompt = ''
+	ai_items = [i for i in _as_dict(data.get('results')).get('ai') or [] if isinstance(i, dict)] \
+		if isinstance(_as_dict(data.get('results')).get('ai'), list) else []
+	first = next((i for i in ai_items if i.get('ai_type') == 'prompt' and i.get('content')), {})
+	first_context = _as_dict(first.get('_context'))
+	session_id = next((sid for i in ai_items if (sid := _as_dict(i.get('_context')).get('session_id'))), '')
+	prompt = first.get('content') or _as_dict(info.get('run_opts')).get('prompt') \
+		or next((m.get('content') or '' for m in turns if m.get('role') == 'user'), '')
 	targets = info.get('targets')
-	if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
-		targets = []
-	# The id the session's store docs (e.g. its placeholder map) are stamped with: from the
-	# report (ai results, else the runner info), else from the session file saved next to the
-	# history on every end of turn — the only source when there is no local report.
-	store_session_id = (
-		session_id
-		or _as_dict(info.get('context')).get('session_id')
-		or _as_dict(_read_json(folder / SESSION_FILE)).get('session_id')
-		or '')
-
 	return {
 		'folder': str(folder),
 		'history_path': str(history_path),
 		'report_path': str(report_path) if report_path else '',
-		'name': session_name,
-		'prompt': first_prompt,
+		'name': first_context.get('session_name', '') or first_context.get('name', ''),
+		'prompt': prompt if isinstance(prompt, str) else '',
 		'session_id': session_id,
-		'store_session_id': store_session_id,
-		'targets': targets,
+		# The id its store docs carry: from the report, else from the file saved next to the history.
+		'store_session_id': (session_id or _as_dict(info.get('context')).get('session_id')
+		                     or _as_dict(_read_json(folder / SESSION_FILE)).get('session_id') or ''),
+		'targets': targets if isinstance(targets, list) and all(isinstance(t, str) for t in targets) else [],
 		'timestamp': info.get('end_time') or info.get('start_time') or 0,
 		'mtime': mtime,
 	}
 
 
 def _session_label(session, max_label=None):
-	"""Build the human label + one-line description shown for a session in a picker.
-
-	Returns:
-		tuple[str, str]: (label, description). ``label`` is the session name/prompt,
-		truncated to ``max_label`` chars when given; ``description`` is the
-		timestamp / workspace / targets line.
-	"""
-	name = session.get('name', '')
-	prompt = session.get('prompt', '')
-	# Only show bracket label when name is an explicit custom name, not auto-derived from the prompt
-	if name and prompt and name != prompt and not prompt.startswith(name.rstrip('.')):
-		label_text = f"[{name}] {prompt}"
-	else:
-		label_text = prompt or name
-	# Collapse any embedded newlines / whitespace runs so the label stays on ONE line
-	# (prompts are often multi-line "## Objective\n...").
-	label_text = ' '.join(label_text.split())
-	if max_label is not None and len(label_text) > max_label:
-		label_text = label_text[:max_label] + '...'
+	"""``(label, description)`` of a session in a picker: its name and prompt, then when, where and on what."""
+	name, prompt = session.get('name', ''), session.get('prompt', '')
+	# A name is shown only when the user gave one: an automatic name is the start of the prompt.
+	custom = name and prompt and name != prompt and not prompt.startswith(name.rstrip('.'))
+	label = ' '.join((f"[{name}] {prompt}" if custom else prompt or name).split())
+	if max_label is not None and len(label) > max_label:
+		label = label[:max_label] + '...'
 	ts = datetime.fromtimestamp(session['mtime']).strftime('%Y-%m-%d %H:%M')
 	targets = ', '.join(session['targets'][:2]) if session['targets'] else 'no target'
 	workspace = session['folder'].split('/tasks/')[0].split('/')[-1] if '/tasks/' in session['folder'] else ''
-	description = f"{ts} - {workspace} - {targets}"
-	return label_text, description
+	return label, f"{ts} - {workspace} - {targets}"
+
+
+def session_choices(sessions, width):
+	"""One distinct single-line choice per session, for a front end that draws its own list."""
+	by_choice = {}
+	for session in sessions:
+		choice = "> " + "  —  ".join(_session_label(session))
+		choice = choice if len(choice) <= width else choice[:width - 1] + '…'
+		by_choice[f"{choice} #{len(by_choice) + 1}" if choice in by_choice else choice] = session
+	return by_choice
 
 
 def show_session_picker(sessions=None):
-	"""Show interactive menu to pick a session to resume (plain-console / headless path).
-
-	Args:
-		sessions: Pre-listed sessions (from :func:`list_sessions`); listed here when None.
-
-	Returns:
-		dict: Selected session dict, or None if cancelled.
-	"""
+	"""Terminal menu of the sessions to resume; the picked one, or None."""
 	from secator.rich import InteractiveMenu
-
-	if sessions is None:
-		sessions = list_sessions()
+	sessions = list_sessions() if sessions is None else sessions
 	if not sessions:
 		console.print(Warning(message='No previous AI sessions found.'))
 		return None
-
-	import shutil
-	term_width = shutil.get_terminal_size().columns
-	# Reserve space for menu chrome (prefix "❯ N. " ~7 chars + padding)
-	max_label = term_width - 10
-
-	options = []
-	for s in sessions:
-		label, description = _session_label(s, max_label=max_label)
-		options.append({"label": label, "description": description})
-	options.append({"label": "Cancel"})
-
-	result = InteractiveMenu("Resume a session", options).show()
-	if result is None:
-		return None
-	idx, _ = result
-	if idx >= len(sessions):
-		return None
-	return sessions[idx]
-
-
-def pick_session_via_backend(backend, session_id="", sessions=None):
-	"""Pick a session to resume through an interactivity backend that owns the display.
-
-	The plain-console :func:`show_session_picker` drives the terminal directly
-	(``tty.setraw`` + key reads), which collides with a frontend that already owns the
-	screen (the Textual TUI). Route the choice through ``backend.ask_user`` instead so the
-	frontend renders the list and returns the pick.
-
-	Args:
-		backend: An interactivity backend exposing ``ask_user`` (e.g. ``TUIBackend``).
-		session_id: Current runner session id, forwarded to ``ask_user`` for context.
-		sessions: Pre-listed sessions (from :func:`list_sessions`); listed here when None.
-
-	Returns:
-		dict: Selected session dict, or None if cancelled / none available.
-	"""
-	if sessions is None:
-		sessions = list_sessions()
-	if not sessions:
-		return None
-	import shutil
-	# Keep every entry on a SINGLE line: a leading "> " picker marker + the label/description,
-	# truncated to the terminal width (leave room for the dedup suffix / padding).
-	width = max(40, shutil.get_terminal_size().columns - 4)
-	# Choices must be unique so the answer maps back to exactly one session. Two sessions can
-	# share a label (same prompt), so suffix a running index to guarantee uniqueness.
-	choices = []
-	by_choice = {}
-	for s in sessions:
-		label, description = _session_label(s)
-		choice = f"> {label}  —  {description}"
-		if len(choice) > width:
-			choice = choice[:width - 1] + '…'
-		if choice in by_choice:
-			choice = f"{choice} #{len(choices) + 1}"
-		choices.append(choice)
-		by_choice[choice] = s
-	# solo=True asks a display-owning backend (the TUI) to show ONLY this list — hiding the
-	# conversation, input box and meta bar — since there's no chat to steer yet on resume.
-	res = backend.ask_user(
-		"Resume which session?", choices, session_id, prompt_type="stopped", solo=True)
-	answer = (res or {}).get("answer")
-	return by_choice.get(answer)
+	max_label = shutil.get_terminal_size().columns - 10  # room for the menu prefix
+	options = [dict(zip(("label", "description"), _session_label(s, max_label=max_label))) for s in sessions]
+	picked = InteractiveMenu("Resume a session", options + [{"label": "Cancel"}]).show()
+	return sessions[picked[0]] if picked is not None and picked[0] < len(sessions) else None
 
 
 def print_session_results(session):
-	"""Print a prior session's persisted results (findings + ai turns) to the
-	console in ``_timestamp`` order — the visible "here's where you left off"
-	replay shown on resume. Reads the session's ``report.json``; best-effort
-	(never raises), so a resume is never blocked by a display error.
-
-	Args:
-		session: Session dict from show_session_picker (uses ``report_path``).
-	"""
+	"""Print what a saved session stored (findings and conversation), oldest first."""
 	from secator.output_types import OUTPUT_TYPES
 	from secator.query._base import is_internal_doc
-
-	report_path = session.get('report_path')
-	if not report_path:
-		return
 	type_map = {cls.__name__.lower(): cls for cls in OUTPUT_TYPES}
-	data = _read_json(report_path)
-	results = data.get('results') if isinstance(data, dict) else None
-	if not isinstance(results, dict):
-		return   # missing / malformed report: nothing to show, the history replay still runs
-	# Flatten all items with their type class, then print in timestamp order
-	all_items = []
-	for type_name, items in results.items():
-		cls = type_map.get(type_name)
-		if not cls or not isinstance(items, list):
-			continue
-		for item_data in items:
-			if not isinstance(item_data, dict) or is_internal_doc(item_data):
-				continue   # malformed, or bookkeeping (placeholder map): never displayed
-			all_items.append((item_data, cls))
-	all_items.sort(key=lambda x: x[0].get('_timestamp') or 0)
-	for item_data, cls in all_items:
+	results = _as_dict(_as_dict(_read_json(session.get('report_path'))).get('results'))
+	items = [(item, type_map[name]) for name, group in results.items() if name in type_map and isinstance(group, list)
+	         for item in group if isinstance(item, dict) and not is_internal_doc(item)]
+	for item, cls in sorted(items, key=lambda pair: pair[0].get('_timestamp') or 0):
 		try:
-			console.print(cls.load(item_data), highlight=False)
-		except Exception:
+			console.print(cls.load(item), highlight=False)
+		except Exception:  # noqa: BLE001 - one unreadable item does not stop the replay
 			continue
-
-
-def replay_session(session):
-	"""Replay all results from a previous session and restore history.
-
-	Args:
-		session: Session dict from show_session_picker.
-
-	Returns:
-		ChatHistory: Restored history, or None on error.
-	"""
-	from secator.ai.history import ChatHistory
-
-	# Show the prior conversation + findings on the console
-	print_session_results(session)
-
-	# Load history
-	history_path = session['history_path']
-	try:
-		with open(history_path) as f:
-			messages = json.load(f)
-		history = ChatHistory()
-		history.messages = messages
-		return history
-	except (json.JSONDecodeError, OSError) as e:
-		console.print(Error(message=f'Failed to load history: {e}'))
-		return None
-
-
-def restore_history_from_db(session_id, query_engine, model=None, encryptor=None, system_prompt=None):
-	"""Rebuild an in-memory ChatHistory from the workspace's `_type:"ai"` Mongo docs.
-
-	Headless equivalent of ``replay_session`` for the remote (web) path: a
-	respawned ``ai`` task on a different worker pod has no local report files, so
-	the conversation is rebuilt from the channel docs themselves (queried by
-	``session_id``, ordered by ``_timestamp``).
-
-	This is a **faithful, valid litellm transcript continuation** for docs
-	carrying a raw litellm ``message`` dict (persisted by Tasks 2-3 for every
-	prompt/assistant/tool_result turn, including tool_calls and tool_call_id
-	pairing): each persisted message is appended verbatim, in ``_timestamp``
-	order. Internal loop nudges (the synthetic "continue"/"retry" ``user``
-	prompts the run appends to live history but never persists as docs) are not
-	restored and so are omitted here — the result is therefore NOT literally
-	byte-identical to the live in-memory history, but it stays a valid transcript
-	(a clean tool→assistant continuation the model can resume from). Persisted
-	``message.content`` is already encrypted (the encryption happens at persist
-	time, not at read time), so it is NOT re-encrypted here — doing so would
-	double-encrypt it.
-
-	Docs from before this feature shipped don't carry a ``message`` field at
-	all (only the human-readable ``content`` used for the channel/report
-	display). Those fall back to the legacy **text-only** reconstruction: only
-	``ai_type="prompt"``/``"response"`` docs become ``user``/``assistant``
-	messages (re-encrypted here, since their plaintext ``content`` was never
-	encrypted at persist time), and intermediate tool-call/tool-result activity
-	is collapsed away (it was never captured verbatim pre-upgrade).
-
-	Ordering assumption: a single session is either entirely message-carrying
-	(post-upgrade) or entirely legacy (pre-upgrade) — sessions aren't upgraded
-	mid-conversation. So it is safe to restore all message-docs first (in
-	their own timestamp order) and then append any legacy docs (in their own
-	timestamp order); within a real session only one of the two groups will be
-	non-empty, so this two-pass split never reorders an actual transcript.
-
-	Args:
-		session_id: The conversation's session id. It can come from client context or the task's local fallback.
-		query_engine: A ``QueryEngine`` (must resolve to the workspace Mongo
-			backend for the docs to be visible).
-		model: Optional LLM model name to set on the returned history.
-		encryptor: Optional ``SensitiveDataEncryptor``, used only for the legacy
-			text-only fallback (message-docs are already encrypted verbatim).
-		system_prompt: Optional system prompt to set as the first message.
-
-	Returns:
-		ChatHistory: The rebuilt history (possibly with only a system prompt if
-		no prior docs exist).
-	"""
-	from secator.ai.history import ChatHistory
-	from secator.ai.encryption import maybe_encrypt
-	from secator.ai.utils import _repair_orphan_tool_uses, _strip_leading_orphan_tools
-
-	history = ChatHistory(model=model)
-	if system_prompt is not None:
-		history.set_system(maybe_encrypt(system_prompt, encryptor))
-
-	try:
-		docs = query_engine.search({'_type': 'ai', '_context.session_id': session_id})
-	except Exception as e:  # noqa: BLE001 - backend errors must not crash the worker
-		console.print(Warning(message=f'Failed to restore session from DB: {e}'))
-		return history
-
-	docs = sorted(docs or [], key=lambda d: d.get('_timestamp', 0))
-	# Drop subagent transcript docs. A subagent (run_task name="ai") inherits the
-	# parent's session_id so its runners persist into the same workspace and stay
-	# correlated to the conversation — but its OWN `_type:"ai"` turns (its objective
-	# prompt, its responses + tool calls) must NOT be folded into the PARENT worker's
-	# restored history: doing so interleaves several runners' transcripts (mismatched
-	# tool_call/tool_result pairs, a large token blow-up) and leaves a subagent turn as
-	# the tail, which defeats the caller's prompt-dedup guard and re-emits the prompt.
-	# The parent conversation is the session's NON-subagent docs; a subagent runs fresh
-	# (interactive=False) and never restores, so this only ever cleans the parent.
-	docs = [d for d in docs if not (d.get('_context') or {}).get('subagent')]
-	legacy = []  # docs without a raw message (pre-upgrade) -> text-only fallback
-	for doc in docs:
-		msg = doc.get('message')
-		if isinstance(msg, dict) and msg.get('role'):
-			# Byte-exact: the persisted message already holds encrypted content, so
-			# append verbatim (no re-encryption) — mirrors a fresh run's history.
-			history.messages.append(dict(msg))
-		else:
-			legacy.append(doc)
-
-	# Legacy docs (no message field): fall back to text-only prompt/response.
-	for doc in legacy:
-		ai_type = doc.get('ai_type')
-		content = doc.get('content', '')
-		if not content:
-			continue
-		if ai_type == 'prompt':
-			history.add_user(maybe_encrypt(content, encryptor))
-		elif ai_type == 'response':
-			history.add_assistant(maybe_encrypt(content, encryptor))
-		elif ai_type == 'steer':
-			# A mid-flight steer is a real user turn: preserve it as a user message on
-			# respawn (mirroring the live-loop framing) so the redirect survives a restore.
-			history.add_user(maybe_encrypt(f'[User interjected]: {content}', encryptor))
-		# All other ai_types (action displays, stopped/permission prompts,
-		# shell_output, summaries) are channel/UX artifacts, not conversation
-		# turns — intentionally skipped for a valid litellm transcript.
-
-	# A `stopped` prompt that timed out and was answered AFTER the worker exited never got
-	# its answer persisted as a conversation turn: the live path does that in
-	# _prompt_and_redetect (a new `prompt` doc), but the timed-out worker died first,
-	# so the answer only lives on the `stopped` doc's `answer` field — which the
-	# passes above skip. If such an answered `stopped` prompt is the conversation TAIL
-	# (nothing conversational persisted after it), thread its answer as the next user
-	# turn so the respawn CONTINUES instead of re-asking the same question. An
-	# in-run-answered `stopped` prompt is instead followed by its own `prompt` doc (a later
-	# conversational turn), so it is not the tail and is correctly left alone here.
-	# Accept the legacy `follow_up` ai_type too, so a session created BEFORE the
-	# unified-stop refactor still threads its answered tail prompt on resume.
-	answered_fu = [d for d in docs
-		if d.get('ai_type') in ('stopped', 'follow_up') and d.get('status') == 'answered' and d.get('answer')]
-	if answered_fu:
-		latest = answered_fu[-1]  # docs are sorted ascending by _timestamp
-		fu_ts = latest.get('_timestamp', 0)
-		# A later tool result is not a turn: a batch's results are recorded after the
-		# `stopped` doc of a `stop` called in the same batch.
-		has_later_turn = any(
-			((d.get('message') and not (isinstance(d['message'], dict) and d['message'].get('role') == 'tool'))
-			 or d.get('ai_type') in ('prompt', 'response', 'steer'))
-			and d.get('_timestamp', 0) > fu_ts
-			for d in docs)
-		if not has_later_turn:
-			history.add_user(maybe_encrypt(latest['answer'], encryptor))
-
-	# Guard against a partially-persisted turn producing an orphan tool result.
-	_repair_orphan_tool_uses(history.messages)
-	_strip_leading_orphan_tools(history.messages)
-
-	return history

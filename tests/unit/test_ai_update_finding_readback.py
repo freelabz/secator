@@ -9,7 +9,8 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from secator.ai.actions import ActionContext
-from secator.ai.tools import TOOLS_BY_NAME
+from secator.ai.tools.base import Call
+from secator.ai.tools.pipeline import dispatch
 from secator.query import QueryEngine
 from secator.query.json import _apply_set, match_query
 
@@ -89,11 +90,10 @@ class TestUpdateFindingReturnsStoredFinding(unittest.TestCase):
 		return engine
 
 	def _check(self, driver):
-		tool = TOOLS_BY_NAME['update_finding']
 		engine = self._engine(driver)
 		ctx = ActionContext(targets=[], model='m', context={'workspace_id': WS})
 		ctx._query_engine = engine
-		out = list(tool.run({'action': tool.action, '_uuid': UUID, 'fields': {'description': 'new'}}, ctx))
+		out = list(dispatch(Call('update_finding', {'_uuid': UUID, 'fields': {'description': 'new'}}), ctx))
 		self.assertEqual([o.message for o in out if o._type == 'error'], [])
 		finding = out[-1].extra_data['finding']
 		self.assertEqual(finding['_uuid'], UUID)

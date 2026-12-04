@@ -1,0 +1,1101 @@
+{
+ "run": {
+  "context_keys": "ai_cache_write_tokens ai_cached_tokens ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_cache_write_tokens -ai_cached_tokens -ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:auto_compaction] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:auto_compaction] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: openai/scripted-e2e-model, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "openai/scripted-e2e-model",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "seq 1 1500",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell big0",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "<NUMBERS>\n…(truncated 2392 chars)…\n\n<NUMBERS>",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "ai",
+         "ai_type": "shell_output",
+         "content": "<NUMBERS>\n…(truncated 2392 chars)…\n\n<NUMBERS>"
+        }
+       ],
+       "status": "success",
+       "task": "run_shell"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "big0"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "openai/scripted-e2e-model",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "seq 1 1500",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell big1",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "<NUMBERS>\n…(truncated 2392 chars)…\n\n<NUMBERS>",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": {
+     "content": "<workspace_data>\n{\"task\":\"run_shell\",\"status\":\"success\",\"count\":1,\"results\":[{\"content\":\"<NUMBERS>\\n\\u2026(truncated 2392 chars)\\u2026\\n\\n<NUMBERS>\n[TRUNCATED]\nToo much output — re-run with a narrower command (filter/grep, limit the range, or target a single item).",
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "big1"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "chat_compacted",
+    "content": "Chat history compacted: <N> -> <N> estimated tokens",
+    "context": "",
+    "extra_data": {
+     "kept_from": 2
+    },
+    "message": {
+     "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "usage",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "purpose": "compaction",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "model": "openai/scripted-e2e-model",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 3,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "openai/scripted-e2e-model",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "seq 1 1500",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell big2",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "<NUMBERS>\n…(truncated 2392 chars)…\n\n<NUMBERS>",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": {
+     "content": "<workspace_data>\n{\"task\":\"run_shell\",\"status\":\"success\",\"count\":1,\"results\":[{\"content\":\"<NUMBERS>\\n\\u2026(truncated 2392 chars)\\u2026\\n\\n<NUMBERS>\n[TRUNCATED]\nToo much output — re-run with a narrower command (filter/grep, limit the range, or target a single item).",
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "big2"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "chat_compacted",
+    "content": "Chat history compacted: <N> -> <N> estimated tokens",
+    "context": "",
+    "extra_data": {
+     "kept_from": 2
+    },
+    "message": {
+     "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "usage",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "purpose": "compaction",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "model": "openai/scripted-e2e-model",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 4,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "openai/scripted-e2e-model",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "seq 1 1500",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell big3",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "<NUMBERS>\n…(truncated 2392 chars)…\n\n<NUMBERS>",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": {
+     "content": "<workspace_data>\n{\"task\":\"run_shell\",\"status\":\"success\",\"count\":1,\"results\":[{\"content\":\"<NUMBERS>\\n\\u2026(truncated 2392 chars)\\u2026\\n\\n<NUMBERS>\n[TRUNCATED]\nToo much output — re-run with a narrower command (filter/grep, limit the range, or target a single item).",
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "big3"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "chat_compacted",
+    "content": "Chat history compacted: <N> -> <N> estimated tokens",
+    "context": "",
+    "extra_data": {
+     "kept_from": 2
+    },
+    "message": {
+     "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "usage",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "purpose": "compaction",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "model": "openai/scripted-e2e-model",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 5,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "openai/scripted-e2e-model",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "seq 1 1500",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell big4",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "<NUMBERS>\n…(truncated 2392 chars)…\n\n<NUMBERS>",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": {
+     "content": "<workspace_data>\n{\"task\":\"run_shell\",\"status\":\"success\",\"count\":1,\"results\":[{\"content\":\"<NUMBERS>\\n\\u2026(truncated 2392 chars)\\u2026\\n\\n<NUMBERS>\n[TRUNCATED]\nToo much output — re-run with a narrower command (filter/grep, limit the range, or target a single item).",
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "big4"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "chat_compacted",
+    "content": "Chat history compacted: <N> -> <N> estimated tokens",
+    "context": "",
+    "extra_data": {
+     "kept_from": 2
+    },
+    "message": {
+     "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "usage",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "purpose": "compaction",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "model": "openai/scripted-e2e-model",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 6,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "openai/scripted-e2e-model",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "seq 1 1500",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell big5",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "<NUMBERS>\n…(truncated 2392 chars)…\n\n<NUMBERS>",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": {
+     "content": "<workspace_data>\n{\"task\":\"run_shell\",\"status\":\"success\",\"count\":1,\"results\":[{\"content\":\"<NUMBERS>\\n\\u2026(truncated 2392 chars)\\u2026\\n\\n<NUMBERS>\n[TRUNCATED]\nToo much output — re-run with a narrower command (filter/grep, limit the range, or target a single item).",
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "big5"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "chat_compacted",
+    "content": "Chat history compacted: <N> -> <N> estimated tokens",
+    "context": "",
+    "extra_data": {
+     "kept_from": 2
+    },
+    "message": {
+     "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "usage",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "purpose": "compaction",
+     "tokens": "<int>"
+    },
+    "message": null,
+    "model": "openai/scripted-e2e-model",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "done",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 7,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "done",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "openai/scripted-e2e-model",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   }
+  ],
+  "requests": {
+   "auto_compaction": [
+    {
+     "new": [
+      {
+       "content": "[scenario:auto_compaction] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "cancel_background_job",
+      "change_mode",
+      "check_background_jobs",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploit_in_progress",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "big0"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "suatu"
+    },
+    {
+     "new": [
+      {
+       "content": "Summarize the following attack session history into a compact context.\nKeep ONLY the essential information:\n- Key findings (vulnerabilities, open ports, services, credentials)\n- Action history (tasks, workflows, shell commands, queries)\n- Important tool outputs (IPs, URLs, domains, versions discovered)\n- Current attack progress and next steps\n- Errors that affected the attack path\n\nDiscard verbose tool outputs, redundant information, and raw data dumps.\nKeep the summary under <N> words. Use markdown formatting.\n\n## History to summarize:\n\n[{\"role\": \"assistant\", \"tool_calls\": [{\"id\": \"big0\", \"type\": \"function\", \"function\": {\"name\": \"run_shell\", \"arguments\": \"{\\\"command\\\": \\\"seq 1 1500\\\", \\\"description\\\": \\\"Shell big0\\\"}\"}}], \"_token_count\": <N>, \"_token_model\": \"openai/scripted-e2e-model\"}, {\"role\": \"tool\", \"tool_call_id\": \"big0\", \"name\": \"run_shell\", \"content\": \"<workspace_data>\\n{\\\"task\\\":\\\"run_shell\\\",\\\"status\\\":\\\"success\\\",\\\"count\\\":1,\\\"results\\\":[{\\\"content\\\":\\\"<NUMBERS>\\\\n\\\\u2026(truncated 2392 chars)\\\\u2026\\\\n\\\\n<NUMBERS>\\\",\\\"ai_type\\\":\\\"shell_output\\\",\\\"mode\\\":\\\"\\\",\\\"model\\\":\\\"\\\",\\\"extra_data\\\":{\\\"runner_id\\\":\\\"<UUID>\\\"},\\\"summary\\\":false,\\\"status\\\":\\\"\\\",\\\"answer\\\":\\\"\\\",\\\"choices\\\":[],\\\"multiple\\\":false,\\\"message\\\":{},\\\"_source\\\":\\\"ai\\\",\\\"_type\\\":\\\"ai\\\",\\\"_timestamp\\\":<TS>}]}\\n</workspace_data>\", \"_token_count\": <N>, \"_token_model\": \"openai/scripted-e2e-model\"}]\n\n## Summary:",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "Summary: the earlier conversation ran tools against the local lab targets."
+     },
+     "roles": "u",
+     "side": true
+    },
+    {
+     "new": [
+      {
+       "content": "Summary of previous iterations:\n\nSummary: the earlier conversation ran tools against the local lab targets.",
+       "role": "user"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      },
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "big1"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 2,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "rewritten_from": 2,
+     "roles": "suuuatu"
+    },
+    {
+     "new": [
+      {
+       "content": "Summarize the following attack session history into a compact context.\nKeep ONLY the essential information:\n- Key findings (vulnerabilities, open ports, services, credentials)\n- Action history (tasks, workflows, shell commands, queries)\n- Important tool outputs (IPs, URLs, domains, versions discovered)\n- Current attack progress and next steps\n- Errors that affected the attack path\n\nDiscard verbose …<cut>… CATED]\\nToo much output \\u2014 re-run with a narrower command (filter/grep, limit the range, or target a single item).\", \"_token_count\": <N>, \"_token_model\": \"openai/scripted-e2e-model\"}]\n\n## Summary:",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "Summary: the earlier conversation ran tools against the local lab targets."
+     },
+     "roles": "u",
+     "side": true
+    },
+    {
+     "new": [
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 2,
+         "max": 20
+        }
+       },
+       "role": "user"
+      },
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "big2"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 3,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "rewritten_from": 3,
+     "roles": "suuuatu"
+    },
+    {
+     "new": [
+      {
+       "content": "Summarize the following attack session history into a compact context.\nKeep ONLY the essential information:\n- Key findings (vulnerabilities, open ports, services, credentials)\n- Action history (tasks, workflows, shell commands, queries)\n- Important tool outputs (IPs, URLs, domains, versions discovered)\n- Current attack progress and next steps\n- Errors that affected the attack path\n\nDiscard verbose …<cut>… CATED]\\nToo much output \\u2014 re-run with a narrower command (filter/grep, limit the range, or target a single item).\", \"_token_count\": <N>, \"_token_model\": \"openai/scripted-e2e-model\"}]\n\n## Summary:",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "Summary: the earlier conversation ran tools against the local lab targets."
+     },
+     "roles": "u",
+     "side": true
+    },
+    {
+     "new": [
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 3,
+         "max": 20
+        }
+       },
+       "role": "user"
+      },
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "big3"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 4,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "rewritten_from": 3,
+     "roles": "suuuatu"
+    },
+    {
+     "new": [
+      {
+       "content": "Summarize the following attack session history into a compact context.\nKeep ONLY the essential information:\n- Key findings (vulnerabilities, open ports, services, credentials)\n- Action history (tasks, workflows, shell commands, queries)\n- Important tool outputs (IPs, URLs, domains, versions discovered)\n- Current attack progress and next steps\n- Errors that affected the attack path\n\nDiscard verbose …<cut>… CATED]\\nToo much output \\u2014 re-run with a narrower command (filter/grep, limit the range, or target a single item).\", \"_token_count\": <N>, \"_token_model\": \"openai/scripted-e2e-model\"}]\n\n## Summary:",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "Summary: the earlier conversation ran tools against the local lab targets."
+     },
+     "roles": "u",
+     "side": true
+    },
+    {
+     "new": [
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 4,
+         "max": 20
+        }
+       },
+       "role": "user"
+      },
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "big4"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 5,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "rewritten_from": 3,
+     "roles": "suuuatu"
+    },
+    {
+     "new": [
+      {
+       "content": "Summarize the following attack session history into a compact context.\nKeep ONLY the essential information:\n- Key findings (vulnerabilities, open ports, services, credentials)\n- Action history (tasks, workflows, shell commands, queries)\n- Important tool outputs (IPs, URLs, domains, versions discovered)\n- Current attack progress and next steps\n- Errors that affected the attack path\n\nDiscard verbose …<cut>… CATED]\\nToo much output \\u2014 re-run with a narrower command (filter/grep, limit the range, or target a single item).\", \"_token_count\": <N>, \"_token_model\": \"openai/scripted-e2e-model\"}]\n\n## Summary:",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "Summary: the earlier conversation ran tools against the local lab targets."
+     },
+     "roles": "u",
+     "side": true
+    },
+    {
+     "new": [
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 5,
+         "max": 20
+        }
+       },
+       "role": "user"
+      },
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "big5"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 6,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "done"
+     },
+     "rewritten_from": 3,
+     "roles": "suuuatu"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt",
+   "response",
+   "shell",
+   "shell_output",
+   "tool_result",
+   "response",
+   "shell",
+   "shell_output",
+   "tool_result",
+   "usage",
+   "chat_compacted",
+   "response",
+   "shell",
+   "shell_output",
+   "tool_result",
+   "usage",
+   "chat_compacted",
+   "response",
+   "shell",
+   "shell_output",
+   "tool_result",
+   "usage",
+   "chat_compacted",
+   "response",
+   "shell",
+   "shell_output",
+   "tool_result",
+   "usage",
+   "chat_compacted",
+   "response",
+   "shell",
+   "shell_output",
+   "tool_result",
+   "usage",
+   "chat_compacted",
+   "response"
+  ],
+  "usage": {
+   "ai_completion_tokens": 600,
+   "ai_cost": 0.012,
+   "ai_prompt_tokens": 12000,
+   "ai_tokens": 12600,
+   "model_calls": 12,
+   "other_billed_calls": 5,
+   "response_docs": 7,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ }
+}
