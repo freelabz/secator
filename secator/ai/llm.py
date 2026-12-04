@@ -258,13 +258,13 @@ def _accepted_temperature(model, temperature):
 	return temperature if 'temperature' in sent else 1
 
 
-def _complete(kwargs, purpose, use_oauth2, wait):
+def _complete(kwargs, purpose, use_oauth2, wait, notify):
 	"""litellm.completion with retries: transient errors back off, a transcript the endpoint mangles is split."""
 	import litellm
 	model = kwargs["model"]
 	retryable = (
 		litellm.InternalServerError, litellm.RateLimitError, litellm.ServiceUnavailableError,
-		litellm.APIConnectionError, litellm.APIError)
+		litellm.APIConnectionError, litellm.APIError, litellm.Timeout)
 	oauth2_retried = False
 	for attempt in range(1, MAX_ATTEMPTS + 1):
 		last = attempt == MAX_ATTEMPTS
@@ -290,7 +290,7 @@ def _complete(kwargs, purpose, use_oauth2, wait):
 			if last:
 				raise
 			delay = 2 ** attempt
-			console.print(Warning(
+			notify(Warning(
 				message=f"LLM call failed (attempt {attempt}/{MAX_ATTEMPTS}): {e}. Retrying in {delay}s..."))
 			wait(delay)
 		except litellm.AuthenticationError:
@@ -342,13 +342,14 @@ def _usage(response, model, messages, content, tool_calls):
 
 def call_llm(messages: List[Dict], model: str, temperature: float = 0.7, api_base: Optional[str] = None,
              api_key: Optional[str] = None, tools: Optional[List[Dict]] = None, purpose: str = 'main',
-             wait=time.sleep) -> Reply:
+             wait=time.sleep, notify=console.print) -> Reply:
 	"""One model call. Never raises: a failure is a ``Reply`` whose ``stop`` says which.
 
-	``purpose`` names the call in errors; ``wait(seconds)`` is the pause between the retries of a transient error.
+	``purpose`` names the call in errors; ``wait(seconds)`` is the pause between the retries of a transient error,
+	each announced with ``notify(warning)``.
 	"""
 	try:
-		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait)
+		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify)
 	except Exception as e:  # noqa: BLE001
 		return _failure(e, model)
 
@@ -381,7 +382,7 @@ def _retry_after(error):
 	return seconds if seconds > 0 else 0  # NaN too
 
 
-def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait):
+def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify):
 	init_llm(api_key=api_key)
 	kwargs = dict(
 		model=model,
@@ -393,6 +394,8 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait)
 		api_base=api_base,
 		# Always set: without it, some OpenAI-compatible endpoints compute it as window - prompt.
 		max_tokens=_model_info(model).get('max_output_tokens') or OUTPUT_TOKEN_RESERVATION,
+		# A stalled connection fails (and is retried) instead of holding the run for litellm's default of 6000s.
+		timeout=CONFIG.addons.ai.request_timeout,
 	)
 	# OAuth2: (re)checked on every call so a long run never sends an expired token.
 	use_oauth2 = endpoint._uses_oauth2(api_base, api_key)
@@ -403,7 +406,7 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait)
 	if tools is not None:
 		kwargs["tools"] = tools  # tool_choice left unset: "auto" is the default with tools
 
-	response = _complete(kwargs, purpose, use_oauth2, wait)
+	response = _complete(kwargs, purpose, use_oauth2, wait, notify)
 	content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
 	usage = _usage(response, model, kwargs["messages"], content, tool_calls)
 	if tools and not tool_calls:

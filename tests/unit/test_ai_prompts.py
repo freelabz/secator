@@ -839,6 +839,12 @@ class TestOperatingRulesRecap(unittest.TestCase):
 		recap = p[p.index("<operating_rules>"):]
 		self.assertIn("ask in `reason` and omit `choices`", recap)
 
+	def test_stop_rules_put_a_single_next_step_in_reason(self):
+		# One next step is not a menu: propose it in `reason`, never as a one-item `choices`.
+		p = get_system_prompt("scan", workspace_path="<ws>", backend=None)
+		self.assertIn("A single choice is not a menu", p)
+		self.assertNotIn("offer one only if", get_system_prompt("monitor", workspace_path="<ws>", backend=None))
+
 	def test_user_context_body_is_verbatim_not_token_substituted(self):
 		# $runner_dir in a user note must survive verbatim (substitution happens
 		# on the baked-in prompt before the user block is appended).

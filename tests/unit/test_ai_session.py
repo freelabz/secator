@@ -770,6 +770,14 @@ class TestLoadSaved(unittest.TestCase):
 		self.assertEqual(_contents(session), ["stored turn"])
 		self.assertEqual(session.pii_map, {"[HOST:aaaaaaaaaaaa]": "a.example.com"})
 
+	def test_history_file_saved_after_the_last_doc_is_the_newer_state(self):
+		# A store written at the end of an earlier run: the run that resumed it saved more steps, then was killed.
+		docs = [_user(1, "stored turn", session="PRIOR"), self._map("PRIOR", "[HOST:aaaaaaaaaaaa]", "a.example.com")]
+		session = self._load(docs, session_id="PRIOR", mtime=2)
+		self.assertEqual(session.history.messages, self.saved_messages)
+		self.assertEqual(session.pii_map, {"[HOST:aaaaaaaaaaaa]": "a.example.com"})
+		self.assertEqual(_contents(self._load(docs, session_id="PRIOR", mtime=0.5)), ["stored turn"])
+
 	def test_history_file_when_the_store_has_no_doc_of_it(self):
 		session = self._load([_user(1, "of this run", session="this-run")], session_id="PRIOR")
 		self.assertTrue(session.found)

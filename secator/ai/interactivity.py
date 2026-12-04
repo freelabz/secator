@@ -239,13 +239,22 @@ class Tui(Frontend):
 		yield from ()
 		picked = get_tui().tui_ask_user(
 			prompt.question, prompt.choices, prompt.kind, multiple=prompt.multiple,
-			command=prompt.command or prompt.value, solo=prompt.solo)
+			command=prompt.command or prompt.value, solo=prompt.solo,
+			poll=self._drain_jobs if prompt.kind == "stopped" else None)
 		text = (picked or {}).get("answer")
 		if text is None:
 			return None
 		if prompt.kind == "permission":
 			return self._granted(prompt, Answer(text))
 		return Answer("", retry_fallback=True) if text == "/retry-fallback" else Answer(text)
+
+	def _drain_jobs(self):
+		"""Show what the background jobs produce while the user is asked, not only at the next turn."""
+		try:
+			for item in self.run.jobs.drain(self.run):
+				self.run.emit(item)
+		except Exception as e:  # noqa: BLE001 - draining must never crash the wait and fail the run
+			debug(f'draining background jobs while waiting failed: {e}', sub='runner.ai')
 
 	def steers(self):
 		return [Steer(text) for text in get_tui().tui_poll_steers()]
@@ -275,7 +284,10 @@ class Tui(Frontend):
 			get_tui().tui_set_session_name(run.session_name)
 
 	def say(self, item):
-		pass
+		# Notices already have an item of their own in the conversation; warnings (a retried model call) do not.
+		if isinstance(item, Warning):
+			item._source = get_tui()._parent_source or "ai"  # a retry before the first item: shown as a line of the run
+			get_tui().tui_render(item)
 
 
 class Remote(Frontend):

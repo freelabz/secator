@@ -211,7 +211,7 @@ def test_request_arguments(completion):
 	_call(api_base="http://localhost:8000")
 	completion.assert_called_once_with(
 		model=MODEL, messages=HI, temperature=0.7, drop_params=True, api_base="http://localhost:8000",
-		max_tokens=8192)
+		max_tokens=8192, timeout=300)
 
 
 def test_tools_are_sent_without_a_tool_choice(completion):
@@ -369,6 +369,8 @@ ECHOED_5XX = "upstream error on body.messages: 'runs in a fresh context window'"
 	(("RateLimitError", "rate limited"), "rate_limit", "rate limited", 3),
 	(("APIConnectionError", "all connection attempts failed"), "connection", "all connection attempts failed", 3),
 	(("InternalServerError", "Connection error."), "connection", "Connection error.", 3),
+	# a request that hangs is cut by the request timeout and retried, then ends the run with an error
+	(("Timeout", "Request timed out"), "error", "Timeout: ", 3),
 	(("AuthenticationError", "401 invalid key"), "auth", "401 invalid key", 1),
 	# the call/result pairing of a request is repaired before it is sent: a 400 about it has nothing left to fix
 	(("BadRequestError", "tool_use ids were found without tool_result blocks"), "error", "BadRequestError: ", 1),
@@ -380,6 +382,15 @@ def test_provider_error_becomes_a_reply(completion, error, stop, text, attempts)
 	assert text in reply.error
 	assert completion.call_count == attempts
 	assert waits == [2, 4][:attempts - 1]  # the backoff between attempts goes through `wait`
+
+
+def test_each_retry_is_announced(completion):
+	completion.side_effect = _error("InternalServerError", "boom")
+	notices = []
+	_call(notify=notices.append)
+	assert [n.message for n in notices] == [
+		f"LLM call failed (attempt {n}/3): litellm.InternalServerError: boom. Retrying in {s}s..."
+		for n, s in ((1, 2), (2, 4))]
 
 
 def test_any_other_exception_is_an_error_reply(completion):
