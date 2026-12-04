@@ -481,11 +481,26 @@ class Command(Runner):
 			egress_on_unsupported = resolved['on_unsupported']
 			from_egress_profile = True
 			if resolved['needs_fence']:
-				if getattr(self, 'caller', None) and egress_on_unsupported == 'skip':
-					self.add_result(Info(message=f'{self.unique_name} skipped: egress profile needs {resolved["reason"]} (the sealed egress backend), not available yet'))  # noqa: E501
-					self.skipped = True
-				else:
-					self.add_result(Error(message=f'Egress profile needs {resolved["reason"]} (the sealed egress backend), which is not available yet. Refusing to run {self.unique_name}.'))  # noqa: E501
+				# Build the sealed egress fence plan. If the fence can't be built here (unprivileged,
+				# non-Linux, or a required binary missing), fail closed: skip inside a workflow when
+				# the profile allows it, otherwise refuse — never send traffic direct.
+				profile = get_profile(self.proxy)
+				from secator.egress import resolve_plan, EgressUnavailable, unavailable_message
+				from secator.scope import target_host
+				up = profile.get('upstream')
+				upstream_url = profile.get('url') if up == 'url' else ('socks5://127.0.0.1:9050' if up == 'tor' else None)  # noqa: E501
+				scope_hosts = [h for h in (target_host(t) for t in (getattr(self, 'inputs', None) or [])) if h]
+				try:
+					self._egress_plan = resolve_plan(profile, scope_hosts, upstream_url=upstream_url)
+				except EgressUnavailable as e:
+					if getattr(self, 'caller', None) and egress_on_unsupported == 'skip':
+						self.add_result(Info(message=f'{self.unique_name} skipped: {e}'))
+						self.skipped = True
+					else:
+						self.add_result(Error(message=unavailable_message(str(e), self.unique_name)))
+					return
+				import uuid
+				self._egress_run_id = uuid.uuid4().hex[:10]
 				return
 			self.proxy = resolved['proxy'] or False
 			if not self.proxy:
@@ -561,6 +576,7 @@ class Command(Runner):
 			str: Command stdout / stderr.
 			dict: Serialized object.
 		"""
+		egress = None
 		try:
 			# Abort if it has children tasks
 			if self.has_children:
@@ -600,6 +616,18 @@ class Command(Runner):
 				if error:
 					yield Error(message=error)
 					return
+
+			# Sealed egress fence: stand up the namespace and run the tool inside it (fail closed).
+			if getattr(self, '_egress_plan', None):
+				from secator.egress import SealedEgress, EgressUnavailable
+				egress = SealedEgress(self._egress_plan, self._egress_run_id, runner=self)
+				try:
+					prefix = egress.__enter__()
+				except EgressUnavailable as e:
+					egress = None
+					yield Error(message=str(e))
+					return
+				self.cmd = ' '.join(shlex.quote(a) for a in prefix) + ' ' + self.cmd
 
 			# Prepare cmds
 			command = self.cmd if self.shell else shlex.split(self.cmd)
@@ -676,6 +704,8 @@ class Command(Runner):
 			yield Error.from_exception(e)
 
 		finally:
+			if egress is not None:
+				egress.__exit__(None, None, None)
 			yield from self._wait_for_end()
 
 	def is_installed(self):
