@@ -251,12 +251,16 @@ def test_unknown_background_job(run_ai, tool, args, expected):
 def test_background_job_limit(run_ai, monkeypatch):
 	from secator.config import CONFIG
 	monkeypatch.setattr(CONFIG.addons.ai, 'background_max_jobs', 2)
+	# The calls of one turn are submitted from parallel threads, in no set order: the third call comes in a turn of its
+	# own so that it is the one over the cap.
 	run = run_ai('bg_limit', [
 		tools(*[call('run_shell', id=f'bg{i}', command='sleep 30', description=f'Bg {i}', background=True)
-		        for i in range(3)]),
+		        for i in range(2)]),
+		tools(call('run_shell', id='bg2', command='sleep 30', description='Bg 2', background=True)),
 		tools(call('cancel_background_job', id='c1', job_id='bg-1'), call('cancel_background_job', id='c2', job_id='bg-2')),
 		say('done'),
 	])
+	assert all('Started background job' in run.tool_result(f'bg{i}') for i in range(2))
 	assert 'Too many background jobs running (2/2)' in run.tool_result('bg2')
 	assert run.elapsed < 25
 
