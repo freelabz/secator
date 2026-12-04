@@ -58,6 +58,7 @@ class Answer:
 	mode: str = ""         # mode the user switches to with it
 	steers: tuple = ()     # no answer to the prompt: the messages the user sent instead
 	compact: bool = False  # not an answer: compact the history and ask again
+	retry_fallback: bool = False  # not an answer: run the last turn again on the fallback model
 
 
 def pause(seconds, aborted):
@@ -243,7 +244,9 @@ class Tui(Frontend):
 		text = (picked or {}).get("answer")
 		if text is None:
 			return None
-		return self._granted(prompt, Answer(text)) if prompt.kind == "permission" else Answer(text)
+		if prompt.kind == "permission":
+			return self._granted(prompt, Answer(text))
+		return Answer("", retry_fallback=True) if text == "/retry-fallback" else Answer(text)
 
 	def _drain_jobs(self):
 		"""Show what the background jobs produce while the user is asked, not only at the next turn."""

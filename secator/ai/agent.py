@@ -628,6 +628,8 @@ class Agent:
 		if answer.compact:
 			yield from self._compact(force=True)
 			return State.WAIT
+		if answer.retry_fallback:
+			return (yield from self._retry_fallback())
 		ctx.stop, ctx.question = None, ""  # asked: whatever ends the next turn is a new question
 		text = ctx.encryptor.decrypt(answer.text).strip().casefold()
 		if answer.text == DISMISS_ANSWER or not text:  # nothing was said: it is never a message
@@ -654,6 +656,23 @@ class Agent:
 			self.frontend.say(Info(message=f"Switched to {ctx.mode} mode"))
 			yield Ai(content=ctx.mode, ai_type="mode_changed")
 		return State.PREPARE
+
+	def _retry_fallback(self):
+		"""The last turn again on the fallback model, without the declined text reply and the nudges after it."""
+		ctx = self.ctx
+		fallback, history, nudge = ctx.fallback_model, ctx.history.messages, ctx.encryptor.encrypt(NUDGE)
+		if not fallback or not any(m["role"] == "assistant" for m in history):
+			yield Warning(message=(
+				"No turn to retry yet." if fallback else
+				"No fallback model to retry on: set `--fallback-model` or addons.ai.fallback_model."))
+			return State.WAIT
+		while (history[-1]["role"] == "user" and history[-1].get("content") == nudge
+		       or history[-1]["role"] == "assistant" and "tool_calls" not in history[-1]):
+			history.pop()
+		yield Warning(message=f"Retrying the last turn on '{fallback}'.")
+		ctx.stop, ctx.question, ctx.model_once = None, "", fallback
+		ctx.budget.clear("nudge")
+		return State.MODEL
 
 	def _user_turn(self, text, **fields):
 		"""Add a message of the user to the history; its ``prompt`` item."""
