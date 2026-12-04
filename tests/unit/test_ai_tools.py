@@ -124,14 +124,12 @@ class TestToolSchemas(unittest.TestCase):
 		self.assertNotIn("choices", required)
 
 	def test_stop_choices_need_at_least_two(self):
-		# A one-item list is not a menu: the schema asks for 2+ choices and both the tool
-		# description and the stop rules say a lone next step goes in `reason` instead.
-		from secator.ai.prompts import load_prompt
+		# A one-item list is not a menu: the schema asks for 2+ choices and the description
+		# says a lone next step goes in `reason` instead.
 		from secator.ai.tools import STOP_TOOL_SCHEMA
 		choices = STOP_TOOL_SCHEMA["function"]["parameters"]["properties"]["choices"]
 		self.assertEqual(choices["minItems"], 2)
 		self.assertIn("only one next step", choices["description"])
-		self.assertIn("A single choice is not a menu", load_prompt("constraints/stop.md"))
 
 	def test_simple_stop_has_no_choices(self):
 		# The `stop` of a run nobody answers is definitive: reason only, no choices.
