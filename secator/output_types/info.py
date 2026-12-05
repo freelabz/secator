@@ -23,7 +23,8 @@ class Info(OutputType):
 		return self.message
 
 	def __rich__(self):
-		s = rf'\[[blue]INF[/]] {self.message}'
+		# Grey info line (tag + message), like a typical terminal's status/info output.
+		s = rf'\[[dim]INF[/]] [dim]{self.message}[/]'
 		return s
 
 	def __repr__(self):
