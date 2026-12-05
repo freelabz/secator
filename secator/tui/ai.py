@@ -7,6 +7,8 @@ the subagent drill-in views and the model view.
 from __future__ import annotations
 
 import asyncio
+import time
+from dataclasses import dataclass
 
 from rich.markup import escape
 from rich.text import Text
@@ -48,6 +50,26 @@ _NOTICES = {
 	"note": ("[dim]{}[/]", "note"),
 	"chat_compacted": ("[dim]{}[/]", "note"),
 }
+
+# The tool behind a background job -> the running-strip item kind. run_subagent is a subagent
+# (distinct glyph + its own transcript); everything else is the kind of runner it starts.
+_JOB_TOOL_KIND = {
+	"run_subagent": "subagent", "run_task": "task", "run_workflow": "workflow",
+	"run_scan": "scan", "run_shell": "shell", "run_query": "query", "query_workspace": "query",
+}
+
+
+@dataclass
+class _RunItem:
+	"""One child running right now, as the running strip shows it. Keyed by the spawning tool
+	call id, which every record of that child (the background-job start, the runner card, the
+	handback) shares — so the start record and the later card land on the same entry."""
+	key: str
+	kind: str            # subagent | task | workflow | scan | shell | query
+	label: str
+	started: float       # time.monotonic() when the child was first seen
+	sid: str = ""        # a subagent's child session id — opens its transcript on drill-in
+	panel: object = None  # a runner's inline card — scrolled into view on drill-in
 
 
 class AITUI(TUIApp):
@@ -94,6 +116,12 @@ class AITUI(TUIApp):
 		# Subagent session id -> its row while it runs. Parallel subagents each keep their own
 		# row, marked "Ran" when their own handback arrives.
 		self._active_subagents: dict = {}
+		# Live registry of the children running RIGHT NOW — background jobs AND subagents — keyed by
+		# the spawning tool call id. Fed by the item lifecycle (the background-job start/status
+		# records, the subagent spawn card, the handback), NOT scraped from the conversation
+		# widgets, so a background-by-default child that draws no card inline is still listed. This
+		# drives the bottom running strip (see TUIApp._running_snapshot).
+		self._run_registry: dict = {}
 		# Signatures of findings shown as an add_finding row. _pending holds the finding yielded
 		# right after the row (no _uuid yet) so it is not drawn again as a card; _suppressed
 		# keeps that signature until the finding is read again with a persisted _uuid.
@@ -222,6 +250,53 @@ class AITUI(TUIApp):
 		view = self._model_view()
 		return view if view.display else super()._active_view()
 
+	# ---- running registry (jobs + subagents): feeds the bottom running strip ----
+	def _running_key(self, ctx: dict, fallback: str) -> str:
+		# Every record of one child shares its spawning tool_call_id; fall back to the job/session
+		# id when a call carried none, so an entry is still keyed consistently.
+		return (ctx or {}).get("tool_call_id") or fallback
+
+	def _running_upsert(self, key: str, *, kind: str = "", label: str = "", sid: str = "", panel=None) -> None:
+		"""Add or enrich the running child under ``key`` (start time set once, on first sight)."""
+		if not key:
+			return
+		item = self._run_registry.get(key)
+		if item is None:
+			item = _RunItem(key=key, kind=kind or "task", label=label, started=time.monotonic())
+			self._run_registry[key] = item
+		if kind:
+			item.kind = kind
+		if label:
+			item.label = label
+		if sid:
+			item.sid = sid
+		if panel is not None:
+			item.panel = panel
+
+	def _running_remove(self, key: str = "", sid: str = "") -> None:
+		"""Drop a child that ended (by its key, and/or by the subagent session that handed back)."""
+		for k in [k for k, item in self._run_registry.items() if k == key or (sid and item.sid == sid)]:
+			self._run_registry.pop(k, None)
+
+	def _running_snapshot(self) -> list:
+		"""The children running now, oldest first (drives the strip)."""
+		return sorted(self._run_registry.values(), key=lambda item: item.started)
+
+	def _running_open(self, key: str) -> None:
+		"""Drill into a strip item: a subagent opens its transcript (the existing subview + back
+		bar), a runner scrolls to and expands its inline card."""
+		item = self._run_registry.get(key)
+		if item is None:
+			return
+		if item.sid and item.sid in self._subviews:
+			self._open_subview(item.sid)
+		elif item.panel is not None:
+			try:
+				item.panel.set_collapsed(False)
+				self._convo().scroll_to_widget(item.panel)
+			except Exception:  # noqa: BLE001 - the card may be gone
+				pass
+
 	def action_expand_all(self) -> None:
 		# ctrl+o in the model view folds/unfolds its messages instead of the (hidden) runner cards
 		if not self._model_view().display:
@@ -293,11 +368,30 @@ class AITUI(TUIApp):
 			row = self._active_subagents.pop(sid, None)
 			if row is not None:
 				row.mark_done()
+			self._running_remove(key=ctx.get("tool_call_id"), sid=sid)   # it ended: off the strip
 			sv = await self._ensure_subview(sid)
 			await sv.mount(HandbackPanel(content, ed.get("usage") or {}))
 			sv.scroll_end(animate=False)
+		elif at == "background_job":
+			# Lifecycle signal for a background job / subagent — emitted when it starts and on each
+			# status change, NOT a visible card (the child's own card/handback render on their own
+			# items). Running -> list it; any terminal status (done/failed/cancelled/lost) -> drop it.
+			# Direct children only: a subagent's OWN background jobs carry its session in the context
+			# (they feed its subview) and must not surface on this conversation's strip.
+			if not ctx.get("subagent"):
+				tool = ed.get("tool")
+				# Correlate on the spawning tool_call_id so this start record and the later card land
+				# on one entry. A subagent's card is keyed by its own session id, so fall back to the
+				# job id only for a NON-subagent job (whose card merely enriches an existing entry) —
+				# never for a subagent, or a call that somehow carried no id would list it twice.
+				key = self._running_key(ctx, "" if tool == "run_subagent" else (ed.get("job_id") or ""))
+				if ed.get("status") == "running":
+					self._running_upsert(key, kind=_JOB_TOOL_KIND.get(tool, "task"),
+					                     label=ed.get("description") or content)
+				else:
+					self._running_remove(key=key)
 		elif at in ("task", "workflow", "scan", "query", "shell"):
-			await self._render_runner(at, content, ed)
+			await self._render_runner(at, content, ed, ctx)
 		elif at == "shell_output":
 			# A shell's stdout is its result: show it on the command's own card, found by runner
 			# id (in a parallel batch self._current may be a sibling's card). An item without a
@@ -358,8 +452,9 @@ class AITUI(TUIApp):
 				card = {"description": content, **card}
 			await self._append(ToolCallPanel(at, card, content))
 
-	async def _render_runner(self, at: str, content: str, ed: dict) -> None:
+	async def _render_runner(self, at: str, content: str, ed: dict, ctx: dict = None) -> None:
 		"""Mount a runner card (task, workflow, scan, query, shell) or the row that opens a subagent's view."""
+		ctx = ctx or {}
 		desc = ed.get("description") or ""
 		sub = ed.get("subagent")
 		if sub:
@@ -372,6 +467,11 @@ class AITUI(TUIApp):
 			self._finish_current()
 			self._active_subagents[sid] = SubagentRow(label, sid)
 			await self._append(self._active_subagents[sid])
+			# List it on the running strip with its child session so a drill-in opens its transcript.
+			# A background subagent's job start record may have added a provisional entry first (same
+			# tool_call_id): this enriches it with the kind + session id; a foreground one is new.
+			# (Direct children only — a subagent cannot spawn subagents, so this is always a parent.)
+			self._running_upsert(self._running_key(ctx, sid), kind="subagent", label=label, sid=sid)
 			return
 		rid = ed.get("runner_id", "")
 		# panel.source is the _source of the runner's items: it routes their live and buffered
@@ -398,6 +498,13 @@ class AITUI(TUIApp):
 		self._start_runner(panel, is_container=at in ("workflow", "scan"))
 		self._flush_buffer(panel)
 		self._set_status(f"running {at} {panel.rname or panel.command}".strip())
+		# A background runner is already on the strip from its job start record (same tool_call_id):
+		# attach this card so a drill-in scrolls to it. A foreground runner is not a tracked job, so
+		# it is left off the strip (its card + the status line already show it). A runner a subagent
+		# dispatched is not a direct child: its tool_call_id is never in this registry, so it is skipped.
+		tcid = ctx.get("tool_call_id")
+		if not ctx.get("subagent") and tcid and tcid in self._run_registry:
+			self._running_upsert(tcid, kind=at, panel=panel)
 
 
 def _tui_feed(self, item):

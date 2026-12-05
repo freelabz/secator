@@ -1050,32 +1050,33 @@ def test_error_marks_only_owning_task_failed():
 	_run(_error_routes_by_owning_id_body())
 
 
-async def _bgtasks_panel_body():
-	from textual.widgets import Static
+async def _running_strip_sources_registry_body():
+	"""The running overview is the bottom strip, fed by the live job/subagent registry — NOT by
+	scraping the conversation's runner cards. A plain FOREGROUND task card (not a background job)
+	therefore does not put a row on the strip; ctrl+r reports nothing is running."""
+	from secator.tui.widgets import RunningStrip
 	app = AITUI(None, session="ai", mode="scan")
 	async with app.run_test(size=(120, 40)) as pilot:
 		await pilot.pause(0.05)
-		# a FAILED finished task, then a still-running one (the last leaf stays running)
-		await app._render(_card("task", "nmap", "Port scan"))
-		_by_desc(app, "Port scan").failed = True
-		app._finish_current()                       # Port scan -> finished (failed)
-		await app._render(_card("task", "httpx", "Probe"))   # Probe -> current, running
+		await app._render(_card("task", "nmap", "Port scan"))   # a foreground card, not a job
+		app._finish_current()
+		await app._render(_card("task", "httpx", "Probe"))
 		await pilot.pause(0.05)
-		# Ctrl+R opens the background-tasks panel
-		app.action_toggle_bgtasks()
+		strip = app.query_one("#running-strip", RunningStrip)
+		# foreground cards are shown inline + in the status line; they are not tracked children,
+		# so the registry is empty and the strip stays hidden
+		assert app._running_snapshot() == []
+		app._tick_running()
 		await pilot.pause(0.05)
-		assert app.query_one("#bgtasks-panel").display is True
-		text = "\n".join(str(s.render()) for s in app.query_one("#bgtasks-list").query(Static))
-		assert "Running" in text and "Finished" in text          # both buckets
-		assert "Probe (task • httpx)" in text                    # running row, (kind • config)
-		assert "✗ Port scan (task • nmap)" in text               # failed row with red cross
-		# opening the findings panel hides this one (both dock right)
-		app.action_toggle_findings()
-		assert app.query_one("#bgtasks-panel").display is False
+		assert strip.display is False
+		# ctrl+r with nothing tracked does not focus the strip (it notifies instead)
+		app.action_focus_running()
+		await pilot.pause(0.05)
+		assert strip.has_focus is False
 
 
-def test_background_tasks_panel_groups_and_toggles():
-	_run(_bgtasks_panel_body())
+def test_running_strip_sources_registry_not_cards():
+	_run(_running_strip_sources_registry_body())
 
 
 def test_tui_feed_hook_is_picklable():
