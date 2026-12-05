@@ -1613,7 +1613,7 @@ def _count_report_vulns(path):
 					rec = json.loads(line)
 				except json.JSONDecodeError:
 					continue
-				if rec.get('_type') == 'vulnerability':
+				if rec.get('_type') == 'vulnerability' and not rec.get('is_false_positive'):
 					severity = str(rec.get('severity', '')).lower()
 					if severity in vuln_counts:
 						vuln_counts[severity] += 1
@@ -1622,6 +1622,8 @@ def _count_report_vulns(path):
 		with open(path, 'r') as f:
 			data = json.load(f)
 		for vuln in data.get('results', {}).get('vulnerability', []):
+			if vuln.get('is_false_positive'):
+				continue
 			severity = str(vuln.get('severity', '')).lower()
 			if severity in vuln_counts:
 				vuln_counts[severity] += 1
@@ -1688,6 +1690,31 @@ def _format_vuln_counts(counts):
 		if count > 0:
 			parts.append(f'[{color}]{count}{label}[/]')
 	return '|'.join(parts) if parts else '-'
+
+
+def _runner_vuln_ref(runner, workspace_fallback=None):
+	"""Return (workspace_id, runner_type, runner_id) for finding count lookup."""
+	context = runner.get('context') or {}
+	runner_type = runner.get('_type') or runner.get('config', {}).get('type', '')
+	runner_type = str(runner_type).rstrip('s')
+	if runner_type not in ('task', 'workflow', 'scan'):
+		return None
+	runner_id = context.get(f'{runner_type}_id')
+	if runner_id is None:
+		runner_id_str = runner.get('_id_str') or ''
+		if '/' in runner_id_str:
+			runner_id = runner_id_str.split('/', 1)[1]
+		else:
+			runner_id = runner.get('_id')
+	if runner_id is None:
+		return None
+	workspace_id = (
+		context.get('workspace_id') or runner.get('_workspace') or
+		workspace_fallback or context.get('workspace_name')
+	)
+	if not workspace_id:
+		return None
+	return str(workspace_id), runner_type, str(runner_id)
 
 
 @report.command('list')
@@ -1763,17 +1790,41 @@ def report_list(ctx, workspace, runner_type, time_delta, driver, show_all, inter
 			console.print(Info(message='Use [bold green4]-ws <workspace_name>[/] to pick a workspace, or [bold green4]--all-workspaces[/] to list reports from every workspace.'))  # noqa: E501
 			ctx.exit(1)
 
-	# ONE code path for every backend: list runners via the QueryEngine, then stream
-	# rows into a live table. Vuln counts exist only for the local driver (read from
-	# each report's results.ndjson); other backends show '-'.
+	# ONE code path for every backend: list runners via the QueryEngine, filter/count
+	# visible query runners inside the status spinner, then stream rows into a live table.
 	engine = QueryEngine(workspace_id=list_workspace or '', context={'drivers': [effective_driver]})
 	has_parent = None if show_children else False
+	vuln_counts_by_runner = {}
 	with console.status('[bold]Listing reports …[/]'):
 		_t = time.time()
 		# Oldest first, most recent last: the most recent runs are the last lines printed.
 		runners = engine.list_runners(
 			workspace_id=list_workspace, runner_type=runner_type, has_parent=has_parent, order='asc')
 		debug(f'listed {len(runners)} runner(s) in {time.time() - _t:.3f}s', sub='report')
+		visible_runners = [
+			(r, None if is_local else _runner_vuln_ref(r, list_workspace))
+			for r in runners
+			if not status_pattern or status_pattern.search(str(r.get('status', '')))
+		]
+		if not is_local and visible_runners:
+			runner_groups = {}
+			for _, ref in visible_runners:
+				if ref is None:
+					continue
+				ws_id, runner_type_name, runner_id = ref
+				runner_groups.setdefault(ws_id, {}).setdefault(runner_type_name, set()).add(runner_id)
+			for ws_id, runner_ids_by_type in runner_groups.items():
+				try:
+					count_engine = QueryEngine(ws_id, context={'drivers': [effective_driver]})
+					grouped_counts = count_engine.vuln_counts_by_runner({
+						rtype: sorted(ids) for rtype, ids in runner_ids_by_type.items()
+					})
+				except Exception as e:
+					console.print(Warning(message=f'Vulnerability count lookup failed for {ws_id}: {e}'))
+					continue
+				for runner_type_name, counts_by_id in grouped_counts.items():
+					for runner_id, counts in counts_by_id.items():
+						vuln_counts_by_runner[(ws_id, runner_type_name, str(runner_id))] = counts
 
 	# --time-delta cutoff (local only): keep reports whose mtime is newer than the delta.
 	cutoff_ts = None
@@ -1826,12 +1877,9 @@ def report_list(ctx, workspace, runner_type, time_delta, driver, show_all, inter
 	live_cm = Live(
 		table, console=console, refresh_per_second=4,
 		transient=False, vertical_overflow='visible',
-	) if runners else nullcontext()
+	) if visible_runners else nullcontext()
 	with live_cm:
-		for r in runners:
-			runner_status = r.get('status', '')
-			if status_pattern and not status_pattern.search(str(runner_status)):
-				continue
+		for r, ref in visible_runners:
 			if is_local:
 				path = r.get('_path')
 				if cutoff_ts is not None and path and Path(path).stat().st_mtime < cutoff_ts:
@@ -1842,7 +1890,8 @@ def report_list(ctx, workspace, runner_type, time_delta, driver, show_all, inter
 					continue
 				vuln_str = _format_vuln_counts(counts)
 			else:
-				vuln_str = '-'
+				counts = vuln_counts_by_runner.get(ref, {}) if ref else {}
+				vuln_str = _format_vuln_counts(counts)
 			table.add_row(*_build_row(r, vuln_str))
 			shown += 1
 
