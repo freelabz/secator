@@ -24,7 +24,10 @@ class Info(OutputType):
 
 	def __rich__(self):
 		# Grey info line (tag + message), like a typical terminal's status/info output.
-		s = rf'\[[dim]INF[/]] [dim]{self.message}[/]'
+		# The message's [dim] style is left open to run to end-of-line (the message is the
+		# last token) rather than closed with a trailing [/]: a message ending in a backslash
+		# would otherwise escape the '[' of that close tag and leak a literal '[/]'.
+		s = rf'\[[dim]INF[/]] [dim]{self.message}'
 		return s
 
 	def __repr__(self):

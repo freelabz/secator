@@ -187,6 +187,14 @@ class TestWarningRich(unittest.TestCase):
 		msg_styles = [str(s.style) for s in text.spans if text.plain[s.start:s.end] == 'watch out']
 		assert any('yellow' in s for s in msg_styles)
 
+	def test_warning_trailing_backslash_no_leaked_close_tag(self):
+		# A message ending in a backslash must not leak a literal '[/]' (the backslash would
+		# escape the '[' of a trailing close tag): the style is left open to end-of-line.
+		warn = Warning(message='regex ending ' + chr(92))
+		plain = Text.from_markup(warn.__rich__()).plain
+		assert '[/]' not in plain
+		assert plain == '[WRN] regex ending ' + chr(92)
+
 
 class TestInfoRich(unittest.TestCase):
 
@@ -199,6 +207,14 @@ class TestInfoRich(unittest.TestCase):
 		styles = [str(s.style) for s in text.spans]
 		assert styles and all('dim' in s for s in styles)
 		assert not any('blue' in s for s in styles)
+
+	def test_info_trailing_backslash_no_leaked_close_tag(self):
+		# A message ending in a backslash must not leak a literal '[/]': the style is left
+		# open to end-of-line rather than closed with a trailing tag the backslash escapes.
+		info = Info(message='drive D:' + chr(92))
+		plain = Text.from_markup(info.__rich__()).plain
+		assert '[/]' not in plain
+		assert plain == '[INF] drive D:' + chr(92)
 
 
 class TestRichEscape(unittest.TestCase):

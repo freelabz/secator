@@ -32,8 +32,11 @@ class Warning(OutputType):
 		source = (self._context or {}).get('node_id') or self._source
 		prefix = f'[dim]{_s(source)}[/] ' if source else ''
 		# Yellow warning (tag + message), like a typical terminal; keep the message's own
-		# inline markup (message_color) intact — the outer [yellow] wraps it without clobbering.
-		s = rf"\[[yellow]WRN[/]] {prefix}[yellow]{self.message_color}[/]"
+		# inline markup (message_color) intact. The outer [yellow] is left open to run to
+		# end-of-line (the message is the last token) rather than closed with a trailing [/]:
+		# a message ending in a backslash would otherwise escape the '[' of that close tag
+		# and leak a literal '[/]'.
+		s = rf"\[[yellow]WRN[/]] {prefix}[yellow]{self.message_color}"
 		return s
 
 	def __repr__(self):
