@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 
 from rich.markup import escape
 from rich.text import Text
@@ -28,7 +29,7 @@ from secator.ai.interactivity import DISMISS_ANSWER
 from secator.tui.render import finding_text, message_text
 from secator.tui.widgets import (
 	BackBar, BlockPanel, ChoicePrompt, ConversationScroll, Grip, LevelLine, MetaBar, PermissionPrompt, PromptInput,
-	RunnerPanel, SelectableStatic, SlashCommand, slash_command_help, slash_help)
+	RunnerPanel, RunningStrip, SelectableStatic, SlashCommand, slash_command_help, slash_help)
 
 
 class TUIApp(App):
@@ -111,16 +112,18 @@ class TUIApp(App):
 	#findings-list { height: 1fr; background: transparent; border: none; padding: 0; }
 	#findings-list > .option-list--option-highlighted { background: #171a24; }
 
-	/* background-tasks side panel (ctrl+r): this session's runners grouped running/finished */
-	#bgtasks-panel { dock: right; width: 36%; display: none; background: transparent; }
-	#bgtasks-grip { width: 1; height: 1fr; background: #2b3245; color: #6b7187; }
-	#bgtasks-grip:hover { background: #3d6fb4; }
-	#bgtasks-body { width: 1fr; padding: 0 1; }
-	#bgtasks-title { height: 1; color: #c2a0ff; margin: 0 0 1 0; }
-	#bgtasks-list { height: 1fr; background: transparent; }
-	.bg-section { color: #6b7187; margin: 1 0 0 0; }
-	.bg-row { height: auto; }
-	.bg-empty { color: #6b7187; }
+	/* running strip (ctrl+r): the children running right now (background jobs + subagents),
+	   pinned to the bottom of the conversation, above the composer. Hidden when nothing runs;
+	   grows with the list up to a few rows. A top rule sets it off from the transcript, and
+	   lights up in the running colour while the strip has focus. */
+	#running-strip {
+		display: none; height: auto; max-height: 5; background: transparent; padding: 0 1;
+		border: none; border-top: solid #47516b; scrollbar-size-vertical: 1;
+	}
+	#running-strip:focus { border-top: solid #e0882e; }
+	#running-strip > .option-list--option { color: #cdd6e4; padding: 0; }
+	#running-strip > .option-list--option-highlighted { background: transparent; }
+	#running-strip:focus > .option-list--option-highlighted { background: #20262f; text-style: bold; }
 
 	Markdown { background: transparent; margin: 0; padding: 0; }
 	#status { height: 1; color: #d7a93b; padding: 0 1; }
@@ -186,7 +189,7 @@ class TUIApp(App):
 		("down", "scroll_latest", "Scroll to latest"),
 		("ctrl+o", "expand_all", "Expand/collapse all"),
 		("ctrl+f", "toggle_findings", "Findings panel"),
-		("ctrl+r", "toggle_bgtasks", "Background tasks"),
+		("ctrl+r", "focus_running", "Running items"),
 	]
 	# full-screen, integrated: use the terminal's own background/palette, no command
 	# palette, no footer chrome
@@ -215,7 +218,7 @@ class TUIApp(App):
 		("ctrl+t", "cycle the mode (auto / scan / chat / exploit)"),
 		("ctrl+o", "expand / collapse all cards"),
 		("ctrl+f", "findings panel"),
-		("ctrl+r", "background tasks panel"),
+		("ctrl+r", "focus the running strip (↑/↓ move · enter open · esc back)"),
 		("down", "scroll to the latest message"),
 		("esc", "back to the choice list"),
 		("ctrl+c", "copy the selection, else quit"),
@@ -300,6 +303,11 @@ class TUIApp(App):
 		yield BackBar(Text.from_markup("[#7fd1e0]← Back to conversation[/]"), id="backbar")
 		yield Vertical(ConversationScroll(id="convo"), id="views")
 		yield Static("", id="status")
+		# Running strip: the children running right now (background jobs + subagents), pinned to
+		# the bottom of the conversation, above the composer. Fed by the live registry, not scraped
+		# from the conversation widgets, so a background-by-default child still shows. Hidden when
+		# nothing runs; ctrl+r focuses it for keyboard navigation + drill-in.
+		yield RunningStrip(id="running-strip")
 		yield Horizontal(
 			Grip("│", id="findings-grip"),
 			Vertical(
@@ -308,16 +316,6 @@ class TUIApp(App):
 				id="findings-body",
 			),
 			id="findings-panel",
-		)
-		# background-tasks overview (ctrl+r): the session's runners grouped running/finished
-		yield Horizontal(
-			Grip("│", id="bgtasks-grip"),
-			Vertical(
-				Static("Background tasks", id="bgtasks-title"),
-				VerticalScroll(id="bgtasks-list"),
-				id="bgtasks-body",
-			),
-			id="bgtasks-panel",
 		)
 		# While a choice ask is active the choice box REPLACES the input box in the same slot
 		# (both carry the same top rule, so the delimiter stays put); Tab swaps the selection
@@ -360,7 +358,7 @@ class TUIApp(App):
 		self._set_session_name(self._session_name)
 		self.set_interval(0.1, self._tick_spinner)    # animate the status spinner
 		self.set_interval(3.0, self._tick_findings)   # auto-update the findings panel
-		self.set_interval(1.0, self._tick_bgtasks)    # refresh the background-tasks panel
+		self.set_interval(1.0, self._tick_running)    # animate + refresh the running strip
 		if self._initial_prompt:
 			# the -p prompt isn't typed into the input, so echo it once up front
 			self.call_later(self._append, Static(
@@ -736,86 +734,80 @@ class TUIApp(App):
 		for p in panels:
 			p.set_collapsed(not expand)
 
-	# ---- background-tasks panel (ctrl+r): live overview of this session's runners ----
-	_BG_SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+	# ---- running strip (ctrl+r): the children running right now (jobs + subagents) ----
+	_RUN_SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+	# glyph + colour per item type: a subagent is visually distinct from a plain job/runner.
+	_RUN_GLYPH = {"subagent": ("◆", "#c2a0ff")}
+	_RUN_GLYPH_DEFAULT = ("▸", "#7fd1e0")
 
-	def action_toggle_bgtasks(self) -> None:
-		panel = self.query_one("#bgtasks-panel")
-		panel.display = not panel.display
-		if panel.display:
-			# both side panels dock right — only show one at a time
-			self.query_one("#findings-panel").display = False
-			self._bg_sig = None   # force a rebuild on open
-			self.call_later(self._render_bgtasks)
+	def _running_snapshot(self) -> list:
+		"""The children running right now, oldest first. The base TUI tracks none; the AI frontend
+		overrides this with its live job/subagent registry."""
+		return []
 
-	@staticmethod
-	def _bg_structure_sig(panels) -> tuple:
-		# the set + lifecycle states (NOT the spinner frame) — a rebuild is only needed when
-		# a runner is added/removed or flips done/failed; the spinner animates in place.
-		return tuple((id(p), p.done, getattr(p, "failed", False)) for p in panels)
+	def _running_open(self, key: str) -> None:
+		"""Drill into the selected running item (overridden by the AI frontend)."""
 
-	def _bg_row_text(self, glyph, color, rname, kind, config) -> Text:
+	def _running_row_text(self, item, spin: str) -> "Text":
+		"""One compact strip row: a running spinner, the type glyph (subagent vs job), the label,
+		the type, and the ticking elapsed."""
+		glyph, gstyle = self._RUN_GLYPH.get(item.kind, self._RUN_GLYPH_DEFAULT)
+		elapsed = max(0, int(time.monotonic() - item.started))
+		shown = f"{elapsed}s" if elapsed < 60 else f"{elapsed // 60}m{elapsed % 60:02d}s"
 		t = Text()
-		t.append(f"{glyph} ", style=f"bold {color}")
-		t.append(rname or kind, style="#cdd6e4")
-		t.append(f" ({kind}" + (f" • {config}" if config else "") + ")", style="#6b7187")
+		t.append(f"{spin} ", style="bold #e0882e")
+		t.append(f"{glyph} ", style=f"bold {gstyle}")
+		t.append(item.label or item.kind, style="#cdd6e4")
+		t.append(f"  ({item.kind})", style="#6b7187")
+		t.append(f"  ·  {shown}", style="#6b7187")
 		return t
 
-	def _tick_bgtasks(self) -> None:
-		# Called ~1s. If the runner set/states changed, schedule a rebuild; otherwise just
-		# advance the spinner glyph on the running rows IN PLACE (no remove/mount, no scroll
-		# thrash — addresses the "rebuild every tick" + "remove_children isn't synchronous" bits).
+	def _tick_running(self) -> None:
+		"""~1s: refresh the running strip. Shown only on the main conversation (a drill-in / the
+		model view hides it) and only while something runs; the spinner + elapsed tick in place."""
 		try:
-			if not self.query_one("#bgtasks-panel").display:
-				return
-		except Exception:  # noqa: BLE001 - panel gone during teardown
+			strip = self.query_one("#running-strip", RunningStrip)
+			on_main = self._convo().display   # a drill-in / the model view hides the strip
+		except Exception:  # noqa: BLE001 - nodes gone during teardown
 			return
-		if self._bg_structure_sig(self._bg_rows()) != getattr(self, "_bg_sig", None):
-			self.call_later(self._render_bgtasks)
+		items = self._running_snapshot() if on_main else []
+		if not items:
+			if strip.display:
+				if strip.has_focus:
+					self._focus_input()
+				strip.display = False
+			strip.sync([])
 			return
-		self._bg_frame = getattr(self, "_bg_frame", 0) + 1
-		spin = self._BG_SPIN[self._bg_frame % len(self._BG_SPIN)]
-		for st, rname, kind, config in getattr(self, "_bg_running_rows", []):
-			try:
-				st.update(self._bg_row_text(spin, "#e0882e", rname, kind, config), layout=False)
-			except Exception:  # noqa: BLE001 - row removed
-				pass
+		self._run_frame = getattr(self, "_run_frame", 0) + 1
+		spin = self._RUN_SPIN[self._run_frame % len(self._RUN_SPIN)]
+		strip.sync([(item.key, self._running_row_text(item, spin)) for item in items])
+		if not strip.display:
+			strip.display = True
 
-	def _bg_rows(self) -> list:
-		"""Top-level runner cards in the conversation (the dispatched actions), in order."""
-		return [w for w in self._convo().children if isinstance(w, RunnerPanel)]
+	def action_focus_running(self) -> None:
+		"""ctrl+r: move focus into the running strip for keyboard navigation (if anything runs)."""
+		try:
+			strip = self.query_one("#running-strip", RunningStrip)
+		except Exception:  # noqa: BLE001
+			return
+		if strip.display and self._running_snapshot():
+			if strip.highlighted is None:
+				strip.highlighted = 0
+			strip.focus()
+		else:
+			self.notify("Nothing running right now.", timeout=2)
 
-	async def _render_bgtasks(self) -> None:
-		# Full rebuild — only when the structure changed (see _bg_structure_sig). Async so the
-		# old rows are AWAITED out before mounting the new ones (remove_children is not sync).
-		panels = self._bg_rows()
-		sig = self._bg_structure_sig(panels)
-		if sig == getattr(self, "_bg_sig", None):
-			return
-		self._bg_sig = sig
-		self._bg_running_rows = []   # (Static, rname, kind, config) for in-place spinner ticks
-		body = self.query_one("#bgtasks-list", VerticalScroll)
-		await body.remove_children()
-		if not panels:
-			await body.mount(Static(
-				Text.from_markup("[#6b7187]No background tasks yet.[/]"), classes="bg-empty"))
-			return
-		spin = self._BG_SPIN[getattr(self, "_bg_frame", 0) % len(self._BG_SPIN)]
-		for label, group in (("Running", [p for p in panels if not p.done]),
-		                     ("Finished", [p for p in panels if p.done])):
-			if not group:
-				continue
-			await body.mount(Static(
-				Text.from_markup(f"[#8a8fa3 b]{label}[/] [#4a5163]({len(group)})[/]"), classes="bg-section"))
-			for p in group:
-				config = getattr(p, "config_name", None)
-				if not p.done:
-					row = Static(self._bg_row_text(spin, "#e0882e", p.rname, p.kind, config), classes="bg-row")
-					self._bg_running_rows.append((row, p.rname, p.kind, config))
-				else:
-					glyph, color = ("✗", "#ff6b6b") if getattr(p, "failed", False) else ("✓", "#3fb950")
-					row = Static(self._bg_row_text(glyph, color, p.rname, p.kind, config), classes="bg-row")
-				await body.mount(row)
+	def _focus_input(self) -> None:
+		"""Return focus to the active composer control: the choice/permission list when one occupies
+		the input slot, else the text input (when it is visible — a read-only drill-in hides it)."""
+		try:
+			active = self._active_permission or self._active_choice
+			if active is not None and self.query_one("#choice-host").display:
+				active.focus_list()
+			elif self.query_one("#input-box").display:
+				self.query_one("#prompt-input", PromptInput).focus()
+		except Exception:  # noqa: BLE001
+			pass
 
 	# ---- findings side panel (lazy, queried by _context.session_id) ----
 	def set_findings_source(self, workspace_id, context, session_id) -> None:
@@ -826,7 +818,6 @@ class TUIApp(App):
 		panel = self.query_one("#findings-panel")
 		panel.display = not panel.display
 		if panel.display:
-			self.query_one("#bgtasks-panel").display = False   # only one right-docked panel
 			if self._findings_src is None:
 				self._set_findings_title(None, note="no findings source yet")
 			else:
