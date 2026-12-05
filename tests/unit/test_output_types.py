@@ -216,6 +216,20 @@ class TestInfoRich(unittest.TestCase):
 		assert '[/]' not in plain
 		assert plain == '[INF] drive D:' + chr(92)
 
+	def test_info_not_markup_rendered_literally(self):
+		# A message that is not valid markup (a stray '[/]' or an unknown style) is shown
+		# literally rather than swallowed by the surrounding [dim] style or crashing render.
+		for text in [t for t in NOT_MARKUP if t != '[bold]']:   # '[bold]' is valid markup: applied
+			info = Info(message=f'got {text}')
+			assert info.message == f'got {text}'   # the stored message is never mutated
+			assert Text.from_markup(info.__rich__()).plain == f'[INF] got {text}'
+
+	def test_info_keeps_valid_markup(self):
+		info = Info(message='[bold]careful[/] now')
+		text = Text.from_markup(info.__rich__())
+		assert text.plain == '[INF] careful now'
+		assert any('bold' in str(s.style) for s in text.spans)
+
 
 class TestRichEscape(unittest.TestCase):
 
