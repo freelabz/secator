@@ -1192,15 +1192,23 @@ class Runner:
 		# Yield results
 		yield from results
 
-	def build_celery_workflow(self):
-		"""Build Celery workflow.
+	def build_celery_workflow(self, **kwargs):
+		"""Build the Celery workflow for this runner.
 
-		This should be implemented by derived classes.
+		Dispatches to the builder strategy for this runner's ``config.type`` (see
+		``secator.runners._builders.BUILDERS``) — the runner's type, not its class, selects how
+		the workflow is built. A type with no registered builder (the bare Command leaf, the
+		Celery wrapper) is not meant to be dispatched this way and raises NotImplementedError.
 
 		Returns:
 			celery.Signature: Celery task signature.
 		"""
-		raise NotImplementedError('Derived classes must implement build_celery_workflow()')
+		from secator.runners._builders import BUILDERS
+
+		builder = BUILDERS.get(self.config.type)
+		if builder is None:
+			raise NotImplementedError(f'No Celery-workflow builder for runner type {self.config.type!r}')
+		return builder(self, **kwargs)
 
 	def toDict(self):
 		"""Dict representation of the runner."""
