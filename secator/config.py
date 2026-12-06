@@ -326,6 +326,12 @@ class Runners(StrictModel):
 	prompt_timeout: int = 20
 	chunk_rate_limit: bool = True
 	show_subtasks: bool = False  # show non-chunk subtasks in the CLI progress panel of Celery runs
+	# Run external (non-store) on_item drivers — the per-item sinks that are NOT a query backend,
+	# e.g. gcs uploads and discord webhooks — on a background drain thread instead of inline on the
+	# item path, so a slow sink never throttles finding throughput. OFF by default. The local store
+	# drivers that back `results`/`findings` (json/mongodb/sqlite) and the api store always stay
+	# synchronous, so the read-model is exactly as fresh as with this off.
+	async_drivers: bool = False
 
 
 class Security(StrictModel):

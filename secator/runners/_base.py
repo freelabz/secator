@@ -26,6 +26,7 @@ from secator.rich import console, console_stdout, live_is_active
 from secator.runners._helpers import get_task_folder_id, run_extractors
 from secator.scope import as_scope_list, host_in_scope
 from secator.runners._store import ResultStore
+from secator.runners._queue import FindingsQueue
 from secator.utils import debug, import_dynamic, should_update, autodetect_type, get_workspace_folder_name
 from secator.tree import build_runner_tree, prune_runner_tree
 from secator.loader import get_configs_by_type, get_hook_driver, get_hook_phase, hook_sort_key
@@ -62,6 +63,25 @@ def format_runner_name(runner):
 		'scan': 'bold red',
 	}
 	return f'[{colors[runner.config.type]}]{runner.unique_name}[/]'
+
+
+def is_async_sink_hook(hook):
+	"""True when an on_item hook belongs to an external-sink driver eligible for the background
+	findings queue — i.e. it has a driver and that driver is NOT a persistence driver.
+
+	The persistence drivers (``json`` / ``mongodb`` / ``sqlite`` / ``api``) are the stores that back
+	the ``results`` / ``findings`` read-model, so they always run synchronously; everything else
+	(gcs, discord, custom external drivers) is a pure sink whose deferral cannot make the read-model
+	stale. A hook with no driver (a runner's own class hook) also runs synchronously.
+
+	Note: the json driver registers its query backend under the key ``local``, so this test keys off
+	``PERSISTENCE_DRIVERS`` (driver names) rather than the QueryEngine backend keys.
+	"""
+	from secator.definitions import PERSISTENCE_DRIVERS
+	from secator.loader import get_hook_driver
+
+	driver = get_hook_driver(hook)
+	return bool(driver) and driver not in PERSISTENCE_DRIVERS
 
 
 class Runner:
@@ -148,6 +168,9 @@ class Runner:
 		self.uuids = set()
 		self.results_count = 0
 		self.threads = []
+		# Lazily-created background drain for external (non-store) on_item sink hooks when
+		# runners.async_drivers is on (see persist / join_threads). None until the first finding.
+		self._findings_queue = None
 		self.hooks_ran = set()
 		self.output = ''
 		self.started = False
@@ -791,7 +814,17 @@ class Runner:
 			self.export_reports()
 
 	def join_threads(self):
-		"""Wait for all running threads to complete."""
+		"""Wait for all running threads to complete, then drain the async findings queue.
+
+		The findings-queue drain runs before the runner is marked done (its caller _finalize sits
+		ahead of mark_completed), so every external-sink on_item hook has fired — and any Error it
+		raised is recorded here, on the runner's own thread — before on_end / report export."""
+		# getattr: absent on runners pickled by an older release (no async drivers then).
+		queue = getattr(self, '_findings_queue', None)
+		if queue is not None:
+			self.debug('draining async findings queue', sub='end')
+			for error in queue.drain_and_join():
+				self.add_result(error)
 		if not self.threads:
 			return
 		self.debug(f'waiting for {len(self.threads)} threads to complete', sub='end')
@@ -976,11 +1009,39 @@ class Runner:
 	def persist(self, item):
 		"""Run the on_item driver hook chain for an admitted item — the persistence seam.
 
-		This is the slow, I/O-bound stage (store writes, the api POST, notifications) that an
-		async findings queue later drains off the item path. Returns the (possibly mutated) item,
-		or ``None`` if a driver hook dropped it.
+		This is the slow, I/O-bound stage (store writes, the api POST, notifications). Returns the
+		(possibly mutated) item, or ``None`` if a driver hook dropped it.
+
+		With ``runners.async_drivers`` on, the external-sink hooks (gcs / discord / any non-backend
+		driver — see :func:`is_async_sink_hook`) are run on a background drain instead of inline, so
+		a slow sink never throttles finding throughput. The store/backend hooks that back the
+		read-model always run synchronously here, so ``results`` / ``findings`` stay current, and
+		the return value (which governs whether the item is recorded) is still decided by the
+		synchronous backend hooks — json/api, the last of them, return the item unchanged.
 		"""
-		return self.run_hooks('on_item', item, sub='item')
+		if not (CONFIG.runners.async_drivers and self.enable_hooks):
+			return self.run_hooks('on_item', item, sub='item')
+
+		async_hooks = [h for h in self.resolved_hooks['on_item'] if is_async_sink_hook(h)]
+		if not async_hooks:
+			return self.run_hooks('on_item', item, sub='item')
+
+		# Run the synchronous (backend + class) hooks inline, then handle the external sinks.
+		item = self.run_hooks('on_item', item, sub='item', hook_filter=lambda h: not is_async_sink_hook(h))
+		if not item:
+			return item
+		# Defer the sinks ONLY for real findings — that is the per-item throughput win, and findings
+		# are what the sinks (gcs/discord) actually act on. Non-finding output types (Info, Target,
+		# the Error this very method records on a hook failure) run their sinks inline: the sinks
+		# early-return for them, and running them inline keeps control/notification items off the
+		# queue — so recording a drain Error at finalize never re-enqueues onto a drained queue.
+		if isinstance(item, tuple(FINDING_TYPES)):
+			if self._findings_queue is None:
+				self._findings_queue = FindingsQueue(self)
+			self._findings_queue.put(item, async_hooks)
+		else:
+			self.run_hooks('on_item', item, sub='item', hook_filter=is_async_sink_hook)
+		return item
 
 	def _record(self, item, print=True, output=True, queue=True):
 		"""Post-persist stage of :meth:`add_result`: fast, synchronous bookkeeping only.
@@ -1245,7 +1306,7 @@ class Runner:
 		# value is redacted where it actually lands: run_opts (resolved_opts) and the cmd.
 		return data
 
-	def run_hooks(self, hook_type, *args, sub='hooks', phase=None, once=False):
+	def run_hooks(self, hook_type, *args, sub='hooks', phase=None, once=False, hook_filter=None):
 		""" "Run hooks of a certain type.
 
 		A failing hook is reported as an Error and the previous hook's result is passed on. With
@@ -1258,6 +1319,9 @@ class Runner:
 			sub (str): Debug id.
 			phase (str): Only run the hooks of this driver phase (non-driver hooks are ``pre``).
 			once (bool): Skip if this hook type already ran in this runner.
+			hook_filter (callable): If given, only run hooks for which ``hook_filter(hook)`` is
+				True. Used to run a subset of a hook type inline while the rest are deferred (the
+				async findings queue runs the external-sink on_item hooks off the item path).
 
 		Returns:
 			any: Hook return value.
@@ -1285,6 +1349,8 @@ class Runner:
 			hooks_ran.add(hook_type)
 		for hook in hooks:
 			if phase and get_hook_phase(hook) != phase:
+				continue
+			if hook_filter and not hook_filter(hook):
 				continue
 			fun = self.get_func_path(hook)
 			try:
