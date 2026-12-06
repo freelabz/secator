@@ -25,8 +25,7 @@ from secator.report import Report
 from secator.rich import console, console_stdout, live_is_active
 from secator.runners._helpers import get_task_folder_id, run_extractors
 from secator.scope import as_scope_list, host_in_scope
-from secator.query import QueryEngine
-from secator.query._stream import StreamView
+from secator.runners._store import ResultStore
 from secator.utils import debug, import_dynamic, should_update, autodetect_type, get_workspace_folder_name
 from secator.tree import build_runner_tree, prune_runner_tree
 from secator.loader import get_configs_by_type, get_hook_driver, get_hook_phase, hook_sort_key
@@ -142,7 +141,10 @@ class Runner:
 		if not self.context.get('workspace_id'):
 			self.context['workspace_id'] = self.workspace_name
 
-		# Runner state
+		# Runner state. The result read-model (the run-scoped StreamView) lives in a ResultStore
+		# collaborator; the in-memory write-side mirrors below stay plain attributes so the
+		# pickle shape is unchanged across releases (tolerant getattr defaults, no pickle overrides).
+		self.store = ResultStore(self)
 		self.uuids = set()
 		self.results_count = 0
 		self.threads = []
@@ -391,19 +393,12 @@ class Runner:
 		return humanize.naturaldelta(self.elapsed)
 
 	def _view(self, _type=None):
-		"""Return a StreamView of this runner's own results, scoped by its {type}_id and optionally
-		filtered to one or more output types. Backs every result property (results, findings, etc.)."""
-		names = None if _type is None else (_type if isinstance(_type, list) else [_type])
-		context = {**self.context, 'workspace_name': self.workspace_name}
-		# Hot path: scope to this runner's own report.json (fan-in already re-tags every descendant finding
-		# under its {type}_id); scanning the whole workspace per-access blocked the gevent hub (~100x slower).
-		# `report show` / cross-run aggregation keeps the full scan (no report_dir hint).
-		context['report_dir'] = str(self.reports_folder)
-		engine = QueryEngine(self.context.get('workspace_id'), context=context)
-		query = {f'_context.{self.config.type}_id': self.context.get(f'{self.config.type}_id')}
-		if names is not None:
-			query['_type'] = {'$in': names} if isinstance(_type, list) else _type
-		return StreamView(engine, query)
+		"""Return a StreamView of this runner's own results. Delegates to the ResultStore
+		read-model, rebuilding it if a runner pickled by an older release arrived without one."""
+		store = self.__dict__.get('store')
+		if store is None:
+			store = self.store = ResultStore(self)
+		return store.view(_type)
 
 	@property
 	def results(self):
