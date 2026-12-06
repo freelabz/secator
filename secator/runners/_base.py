@@ -876,6 +876,17 @@ class Runner:
 	def add_result(self, item, print=True, output=True, hooks=True, queue=True):
 		"""Add item to runner results.
 
+		Thin orchestrator over the three stages of the result pipeline:
+
+		- :meth:`admit` — dedup, output-scope guard, context stamping, uuid/source, and the
+		  State/Progress/Info control-item handling (which includes the on_item persist hook for
+		  genuine findings). Returns the item to record, or ``None`` when it was consumed.
+		- :meth:`_record` — the in-memory mirrors, output buffer, print and yield buffer.
+
+		The on_item driver chain is isolated in :meth:`persist`, called from ``admit``: that is
+		the slow, I/O-bound seam an async findings queue later drains off the item path, while the
+		fast bookkeeping in ``_record`` stays synchronous.
+
 		Args:
 			item (OutputType): Item.
 			print (bool): Whether to print it or not.
@@ -883,13 +894,27 @@ class Runner:
 			hooks (bool): Whether to run hooks on the item.
 			queue (bool): Whether to queue the item for later processing.
 		"""
-		if item._uuid and item._uuid in self.uuids:
+		item = self.admit(item, hooks=hooks)
+		if item is None:
 			return
+		self._record(item, print=print, output=output, queue=queue)
+
+	def admit(self, item, hooks=True):
+		"""Pre-record stage of :meth:`add_result`.
+
+		Runs dedup, the output-scope guard, context stamping, uuid/source assignment, and the
+		State/Progress/Info control-item handling. Genuine output types are run through the
+		on_item persist hook here (see :meth:`persist`). Returns the (possibly mutated) item to
+		record, or ``None`` when it was de-duplicated, dropped by the scope guard, consumed as a
+		state/throttled-progress update, or dropped by a on_item hook.
+		"""
+		if item._uuid and item._uuid in self.uuids:
+			return None
 
 		# Output-side scope guard (see _out_of_scope): drop out-of-scope findings before any persist hook.
 		if self.output_scope_filter and self._out_of_scope(item):
 			self._scope_dropped = getattr(self, '_scope_dropped', 0) + 1
-			return
+			return None
 
 		# Update context with runner info
 		ctx = item._context.copy()
@@ -924,7 +949,7 @@ class Runner:
 				self.start_time = datetime.fromtimestamp(time(), timezone.utc)
 				self.end_time = None
 			self.last_updated_celery = item._timestamp
-			return
+			return None
 
 		# If progress item, update runner progress
 		elif isinstance(item, Progress):
@@ -932,7 +957,7 @@ class Runner:
 			if item._source == self.unique_name:
 				self.debug(f'update runner progress: {item.percent}', sub='item', verbose=True)
 				if not force and not should_update(CONFIG.runners.progress_update_frequency, self.last_updated_progress, item._timestamp):  # noqa: E501
-					return
+					return None
 				self.progress = item.percent
 				self.last_updated_progress = item._timestamp
 
@@ -940,15 +965,33 @@ class Runner:
 		elif isinstance(item, Info) and item.task_id and item.task_id not in self.celery_ids_map:
 			self.debug(f'update runner celery_ids_map from remote: {item.task_id}', sub='item')
 
-		# If output type, run on_item hooks
+		# If output type, run on_item (persist) hooks
 		elif is_output_type(item) and hooks:
-			item = self.run_hooks('on_item', item, sub='item')
+			item = self.persist(item)
 			if not item:
-				return
+				return None
 
-		# Fan out to the store via on_item (run above); the `results` view reads it back. When hooks
-		# are off (dry_run, or the build-time Skipped Info emitted while a runner temporarily disables
-		# hooks) on_item didn't fire, so persist to the store directly — no in-memory buffer.
+		return item
+
+	def persist(self, item):
+		"""Run the on_item driver hook chain for an admitted item — the persistence seam.
+
+		This is the slow, I/O-bound stage (store writes, the api POST, notifications) that an
+		async findings queue later drains off the item path. Returns the (possibly mutated) item,
+		or ``None`` if a driver hook dropped it.
+		"""
+		return self.run_hooks('on_item', item, sub='item')
+
+	def _record(self, item, print=True, output=True, queue=True):
+		"""Post-persist stage of :meth:`add_result`: fast, synchronous bookkeeping only.
+
+		Registers the uuid, mirrors own errors/findings counts in memory, appends to the text
+		output buffer, prints, and queues the item for the iterator. These reads must stay current
+		for callers, so this never moves off-thread.
+		"""
+		# Fan out to the store via on_item (run in persist); the `results` view reads it back. When
+		# hooks are off (dry_run, or the build-time Skipped Info emitted while a runner temporarily
+		# disables hooks) on_item didn't fire, so persist to the store directly — no in-memory buffer.
 		self.uuids.add(item._uuid)
 		if not self.enable_hooks:
 			self._persist_to_store(item)
