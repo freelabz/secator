@@ -68,7 +68,9 @@ class Technology(OutputType):
 			ed = ''
 			for k, v in self.extra_data.items():
 				sep = ' '
-				if not v:
+				# `raw_product` only preserves the pre-normalization name as data; the
+				# normalized product is already shown above, so printing it is redundant.
+				if not v or k == 'raw_product':
 					continue
 				ed += f'\n    [bold red]{_s(k)}[/]:{sep}[yellow]{_s(v)}[/]'
 			s += ed
