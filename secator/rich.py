@@ -1,5 +1,6 @@
 import codecs
 import operator
+import os
 import re
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -12,6 +13,58 @@ from rich.table import Table
 
 console = Console(stderr=True, record=True)
 console_stdout = Console(record=True)
+
+
+# Terminals supporting OSC 8 hyperlinks set one of these; the list mirrors the
+# common `supports-hyperlinks` heuristics. Kept conservative on purpose: an
+# unrecognised terminal falls back to the plain URL (always usable) rather than
+# a dead glyph whose URL is hidden.
+_HYPERLINK_TERM_PROGRAMS = {'iTerm.app', 'WezTerm', 'vscode', 'ghostty', 'Hyper', 'rio', 'Tabby'}
+
+
+def supports_hyperlinks():
+	"""Best-effort detection of OSC 8 hyperlink support in the active terminal.
+
+	Rich emits OSC 8 unconditionally, so on a terminal that ignores it a link's
+	visible label is all the user sees — if that label is a glyph, the URL is
+	lost. We use this to decide whether to keep the compact glyph link or render
+	the URL as plain (copyable) text instead. ``FORCE_HYPERLINK`` /
+	``SECATOR_FORCE_HYPERLINKS`` (truthy) and ``NO_HYPERLINK`` /
+	``SECATOR_NO_HYPERLINKS`` override the heuristic.
+	"""
+	env = os.environ
+	forced = env.get('SECATOR_FORCE_HYPERLINKS', env.get('FORCE_HYPERLINK'))
+	if forced is not None:
+		return forced.strip().lower() not in ('', '0', 'false', 'no')
+	if env.get('SECATOR_NO_HYPERLINKS') or env.get('NO_HYPERLINK'):
+		return False
+	# Not a real terminal (piped, redirected, captured): emit the plain URL.
+	if not console.is_terminal:
+		return False
+	if env.get('WT_SESSION') or env.get('KITTY_WINDOW_ID') or env.get('DOMTERM'):
+		return True
+	if env.get('TERM_PROGRAM', '') in _HYPERLINK_TERM_PROGRAMS:
+		return True
+	vte = env.get('VTE_VERSION', '')
+	if vte.isdigit() and int(vte) >= 5000:  # VTE >= 0.50 (gnome-terminal etc.)
+		return True
+	return False
+
+
+def hyperlink(url, label=None):
+	"""Render a terminal hyperlink that stays usable on any terminal.
+
+	Where OSC 8 is supported we emit a rich ``[link=...]`` (clickable) with
+	``label`` (e.g. a compact glyph) as its text. Where it is not, we render the
+	URL itself as visible text — copyable, and auto-linkified by many terminals —
+	instead of hiding it behind a glyph. Returns rich markup (brackets escaped).
+	"""
+	if not url:
+		return ''
+	safe = escape(str(url))
+	if supports_hyperlinks():
+		return f'[link={safe}]{label if label is not None else safe}[/link]'
+	return safe
 
 
 class LeftJustifiedHeading(Heading):
