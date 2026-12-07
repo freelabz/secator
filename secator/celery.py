@@ -410,10 +410,10 @@ def run_command(self, results, name, targets, opts={}):
 	# Chunk task if needed
 	if chunk_it:
 		if IN_WORKER:
-			console.print(Info(message=f'Task {name} requires chunking'))
+			debug(f'Task {name} requires chunking', sub='celery.chunk')
 		workflow = break_task(task, opts)
 		if IN_WORKER:
-			console.print(Info(message=f'Task {name} successfully broken into {len(workflow)} chunks'))
+			debug(f'Task {name} successfully broken into {len(workflow)} chunks', sub='celery.chunk')
 		update_state(self, task, force=True)
 		console.print(Info(message=f'Task {name} updated state, replacing task with Celery chord workflow'))
 		return replace(self, workflow)
@@ -604,14 +604,14 @@ def replace(task_instance, sig):
 	length = len(task_instance.request.chain) if task_instance.request.chain else 0
 	# console.print(f'Adding {length} chain tasks from request chain')
 	for ix, t in enumerate(reversed(task_instance.request.chain or [])):
-		console.print(Info(message=f'Adding chain task {t.name} from request chain ({ix + 1}/{length})'))
+		debug(f'Adding chain task {t.name} from request chain ({ix + 1}/{length})', sub='celery.chunk')
 		chain_task = signature(t, app=task_instance.app)
 		chain_task.set(replaced_task_nesting=replaced_task_nesting)
 		sig |= chain_task
 		del chain_task
 		del t
 		memory_bytes = process.memory_info().rss
-		console.print(Info(message=f'Memory usage: {memory_bytes / 1024 / 1024:.2f} MB (chain task {ix + 1}/{length})'))
+		debug(f'Memory usage: {memory_bytes / 1024 / 1024:.2f} MB (chain task {ix + 1}/{length})', sub='celery.chunk')
 	gc.collect()
 	return task_instance.on_replace(sig)
 
@@ -702,7 +702,7 @@ def break_task(task, task_opts):
 	for info in chunk_infos:
 		task.add_result(info)
 	if IN_WORKER:
-		console.print(Info(message=f'Task {task.unique_name} is now async, building chord with {len(sigs)} chunks'))
+		debug(f'Task {task.unique_name} is now async, building chord with {len(sigs)} chunks', sub='celery.chunk')
 	# console.print(Info(message=f'Results: {results}'))
 
 	# Build Celery workflow
