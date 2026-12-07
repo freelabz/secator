@@ -72,11 +72,16 @@ def test_complete_slash():
 def test_help_lists_every_registered_command_and_keys(app_cls):
 	listing = slash_help(app_cls.SLASH_COMMANDS, app_cls.KEY_HELP).plain
 	for cmd, entry in app_cls.SLASH_COMMANDS.items():
+		if entry.hidden:  # a deprecated alias is dispatched but kept out of the listing
+			assert f"{cmd} ".strip() not in listing
+			continue
 		assert f"{cmd} {entry.args}".strip() in listing and entry.summary in listing
 	for key, desc in app_cls.KEY_HELP:
 		assert key in listing and desc in listing
 	# the generic shell has no model view; the ai frontend adds it
 	assert ("/model-view" in listing) == (app_cls is AITUI)
+	# the /retry-fallback alias is hidden; the primary /fallback is listed
+	assert ("/retry-fallback" in listing, "/fallback" in listing) == (False, app_cls is AITUI)
 
 
 @pytest.mark.parametrize("app_cls", [TUIApp, AITUI])
@@ -297,7 +302,7 @@ def test_help_and_completion_headless():
 	asyncio.run(_help_and_complete_body())
 
 
-async def _retry_fallback_body():
+async def _fallback_body(command):
 	h = ChatHistory()
 	h.add_user("exploit example.com")
 	app = AITUI(None, session="ai", mode="chat")
@@ -308,25 +313,28 @@ async def _retry_fallback_body():
 		holder = {}
 		app._show_prompt("next?", (threading.Event(), holder, [], "stopped"))
 		# the first prompt (no reply yet): nothing to retry, and never sent as the request
-		await _type(pilot, app, "/retry-fallback")
-		assert "Nothing to retry yet" in str(list(app._convo().query(".note"))[-1].render())
+		await _type(pilot, app, command)
+		assert "Nothing to retry" in str(list(app._convo().query(".note"))[-1].render())
 		assert holder == {} and app._pending_ask is not None
 		h.add_assistant("I cannot do that.")
-		await _type(pilot, app, "/retry-fallback")
-		assert holder == {"value": "/retry-fallback"} and app._pending_ask is None
+		await _type(pilot, app, command)
+		assert holder == {"value": command} and app._pending_ask is None
 		assert app.tui_poll_steers() == []
 		# a turn running (no end-of-turn prompt): nothing to retry
-		await _type(pilot, app, "/retry-fallback")
-		assert "Nothing to retry yet" in str(list(app._convo().query(".note"))[-1].render())
+		await _type(pilot, app, command)
+		assert "Nothing to retry" in str(list(app._convo().query(".note"))[-1].render())
 
 
-def test_retry_fallback_answers_only_an_ended_turn():
-	asyncio.run(_retry_fallback_body())
+@pytest.mark.parametrize("command", ["/fallback", "/retry-fallback"])
+def test_fallback_answers_only_an_ended_turn(command):
+	"""Both /fallback and its deprecated /retry-fallback alias answer only at the end-of-turn prompt."""
+	asyncio.run(_fallback_body(command))
 
 
 @pytest.mark.parametrize("typed, answer", [
-	("/retry-fallback", Answer("", retry_fallback=True)), ("go on", Answer("go on"))])
-def test_retry_fallback_is_an_answer_of_its_own(monkeypatch, typed, answer):
+	("/fallback", Answer("", fallback=True)), ("/retry-fallback", Answer("", fallback=True)),
+	("go on", Answer("go on"))])
+def test_fallback_is_an_answer_of_its_own(monkeypatch, typed, answer):
 	monkeypatch.setattr("secator.ai.interactivity.get_tui", lambda: SimpleNamespace(
 		tui_ask_user=lambda *args, **kwargs: {"answer": typed}))
 	with pytest.raises(StopIteration) as done:

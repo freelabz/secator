@@ -117,7 +117,7 @@ class _MarkVuln(BaseTool):
 				name=str(call.get("name") or vuln.get("name") or "exploit attempt").strip(), verdict=verdict,
 				vuln_name=vuln.get("name") or "", vuln_id=vuln.get("id") or "", matched_at=vuln.get("matched_at") or "",
 				vulnerability_uuid=vuln.get("_uuid") or "", poc=poc, reason=reason,
-				session_id=ctx.context.get("session_id") or ctx.session_id, agent=ctx.model,
+				session_id=ctx.context.get("session_id") or ctx.session_id, agent=ctx.active_model,
 				**{key: call.get(key) or "" for key in _ATTEMPT_FIELDS})
 			yield attempt
 		update = {key: value for key in self.enrich if (value := str(call.get(key) or "").strip())}
@@ -251,7 +251,7 @@ class MarkVulnExploitInProgress(BaseTool):
 		attempt = ExploitAttempt(
 			name=vuln.get("name") or "exploit attempt", verdict="", status="in_progress",
 			vuln_name=vuln.get("name") or "", vuln_id=vuln.get("id") or "", matched_at=vuln.get("matched_at") or "",
-			vulnerability_uuid=uuid, session_id=ctx.context.get("session_id") or ctx.session_id, agent=ctx.model)
+			vulnerability_uuid=uuid, session_id=ctx.context.get("session_id") or ctx.session_id, agent=ctx.active_model)
 		yield attempt
 		yield Ai(content=f"Exploiting {attempt.name}.", ai_type=self.name)
 

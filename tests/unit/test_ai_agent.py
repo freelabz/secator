@@ -780,15 +780,32 @@ REPLIES = [
 	 [('Warning', 'LLM returned an empty response (no content, no tool calls)')]),
 	('empty, cut', {}, {'empty': 3}, dict(stop='length', error='empty response (output limit reached)'), 'PREPARE',
 	 [('Warning', 'LLM returned an empty response (output limit reached)')]),
-	('declined, no fallback', {}, {}, refusal, 'SETTLE', [('Warning', 'declined: use another model')]),
+	('declined, no fallback', {}, {}, refusal, 'SETTLE',
+	 [('Info', f"'{MODEL}' declined this turn. Use /model to pick another model, or set one with "
+	   "--fallback-model to fail over automatically.")]),
 	('declined, fallback', dict(fallback_model='other'), {}, refusal, 'MODEL',
-	 [('Warning', f"'{MODEL}' declined this turn (safety); retrying it on 'other'.")]),
+	 [('Warning', f"'{MODEL}' declined this turn; continuing this turn on 'other'. "
+	   f"Your next answer to the end-of-turn prompt goes back to '{MODEL}'.")]),
 	('declined, fallback is the model', dict(fallback_model=MODEL), {}, refusal, 'SETTLE',
-	 [('Warning', 'declined: use another model')]),
+	 [('Info', f"'{MODEL}' declined this turn. Use /model to pick another model, or set one with "
+	   "--fallback-model to fail over automatically.")]),
 	('declined by the fallback too', dict(fallback_model='other'), {}, lambda: refusal(model='other'), 'SETTLE',
-	 [('Warning', 'declined: use another model')]),
+	 [('Info', "'other' declined this turn. Use /model to pick another model, or set one with "
+	   "--fallback-model to fail over automatically.")]),
 	('declined to show reasoning', dict(fallback_model='other'), {}, lambda: refusal(category='reasoning_extraction'),
-	 'SETTLE', [('Warning', 'declined: use another model')]),
+	 'SETTLE', [('Info', f"'{MODEL}' declined this turn. Use /fallback to switch to your fallback model, "
+	   "or /model to pick another model.")]),
+	# non-interactive (scan / subagent): with no usable fallback, a block or an outage ends the run as before
+	('blocked, no fallback', {}, {}, dict(stop='blocked', error='flagged for cybersecurity'), 'FAILED',
+	 [('Error', 'flagged for cybersecurity')]),
+	('blocked, fallback', dict(fallback_model='other'), {}, dict(stop='blocked', error='flagged'), 'MODEL',
+	 [('Warning', f"'{MODEL}' was content-blocked; continuing this turn on 'other'. "
+	   f"Your next answer to the end-of-turn prompt goes back to '{MODEL}'.")]),
+	('unavailable, no fallback', {}, {}, dict(stop='unavailable', error='503 overloaded'), 'FAILED',
+	 [('Error', '503 overloaded')]),
+	('unavailable, fallback', dict(fallback_model='other'), {}, dict(stop='unavailable', error='503'), 'MODEL',
+	 [('Warning', f"'{MODEL}' is unavailable right now; continuing this turn on 'other'. "
+	   f"Your next answer to the end-of-turn prompt goes back to '{MODEL}'.")]),
 	('rate limit', {}, {}, dict(stop='rate_limit'), 'PREPARE',
 	 [('Warning', 'Rate limit exceeded (attempt 1/4) - retrying in 15s')]),
 	('rate limit, third', {}, {'rate_limit': 2}, dict(stop='rate_limit'), 'PREPARE',
@@ -842,6 +859,8 @@ class TestModel:
 		(dict(error='empty response'), 'usage'),
 		(dict(stop='length', error='empty response (output limit reached)'), 'usage'),
 		(dict(stop='error', error='no choices'), 'usage'),
+		(dict(stop='blocked', error='flagged'), 'usage'),
+		(dict(stop='unavailable', error='503'), 'usage'),
 		(dict(stop='rate_limit', usage={}), None),
 	])
 	def test_a_billed_call_has_one_record(self, tmp_path, llm, reply, record):
@@ -912,18 +931,43 @@ class TestModel:
 		llm.replies = [Reply(content='here', model=MODEL), Reply(error='empty response', model=MODEL)]
 		assert [step(agent, State.MODEL)[1] for _ in range(2)] == [State.SETTLE, State.PREPARE]
 
-	def test_declined_turn_is_tried_once_on_the_fallback(self, tmp_path, llm):
+	def test_refusal_switches_the_whole_turn_to_the_fallback(self, tmp_path, llm):
 		agent, run = self.agent(tmp_path, dict(fallback_model='other'))
 		llm.replies = [refusal(), Reply(content='fine', model='other', usage=USAGE)]
-		steps = [step(agent, State.MODEL) for _ in range(2)]
-		assert [state for _, state in steps] == [State.MODEL, State.SETTLE]
-		records = [i for items, _ in steps for i in items if isinstance(i, Ai)]
-		assert [(i.ai_type, i.model, i.extra_data['tokens']) for i in records] == [
-			('response', MODEL, USAGE['tokens']), ('response', 'other', USAGE['tokens'])]
+		items1, state1 = step(agent, State.MODEL)   # the main model declines: switch the override to the fallback
+		assert state1 is State.MODEL
+		assert (run.model_override, run.override_reason, run.active_model) == ('other', 'refused', 'other')
+		assert [i.ai_type for i in items1 if isinstance(i, Ai)] == ['response', 'model_changed']
+		items2, state2 = step(agent, State.MODEL)   # the rest of the turn runs on the fallback
+		assert state2 is State.SETTLE
+		assert [(i.ai_type, i.model) for i in items2 if isinstance(i, Ai)] == [('response', 'other')]
 		assert [call.model for call in llm.calls] == [MODEL, 'other']
-		assert run.model_once == '' and run.model == MODEL
+		assert run.model_override == 'other' and run.model == MODEL   # still sticky until the next user turn
 		assert run.context['ai_tokens'] == 2 * USAGE['tokens']
 		assert [m['role'] for m in run.history.messages] == ['system', 'user', 'assistant']
+
+	def test_unavailable_with_no_fallback_in_an_interactive_run_asks_instead_of_failing(self, tmp_path, llm):
+		run = make_run(tmp_path, Script(interactive=True), announced=True)
+		agent = started(run)
+		run.history.add_user('do it')
+		llm.replies = [Reply(stop='unavailable', error='503 overloaded', model=MODEL, usage=USAGE)]
+		items, state = step(agent, State.MODEL)
+		assert state is State.SETTLE and run.model_override == ''
+		assert notices(items) == [('Info', f"'{MODEL}' is unavailable right now. Use /model to pick another model, "
+			"or set one with --fallback-model to fail over automatically.")]
+
+	def test_status_line_names_the_active_model_on_the_fallback(self, tmp_path, llm, monkeypatch):
+		agent, run = self.agent(tmp_path, dict(fallback_model='other', model_override='other', override_reason='refused'))
+		seen = {}
+
+		def spy(total, window, by_role, model=None, fallback=False):
+			seen['model'], seen['fallback'] = model, fallback
+			return 'status'
+
+		monkeypatch.setattr(agent_module, 'format_llm_status', spy)
+		llm.replies = [Reply(content='ok', model='other', usage=USAGE)]
+		step(agent, State.MODEL)
+		assert (seen['model'], seen['fallback'], llm.calls[0].model) == ('other', True, 'other')
 
 	def test_overflow_sends_three_quarters_of_what_was_sent(self, tmp_path, llm):
 		agent, run = self.agent(tmp_path, dict(window=100000))
@@ -1286,6 +1330,20 @@ class TestWait:
 		assert (switched in notices(frontend.said)) is changed
 		assert ('run_shell' in run.tools) is (after[0] != 'chat')
 
+	def test_a_new_user_answer_clears_the_override_back_to_the_model(self, tmp_path):
+		agent, run, _ = self.agent(tmp_path, Answer('look again'), model_override='other', override_reason='refused')
+		items, state = step(agent, State.WAIT)
+		assert (state, run.model_override, run.override_reason) == (State.PREPARE, '', '')
+		changed = [i for i in items if isinstance(i, Ai) and i.ai_type == 'model_changed']
+		assert [(i.content, i.extra_data['from'], i.extra_data['reason']) for i in changed] == [(MODEL, 'other', 'cleared')]
+
+	def test_a_message_instead_of_an_answer_keeps_the_override(self, tmp_path):
+		# A steer adds to the work the fallback is already doing: the turn is not over, the override stays.
+		steer = Steer('also check port 443', 'u1')
+		agent, run, _ = self.agent(tmp_path, Answer('', steers=(steer,)), model_override='other', override_reason='refused')
+		assert step(agent, State.WAIT) == ([], State.PREPARE)
+		assert (run.model_override, run.override_reason) == ('other', 'refused')
+
 	def test_messages_instead_of_an_answer_are_plain_user_turns(self, tmp_path):
 		steers = (Steer('new idea', 'u1'), Steer('and this', 'u2'))
 		agent, run, frontend = self.agent(tmp_path, Answer('', steers=steers))
@@ -1302,9 +1360,9 @@ class TestWait:
 		items, state = step(agent, State.WAIT)
 		assert (state, ai_types(items)) == (State.WAIT, ['chat_compacted'])
 
-	def test_retry_on_the_fallback_drops_the_declined_reply_for_one_call(self, tmp_path, llm):
+	def test_fallback_reruns_the_last_turn_and_stays_on_the_fallback_for_the_turn(self, tmp_path, llm):
 		agent, run, _ = self.agent(
-			tmp_path, Answer('', retry_fallback=True), fallback_model='other', question='I cannot do that.')
+			tmp_path, Answer('', fallback=True), fallback_model='other', question='I cannot do that.')
 		run.history.add_user('exploit example.com')
 		run.history.messages.append({'role': 'assistant', 'tool_calls': [{
 			'id': 'c1', 'type': 'function', 'function': {'name': 'run_shell', 'arguments': '{}'}}]})
@@ -1316,33 +1374,43 @@ class TestWait:
 		run.history.add_assistant('I cannot do that.')
 		items, state = step(agent, State.WAIT)
 		assert (state, notices(items), run.history.messages) == (
-			State.MODEL, [('Warning', "Retrying the last turn on 'other'.")], kept)
-		assert (run.question, run.model_once) == ('', 'other')
-		llm.replies = [Reply(content='Done.', model='other', usage=USAGE), Reply(content='Next.', model=MODEL)]
+			State.MODEL, [('Warning', "Retrying the last turn on 'other' for the rest of this turn.")], kept)
+		assert (run.question, run.model_override, run.override_reason) == ('', 'other', 'user')
+		assert 'model_changed' in ai_types(items)
+		llm.replies = [Reply(content='Done.', model='other', usage=USAGE)]
 		items, _ = step(agent, State.MODEL)
 		assert [(i.ai_type, i.model) for i in items if isinstance(i, Ai)] == [('response', 'other')]
 		sent = llm.calls[0].messages   # the whole conversation, without the declined reply
 		assert ([m['role'] for m in sent], sent[-1]['content']) == ([m['role'] for m in kept], 'continue')
-		step(agent, State.MODEL)
-		assert [call.model for call in llm.calls] == ['other', MODEL]
+		assert [call.model for call in llm.calls] == ['other']
+		assert run.model_override == 'other'   # still on the fallback for the rest of the turn
 		assert run.context['ai_tokens'] == USAGE['tokens']
+
+	def test_fallback_when_already_on_the_fallback_is_a_no_op(self, tmp_path):
+		agent, run, _ = self.agent(tmp_path, Answer('', fallback=True), fallback_model='other', model_override='other')
+		run.history.add_user('do it')
+		run.history.add_assistant('I cannot do that.')
+		before = copy.deepcopy(run.history.messages)
+		items, state = step(agent, State.WAIT)
+		assert (state, run.history.messages, run.model_override) == (State.WAIT, before, 'other')
+		assert notices(items) == [('Info', "Already on 'other' for this turn; your next message goes back to 'gpt-4o-mini'.")]
 
 	@pytest.mark.parametrize('fallback, turns, notice', [
 		('', ['do it', 'I cannot do that.'],
-		 'No fallback model to retry on: set `--fallback-model` or addons.ai.fallback_model.'),
-		('other', [], 'No turn to retry yet.'),
+		 'No fallback model set: use --fallback-model or `secator config set addons.ai.fallback_model <model>`.'),
+		('other', [], 'Nothing to retry yet: /fallback re-runs the last turn on the fallback model.'),
 	])
 	def test_nothing_to_retry_asks_again(self, tmp_path, fallback, turns, notice):
-		agent, run, _ = self.agent(tmp_path, Answer('', retry_fallback=True), fallback_model=fallback)
+		agent, run, _ = self.agent(tmp_path, Answer('', fallback=True), fallback_model=fallback)
 		for role, content in zip(('user', 'assistant'), turns):
 			run.history.messages.append({'role': role, 'content': content})
 		before = copy.deepcopy(run.history.messages)
 		items, state = step(agent, State.WAIT)
-		assert (state, notices(items), run.history.messages, run.model_once) == (
+		assert (state, notices(items), run.history.messages, run.model_override) == (
 			State.WAIT, [('Warning', notice)], before, '')
 
 	def test_retry_after_a_flagged_refusal_keeps_the_history(self, tmp_path):
-		agent, run, _ = self.agent(tmp_path, Answer('', retry_fallback=True), fallback_model='other')
+		agent, run, _ = self.agent(tmp_path, Answer('', fallback=True), fallback_model='other')
 		run.history.add_user('first')
 		run.history.add_assistant('answer')
 		run.history.add_user('exploit example.com')   # declined with a flagged refusal: no reply in the history

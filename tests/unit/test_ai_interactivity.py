@@ -451,6 +451,15 @@ def test_tui_stopped_prompt(tui, picked, answer):
 	assert tui.calls[-1] == ("ask", "What next?", ["A", "B"], "stopped", True, "", {"solo": True})
 
 
+@pytest.mark.parametrize("text", ["/fallback", "/retry-fallback"])
+def test_tui_fallback_command_is_a_fallback_answer(tui, text):
+	"""/fallback (and the deprecated /retry-fallback alias) answer the end-of-turn prompt as a fallback request."""
+	frontend = Tui()
+	make_run(frontend)
+	tui.answers = [{"answer": text}]
+	assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("", fallback=True))
+
+
 @pytest.mark.parametrize("picked, answer, rules, name_allowed", [
 	("allow", "allow", [], False),
 	("allow_all", "allow", [("shell", "nmap")], True),
