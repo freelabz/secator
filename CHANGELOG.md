@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.63.0](https://github.com/freelabz/secator/compare/v0.62.0...v0.63.0) (2026-12-07)
+
+
+### Features
+
+* **ai:** guide shell commands through the configured web proxy ([#1864](https://github.com/freelabz/secator/issues/1864)) ([ce2f8e5](https://github.com/freelabz/secator/commit/ce2f8e5912afe296149b7aefdefd8ea7f0b7eb54))
+* **tui:** pin a running tasks and subagents strip to the ai chat ([#1868](https://github.com/freelabz/secator/issues/1868)) ([55d2fc8](https://github.com/freelabz/secator/commit/55d2fc8272a6c68f77b5c865e2ba62c1763974c4))
+
+
+### Bug Fixes
+
+* **tui:** grey info lines and yellow warnings ([#1867](https://github.com/freelabz/secator/issues/1867)) ([6495397](https://github.com/freelabz/secator/commit/6495397fe001061ccc816d45094fc4c49095c637))
+
 ## [0.62.0](https://github.com/freelabz/secator/compare/v0.61.0...v0.62.0) (2026-12-04)
 
 
