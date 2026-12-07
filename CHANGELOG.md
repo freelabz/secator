@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.64.0](https://github.com/freelabz/secator/compare/v0.63.0...v0.64.0) (2026-12-07)
+
+
+### Features
+
+* add fingerprintx service fingerprinting task ([#1879](https://github.com/freelabz/secator/issues/1879)) ([c707dbf](https://github.com/freelabz/secator/commit/c707dbfd8af73f59ab6a0e7d07e4e83b033a5fb6))
+* **ai:** sticky fallback model with auto-failover on refusal, block and unavailable ([#1875](https://github.com/freelabz/secator/issues/1875)) ([95b2ce6](https://github.com/freelabz/secator/commit/95b2ce632b1484705e660d1e3372fb423901f6b8))
+* let config disable a task ([#1886](https://github.com/freelabz/secator/issues/1886)) ([30c6351](https://github.com/freelabz/secator/commit/30c6351afd9b6d7b54b2d05aa8efb6b7cc19b6c4))
+* make the wpscan step of the wordpress workflow optional ([#1888](https://github.com/freelabz/secator/issues/1888)) ([5b6d7af](https://github.com/freelabz/secator/commit/5b6d7afc0385f200049bd16385a8c9c5c067c592))
+
+
+### Bug Fixes
+
+* **ai:** only load context files that declare a frontmatter type ([#1884](https://github.com/freelabz/secator/issues/1884)) ([6379fde](https://github.com/freelabz/secator/commit/6379fdea679684176f75bfd7be13f74a9629bfef))
+* **celery:** demote task-chunking progress logs from info to debug ([#1880](https://github.com/freelabz/secator/issues/1880)) ([9175dce](https://github.com/freelabz/secator/commit/9175dceb54d0b8199347e2d294990d9c491a8418))
+* **installer:** retry go install on transient network errors ([#1887](https://github.com/freelabz/secator/issues/1887)) ([eee2616](https://github.com/freelabz/secator/commit/eee26166f398fe2f0204dd971c145eafe1c53dfc))
+* **output:** don't print the redundant raw_product on Technology items ([#1877](https://github.com/freelabz/secator/issues/1877)) ([dccc10f](https://github.com/freelabz/secator/commit/dccc10fcc8e29cf3b79fdbac7ebc33147920993e))
+* **search_vulns:** resolve uncatalogued versions via created product IDs ([#1881](https://github.com/freelabz/secator/issues/1881)) ([fc1d2f7](https://github.com/freelabz/secator/commit/fc1d2f7d97b4115a68cf2fed584a2e2cfaf94b73))
+
 ## [0.63.0](https://github.com/freelabz/secator/compare/v0.62.0...v0.63.0) (2026-12-07)
 
 
