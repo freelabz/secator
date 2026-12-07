@@ -15,7 +15,7 @@ def get_task_overrides(task_name, runner_type='task'):
 	``CONFIG.tasks.overrides`` auto-vivifies missing keys to a truthy empty object, so it is
 	normalized here before any lookup.
 	"""
-	overrides = CONFIG[f'{runner_type}s'].overrides.get(task_name, {})
+	overrides = getattr(CONFIG, f'{runner_type}s').overrides.get(task_name, {})
 	if hasattr(overrides, 'toDict'):
 		overrides = overrides.toDict()
 	return overrides

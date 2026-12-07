@@ -246,7 +246,7 @@ def build_disabled_section() -> str:
 			kind = 'task and binary' if binary == cls.__name__ else f'task, binary {binary}' if binary else 'task'
 			names.append(f'{cls.__name__} ({kind})')
 	for kind in ('workflow', 'scan'):
-		names += [f'{name} ({kind})' for name in CONFIG[f'{kind}s'].overrides if is_disabled(name, kind)]
+		names += [f'{name} ({kind})' for name in getattr(CONFIG, f'{kind}s').overrides if is_disabled(name, kind)]
 	if not names:
 		return ""
 	return (f"<disabled>\nDisabled on this system: {', '.join(names)}. Do not call them or run them through "
