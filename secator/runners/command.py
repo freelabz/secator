@@ -563,6 +563,10 @@ class Command(Runner):
 			self.print_description()
 			self.print_command()
 
+			if self.__class__.__name__ in CONFIG.tasks.disabled:
+				yield Error(message=f'Task {self.__class__.__name__} is disabled (tasks.disabled).')
+				return
+
 			# Check for sudo requirements and prepare the password if needed
 			sudo_required = re.search(r'\bsudo\b', self.cmd)
 			sudo_password = None

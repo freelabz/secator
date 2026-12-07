@@ -956,3 +956,17 @@ class TestDefaultPermissions(VerdictCase):
 
 if __name__ == '__main__':
 	unittest.main()
+
+
+class TestDisabledTasks(VerdictCase):
+	"""A disabled task can be neither run as a task nor as a shell command."""
+
+	def test_disabled_task_and_tool_denied(self):
+		with mock.patch.dict('secator.config.CONFIG.tasks', {'disabled': ['nmap']}):
+			for action in ({'action': 'task', 'name': 'nmap', 'targets': ['example.com']},
+						   {'action': 'task', 'name': 'nmap/light', 'targets': ['example.com']}):
+				verdict = self.engine().check_action(action)
+				self.assertEqual((verdict.decision, verdict.reason), ('deny', f'Disabled task: {action["name"]} (tasks.disabled)'))
+			self.assertEqual(self.check('nmap -sV example.com').decision, 'deny')
+			self.assertEqual(self.check('sudo nmap example.com').decision, 'deny')
+		self.assertEqual(self.check('nmap -sV example.com').decision, 'allow')

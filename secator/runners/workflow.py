@@ -52,6 +52,10 @@ class Workflow(Runner):
 			if k.startswith(self.config.name + '_'):
 				opts[k.replace(self.config.name + '_', '')] = v
 
+		# Options pinned in config (workflows.overrides.<workflow>) win over the run's own
+		pinned = CONFIG.workflows.overrides.get(self.config.name) or {}
+		opts.update(pinned.toDict() if hasattr(pinned, 'toDict') else pinned)
+
 		# A workflow-level `description` (e.g. the AI's run_workflow description, or a
 		# CLI `--description`) belongs to the WORKFLOW, not its tasks. Don't cascade it
 		# into the child opts or it overrides every task's own YAML `description` (each

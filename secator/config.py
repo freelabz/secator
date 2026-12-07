@@ -356,10 +356,16 @@ class HTTP(StrictModel):
 class Tasks(StrictModel):
 	exporters: List[str] = ['csv', 'txt', 'markdown']
 	overrides: Dict[str, Dict[str, Any]] = {}
+	# Tasks that may not run: a disabled task ends in an error, and the ai task may neither run
+	# it nor its tool from the shell. Env: SECATOR_TASKS_DISABLED=nmap,masscan.
+	disabled: List[str] = []
 
 
 class Workflows(StrictModel):
 	exporters: List[str] = ['csv', 'txt', 'markdown']
+	# Workflow option values that win over the run's own: workflows.overrides.<workflow>.<opt>.
+	# Env (JSON): SECATOR_WORKFLOWS_OVERRIDES='{"host_recon": {"scanners": ["naabu"]}}'.
+	overrides: Dict[str, Dict[str, Any]] = {}
 
 
 class Scans(StrictModel):
