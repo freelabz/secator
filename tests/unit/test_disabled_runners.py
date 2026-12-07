@@ -110,7 +110,7 @@ class TestWorkflowAndScan(unittest.TestCase):
 	def test_scan_with_every_workflow_skipped(self):
 		with disable('workflows', 'host_recon', 'url_crawl', 'url_vuln'):
 			runner = self._scan()
-		self.assertIsNotNone(runner.build_celery_workflow())
+			self.assertIsNotNone(runner.build_celery_workflow())
 
 	def test_disabled_async_run_completes(self):
 		from secator.runners import Workflow

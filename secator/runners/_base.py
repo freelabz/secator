@@ -771,7 +771,7 @@ class Runner:
 			error = Error.from_exception(e)
 			self.add_result(error)
 			self.revoked = True
-			if not self.sync:  # yield latest results from Celery
+			if not self.sync and self.celery_result:  # yield latest results from Celery (never dispatch here)
 				self.stop_celery_tasks()
 				for item in self.yielder():
 					yield from self._process_item(item)
