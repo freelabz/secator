@@ -1,5 +1,9 @@
 # tests/unit/test_ai_context.py
-"""Unit tests for user-provided AI context files (`templates/ai/*.md`)."""
+"""Unit tests for user-provided AI context files (`templates/ai/*.md`).
+
+The write helpers declare `type: context` unless told otherwise: a file without a
+frontmatter `type` is not loaded.
+"""
 import pytest
 
 from secator.definitions import ADDONS_ENABLED
@@ -17,8 +21,19 @@ def ctx_dir(tmp_path, monkeypatch):
 	return d
 
 
-def _write(d, name, content):
-	(d / name).write_text(content)
+def _typed(content):
+	"""Declare ``type: context`` unless the content already sets a type (a file
+	without a frontmatter ``type`` is not loaded)."""
+	if not content.startswith('---\n'):
+		return '---\ntype: context\n---\n' + content
+	head = content.split('\n---', 1)[0]
+	if '\ntype:' in head:
+		return content
+	return '---\ntype: context\n' + content[len('---\n'):]
+
+
+def _write(d, name, content, typed=True):
+	(d / name).write_text(_typed(content) if typed else content)
 
 
 def _raw(mode, **kwargs):
@@ -40,10 +55,38 @@ def _load(mode, **kwargs):
 
 # === frontmatter parsing ===
 
-def test_no_frontmatter_is_global(ctx_dir):
+def test_type_only_is_global(ctx_dir):
 	_write(ctx_dir, 'notes.md', 'Scope is 10.0.0.0/8.')
 	assert _load('scan') == ['Scope is 10.0.0.0/8.']
 	assert _load('exploit') == ['Scope is 10.0.0.0/8.']
+
+
+def test_no_frontmatter_is_ignored(ctx_dir):
+	_write(ctx_dir, 'README.md', 'Just some notes.', typed=False)
+	_write(ctx_dir, 'good.md', 'global note')
+	assert _load('scan') == ['global note']
+
+
+def test_frontmatter_without_type_is_ignored(ctx_dir):
+	_write(ctx_dir, 'notes.md', '---\nmodes: scan\ntags: [todo]\n---\nunrelated note', typed=False)
+	assert _load('scan') == []
+
+
+def test_untyped_file_is_ignored_silently(ctx_dir):
+	from secator.rich import console
+	_write(ctx_dir, 'README.md', 'Just some notes.', typed=False)
+	with console.capture() as cap:
+		assert _load('scan') == []
+	assert cap.get() == ''
+
+
+def test_profile_include_without_type_warns_and_loads_nothing(ctx_dir):
+	from secator.rich import console
+	_write(ctx_dir, 'eng.md', 'untyped engagement notes', typed=False)
+	with console.capture() as cap:
+		assert _load('scan', includes=['eng.md']) == []
+	out = cap.get()
+	assert 'eng.md' in out and 'type: context' in out
 
 
 def test_valid_frontmatter_is_stripped_from_body(ctx_dir):
@@ -52,14 +95,14 @@ def test_valid_frontmatter_is_stripped_from_body(ctx_dir):
 
 
 def test_malformed_frontmatter_is_skipped_not_fatal(ctx_dir):
-	_write(ctx_dir, 'bad.md', '---\nmodes: [unterminated\n---\nbody')
+	_write(ctx_dir, 'bad.md', '---\nmodes: [unterminated\n---\nbody', typed=False)
 	_write(ctx_dir, 'good.md', 'global note')
 	# malformed file skipped, good file still loaded (fail-soft, no raise)
 	assert _load('scan') == ['global note']
 
 
 def test_non_mapping_frontmatter_is_skipped(ctx_dir):
-	_write(ctx_dir, 'bad.md', '---\n- just\n- a\n- list\n---\nbody')
+	_write(ctx_dir, 'bad.md', '---\n- just\n- a\n- list\n---\nbody', typed=False)
 	assert _load('scan') == []
 
 
@@ -221,7 +264,7 @@ def test_no_includes_publishes_nothing():
 
 # === type + per-file tag wrapping ===
 
-def test_default_type_wraps_as_context(ctx_dir):
+def test_type_context_wraps_as_context(ctx_dir):
 	_write(ctx_dir, 'notes.md', 'Scope is 10.0.0.0/8.')
 	assert _raw('scan') == ['<context:notes.md>\nScope is 10.0.0.0/8.\n</context>']
 
@@ -253,10 +296,10 @@ def test_filename_is_embedded_in_tag(ctx_dir):
 
 # === subfolders ===
 
-def _write_at(d, rel, content):
+def _write_at(d, rel, content, typed=True):
 	path = d / rel
 	path.parent.mkdir(parents=True, exist_ok=True)
-	path.write_text(content)
+	path.write_text(_typed(content) if typed else content)
 
 
 def test_nested_files_load_with_relative_path_label(ctx_dir):
