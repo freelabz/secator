@@ -168,6 +168,10 @@ class Command(Runner):
 	# Profile
 	profile = 'small'
 
+	# Disabled tasks end in an error before starting their process; a workflow skips them.
+	# Overridable via `secator config set tasks.overrides.<task>.disabled true`.
+	disabled = False
+
 	# Max execution timeout (seconds). If None, defaults to CONFIG.celery.task_max_timeout.
 	# Overridable via `secator config set tasks.overrides.<task>.max_timeout <seconds>`.
 	max_timeout = None
@@ -305,6 +309,8 @@ class Command(Runner):
 		return res
 
 	def needs_chunking(self, sync):
+		if self.disabled:  # one error, not one per chunk
+			return False
 		return chunking_needed(len(self.inputs), sync, self.input_chunk_size, self.file_flag, self.chunk)
 
 	@classmethod
@@ -534,6 +540,10 @@ class Command(Runner):
 			dict: Serialized object.
 		"""
 		try:
+			if self.disabled:
+				yield Error(message=f'Task {self.__class__.__name__} is disabled by configuration (tasks.overrides.{self.__class__.__name__}.disabled)')  # noqa: E501
+				return
+
 			# Abort if it has children tasks
 			if self.has_children:
 				return

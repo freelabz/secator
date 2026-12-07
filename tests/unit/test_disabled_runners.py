@@ -1,0 +1,172 @@
+"""`<tasks|workflows|scans>.overrides.<name>.disabled`: a disabled runner does not start, a workflow or scan
+skips it, and the ai task can neither see it nor run it."""
+import os
+import unittest
+from unittest import mock
+
+from secator.config import Config
+from secator.definitions import ADDONS_ENABLED
+from secator.output_types import Error, Warning
+from secator.runners._helpers import is_disabled
+from secator.template import TemplateLoader
+from secator.utils_test import FIXTURES_TASKS, META_OPTS, mock_command
+
+
+def disable(section, *names):
+	"""Disable runners in the live config for the duration of a test."""
+	return mock.patch.dict(f'secator.config.CONFIG.{section}', {'overrides': {n: {'disabled': True} for n in names}})
+
+
+class TestConfig(unittest.TestCase):
+
+	def test_env_vars(self):
+		env = {
+			'SECATOR_TASKS_OVERRIDES_SEARCH_VULNS_DISABLED': '1',
+			'SECATOR_WORKFLOWS_OVERRIDES_HOST_RECON_DISABLED': 'true',
+			'SECATOR_SCANS_OVERRIDES_HOST_DISABLED': '0',
+		}
+		with mock.patch.dict(os.environ, env):
+			config = Config.parse(print_errors=False)
+		self.assertEqual(config.tasks.overrides['search_vulns']['disabled'], 1)
+		self.assertEqual(config.workflows.overrides['host_recon']['disabled'], True)
+		self.assertEqual(config.scans.overrides['host']['disabled'], 0)
+
+	def test_unknown_name_ignored(self):
+		with mock.patch.dict(os.environ, {'SECATOR_WORKFLOWS_OVERRIDES_NOPE_DISABLED': '1'}):
+			config = Config.parse(print_errors=False)
+		self.assertFalse(config.workflows.overrides)
+
+	def test_is_disabled(self):
+		self.assertFalse(is_disabled('nmap'))
+		with disable('tasks', 'nmap'), disable('workflows', 'host_recon'):
+			self.assertTrue(is_disabled('nmap'))
+			self.assertTrue(is_disabled('nmap/light'))
+			self.assertTrue(is_disabled('host_recon', 'workflow'))
+			self.assertFalse(is_disabled('naabu'))
+			self.assertFalse(is_disabled('host', 'scan'))
+
+
+class TestDisabledTask(unittest.TestCase):
+
+	def test_errors_without_running(self):
+		from secator.tasks.naabu import naabu
+		with disable('tasks', 'naabu'):
+			with mock_command(naabu, ['192.0.2.10'], META_OPTS, FIXTURES_TASKS[naabu]) as runner:
+				results = runner.run()
+				self.assertFalse(runner.needs_chunking(sync=False))
+		self.assertEqual(
+			[r.message for r in results if isinstance(r, Error)],
+			['Task naabu is disabled by configuration (tasks.overrides.naabu.disabled)'])
+		self.assertFalse([r for r in results if r._type == 'port'])
+		self.assertIsNone(runner.process)
+
+
+class TestWorkflowAndScan(unittest.TestCase):
+
+	def _workflow(self, name='host_recon', run_opts=None):
+		from secator.runners import Workflow
+		runner = Workflow(TemplateLoader(name=f'workflow/{name}'), inputs=['192.0.2.10'], run_opts=run_opts or {})
+		runner.build_celery_workflow()
+		return runner
+
+	def _scan(self, name='host'):
+		from secator.runners import Scan
+		runner = Scan(TemplateLoader(name=f'scan/{name}'), inputs=['example.com'], run_opts={})
+		runner.build_celery_workflow()
+		return runner
+
+	def test_disabled_task_step_skipped(self):
+		with disable('tasks', 'nmap'):
+			runner = self._workflow(run_opts={'scanners': ['naabu', 'nmap']})
+		tasks = [info['name'] for info in runner.celery_ids_map.values()]
+		self.assertIn('naabu', tasks)
+		self.assertFalse([t for t in tasks if t.startswith('nmap')])
+		self.assertIn(
+			'Skipped task nmap/light because it is disabled by configuration',
+			[r.message for r in runner.results if isinstance(r, Warning)])
+
+	def test_disabled_workflow_skipped_in_scan(self):
+		with disable('workflows', 'host_recon'):
+			runner = self._scan()
+		self.assertIn(
+			'Skipped workflow host_recon because it is disabled by configuration',
+			[r.message for r in runner.results if isinstance(r, Warning)])
+		self.assertIn('katana', [info['name'] for info in runner.celery_ids_map.values()])
+
+	def test_disabled_workflow_and_scan_do_not_start(self):
+		from secator.runners import Scan, Workflow
+		for runner_cls, section, name in ((Workflow, 'workflows', 'host_recon'), (Scan, 'scans', 'host')):
+			with self.subTest(name=name), disable(section, name):
+				runner = runner_cls(TemplateLoader(name=f'{section[:-1]}/{name}'), inputs=['192.0.2.10'], run_opts={})
+				with mock.patch.object(runner_cls, 'build_celery_workflow') as build:
+					results = runner.run()
+				build.assert_not_called()
+				self.assertEqual(
+					[r.message for r in results if isinstance(r, Error)],
+					[f'{section[:-1].capitalize()} {name} is disabled by configuration ({section}.overrides.{name}.disabled)'])
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestAi(unittest.TestCase):
+
+	def test_hidden_from_the_library_reference(self):
+		from secator.ai.prompts import build_runner_reference
+		self.assertIn('\nnmap|', '\n' + build_runner_reference('task'))
+		with disable('tasks', 'nmap'), disable('workflows', 'host_recon'):
+			self.assertNotIn('\nnmap|', '\n' + build_runner_reference('task'))
+			self.assertNotIn('\nhost_recon|', '\n' + build_runner_reference('workflow'))
+			self.assertIn('\nnaabu|', '\n' + build_runner_reference('task'))
+
+	def test_prompt_line(self):
+		from secator.ai.prompts import build_disabled_section, get_system_prompt
+		self.assertEqual(build_disabled_section(), '')
+		self.assertNotIn('<disabled>', get_system_prompt('chat'))
+		with disable('tasks', 'nmap', 'testssl', 'cidr_split'), disable('workflows', 'host_recon'):
+			line = build_disabled_section()
+			self.assertIn('<disabled>', get_system_prompt('chat'))
+		self.assertIn('nmap (task and binary)', line)
+		self.assertIn('testssl (task, binary testssl.sh)', line)
+		self.assertIn('cidr_split (task)', line)
+		self.assertIn('host_recon (workflow)', line)
+		self.assertIn('Do not call them or run them through run_shell', line)
+
+	def test_run_task_and_run_workflow_refused(self):
+		from secator.ai.tools.base import ToolError
+		from secator.ai.tools.runners import resolve_task, resolve_workflow
+		with disable('tasks', 'nmap'), disable('workflows', 'host_recon'):
+			for resolve, name in ((resolve_task, 'nmap'), (resolve_task, 'nmap/light'), (resolve_workflow, 'host_recon')):
+				with self.subTest(name=name), self.assertRaisesRegex(ToolError, f"'{name}' is disabled by configuration"):
+					resolve(name)
+			with self.assertRaises(ToolError) as error:
+				resolve_task('no_such_task')
+			self.assertNotIn('nmap', str(error.exception))
+			self.assertIn('naabu', str(error.exception))
+			resolve_task('naabu')
+			resolve_workflow('url_crawl')
+
+	def test_shell_denied_in_every_mode(self):
+		from secator.ai.guardrails import PermissionEngine
+		from secator.ai.interactivity import Frontend
+		from secator.ai.tools.base import ActionContext, Call
+		from secator.ai.tools.shell import RunShell
+		from secator.config import AiAddon
+		permissions = AiAddon.model_fields['permissions'].default
+		with disable('tasks', 'nmap'):
+			engine = PermissionEngine(permissions, targets=['192.0.2.10'])
+		for command in ('nmap 192.0.2.10', 'sudo nmap -sV 192.0.2.10', 'echo; /usr/bin/nmap 192.0.2.10'):
+			with self.subTest(command=command):
+				verdict = engine.check_action({'action': 'shell', 'command': command})
+				self.assertEqual((verdict.decision, verdict.kind), ('deny', 'disabled'))
+				self.assertIn('disabled by configuration', verdict.reason)
+				for dangerous in (False, True):  # a dangerous run skips the guardrails, not this
+					ctx = ActionContext(targets=['192.0.2.10'], model='m', results=[], permission_engine=engine,
+					                    backend=Frontend(), dangerous=dangerous)
+					call = Call('run_shell', {'command': command}, id='c1')
+					items = list(RunShell().preflight(call, ctx))
+					self.assertTrue(call.failed)
+					self.assertIn('disabled by configuration', items[-1].content)
+		self.assertNotEqual(engine.check_action({'action': 'shell', 'command': 'naabu -host 192.0.2.10'}).kind, 'disabled')
+
+
+if __name__ == '__main__':
+	unittest.main()

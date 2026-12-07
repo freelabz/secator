@@ -32,7 +32,7 @@ class Rule(NamedTuple):
 @dataclass
 class Verdict:
 	# kind: rule | rule_deny | no_rule | ask_rule | out_of_scope | not_in_scope | parse_failed | not_understood |
-	# bad_target | checker_error | env | finding_type | invalid | sandbox
+	# bad_target | checker_error | env | finding_type | invalid | sandbox | disabled
 	decision: str        # allow | ask | deny
 	kind: str = ''
 	ptype: str = ''
@@ -114,6 +114,12 @@ class PermissionEngine:
 		self.rules = {
 			category: [rule for text in config.get(category, []) for rule in self._config_rules(text)]
 			for category in ('deny', 'allow', 'ask')}
+		# The tools of tasks disabled by config (tasks.overrides.<task>.disabled): denied in every mode.
+		from secator.loader import discover_tasks
+		from secator.runners._helpers import is_disabled
+		self.disabled = [
+			Rule('shell', cls.cmd.split()[0]) for cls in discover_tasks()
+			if getattr(cls, 'cmd', None) and is_disabled(cls.__name__)]
 		self.runtime_allow = Grants()   # rules granted during the run; a subagent reads this list live
 		self.approved_shell_commands = set()
 		self._parsed = ('', None)       # the last shell command read: a check, its approvals and its re-check share it
@@ -199,7 +205,10 @@ class PermissionEngine:
 		return None
 
 	def check_command(self, tokens):
-		"""Verdict for one command run on the host: multi-word deny rules, then its name."""
+		"""Verdict for one command run on the host: the tools of disabled tasks, multi-word deny rules, then its name."""
+		if self._find(self.disabled, 'shell', [shell.command_name(tokens[0])], deny=True) is not None:
+			return Verdict('deny', 'disabled', 'shell', tokens[0], (
+				f'{tokens[0]} is the tool of a task disabled by configuration: it cannot run, use another tool'))
 		for ptype, pattern in self.rules['deny']:
 			if ptype == 'shell' and ' ' in pattern and shell.command_matches(tokens, pattern):
 				return Verdict('deny', 'rule_deny', 'shell', tokens[0], f'Denied by rule: shell({pattern})')
@@ -280,7 +289,7 @@ class PermissionEngine:
 	def _command_layer(self, parsed, approved):
 		command = parsed.raw
 		verdicts = [self.check_command(tokens) for tokens in parsed.commands]
-		denied = [v for v in verdicts if v.kind == 'rule_deny']
+		denied = [v for v in verdicts if v.kind in ('rule_deny', 'disabled')]
 		if denied:
 			return denied[:1]
 		if not parsed.exact and not parsed.commands:

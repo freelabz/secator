@@ -16,7 +16,7 @@ When the user asks to probe a target example.com without making too much noise:
 
 <good>
 run_task(name="httpx", targets=["example.com"], opts={"profiles": ["stealth"]})
-run_task(name="nmap", targets=["example.com"], opts={"profiles": ["stealth"]})
+run_task(name="naabu", targets=["example.com"], opts={"profiles": ["stealth"]})
 run_shell(command="curl <TARGET>", opts={"profiles": ["aggressive"]})
 run_task(name="wafw00f", targets=["example.com"])
 </good>
@@ -26,7 +26,7 @@ run_task(name="nuclei", targets=["example.com"]) # <- Mass vuln scanner, too noi
 run_task(name="feroxbuster", targets=["example.com"]) # <- HTTP fuzzer, very noisy
 run_task(name="ffuf", targets=["example.com"]) # <- HTTP fuzzer, very noisy
 run_task(name="dalfox", targets=["example.com"]) # <- HTTP fuzzer, very noisy
-run_task(name="nmap", targets=["example.com"], opts={"ports": "1-65536"}) # <- too many ports scan, will trigger IDS
+run_task(name="naabu", targets=["example.com"], opts={"ports": "1-65536"}) # <- too many ports scan, will trigger IDS
 </bad>
 
 </example>
@@ -41,7 +41,7 @@ run_workflow(name="subdomain_recon", targets=["example.com"], opts={"profiles": 
 
 <bad>
 run_workflow(name="host_recon", targets=["example.com"], opts={"profiles": ["stealth"]})  # <- not broad enough, scans only a single host, wrong profile
-run_task(name="nmap", targets=["example.com"]) # <- not broad enough
+run_task(name="naabu", targets=["example.com"]) # <- not broad enough
 </bad>
 
 </example>

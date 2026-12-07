@@ -152,8 +152,13 @@ def _options(config):
 
 
 def _configs(config_type):
+	"""The configs of a type, without the ones disabled by config."""
 	from secator.loader import get_configs_by_type
-	return sorted(get_configs_by_type(config_type), key=lambda c: c.name)
+	from secator.runners._helpers import is_disabled
+	configs = get_configs_by_type(config_type)
+	if config_type in ('task', 'workflow'):
+		configs = [c for c in configs if not is_disabled(c.name, config_type)]
+	return sorted(configs, key=lambda c: c.name)
 
 
 def build_runner_reference(config_type: str) -> str:
@@ -227,6 +232,25 @@ def build_library_reference() -> str:
 		"option_formats": OPTION_FORMATS,
 	}
 	return "\n\n".join([REFERENCE_FORMAT, *(f"<{tag}>\n{body}\n</{tag}>" for tag, body in sections.items())])
+
+
+def build_disabled_section() -> str:
+	"""One line naming the tasks, workflows and scans config disables (``<type>s.overrides.<name>.disabled``),
+	or ``''`` when none is."""
+	from secator.loader import discover_tasks
+	from secator.runners._helpers import is_disabled
+	names = []
+	for cls in discover_tasks():
+		if is_disabled(cls.__name__):
+			binary = (getattr(cls, 'cmd', None) or '').split(' ')[0]
+			kind = 'task and binary' if binary == cls.__name__ else f'task, binary {binary}' if binary else 'task'
+			names.append(f'{cls.__name__} ({kind})')
+	for kind in ('workflow', 'scan'):
+		names += [f'{name} ({kind})' for name in CONFIG[f'{kind}s'].overrides if is_disabled(name, kind)]
+	if not names:
+		return ""
+	return (f"<disabled>\nDisabled on this system: {', '.join(names)}. Do not call them or run them through "
+	        "run_shell; pick an enabled tool instead.\n</disabled>")
 
 
 def build_scope_section(in_scope=None, out_of_scope=None) -> str:
@@ -524,9 +548,9 @@ def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scop
 	else:
 		result += "\n" + stop_rules
 
-	scope_section = build_scope_section(in_scope, out_of_scope)
-	if scope_section:
-		result += "\n\n" + scope_section
+	for section in (build_scope_section(in_scope, out_of_scope), build_disabled_section()):
+		if section:
+			result += "\n\n" + section
 	if isolated is not None:
 		result += "\n\n" + build_session_context(isolated=bool(isolated))
 

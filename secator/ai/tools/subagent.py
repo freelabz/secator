@@ -145,7 +145,7 @@ class RunSubagent(BaseTool):
 				"commands": {
 					"type": "array",
 					"items": {"type": "string"},
-					"description": "Shell commands (plain binary names, e.g. ['nmap', 'curl']) the subagent will "
+					"description": "Shell commands (plain binary names, e.g. ['nuclei', 'curl']) the subagent will "
 					               "run with run_shell. The subagent can't ask the user for approval: the user is "
 					               "asked ONCE, before the spawn, for the declared commands and targets that need "
 					               "it; anything not declared and not already allowed is denied to the subagent."
@@ -184,12 +184,12 @@ class RunSubagent(BaseTool):
 		commands = call.get("commands") or []
 		commands = [commands] if isinstance(commands, str) else commands
 		if not isinstance(commands, list):
-			return Denial('Subagent spawn denied: `commands` must be a list of command names (e.g. ["nmap", "curl"]).')
+			return Denial('Subagent spawn denied: `commands` must be a list of command names (e.g. ["nuclei", "curl"]).')
 		commands = list(dict.fromkeys(str(c).strip() for c in commands if str(c).strip()))
 		invalid = [c for c in commands if not _COMMAND_RE.match(c)]
 		if invalid:
 			return Denial(f"Subagent spawn denied: invalid command name(s) {', '.join(invalid)}. Declare plain "
-			              f"binary names (e.g. nmap, curl): no paths, wildcards or arguments.")
+			              f"binary names (e.g. nuclei, curl): no paths, wildcards or arguments.")
 		# In the sandbox any command is allowed: there is nothing to ask.
 		checks = {} if engine.isolated else {name: engine.check_command([name]) for name in commands}
 		denied = [name for name, check in checks.items() if check.decision == "deny" and check.kind != "no_rule"]

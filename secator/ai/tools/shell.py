@@ -11,6 +11,7 @@ from secator.ai.tools.runners import Task, child_context, child_run_opts
 from secator.config import CONFIG
 from secator.definitions import VERSION
 from secator.output_types import Ai, Info, Warning
+from secator.runners._helpers import is_disabled
 from secator.rich import console, maybe_status
 from secator.utils import strip_ansi
 
@@ -118,6 +119,8 @@ def _ensure_sandbox_container(ctx):
 			run = _docker(
 				"run", "-d", "--name", name, "--memory", _SANDBOX_MEMORY, "--pids-limit", _SANDBOX_PIDS,
 				*(["--network", _SANDBOX_NETWORK] if _SANDBOX_NETWORK else []),
+				*[arg for task in CONFIG.tasks.overrides if is_disabled(task)
+				  for arg in ("-e", f"SECATOR_TASKS_OVERRIDES_{task.upper()}_DISABLED=1")],
 				"-v", f"{name}:/work", "-v", f"{reports}:{reports}", "-w", "/work",
 				"--entrypoint", "sleep", image, "infinity")
 		if run.returncode != 0:
@@ -209,10 +212,13 @@ class RunShell(BaseTool):
 		return f"shell: {call.get('command', '')[:40]}"
 
 	def preflight(self, call, ctx):
-		"""Refuse to read the installation's secrets: no rule, approval or bypass lifts this on the host."""
+		"""Refuse to read the installation's secrets, or to run the tool of a disabled task: no rule, approval or
+		bypass lifts this on the host (a disabled task's tool is refused in the sandbox too)."""
 		command, engine = call.get("command", ""), ctx.permission_engine
 		# The permission check has read the command: its parsed form is the one checked here.
-		denial = None if ctx.isolated else secret_read(engine.parsed(command))
+		parsed = engine.parsed(command)
+		denial = None if ctx.isolated else secret_read(parsed)
+		denial = denial or next((v.reason for v in map(engine.check_command, parsed.commands) if v.kind == "disabled"), None)
 		if not denial:
 			return None
 		call.failed = True

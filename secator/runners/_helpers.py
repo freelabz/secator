@@ -9,16 +9,29 @@ from secator.scope import as_scope_list, host_in_scope
 from secator.utils import deduplicate, debug
 
 
-def get_task_overrides(task_name):
-	"""Return ``tasks.overrides.<task_name>`` as a plain dict (empty when unset).
+def get_task_overrides(task_name, runner_type='task'):
+	"""Return ``tasks.overrides.<task_name>`` (or ``workflows`` / ``scans``) as a plain dict (empty when unset).
 
 	``CONFIG.tasks.overrides`` auto-vivifies missing keys to a truthy empty object, so it is
 	normalized here before any lookup.
 	"""
-	overrides = CONFIG.tasks.overrides.get(task_name, {})
+	overrides = CONFIG[f'{runner_type}s'].overrides.get(task_name, {})
 	if hasattr(overrides, 'toDict'):
 		overrides = overrides.toDict()
 	return overrides
+
+
+def is_disabled(name, runner_type='task'):
+	"""Whether config disables a task, workflow or scan (``<runner_type>s.overrides.<name>.disabled``).
+
+	Args:
+		name (str): Runner name; a variant suffix (``nmap/light``) is ignored.
+		runner_type (str): 'task', 'workflow' or 'scan'.
+
+	Returns:
+		bool: True if disabled.
+	"""
+	return bool(get_task_overrides(str(name).split('/')[0], runner_type).get('disabled'))
 
 
 def chunking_needed(count, sync, input_chunk_size, file_flag=None, is_chunk=False):

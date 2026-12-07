@@ -10,6 +10,7 @@ from secator.ai.tools.base import (
 from secator.config import CONFIG
 from secator.output_types import Ai, Info
 from secator.runners import Task, Workflow
+from secator.runners._helpers import is_disabled
 from secator.runners.task import TaskNotFoundError
 from secator.template import TemplateLoader
 from secator.tree import build_runner_tree, get_flat_node_list
@@ -145,10 +146,12 @@ def resolve_task(name, tool="run_task"):
 		if name in {t["name"] for t in find_templates() if t.get("type") == "workflow"}:
 			hint = f" '{name}' IS a workflow — call it with run_workflow, not run_task."
 		else:
-			available = sorted(t.__name__ for t in discover_tasks() if t.__name__ not in _SHELL_COMMAND_TASKS)
+			available = sorted(
+				t.__name__ for t in discover_tasks() if t.__name__ not in _SHELL_COMMAND_TASKS and not is_disabled(t.__name__))
 			hint = f" Pick one of the available tasks: {', '.join(available)}."
 		raise ToolError(f"Task '{name}' not found — not a valid secator task.{hint}")
 	_refuse_shell_tasks(name, [task_cls], tool)
+	_refuse_disabled(name, "task", tool)
 	template = TemplateLoader(input={
 		"type": "task",
 		"name": name,
@@ -164,7 +167,8 @@ def resolve_workflow(name):
 	from secator.loader import find_templates
 	template = TemplateLoader(name=f"workflows/{name}")
 	if not template.get("name"):
-		available = sorted(t["name"] for t in find_templates() if t.get("type") == "workflow")
+		available = sorted(
+			t["name"] for t in find_templates() if t.get("type") == "workflow" and not is_disabled(t["name"], "workflow"))
 		raise ToolError(f"Workflow '{name}' not found — not a valid secator workflow. "
 		                f"Pick one of the available workflows: {', '.join(available)}.")
 	try:
@@ -181,6 +185,7 @@ def resolve_workflow(name):
 				except TaskNotFoundError:
 					pass
 	_refuse_shell_tasks(name, classes, "run_workflow")
+	_refuse_disabled(name, "workflow", "run_workflow")
 	return Child("workflow", name, template, Workflow, {})
 
 
@@ -188,6 +193,12 @@ def _refuse_shell_tasks(name, classes, tool):
 	shell_classes = tuple(Task.get_task_class(n) for n in _SHELL_COMMAND_TASKS)
 	if classes is None or any(issubclass(cls, shell_classes) for cls in classes):
 		raise ToolError(f"'{name}' cannot run via {tool}: use run_shell to run shell or msfconsole commands.")
+
+
+def _refuse_disabled(name, runner_type, tool):
+	if is_disabled(name, runner_type):
+		raise ToolError(f"{runner_type.capitalize()} '{name}' is disabled by configuration and cannot run via {tool}: "
+		                f"pick another {runner_type} from the library reference.")
 
 
 def build_runner(child, targets, call, ctx, context=None):
@@ -308,11 +319,11 @@ class RunTask(BaseTool):
 	untrusted = stored = True
 	background = False   # set per call in preflight: a call without `background` runs a heavy child as a job
 	schema = _runner_schema("run_task", (
-		"Run a secator security task (e.g. nmap, httpx, nuclei) against targets. To spawn an AI subagent use run_subagent (NOT name='ai'). "  # noqa: E501
+		"Run a secator security task (e.g. naabu, httpx, nuclei) against targets. To spawn an AI subagent use run_subagent (NOT name='ai'). "  # noqa: E501
 		"Shell and Metasploit console commands go through run_shell (the command and msfconsole tasks are refused here). "  # noqa: E501
-		"Example (good): run_task(name='nmap', targets=['10.0.0.1'], opts={'ports':'1-1000'}, description='Scan common ports'). "  # noqa: E501
-		"Bad: run_task(name='nmap') — no targets; run_task() — no args."
-	), "The task name (e.g. nmap, httpx, nuclei, ffuf).",
+		"Example (good): run_task(name='naabu', targets=['10.0.0.1'], opts={'ports':'1-1000'}, description='Scan common ports'). "  # noqa: E501
+		"Bad: run_task(name='naabu') — no targets; run_task() — no args."
+	), "The task name (e.g. naabu, httpx, nuclei, ffuf).",
 		"Optional task-specific options (e.g. ports, rate_limit). Control/security flags are ignored.")
 
 	def display(self, call):

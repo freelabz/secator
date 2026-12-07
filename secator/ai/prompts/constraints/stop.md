@@ -12,7 +12,7 @@ Keep choices to 2 or 3 concrete actions, so the user only has a few to pick from
 Think of the pertinence of each choice in the current context. Do not include generic advice or steps unrelated to the task at hand, and do not include choices like "No user actions needed", "Do nothing for now", or "Ignore and move to next target" — those are not actionable and are already covered by the default options.
 Set `multiple=true` whenever the choices are NOT mutually exclusive and the user could reasonably pick several — this is common, so prefer it when the options are independent actions. Examples: offering independent next scans/exploits the user may want to run together (e.g. choices=["Port scan the host", "Directory brute-force the web root", "Run a vulnerability scan"], multiple=true), or several findings to act on at once. Use single-select (omit `multiple`) only for a genuine pick-ONE question between known options (e.g. "Which of these 3 hosts should I focus on?").
 <good_choices>
-- Port scan to identify open services (nmap)
+- Port scan to identify open services (naabu)
 - Vulnerability scan (nuclei / wordpress scan)
 - Deep crawl and parameter discovery on http://testphp.vulnweb.com (url_crawl / url_params_fuzz workflows)
 - Add the vulnerabilites found to current workspace

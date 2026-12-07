@@ -23,7 +23,7 @@ from secator.output_types import (
 )
 from secator.report import Report
 from secator.rich import console, console_stdout, live_is_active
-from secator.runners._helpers import get_task_folder_id, run_extractors
+from secator.runners._helpers import get_task_folder_id, is_disabled, run_extractors
 from secator.scope import as_scope_list, host_in_scope
 from secator.query import QueryEngine
 from secator.query._stream import StreamView
@@ -1106,6 +1106,11 @@ class Runner:
 				print_remote_info=self.print_remote_info,
 				print_remote_title=f'[bold gold3]{self.__class__.__name__.capitalize()}[/] [bold magenta]{self.name}[/] results',
 			)
+			return
+
+		# A disabled workflow or scan does not start (a disabled task errors in its own yielder)
+		if self.config.type in ('workflow', 'scan') and is_disabled(self.config.name, self.config.type):
+			yield Error(message=f'{self.config.type.capitalize()} {self.config.name} is disabled by configuration ({self.config.type}s.overrides.{self.config.name}.disabled)')  # noqa: E501
 			return
 
 		# Build Celery workflow

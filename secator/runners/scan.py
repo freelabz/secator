@@ -2,8 +2,9 @@ import logging
 from dotmap import DotMap
 
 from secator.config import CONFIG
-from secator.output_types.info import Info
+from secator.output_types import Info, Warning
 from secator.runners._base import Runner
+from secator.runners._helpers import is_disabled
 from secator.runners.workflow import Workflow
 from secator.safe_eval import safe_eval_condition
 from secator.utils import merge_opts
@@ -63,6 +64,11 @@ class Scan(Runner):
 			local_ns = {'opts': DotMap(opts)}
 			if condition and not safe_eval_condition(condition, local_ns, {'len': len}):
 				self.add_result(Info(message=f'Skipped workflow {name} because condition is not met: {condition}'))
+				continue
+
+			# Skip a disabled workflow: the rest of the scan still runs
+			if is_disabled(name, 'workflow'):
+				self.add_result(Warning(message=f'Skipped workflow {name} because it is disabled by configuration'))
 				continue
 
 			# Build workflow
