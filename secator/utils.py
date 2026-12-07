@@ -2031,7 +2031,7 @@ def atomic_json(path, default=dict):
 
 
 def append_ndjson(path, line):
-	"""Append one line (a single JSON record, no trailing newline) to an NDJSON file.
+	"""Append one line (a JSON record, no trailing newline) to an NDJSON file, or several joined by newlines.
 
 	O(1): opens in append mode and writes one line — never reads or parses the existing
 	content. Uses the SAME layered lock as ``atomic_json`` (in-process path lock +

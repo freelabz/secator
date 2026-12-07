@@ -352,6 +352,10 @@ class FullScreenPrompt:
 
 	def show(self):
 		"""Display the prompt and handle input. Returns text or None."""
+		from secator.runners._pipeline import ask
+		return ask(self._show)
+
+	def _show(self):
 		import sys
 		import tty
 		import termios
@@ -632,6 +636,10 @@ class InteractiveMenu:
 
 	def show(self):
 		"""Display the menu and handle input. Returns (index, value) or None."""
+		from secator.runners._pipeline import ask
+		return ask(self._show)
+
+	def _show(self):
 		import sys
 		import tty
 		import termios

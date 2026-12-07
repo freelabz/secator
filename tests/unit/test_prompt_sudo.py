@@ -18,7 +18,9 @@ class TestPromptSudo(unittest.TestCase):
 
 	def _stub(self, has_tty=True):
 		# _prompt_sudo only touches these attributes — avoid a full Command __init__.
-		return types.SimpleNamespace(has_tty=has_tty, _print=lambda *a, **k: None)
+		runner = types.SimpleNamespace(has_tty=has_tty, _print=lambda *a, **k: None, ask=lambda fn: fn())
+		runner._read_sudo_password = lambda: Command._read_sudo_password(runner)
+		return runner
 
 	@patch('subprocess.run', return_value=types.SimpleNamespace(returncode=1))
 	@patch('getpass.getuser', return_value='test')

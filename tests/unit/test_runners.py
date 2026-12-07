@@ -41,7 +41,7 @@ class TestCommandRunner(unittest.TestCase):
 
 		mock_hooks = {}
 		for hook in self.all_hooks:
-			if hook in ['on_item_pre_convert', 'on_item', 'on_line', 'on_duplicate']:
+			if hook in ['on_item_pre_convert', 'on_item', 'on_items', 'on_line', 'on_duplicate']:
 				def func(self, item):
 					return item
 			elif hook in ['on_cmd_opts']:
