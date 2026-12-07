@@ -324,6 +324,7 @@ class Runners(StrictModel):
 	remove_duplicates: bool = False
 	threads: int = 50
 	prompt_timeout: int = 20
+	drain_timeout: int = 30  # seconds a stopped run has to store what its scan queued
 	chunk_rate_limit: bool = True
 	show_subtasks: bool = False  # show non-chunk subtasks in the CLI progress panel of Celery runs
 

@@ -24,6 +24,7 @@ from secator.output_types import (
 from secator.report import Report
 from secator.rich import console, console_stdout, live_is_active
 from secator.runners._helpers import get_task_folder_id, run_extractors
+from secator.runners._pipeline import STOP_GRACE, Pipeline, ask
 from secator.scope import as_scope_list, host_in_scope
 from secator.query import QueryEngine
 from secator.query._stream import StreamView
@@ -43,6 +44,7 @@ HOOKS = [
 	'on_run_end',
 	'on_item_pre_convert',
 	'on_item',
+	'on_items',
 	'on_item_update',
 	'on_duplicate',
 	'on_interval',
@@ -164,6 +166,7 @@ class Runner:
 		self.revoked = False
 		self.skipped = False
 		self.results_buffer = []
+		self._pipeline = None  # the threads of the run, while __iter__ runs it
 		self._hooks = hooks
 
 		# Runner process options
@@ -715,9 +718,13 @@ class Runner:
 	def __iter__(self):
 		"""Process results from derived runner class in real-time and yield results.
 
+		The scan, the drivers and this loop run on separate threads (see ``_pipeline``): this loop
+		prints and yields each item once it is stored, and answers the scan's prompts.
+
 		Yields:
 			OutputType: runner result.
 		"""
+		pipeline, closed = None, False
 		try:
 			# If sync mode, set started; otherwise log start info to client console
 			if self.sync:
@@ -734,10 +741,12 @@ class Runner:
 				self._finalize()
 				return
 
-			# Loop and process items
-			for item in self.yielder():
-				yield from self._process_item(item)
-				self.run_hooks('on_interval', sub='item')
+			# Run the scan and its drivers; print and yield what they processed
+			self._pipeline = pipeline = Pipeline(self)
+			pipeline.start()
+			yield from self._emit(pipeline.results())
+			if pipeline.error:
+				raise pipeline.error
 
 			# Backfill store findings the live stream never surfaced, so iterating a runner always
 			# yields its findings (the documented library contract). A task/workflow returns
@@ -760,20 +769,65 @@ class Runner:
 						yield item
 
 		except BaseException as e:
-			self.debug(f'encountered exception {type(e).__name__}. Stopping remote tasks.', sub='run')
-			error = Error.from_exception(e)
-			self.add_result(error)
-			self.revoked = True
-			if not self.sync:  # yield latest results from Celery
-				self.stop_celery_tasks()
-				for item in self.yielder():
-					yield from self._process_item(item)
-					self.run_hooks('on_interval', sub='item')
+			self.debug(f'encountered exception {type(e).__name__}. Stopping the run.', sub='run')
+			self.add_result(Error.from_exception(e))
+			self.stop()
+			closed = isinstance(e, GeneratorExit)  # the caller left the loop: yield nothing more
+			if pipeline is not None:  # yield what the scan still produces while it stops
+				yield from self._wind_down(pipeline, emit=not closed)
 
 		finally:
-			yield from self.results_buffer
+			self._pipeline = None
+			if not closed:
+				yield from self.results_buffer
 			self.results_buffer = []
 			self._finalize()
+
+	def _emit(self, entries):
+		"""Print and yield the entries the pipeline processed: ``(item, print, yield)``."""
+		for item, print_item, yield_item in entries:
+			if print_item:
+				self._print_item(item)
+			if yield_item:
+				yield item
+
+	def _wind_down(self, pipeline, emit=True):
+		"""After a stop, let the scan end, kill it if it does not, then process what it queued.
+
+		Prompts are cancelled meanwhile. Without ``emit`` (the caller left the loop), items are stored
+		and printed but not yielded.
+		"""
+		for force in (False, True):
+			if force:
+				self.stop(force=True)
+			deadline = time() + STOP_GRACE
+			for item in self._emit(pipeline.results(timeout=STOP_GRACE)):
+				if emit:
+					yield item
+			pipeline.wait_scanner(max(0, deadline - time()))  # the pipeline thread may have ended first
+			if pipeline.finished:
+				return
+		pipeline.close()
+		for item in self._emit(pipeline.results(timeout=CONFIG.runners.drain_timeout)):
+			if emit:
+				yield item
+
+	def stop(self, force=False):
+		"""Stop the run, from any thread: on an interrupt, a revoke, or when a caller cancels it.
+
+		The runners it started stop too. ``force`` kills what does not stop on its own.
+		"""
+		self.revoked = True
+		pipeline = getattr(self, '_pipeline', None)
+		if pipeline is not None:
+			for child in pipeline.stopping_children():
+				child.stop(force)
+		if not self.sync:
+			self.stop_celery_tasks()
+
+	def ask(self, fn):
+		"""Run ``fn`` (a prompt) on the thread that owns the terminal, and return its result."""
+		return ask(fn)
 
 	def _finalize(self):
 		"""Finalize the runner."""
@@ -888,13 +942,95 @@ class Runner:
 			hooks (bool): Whether to run hooks on the item.
 			queue (bool): Whether to queue the item for later processing.
 		"""
-		if item._uuid and item._uuid in self.uuids:
+		# While the run's pipeline is open the item goes through it: stored, then printed and yielded.
+		pipeline = getattr(self, '_pipeline', None)
+		if pipeline is not None and pipeline.put(('add', item, print, output, hooks, queue)):
 			return
+		hooked = self._admit(item, hooks)
+		if hooked is None:
+			return
+		if hooked and not self._item_hooks('pre', [item]):
+			return
+		if hooked:
+			self._item_hooks('persist', [item])
+		self._record(item, output)
+		if print:
+			self._print_item(item)
+		if queue:
+			self.results_buffer.append(item)
+		if hooked:
+			self._item_hooks('post', [item])
+
+	def _process_batch(self, entries, emit):
+		"""Process entries of the pipeline's queue (on its thread), then hand each over with ``emit``.
+
+		Entries are ``('raw', item)`` from the scan, ``('add', item, print, output, hooks, queue)`` from
+		``add_result``, and ``('flush', event)``. The batch is stored at once: ``pre`` hooks per item,
+		then the ``persist`` drivers, then the items are handed over, then the ``post`` hooks run.
+		Like before, a scanned item is yielded even when it is not recorded (a duplicate, a state
+		update); an added item is handed over only once recorded.
+		"""
+		rows, seen, flushes = [], set(), []  # a row: item, admitted, print, output, yield, scanned
+		for kind, item, *flags in entries:
+			if kind == 'flush':
+				flushes.append(item)
+				continue
+			if kind == 'add':
+				print_item, output, hooks, yield_item = flags
+			elif isinstance(item, str):  # a line: printed, never recorded (its output is written already)
+				rows.append([item, None, bool(item), False, False, True])
+				continue
+			else:
+				item = self._load_item(item)
+				if item is None:
+					continue
+				print_item, output, hooks = True, True, True
+				yield_item = not (self.output_scope_filter and self._out_of_scope(item))
+			hooked = None if item._uuid in seen else self._admit(item, hooks)
+			if hooked is not None:
+				seen.add(item._uuid)
+			rows.append([item, hooked, print_item, output, yield_item, kind == 'raw'])
+		for row in rows:  # pre hooks may replace an item, or drop it (a scanned one is still yielded, as before)
+			if row[1]:
+				kept = self._item_hooks('pre', [row[0]])
+				row[0], row[1] = (kept[0], True) if kept else (row[0], None)
+		hooked = [row[0] for row in rows if row[1]]
+		self._item_hooks('persist', hooked)
+		for item, admitted, print_item, output, yield_item, scanned in rows:
+			recorded = admitted is not None
+			if recorded:
+				self._record(item, output)
+			if recorded or scanned:
+				emit((item, print_item and (recorded or isinstance(item, str)), yield_item))
+		for event in flushes:
+			event.set()
+		self._item_hooks('post', hooked)
+
+	def _load_item(self, item):
+		"""A scanned item as an output type, or None when a validator or a pre-convert hook drops it."""
+		if self.no_process:
+			return None
+		if not self.run_validators('validate_item', item, error=False, sub='item'):
+			return None
+		if isinstance(item, dict):
+			item = self.run_hooks('on_item_pre_convert', item, sub='item')
+			if not item:
+				return None
+			item = self._convert_item_schema(item)
+		return item
+
+	def _admit(self, item, hooks=True):
+		"""Dedup, scope, stamp and apply the control items (state, progress).
+
+		Returns None when the item is dropped, else whether its on_item hooks run.
+		"""
+		if item._uuid and item._uuid in self.uuids:
+			return None
 
 		# Output-side scope guard (see _out_of_scope): drop out-of-scope findings before any persist hook.
 		if self.output_scope_filter and self._out_of_scope(item):
 			self._scope_dropped = getattr(self, '_scope_dropped', 0) + 1
-			return
+			return None
 
 		# Update context with runner info
 		ctx = item._context.copy()
@@ -929,7 +1065,7 @@ class Runner:
 				self.start_time = datetime.fromtimestamp(time(), timezone.utc)
 				self.end_time = None
 			self.last_updated_celery = item._timestamp
-			return
+			return None
 
 		# If progress item, update runner progress
 		elif isinstance(item, Progress):
@@ -937,23 +1073,44 @@ class Runner:
 			if item._source == self.unique_name:
 				self.debug(f'update runner progress: {item.percent}', sub='item', verbose=True)
 				if not force and not should_update(CONFIG.runners.progress_update_frequency, self.last_updated_progress, item._timestamp):  # noqa: E501
-					return
+					return None
 				self.progress = item.percent
 				self.last_updated_progress = item._timestamp
+			return False
 
 		# If info item and task_id is defined, update runner celery_ids_map
 		elif isinstance(item, Info) and item.task_id and item.task_id not in self.celery_ids_map:
 			self.debug(f'update runner celery_ids_map from remote: {item.task_id}', sub='item')
+			return False
 
-		# If output type, run on_item hooks
-		elif is_output_type(item) and hooks:
-			item = self.run_hooks('on_item', item, sub='item')
-			if not item:
-				return
+		return bool(is_output_type(item) and hooks)
 
-		# Fan out to the store via on_item (run above); the `results` view reads it back. When hooks
-		# are off (dry_run, or the build-time Skipped Info emitted while a runner temporarily disables
-		# hooks) on_item didn't fire, so persist to the store directly — no in-memory buffer.
+	def _item_hooks(self, phase, items):
+		"""Run the on_item hooks of a driver ``phase`` on ``items`` and return the items kept.
+
+		``pre`` hooks chain: each gets the previous hook's result, and None drops the item. A driver
+		with ``on_items`` hooks gets the whole batch in one call instead of each item.
+		"""
+		if not items or self.no_process or self.dry_run or not self.enable_hooks:
+			return items
+		bulk = [hook for hook in self.resolved_hooks['on_items'] if get_hook_phase(hook) == phase]
+		for hook in bulk:
+			self._call_hook(hook, 'on_items', items, sub='item')
+		bulk_drivers = {get_hook_driver(hook) for hook in bulk} - {None}
+		for hook in self.resolved_hooks['on_item']:
+			if get_hook_phase(hook) != phase or get_hook_driver(hook) in bulk_drivers:
+				continue
+			if phase == 'pre':
+				items = [r for r in (self._call_hook(hook, 'on_item', i, sub='item', default=i) for i in items) if r]
+			else:
+				for item in items:
+					self._call_hook(hook, 'on_item', item, sub='item')
+		return items
+
+	def _record(self, item, output=True):
+		"""Count an admitted item, once its on_item hooks ran: the `results` view reads it from the store."""
+		# When hooks are off (dry_run, or the build-time Skipped Info emitted while a runner temporarily
+		# disables hooks) on_item didn't fire, so persist to the store directly — no in-memory buffer.
 		self.uuids.add(item._uuid)
 		if not self.enable_hooks:
 			self._persist_to_store(item)
@@ -967,11 +1124,16 @@ class Runner:
 			elif isinstance(item, tuple(FINDING_TYPES)):
 				self._own_findings_count += 1
 		if output and isinstance(item, (Info, Warning, Error)):
-			self.output += repr(item) + '\n'
-		if print:
-			self._print_item(item)
-		if queue:
-			self.results_buffer.append(item)
+			self._add_output(repr(item))
+
+	def _add_output(self, line):
+		"""Append a line to the output; the scan and pipeline threads both write it."""
+		pipeline = getattr(self, '_pipeline', None)
+		if pipeline is None:
+			self.output += line + '\n'
+			return
+		with pipeline.lock:
+			self.output += line + '\n'
 
 	def add_subtask(self, task_id, task_name, task_description):
 		"""Add a Celery subtask to the current runner for tracking purposes.
@@ -1102,7 +1264,7 @@ class Runner:
 				self.celery_result,
 				ids_map=self.celery_ids_map,
 				description=True,
-				revoked=self.revoked,
+				revoked=lambda: self.revoked,
 				print_remote_info=self.print_remote_info,
 				print_remote_title=f'[bold gold3]{self.__class__.__name__.capitalize()}[/] [bold magenta]{self.name}[/] results',
 			)
@@ -1147,6 +1309,7 @@ class Runner:
 				self.celery_result,
 				ids_map=self.celery_ids_map,
 				description=True,
+				revoked=lambda: self.revoked,
 				print_remote_info=self.print_remote_info,
 				print_remote_title=f'[bold gold3]{self.__class__.__name__.capitalize()}[/] [bold magenta]{self.name}[/] results',
 			)
@@ -1240,21 +1403,31 @@ class Runner:
 		for hook in hooks:
 			if phase and get_hook_phase(hook) != phase:
 				continue
-			fun = self.get_func_path(hook)
-			try:
-				if not self.enable_hooks or self.no_process:
-					self.debug('hook skipped (disabled hooks or no_process)', obj={'name': hook_type, 'fun': fun}, sub=sub, verbose=True)  # noqa: E501
-					continue
-				result = hook(self, *args)
-				self.debug('hook success', obj={'name': hook_type, 'fun': fun}, sub=sub, verbose='item' in sub)  # noqa: E501
-			except Exception as e:
-				self.debug('hook failed', obj={'name': hook_type, 'fun': fun}, sub=sub)  # noqa: E501
-				error = Error.from_exception(e, message=f'Hook "{fun}" execution failed')
-				isolated = get_hook_driver(hook) and get_hook_phase(hook) != 'persist'
-				if self.raise_on_error and not isolated:
-					raise e
-				self.add_result(error, hooks=False)
+			if not self.enable_hooks or self.no_process:
+				self.debug('hook skipped (disabled hooks or no_process)', obj={'name': hook_type, 'fun': self.get_func_path(hook)}, sub=sub, verbose=True)  # noqa: E501
+				continue
+			result = self._call_hook(hook, hook_type, *args, sub=sub, default=result)
 		return result
+
+	def _call_hook(self, hook, hook_type, *args, sub='hooks', default=None):
+		"""Call one hook. A failure is reported as an Error and returns ``default``.
+
+		With ``raise_on_error`` the failure is re-raised, unless the hook belongs to a pre / post
+		driver: those never abort the remaining hooks (notably the persistence drivers').
+		"""
+		fun = self.get_func_path(hook)
+		try:
+			result = hook(self, *args)
+			self.debug('hook success', obj={'name': hook_type, 'fun': fun}, sub=sub, verbose='item' in sub)  # noqa: E501
+			return result
+		except Exception as e:
+			self.debug('hook failed', obj={'name': hook_type, 'fun': fun}, sub=sub)  # noqa: E501
+			error = Error.from_exception(e, message=f'Hook "{fun}" execution failed')
+			isolated = get_hook_driver(hook) and get_hook_phase(hook) != 'persist'
+			if self.raise_on_error and not isolated:
+				raise e
+			self.add_result(error, hooks=False)
+			return default
 
 	def run_validators(self, validator_type, *args, error=True, sub='validators'):
 		"""Run validators of a certain type.
@@ -1369,6 +1542,9 @@ class Runner:
 		"""
 		if self.done:
 			return
+		pipeline = getattr(self, '_pipeline', None)
+		if pipeline is not None:  # completed while it runs (e.g. its caller quit): store what it queued first
+			pipeline.flush(CONFIG.runners.drain_timeout)
 		self.started = True
 		self.done = True
 		self.progress = 100
@@ -1545,48 +1721,6 @@ class Runner:
 			if count > 0:
 				count_map[name] = count
 		return count_map
-
-	def _process_item(self, item, print=True, output=True):
-		"""Process an item yielded by the derived runner.
-
-		Args:
-			item (dict | str): Input item.
-			print (bool): Print item in console.
-			output (bool): Add to runner output.
-
-		Yields:
-			OutputType: Output type.
-		"""
-		# Item is a string, just print it
-		if isinstance(item, str):
-			self.output += item + '\n' if output else ''
-			self._print_item(item) if item and print else ''
-			return
-
-		# Abort further processing if no_process is set
-		if self.no_process:
-			return
-
-		# Run item validators
-		if not self.run_validators('validate_item', item, error=False, sub='item'):
-			return
-
-		# Convert output dict to another schema
-		if isinstance(item, dict):
-			item = self.run_hooks('on_item_pre_convert', item, sub='item')
-			if not item:
-				return
-			item = self._convert_item_schema(item)
-
-		# Add item to results
-		self.add_result(item, print=print, queue=False)
-
-		# Don't emit dropped findings to the live stream either.
-		if self.output_scope_filter and self._out_of_scope(item):
-			return
-
-		# Yield item
-		yield item
 
 	@staticmethod
 	def _validate_inputs(self, inputs):
