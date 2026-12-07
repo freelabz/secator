@@ -537,6 +537,10 @@ class TestConfidenceByNature(unittest.TestCase):
 		port, tech = list(fingerprintx.on_json_loaded(task, item))
 		self.assertEqual(port.service_name, 'OpenSSH/9.6p1')
 		self.assertEqual((tech.version, port.extra_data['name']), ('9.6p1', 'ssh'))
+		# a banner with no software field gives no version
+		item['metadata'] = {'banner': 'SSH-2.0\r\n'}
+		results = list(fingerprintx.on_json_loaded(task, item))
+		self.assertEqual((len(results), results[0].service_name), (1, 'ssh'))
 
 	def test_fingerprintx_server_header_with_os_comment(self):
 		from secator.tasks.fingerprintx import fingerprintx

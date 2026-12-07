@@ -55,7 +55,8 @@ class fingerprintx(Recon):
 		# SSH reports none: read it from the banner ('SSH-2.0-OpenSSH_9.6p1 Ubuntu-3' -> 'OpenSSH_9.6p1 Ubuntu-3').
 		raw_version = item.get('version')
 		if not raw_version and service == 'ssh':
-			raw_version = metadata.get('banner', '').strip().split('-', 2)[-1]
+			banner = metadata.get('banner', '').strip().split('-', 2)
+			raw_version = banner[2] if len(banner) == 3 else ''  # no software field: no version
 		product, version = split_version(raw_version)
 		product = product or service
 		extra_data = {**metadata, 'name': service, 'product': product, 'version': version}
