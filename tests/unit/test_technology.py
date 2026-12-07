@@ -122,6 +122,16 @@ class TestTechnologyCatalog(unittest.TestCase):
 		t = Technology(match='x', product='Some Library', version='1.0')
 		self.assertEqual((t.product, t.key), ('Some Library', ''))
 
+	def test_raw_product_kept_as_data_but_not_printed(self):
+		# raw_product preserves the pre-normalization name as data, but the normalized
+		# product is already shown, so printing it would be redundant.
+		t = Technology(match='http://scanme.nmap.org', product='Apache/2.4.7 (Ubuntu)',
+					   extra_data={'info': 'kept'})
+		self.assertEqual(t.extra_data['raw_product'], 'Apache/2.4.7 (Ubuntu)')
+		rendered = repr(t)
+		self.assertNotIn('raw_product', rendered)
+		self.assertIn('kept', rendered)  # other extra_data still prints
+
 
 IIS_CPE = 'cpe:2.3:a:microsoft:internet_information_services:8.5:*:*:*:*:*:*:*'
 
