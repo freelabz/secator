@@ -33,6 +33,13 @@ from secator.requests import get_session, requests
 from secator.utils import debug, get_versions_from_string
 
 
+# Transient network failures reported by `go install` / `go get` (module proxy or checksum DB).
+GO_NETWORK_ERROR = re.compile(
+	r'stream error|INTERNAL_ERROR|TLS handshake timeout|i/o timeout|connection reset by peer|'
+	r'connection refused|unexpected EOF|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout'
+)
+
+
 class InstallerStatus(Enum):
 	SUCCESS = 'SUCCESS'
 	INSTALL_FAILED = 'INSTALL_FAILED'
@@ -439,11 +446,20 @@ class SourceInstaller:
 		# HTTP/2 INTERNAL_ERROR in CI and abort the whole build. Fall back to a direct (VCS)
 		# fetch on ANY proxy error (the `|` separator, vs `,` which only falls back on 404/410).
 		# Leave GOSUMDB on: Go refuses to auto-download a newer toolchain with it disabled.
-		if 'go install' in install_cmd or 'go get' in install_cmd:
+		# The checksum lookup on sum.golang.org has no such fallback, so retry the whole command
+		# when Go reports a network error.
+		is_go = 'go install' in install_cmd or 'go get' in install_cmd
+		if is_go:
 			cls_attributes.setdefault('extra_env', {}).update({
 				'GOPROXY': 'https://proxy.golang.org|direct',
 			})
-		ret = Command.execute(install_cmd, cls_attributes=cls_attributes, quiet=False)
+		attempts = 3 if is_go else 1
+		for attempt in range(1, attempts + 1):
+			ret = Command.execute(install_cmd, cls_attributes=cls_attributes, quiet=False)
+			if ret.return_code == 0 or attempt == attempts or not GO_NETWORK_ERROR.search(ret.output or ''):
+				break
+			console.print(Warning(message=f'Network error while fetching Go modules, retrying ({attempt}/{attempts - 1})...'))
+			time.sleep(5 * attempt)
 		if ret.return_code != 0:
 			if "could not read Username for 'https://github.com'" in (ret.output or ''):
 				console.print(Warning(message='GitHub refused the anonymous git clone (rate limit reached, or private / missing repository).'))  # noqa: E501
