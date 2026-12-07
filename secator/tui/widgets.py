@@ -18,6 +18,7 @@ from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import OptionList, SelectionList, Static, TextArea
 from textual.widgets._toggle_button import ToggleButton
+from textual.widgets.option_list import Option
 
 from secator.ai.interactivity import DISMISS_ANSWER
 from secator.tui.render import command_text, flatten_renderable, markdown_text
@@ -1091,6 +1092,49 @@ class BackBar(Static):
 	"""Clickable bar shown while viewing a secondary (subagent) view; returns to main."""
 	def on_click(self) -> None:
 		self.app._show_main()
+
+
+class RunningStrip(OptionList):
+	"""Always-on strip pinned to the bottom of the conversation listing the children that are
+	running right now — background jobs and subagents. It is driven by the app's live registry
+	(not scraped from the conversation widgets), so a child that runs in the background without
+	drawing a card still shows here. One compact row per running item (type glyph + spinner +
+	elapsed); hidden when nothing runs. Keyboard-navigable: ↑/↓ to move, Enter to open (a subagent
+	opens its transcript, a runner its card), Esc back to the input."""
+
+	def __init__(self, *args, **kwargs):
+		super().__init__(*args, **kwargs)
+		self._keys: list[str] = []   # the item keys currently shown, in order (to detect a structure change)
+
+	def sync(self, rows) -> None:
+		"""Show ``rows`` = ``[(key, prompt_text), …]``. Rebuild only when the set/order of keys
+		changed (keeping the highlight on the same item); otherwise refresh each prompt in place so
+		the spinner/elapsed tick never thrashes the scroll or drops the selection."""
+		keys = [key for key, _ in rows]
+		if keys != self._keys:
+			prev = self.highlighted
+			prev_key = self._keys[prev] if (prev is not None and 0 <= prev < len(self._keys)) else None
+			self.clear_options()
+			self.add_options([Option(text, id=key) for key, text in rows])
+			self._keys = keys
+			if keys:
+				self.highlighted = keys.index(prev_key) if prev_key in keys else 0
+		else:
+			for index, (_key, text) in enumerate(rows):
+				self.replace_option_prompt_at_index(index, text)
+
+	def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+		# Enter (or a click) on a row opens that child (subagent transcript / runner card).
+		event.stop()
+		if event.option.id is not None:
+			self.app._running_open(event.option.id)
+
+	def on_key(self, event) -> None:
+		# Esc hands focus back to the input box (the strip stays visible while items run).
+		if event.key == "escape":
+			event.stop()
+			event.prevent_default()
+			self.app._focus_input()
 
 
 class MetaBar(Horizontal):
