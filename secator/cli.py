@@ -2723,6 +2723,19 @@ def install_vulners():
 	)
 
 
+@addons.command('shodan')
+def install_shodan():
+	"Install Shodan addon."
+	run_install(
+		cmd=f'{sys.executable} -m pip install secator[shodan]',
+		title='Shodan addon',
+		next_steps=[
+			'Run [bold green4]secator config set addons.shodan.api_key <API_KEY>[/].',
+			'Run [bold green4]secator x shodan <IP>[/] for a passive host lookup.',
+		],
+	)
+
+
 @addons.command('dev')
 def install_dev():
 	"Install dev addon."
