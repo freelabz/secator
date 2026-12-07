@@ -418,9 +418,11 @@ def test_a_content_block_is_its_own_class_and_is_not_retried(completion, cls):
 	("This content was flagged for possible cybersecurity risk.", True),
 	("Request blocked by the safety classifier", True),
 	("Response blocked for policy reasons", True),
+	("blocking this request (content policy)", True),
 	("a safeguard stopped this request", True),
-	# a plain "block(s)" in an unrelated error is not a content block
+	# a bare "block"/"blocks" in unrelated text is NOT a content block (echoed prompt / tool-result errors)
 	("tool_use ids were found without tool_result blocks", False),
+	("upstream error on body.messages: 'inspect a code block'", False),
 	("rate limited", False),
 ])
 def test_content_block_matches_whole_words_only(message, blocked):
@@ -433,6 +435,13 @@ def test_an_unknown_model_is_unavailable(completion):
 	completion.side_effect = _error("NotFoundError", "model not found")
 	reply, waits = _call()
 	assert (reply.stop, waits) == ("unavailable", []) and "NotFoundError: " in reply.error
+
+
+def test_a_window_overflow_that_mentions_a_blocked_word_stays_overflow(completion):
+	"""An explicit context-window error still drives trimming even if its message mentions a flagged/blocked word."""
+	completion.side_effect = _error("ContextWindowExceededError", "prompt flagged as too long for the window")
+	reply, _ = _call()
+	assert reply.stop == "overflow"
 
 
 @pytest.mark.parametrize("headers, expected", [

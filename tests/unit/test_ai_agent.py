@@ -781,20 +781,20 @@ REPLIES = [
 	('empty, cut', {}, {'empty': 3}, dict(stop='length', error='empty response (output limit reached)'), 'PREPARE',
 	 [('Warning', 'LLM returned an empty response (output limit reached)')]),
 	('declined, no fallback', {}, {}, refusal, 'SETTLE',
-	 [('Info', f"'{MODEL}' declined this turn. Use /model to pick another model, or set one with "
+	 [('Info', f"'{MODEL}' declined this turn. Restart with --model to pick another model, or set "
 	   "--fallback-model to fail over automatically.")]),
 	('declined, fallback', dict(fallback_model='other'), {}, refusal, 'MODEL',
 	 [('Warning', f"'{MODEL}' declined this turn; continuing this turn on 'other'. "
 	   f"Your next answer to the end-of-turn prompt goes back to '{MODEL}'.")]),
 	('declined, fallback is the model', dict(fallback_model=MODEL), {}, refusal, 'SETTLE',
-	 [('Info', f"'{MODEL}' declined this turn. Use /model to pick another model, or set one with "
+	 [('Info', f"'{MODEL}' declined this turn. Restart with --model to pick another model, or set "
 	   "--fallback-model to fail over automatically.")]),
 	('declined by the fallback too', dict(fallback_model='other'), {}, lambda: refusal(model='other'), 'SETTLE',
-	 [('Info', "'other' declined this turn. Use /model to pick another model, or set one with "
+	 [('Info', "'other' declined this turn. Restart with --model to pick another model, or set "
 	   "--fallback-model to fail over automatically.")]),
 	('declined to show reasoning', dict(fallback_model='other'), {}, lambda: refusal(category='reasoning_extraction'),
-	 'SETTLE', [('Info', f"'{MODEL}' declined this turn. Use /fallback to switch to your fallback model, "
-	   "or /model to pick another model.")]),
+	 'SETTLE', [('Info', f"'{MODEL}' declined this turn. Use /fallback to switch to 'other', "
+	   "or restart with --model to pick another model.")]),
 	# non-interactive (scan / subagent): with no usable fallback, a block or an outage ends the run as before
 	('blocked, no fallback', {}, {}, dict(stop='blocked', error='flagged for cybersecurity'), 'FAILED',
 	 [('Error', 'flagged for cybersecurity')]),
@@ -953,8 +953,8 @@ class TestModel:
 		llm.replies = [Reply(stop='unavailable', error='503 overloaded', model=MODEL, usage=USAGE)]
 		items, state = step(agent, State.MODEL)
 		assert state is State.SETTLE and run.model_override == ''
-		assert notices(items) == [('Info', f"'{MODEL}' is unavailable right now. Use /model to pick another model, "
-			"or set one with --fallback-model to fail over automatically.")]
+		assert notices(items) == [('Info', f"'{MODEL}' is unavailable right now. Restart with --model to pick another "
+			"model, or set --fallback-model to fail over automatically.")]
 
 	def test_status_line_names_the_active_model_on_the_fallback(self, tmp_path, llm, monkeypatch):
 		agent, run = self.agent(tmp_path, dict(fallback_model='other', model_override='other', override_reason='refused'))

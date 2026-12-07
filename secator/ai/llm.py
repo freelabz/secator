@@ -281,9 +281,6 @@ def _complete(kwargs, purpose, use_oauth2, wait, notify):
 				raise _overflow_error(e, model) from e
 			raise
 		except retryable as e:
-			# A content block fails the same way on every retry: let the caller fail over at once.
-			if _is_content_block(e):
-				raise
 			if not last and _split_after(e, kwargs):
 				continue
 			hint = _response_shape_hint(str(e))
@@ -292,6 +289,9 @@ def _complete(kwargs, purpose, use_oauth2, wait, notify):
 			# A prompt over the window fails the same way on every retry: let the caller trim it.
 			if _is_context_overflow(e):
 				raise _overflow_error(e, model) from e
+			# A content block fails the same way on every retry too: let the caller fail over at once.
+			if _is_content_block(e):
+				raise
 			if last:
 				raise
 			delay = 2 ** attempt
@@ -360,9 +360,10 @@ def call_llm(messages: List[Dict], model: str, temperature: float = 0.7, api_bas
 
 
 # A provider message that re-sending the same content will only hit again (a safety/cybersecurity
-# content block): fail over to the fallback model at once, with no retries. Matched as whole words so a
-# plain "block" does not catch unrelated errors (e.g. "tool_result blocks").
-_CONTENT_BLOCK_RE = re.compile(r'\b(?:block(?:ed|ing)?|flagged|cybersecurity|safeguards?)\b', re.I)
+# content block): fail over to the fallback model at once, with no retries. Matched as whole words, and
+# "blocked"/"blocking" rather than a bare "block", so unrelated text ("a code block", "tool_result blocks")
+# does not trip it.
+_CONTENT_BLOCK_RE = re.compile(r'\b(?:blocked|blocking|flagged|cybersecurity|safeguards?)\b', re.I)
 
 
 def _is_content_block(error):
@@ -374,9 +375,6 @@ def _failure(error, model):
 	"""The reply that stands for a failed call."""
 	import litellm
 	text = str(error)
-	# A content block: re-sending is pointless, so this is its own class with an immediate fail-over.
-	if _is_content_block(error):
-		return Reply(model=model, stop='blocked', error=text)
 	# Timeout subclasses APIConnectionError but means the model did not answer, not that it is unreachable:
 	# classify it (and the other "model cannot serve this now" errors) as unavailable, before connection.
 	unavailable = (litellm.NotFoundError, litellm.ServiceUnavailableError, litellm.InternalServerError, litellm.Timeout)
@@ -390,6 +388,10 @@ def _failure(error, model):
 	# A bare APIError (e.g. an "overloaded" 529) that is none of the above is also the model being unavailable.
 	if stop == 'error' and isinstance(error, litellm.APIError) and not isinstance(error, litellm.BadRequestError):
 		stop = 'unavailable'
+	# A content block: re-sending is pointless, so fail over at once. Checked after the class, so an explicit
+	# window overflow still drives trimming even if its message happens to mention a blocked/flagged word.
+	if stop != 'overflow' and _is_content_block(error):
+		return Reply(model=model, stop='blocked', error=text)
 	if stop in ('overflow', 'error', 'unavailable'):
 		name = type(error).__name__
 		text = f'{name}: {text}' if text else name

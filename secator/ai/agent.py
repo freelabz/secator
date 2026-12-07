@@ -540,6 +540,7 @@ class Agent:
 		if ctx.model_override or not fallback or fallback == reply.model:
 			return False
 		ctx.model_override, ctx.override_reason = fallback, reason
+		ctx.history.model = fallback  # trim and count against the fallback's window from the first request
 		yield Ai(content=fallback, ai_type="model_changed", extra_data={
 			"from": reply.model, "reason": reason, "until": "turn"})
 		why = "is unavailable right now" if reason == "unavailable" else (
@@ -550,12 +551,13 @@ class Agent:
 		return True
 
 	def _settle_with_hint(self, reply, unavailable=False):
-		"""No usable fallback: end the turn with a short hint to ``/fallback`` / ``/model`` instead of a silent stop."""
+		"""No usable fallback: end the turn with a short, actionable hint instead of a silent stop."""
 		ctx = self.ctx
 		why = f"'{reply.model}' is unavailable right now" if unavailable else f"'{reply.model}' declined this turn"
 		can_fallback = ctx.fallback_model and ctx.fallback_model != reply.model and not ctx.model_override
-		hint = ("Use /fallback to switch to your fallback model, or /model to pick another model." if can_fallback
-		        else "Use /model to pick another model, or set one with --fallback-model to fail over automatically.")
+		hint = (f"Use /fallback to switch to '{ctx.fallback_model}', or restart with --model to pick another model."
+		        if can_fallback else
+		        "Restart with --model to pick another model, or set --fallback-model to fail over automatically.")
 		yield Info(message=f"{why}. {hint}")
 
 	def _on_overflow(self, reply):
@@ -700,6 +702,7 @@ class Agent:
 			yield Ai(content=ctx.model, ai_type="model_changed", extra_data={
 				"from": ctx.model_override, "reason": "cleared", "until": "turn"})
 			ctx.model_override, ctx.override_reason = "", ""
+			ctx.history.model = ctx.model  # trim and count against the chosen model's window again
 		previous, ctx.prompt = (ctx.mode, ctx.mode_is_auto), answer.text
 		turn = self._user_turn(answer.text, content=answer.text)
 		if answer.mode or ctx.mode_is_auto:
@@ -733,6 +736,7 @@ class Agent:
 		yield Warning(message=f"Retrying the last turn on '{fallback}' for the rest of this turn.")
 		ctx.stop, ctx.question = None, ""
 		ctx.model_override, ctx.override_reason = fallback, "user"
+		ctx.history.model = fallback  # trim and count against the fallback's window
 		ctx.budget.clear("nudge")
 		return State.MODEL
 
