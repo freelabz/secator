@@ -50,9 +50,9 @@
     "stored": "yes"
    },
    {
-    "_type": "warning",
+    "_type": "info",
     "context": "",
-    "message": "The model provider's content filter blocked this response (finish_reason=content_filter) — intermittent, route-dependent moderation, not a secator or tool-calling issue. Refine your request (or switch model) and I'll continue.",
+    "message": "'gpt-4o-mini' declined this turn. Restart with --model to pick another model, or set --fallback-model to fail over automatically.",
     "stored": "no"
    }
   ],
