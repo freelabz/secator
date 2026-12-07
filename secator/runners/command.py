@@ -305,6 +305,8 @@ class Command(Runner):
 		return res
 
 	def needs_chunking(self, sync):
+		if self.__class__.__name__ in CONFIG.tasks.disabled:  # one error, not one per chunk
+			return False
 		return chunking_needed(len(self.inputs), sync, self.input_chunk_size, self.file_flag, self.chunk)
 
 	@classmethod
@@ -559,13 +561,13 @@ class Command(Runner):
 				self.skipped = True
 				return
 
-			# Print command
-			self.print_description()
-			self.print_command()
-
 			if self.__class__.__name__ in CONFIG.tasks.disabled:
 				yield Error(message=f'Task {self.__class__.__name__} is disabled (tasks.disabled).')
 				return
+
+			# Print command
+			self.print_description()
+			self.print_command()
 
 			# Check for sudo requirements and prepare the password if needed
 			sudo_required = re.search(r'\bsudo\b', self.cmd)

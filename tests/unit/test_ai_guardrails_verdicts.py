@@ -954,10 +954,6 @@ class TestDefaultPermissions(VerdictCase):
 			self.assertEqual(engine.check_action({'action': 'shell', 'command': command}).decision, 'ask', command)
 
 
-if __name__ == '__main__':
-	unittest.main()
-
-
 class TestDisabledTasks(VerdictCase):
 	"""A disabled task can be neither run as a task nor as a shell command."""
 
@@ -970,3 +966,7 @@ class TestDisabledTasks(VerdictCase):
 			self.assertEqual(self.check('nmap -sV example.com').decision, 'deny')
 			self.assertEqual(self.check('sudo nmap example.com').decision, 'deny')
 		self.assertEqual(self.check('nmap -sV example.com').decision, 'allow')
+
+
+if __name__ == '__main__':
+	unittest.main()

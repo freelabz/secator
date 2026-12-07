@@ -157,7 +157,7 @@ class PermissionEngine:
 		if hit is not None:
 			return Verdict('deny', 'rule_deny', ptype, value, f'Denied by rule: {ptype}({hit})')
 		if ptype in ('task', 'shell') and str(value).split('/')[0] in CONFIG.tasks.disabled:
-			return Verdict('deny', 'rule_deny', ptype, value, f'Disabled task: {value} (tasks.disabled)')
+			return Verdict('deny', 'disabled', ptype, value, f'Disabled task: {value} (tasks.disabled)')
 		scoped = self._check_scope(value, forms, sandbox_loopback) if ptype == 'target' else None
 		if scoped:
 			return scoped

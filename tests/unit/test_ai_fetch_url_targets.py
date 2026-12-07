@@ -106,3 +106,20 @@ def test_a_target_the_engine_cannot_check_is_refused(fault):
 def test_bypassed_engine_checks_nothing():
 	outcome, _, requested = fetch('http://meta.test/latest', deny=['target(meta.test)'], dangerous=True)
 	assert requested == ['http://meta.test/latest'] and outcome.results[0].kind == 'ok'
+
+
+@pytest.mark.parametrize('name,args', [
+	('run_shell', {'command': 'nmap -sV in.test'}),
+	('run_shell', {'command': 'sudo nmap in.test'}),
+	('run_task', {'name': 'nmap', 'targets': ['in.test']}),
+])
+def test_disabled_task_refused_even_when_checks_are_bypassed(name, args):
+	from secator.ai.tools.base import Call
+	from secator.ai.tools.permissions import disabled_denial
+	ctx = ActionContext(targets=['in.test'], model='m', results=[], backend=Frontend(), dangerous=True)
+	call = Call(name, args, id='c1')
+	assert disabled_denial(call, ctx) is None
+	with mock.patch.dict('secator.config.CONFIG.tasks', {'disabled': ['nmap']}):
+		denial = disabled_denial(call, ctx)
+		assert 'Disabled task: nmap' in (denial or '')
+		assert disabled_denial(Call('run_shell', {'command': 'curl in.test'}, id='c2'), ctx) is None

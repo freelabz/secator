@@ -33,6 +33,27 @@ def url_denial(engine, url):
 	return _denial_text(verdict) if verdict.decision == "deny" and verdict.kind != "no_rule" else None
 
 
+def disabled_denial(call, ctx):
+	"""Why a call may not run a disabled task (tasks.disabled), or None. Checked even when the run skips
+	the other permission checks."""
+	from secator.config import CONFIG
+	if not CONFIG.tasks.disabled:
+		return None
+	engine = ctx.permission_engine
+	request = lookup(call.name).permission(call)
+	try:
+		if request.get("action") == "task":
+			verdicts = [engine.check_value("task", str(request.get("name")))]
+		elif request.get("action") == "shell":
+			verdicts = [engine.check_command(tokens) for tokens in engine.parsed(request.get("command") or "").commands]
+		else:
+			return None
+	except CHECK_FAULTS as e:
+		return Denial(f"Action denied by guardrails: disabled-task check error (fail-closed): {type(e).__name__}")
+	denied = next((v for v in verdicts if v.kind == "disabled"), None)
+	return Denial(_denial_text(denied)) if denied else None
+
+
 def _denial_text(verdict, after_prompt=False):
 	"""Model-facing text of a deny verdict."""
 	if after_prompt:

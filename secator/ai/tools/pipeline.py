@@ -16,7 +16,7 @@ from secator.ai.interactivity import Aborted, UserInputTimeout
 from secator.ai.llm import UNNAMED_TOOL
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
 from secator.ai.tools.base import Call, Denial, ToolError, clip, lookup, result_context
-from secator.ai.tools.permissions import UNANSWERED_ASK, Interjected, authorize
+from secator.ai.tools.permissions import UNANSWERED_ASK, Interjected, authorize, disabled_denial
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, OutputType, Progress, Stat, State, Warning, INTERNAL_FIELDS
 from secator.utils import debug, strip_ansi_deep
@@ -199,6 +199,8 @@ def _admit(tool_call, ctx, out):
 		except (ValueError, TypeError) as e:
 			denial = Denial(f"Guardrail check failed for this action: {e}. Fix the arguments "
 			                f"(e.g. a malformed or unresolvable target) and retry.")
+	else:
+		denial = disabled_denial(call, ctx)
 	done = denial or (yield from _each(
 		_items(tool.preflight, tool, call, ctx), lambda item: item if _keep(call, item, ctx) else None))
 	debug(f"[guardrails] {name}({call.description}) => {'denied' if isinstance(done, Denial) else 'ok'}", sub="guardrail")

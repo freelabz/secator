@@ -64,14 +64,21 @@ class TestScans(unittest.TestCase):
 
 	PINNED = {'host_recon': {'scanners': ['naabu'], 'fingerprinters': ['fingerprintx']}}
 
-	def _tasks(self, scan, run_opts):
+	def _tasks(self, scan, run_opts, disabled=('nmap',), pinned=PINNED):
 		from secator.runners.scan import Scan
 		from secator.template import TemplateLoader
-		with mock.patch.dict('secator.config.CONFIG.tasks', {'disabled': ['nmap']}):
-			with mock.patch.dict('secator.config.CONFIG.workflows', {'overrides': self.PINNED}):
+		with mock.patch.dict('secator.config.CONFIG.tasks', {'disabled': list(disabled)}):
+			with mock.patch.dict('secator.config.CONFIG.workflows', {'overrides': pinned}):
 				runner = Scan(TemplateLoader(name=f'scan/{scan}'), inputs=['example.com'], run_opts=run_opts)
 				runner.build_celery_workflow()
 		return [info['name'] for info in runner.celery_ids_map.values()]
+
+	def test_scans_pick_nmap_without_the_settings(self):
+		for scan in ('host', 'domain', 'network'):
+			with self.subTest(scan=scan):
+				tasks = self._tasks(scan, {}, disabled=(), pinned={})
+				self.assertIn('nmap', tasks)
+				self.assertIn('nmap/light', tasks)
 
 	def test_scans_run_naabu_and_fingerprintx_never_nmap(self):
 		asked = {'scanners': ['nmap'], 'fingerprinters': ['nmap'],
