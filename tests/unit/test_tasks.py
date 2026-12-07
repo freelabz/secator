@@ -504,6 +504,57 @@ class TestConfidenceByNature(unittest.TestCase):
 		self.assertEqual(ports[0].confidence_nb, 1)
 		self.assertEqual(ips[0].confidence, 'high')
 
+	def test_fingerprintx_maps_service_to_port_and_technology(self):
+		from secator.output_types import Port, Technology
+		from secator.tasks.fingerprintx import fingerprintx
+		task = fingerprintx.__new__(fingerprintx)
+		item = {
+			'ip': '192.0.2.10', 'port': 443, 'protocol': 'https', 'tls': True, 'transport': 'tcp',
+			'version': 'nginx/1.25.5', 'metadata': {'statusCode': 200, 'cpes': ['cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*']},
+		}
+		port, tech = list(fingerprintx.on_json_loaded(task, item))
+		self.assertIsInstance(port, Port)
+		self.assertEqual(port.host, '192.0.2.10')
+		self.assertEqual(port.service_name, 'nginx/1.25.5')
+		self.assertEqual(port.cpes, ['cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*'])
+		self.assertEqual(port.extra_data, {'name': 'https', 'product': 'nginx', 'version': '1.25.5', 'statusCode': 200})
+		self.assertEqual(port.tags, ['tls'])
+		self.assertIsInstance(tech, Technology)
+		self.assertEqual((tech.match, tech.version), ('192.0.2.10:443', '1.25.5'))
+
+	def test_fingerprintx_versionless_service_yields_port_only(self):
+		from secator.tasks.fingerprintx import fingerprintx
+		task = fingerprintx.__new__(fingerprintx)
+		item = {'host': 'h', 'ip': '192.0.2.10', 'port': 6379, 'protocol': 'redis', 'tls': False, 'metadata': None}
+		results = list(fingerprintx.on_json_loaded(task, item))
+		self.assertEqual(len(results), 1)
+		self.assertEqual((results[0].host, results[0].service_name), ('h', 'redis'))
+
+	def test_fingerprintx_ssh_version_from_banner(self):
+		from secator.tasks.fingerprintx import fingerprintx
+		task = fingerprintx.__new__(fingerprintx)
+		item = {'ip': '192.0.2.10', 'port': 22, 'protocol': 'ssh', 'metadata': {'banner': 'SSH-2.0-OpenSSH_9.6p1 Ubuntu-3\r\n'}}
+		port, tech = list(fingerprintx.on_json_loaded(task, item))
+		self.assertEqual(port.service_name, 'OpenSSH/9.6p1')
+		self.assertEqual((tech.version, port.extra_data['name']), ('9.6p1', 'ssh'))
+		# a banner with no software field gives no version
+		item['metadata'] = {'banner': 'SSH-2.0\r\n'}
+		results = list(fingerprintx.on_json_loaded(task, item))
+		self.assertEqual((len(results), results[0].service_name), (1, 'ssh'))
+
+	def test_fingerprintx_server_header_with_os_comment(self):
+		from secator.tasks.fingerprintx import fingerprintx
+		task = fingerprintx.__new__(fingerprintx)
+		item = {'ip': '192.0.2.10', 'port': 80, 'protocol': 'http', 'version': 'Apache/2.4.62 (Debian)'}
+		port, tech = list(fingerprintx.on_json_loaded(task, item))
+		self.assertEqual(port.service_name, 'Apache/2.4.62')
+		self.assertEqual(tech.version, '2.4.62')
+		# a Server header with no version names the product only
+		item['version'] = 'nginx'
+		results = list(fingerprintx.on_json_loaded(task, item))
+		self.assertEqual(len(results), 1)
+		self.assertEqual(results[0].extra_data['product'], 'nginx')
+
 	def test_passive_output_maps_pin_low(self):
 		from secator.definitions import CONFIDENCE
 		from secator.output_types import Subdomain, Exploit, UserAccount
