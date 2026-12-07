@@ -60,8 +60,9 @@ class TestDisabledTask(unittest.TestCase):
 				results = runner.run()
 				self.assertFalse(runner.needs_chunking(sync=False))
 		self.assertEqual(
-			[r.message for r in results if isinstance(r, Error)],
-			['Task naabu is disabled by configuration (tasks.overrides.naabu.disabled)'])
+			[r.message for r in results if isinstance(r, Warning)],
+			['This task was disabled for security or license reasons.'])
+		self.assertFalse([r for r in results if isinstance(r, Error)])
 		self.assertFalse([r for r in results if r._type == 'port'])
 		self.assertIsNone(runner.process)
 
@@ -70,8 +71,8 @@ class TestDisabledTask(unittest.TestCase):
 		with disable('tasks', 'cidr_split'):
 			results = cidr_split(['192.0.2.0/30'], print_item=False).run()
 		self.assertEqual(
-			[r.message for r in results if isinstance(r, Error)],
-			['Task cidr_split is disabled by configuration (tasks.overrides.cidr_split.disabled)'])
+			[r.message for r in results if isinstance(r, Warning)],
+			['This task was disabled for security or license reasons.'])
 		self.assertFalse([r for r in results if r._type == 'tag'])
 
 
@@ -96,14 +97,14 @@ class TestWorkflowAndScan(unittest.TestCase):
 		self.assertIn('naabu', tasks)
 		self.assertFalse([t for t in tasks if t.startswith('nmap')])
 		self.assertIn(
-			'Skipped task nmap/light because it is disabled by configuration',
+			'Skipped task nmap/light: This task was disabled for security or license reasons.',
 			[r.message for r in runner.results if isinstance(r, Warning)])
 
 	def test_disabled_workflow_skipped_in_scan(self):
 		with disable('workflows', 'host_recon'):
 			runner = self._scan()
 		self.assertIn(
-			'Skipped workflow host_recon because it is disabled by configuration',
+			'Skipped workflow host_recon: This workflow was disabled for security or license reasons.',
 			[r.message for r in runner.results if isinstance(r, Warning)])
 		self.assertIn('katana', [info['name'] for info in runner.celery_ids_map.values()])
 
@@ -118,7 +119,7 @@ class TestWorkflowAndScan(unittest.TestCase):
 			runner = Workflow(TemplateLoader(name='workflow/host_recon'), inputs=['192.0.2.10'], run_opts={'sync': False})
 			runner.run()
 		self.assertTrue(runner.done)
-		self.assertEqual(runner.status, 'FAILURE')
+		self.assertEqual(runner.status, 'SUCCESS')  # a policy skip, like a skipped workflow step
 
 	def test_disabled_workflow_and_scan_do_not_start(self):
 		from secator.runners import Scan, Workflow
@@ -129,8 +130,8 @@ class TestWorkflowAndScan(unittest.TestCase):
 					results = runner.run()
 				build.assert_not_called()
 				self.assertEqual(
-					[r.message for r in results if isinstance(r, Error)],
-					[f'{section[:-1].capitalize()} {name} is disabled by configuration ({section}.overrides.{name}.disabled)'])
+					[r.message for r in results if isinstance(r, Warning)],
+					[f'This {section[:-1]} was disabled for security or license reasons.'])
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -156,14 +157,17 @@ class TestAi(unittest.TestCase):
 		self.assertIn('cidr_split (task)', line)
 		self.assertIn('host_recon (workflow)', line)
 		self.assertIn('Do not call them or run them through run_shell', line)
+		self.assertIn('for security or license reasons', line)
 
 	def test_run_task_and_run_workflow_refused(self):
 		from secator.ai.tools.base import ToolError
 		from secator.ai.tools.runners import resolve_task, resolve_workflow
 		with disable('tasks', 'nmap'), disable('workflows', 'host_recon'):
 			for resolve, name in ((resolve_task, 'nmap'), (resolve_task, 'nmap/light'), (resolve_workflow, 'host_recon')):
-				with self.subTest(name=name), self.assertRaisesRegex(ToolError, f"'{name}' is disabled by configuration"):
+				with self.subTest(name=name), self.assertRaisesRegex(
+						ToolError, f"'{name}': This (task|workflow) was disabled for security or license reasons.") as error:
 					resolve(name)
+				self.assertEqual(error.exception.level, 'warning')  # shown as a Warning, and kept in the model's result
 			with self.assertRaises(ToolError) as error:
 				resolve_task('no_such_task')
 			self.assertNotIn('nmap', str(error.exception))
@@ -184,14 +188,16 @@ class TestAi(unittest.TestCase):
 			with self.subTest(command=command):
 				verdict = engine.check_action({'action': 'shell', 'command': command})
 				self.assertEqual((verdict.decision, verdict.kind), ('deny', 'disabled'))
-				self.assertIn('disabled by configuration', verdict.reason)
+				self.assertIn('This task was disabled for security or license reasons.', verdict.reason)
 				for dangerous in (False, True):  # a dangerous run skips the guardrails, not this
 					ctx = ActionContext(targets=['192.0.2.10'], model='m', results=[], permission_engine=engine,
 					                    backend=Frontend(), dangerous=dangerous)
 					call = Call('run_shell', {'command': command}, id='c1')
 					items = list(RunShell().preflight(call, ctx))
 					self.assertTrue(call.failed)
-					self.assertIn('disabled by configuration', items[-1].content)
+					self.assertIn('disabled for security or license reasons', items[-1].content)
+					self.assertEqual(
+						[w.message for w in items if isinstance(w, Warning)], [verdict.reason])
 		self.assertNotEqual(engine.check_action({'action': 'shell', 'command': 'naabu -host 192.0.2.10'}).kind, 'disabled')
 
 	def test_child_processes_get_the_switch(self):

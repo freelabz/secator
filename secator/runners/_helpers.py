@@ -34,6 +34,11 @@ def is_disabled(name, runner_type='task'):
 	return bool(get_task_overrides(str(name).split('/')[0], runner_type).get('disabled'))
 
 
+def disabled_message(runner_type='task'):
+	"""What a user, or the ai task, is told about a disabled task, workflow or scan."""
+	return f'This {runner_type} was disabled for security or license reasons.'
+
+
 def chunking_needed(count, sync, input_chunk_size, file_flag=None, is_chunk=False):
 	"""Whether a task run on ``count`` targets is split into chunks.
 

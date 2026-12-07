@@ -209,8 +209,9 @@ class PermissionEngine:
 	def check_command(self, tokens):
 		"""Verdict for one command run on the host: the tools of disabled tasks, multi-word deny rules, then its name."""
 		if self._find(self.disabled, 'shell', [shell.command_name(tokens[0])], deny=True) is not None:
+			from secator.runners._helpers import disabled_message
 			return Verdict('deny', 'disabled', 'shell', tokens[0], (
-				f'{tokens[0]} is the tool of a task disabled by configuration: it cannot run, use another tool'))
+				f'{tokens[0]}: {disabled_message()} Do not run it again: use another tool'))
 		for ptype, pattern in self.rules['deny']:
 			if ptype == 'shell' and ' ' in pattern and shell.command_matches(tokens, pattern):
 				return Verdict('deny', 'rule_deny', 'shell', tokens[0], f'Denied by rule: shell({pattern})')

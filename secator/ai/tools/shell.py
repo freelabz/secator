@@ -226,10 +226,13 @@ class RunShell(BaseTool):
 		# The permission check has read the command: its parsed form is the one checked here.
 		parsed = engine.parsed(command)
 		denial = None if ctx.isolated else secret_read(parsed)
-		denial = denial or next((v.reason for v in map(engine.check_command, parsed.commands) if v.kind == "disabled"), None)
+		disabled = next((v.reason for v in map(engine.check_command, parsed.commands) if v.kind == "disabled"), None)
+		denial = denial or disabled
 		if not denial:
 			return None
 		call.failed = True
+		if disabled and denial == disabled:
+			yield Warning(message=disabled)
 		yield Ai(content=command, ai_type="shell")
 		yield Ai(content=f"[denied] {denial}", ai_type="shell_output")
 		return True

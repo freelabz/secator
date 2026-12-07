@@ -23,7 +23,7 @@ from secator.output_types import (
 )
 from secator.report import Report
 from secator.rich import console, console_stdout, live_is_active
-from secator.runners._helpers import get_task_folder_id, is_disabled, run_extractors
+from secator.runners._helpers import disabled_message, get_task_folder_id, is_disabled, run_extractors
 from secator.scope import as_scope_list, host_in_scope
 from secator.query import QueryEngine
 from secator.query._stream import StreamView
@@ -736,8 +736,8 @@ class Runner:
 
 			# A task, workflow or scan disabled by config ends here, before it starts anything
 			if self.config.type in ('task', 'workflow', 'scan') and is_disabled(self.config.name, self.config.type):
-				rtype, name = self.config.type, self.config.name.split('/')[0]
-				yield from self._process_item(Error(message=f'{rtype.capitalize()} {name} is disabled by configuration ({rtype}s.overrides.{name}.disabled)'))  # noqa: E501
+				rtype = self.config.type
+				yield from self._process_item(Warning(message=disabled_message(rtype)))
 				self.mark_completed()  # also for an async run: no Celery result will complete it
 				return
 

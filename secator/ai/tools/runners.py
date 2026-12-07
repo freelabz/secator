@@ -10,7 +10,7 @@ from secator.ai.tools.base import (
 from secator.config import CONFIG
 from secator.output_types import Ai, Info
 from secator.runners import Task, Workflow
-from secator.runners._helpers import is_disabled
+from secator.runners._helpers import disabled_message, is_disabled
 from secator.runners.task import TaskNotFoundError
 from secator.template import TemplateLoader
 from secator.tree import build_runner_tree, get_flat_node_list
@@ -197,8 +197,8 @@ def _refuse_shell_tasks(name, classes, tool):
 
 def _refuse_disabled(name, runner_type, tool):
 	if is_disabled(name, runner_type):
-		raise ToolError(f"{runner_type.capitalize()} '{name}' is disabled by configuration and cannot run via {tool}: "
-		                f"pick another {runner_type} from the library reference.")
+		raise ToolError(f"{runner_type.capitalize()} '{name}': {disabled_message(runner_type)} Do not use it again: "
+		                f"pick another {runner_type} from the library reference.", level="warning")
 
 
 def build_runner(child, targets, call, ctx, context=None):

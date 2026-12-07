@@ -249,8 +249,8 @@ def build_disabled_section() -> str:
 		names += [f'{name} ({kind})' for name in getattr(CONFIG, f'{kind}s').overrides if is_disabled(name, kind)]
 	if not names:
 		return ""
-	return (f"<disabled>\nDisabled on this system: {', '.join(names)}. Do not call them or run them through "
-	        "run_shell; pick an enabled tool instead.\n</disabled>")
+	return (f"<disabled>\nDisabled on this system for security or license reasons: {', '.join(names)}. Do not call "
+	        "them or run them through run_shell, and do not retry them; pick an enabled tool instead.\n</disabled>")
 
 
 def build_scope_section(in_scope=None, out_of_scope=None) -> str:
