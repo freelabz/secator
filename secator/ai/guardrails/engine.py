@@ -118,10 +118,12 @@ class PermissionEngine:
 		# The tools of tasks disabled by config (tasks.overrides.<task>.disabled): denied in every mode.
 		# Not a task run by this Python interpreter: denying it would deny every python command.
 		from secator.loader import discover_tasks
-		from secator.runners._helpers import is_disabled
+		# Both the class command and a configured one (tasks.overrides.<task>.cmd).
+		from secator.runners._helpers import get_task_overrides, is_disabled
 		self.disabled_tasks = {
-			cls.cmd.split()[0]: cls.__name__ for cls in discover_tasks()
-			if getattr(cls, 'cmd', None) and cls.cmd.split()[0] != sys.executable and is_disabled(cls.__name__)}
+			cmd.split()[0]: cls.__name__ for cls in discover_tasks() if is_disabled(cls.__name__)
+			for cmd in (getattr(cls, 'cmd', None), get_task_overrides(cls.__name__).get('cmd'))
+			if isinstance(cmd, str) and cmd.split() and cmd.split()[0] != sys.executable}
 		self.disabled = [Rule('shell', binary) for binary in self.disabled_tasks]
 		self.runtime_allow = Grants()   # rules granted during the run; a subagent reads this list live
 		self.approved_shell_commands = set()

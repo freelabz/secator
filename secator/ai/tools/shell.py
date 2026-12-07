@@ -2,6 +2,7 @@
 import base64
 import os
 import re
+import shlex
 import subprocess
 import threading
 
@@ -166,7 +167,9 @@ def _teardown_sandbox_container(ctx):
 def _wrap_docker_exec(name, command):
 	"""The command to run on the host so that ``command`` runs in the sandbox, whatever its quoting."""
 	encoded = base64.b64encode(command.encode()).decode()
-	return f"docker exec {name} sh -lc 'echo {encoded} | base64 -d | sh'"
+	# The current disabled runners, also in a sandbox created before they were disabled
+	env = "".join(f" -e {shlex.quote(f'{var}={value}')}" for var, value in _disabled_env().items())
+	return f"docker exec{env} {name} sh -lc 'echo {encoded} | base64 -d | sh'"
 
 
 def _timeout(requested, background=False):

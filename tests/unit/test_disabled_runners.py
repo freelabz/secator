@@ -244,6 +244,25 @@ class TestAi(unittest.TestCase):
 						[w.message for w in items if isinstance(w, Warning)], [verdict.reason])
 		self.assertNotEqual(engine.check_action({'action': 'shell', 'command': 'naabu -host 192.0.2.10'}).kind, 'disabled')
 
+	def test_configured_cmd_denied(self):
+		from secator.ai.guardrails import PermissionEngine
+		from secator.config import AiAddon
+		patch = mock.patch.dict('secator.config.CONFIG.tasks', {'overrides': {
+			'nmap': {'disabled': True, 'cmd': '/opt/nmap-custom -v'}}})
+		with patch:
+			engine = PermissionEngine(AiAddon.model_fields['permissions'].default, targets=['192.0.2.10'])
+		for command in ('/opt/nmap-custom 192.0.2.10', 'nmap 192.0.2.10'):
+			with self.subTest(command=command):
+				self.assertEqual(engine.check_action({'action': 'shell', 'command': command}).kind, 'disabled')
+
+	def test_sandbox_exec_gets_the_switch(self):
+		from secator.ai.tools.shell import _wrap_docker_exec
+		self.assertTrue(_wrap_docker_exec('box', 'id').startswith('docker exec box '))
+		with disable('workflows', 'host_recon', reason=REASON):
+			wrapped = _wrap_docker_exec('box', 'id')
+		self.assertIn("-e SECATOR_WORKFLOWS_OVERRIDES_HOST_RECON_DISABLED=1 ", wrapped)
+		self.assertIn(f"-e 'SECATOR_WORKFLOWS_OVERRIDES_HOST_RECON_DISABLED_REASON={REASON}' box ", wrapped)
+
 	def test_child_processes_get_the_switch(self):
 		from secator.ai.tools.shell import _disabled_env
 		self.assertEqual(_disabled_env(), {})
