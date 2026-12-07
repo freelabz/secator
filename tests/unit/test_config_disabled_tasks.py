@@ -67,10 +67,10 @@ class TestScans(unittest.TestCase):
 	def _tasks(self, scan, run_opts):
 		from secator.runners.scan import Scan
 		from secator.template import TemplateLoader
-		with mock.patch.dict('secator.config.CONFIG.tasks', {'disabled': ['nmap']}), \
-				mock.patch.dict('secator.config.CONFIG.workflows', {'overrides': self.PINNED}):
-			runner = Scan(TemplateLoader(name=f'scan/{scan}'), inputs=['example.com'], run_opts=run_opts)
-			runner.build_celery_workflow()
+		with mock.patch.dict('secator.config.CONFIG.tasks', {'disabled': ['nmap']}):
+			with mock.patch.dict('secator.config.CONFIG.workflows', {'overrides': self.PINNED}):
+				runner = Scan(TemplateLoader(name=f'scan/{scan}'), inputs=['example.com'], run_opts=run_opts)
+				runner.build_celery_workflow()
 		return [info['name'] for info in runner.celery_ids_map.values()]
 
 	def test_scans_run_naabu_and_fingerprintx_never_nmap(self):
