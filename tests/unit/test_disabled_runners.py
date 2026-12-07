@@ -31,6 +31,11 @@ class TestConfig(unittest.TestCase):
 		self.assertEqual(config.workflows.overrides['host_recon']['disabled'], True)
 		self.assertEqual(config.scans.overrides['host']['disabled'], 0)
 
+	def test_env_var_nested_workflow(self):
+		with mock.patch.dict(os.environ, {'SECATOR_WORKFLOWS_OVERRIDES_RDP_DISABLED': '1'}):
+			config = Config.parse(print_errors=False)
+		self.assertEqual(config.workflows.overrides['rdp']['disabled'], 1)
+
 	def test_unknown_name_ignored(self):
 		with mock.patch.dict(os.environ, {'SECATOR_WORKFLOWS_OVERRIDES_NOPE_DISABLED': '1'}):
 			config = Config.parse(print_errors=False)
@@ -59,6 +64,15 @@ class TestDisabledTask(unittest.TestCase):
 			['Task naabu is disabled by configuration (tasks.overrides.naabu.disabled)'])
 		self.assertFalse([r for r in results if r._type == 'port'])
 		self.assertIsNone(runner.process)
+
+	def test_python_task_errors_without_running(self):
+		from secator.tasks.cidr_split import cidr_split
+		with disable('tasks', 'cidr_split'):
+			results = cidr_split(['192.0.2.0/30'], print_item=False).run()
+		self.assertEqual(
+			[r.message for r in results if isinstance(r, Error)],
+			['Task cidr_split is disabled by configuration (tasks.overrides.cidr_split.disabled)'])
+		self.assertFalse([r for r in results if r._type == 'tag'])
 
 
 class TestWorkflowAndScan(unittest.TestCase):
@@ -92,6 +106,19 @@ class TestWorkflowAndScan(unittest.TestCase):
 			'Skipped workflow host_recon because it is disabled by configuration',
 			[r.message for r in runner.results if isinstance(r, Warning)])
 		self.assertIn('katana', [info['name'] for info in runner.celery_ids_map.values()])
+
+	def test_scan_with_every_workflow_skipped(self):
+		with disable('workflows', 'host_recon', 'url_crawl', 'url_vuln'):
+			runner = self._scan()
+		self.assertIsNotNone(runner.build_celery_workflow())
+
+	def test_disabled_async_run_completes(self):
+		from secator.runners import Workflow
+		with disable('workflows', 'host_recon'):
+			runner = Workflow(TemplateLoader(name='workflow/host_recon'), inputs=['192.0.2.10'], run_opts={'sync': False})
+			runner.run()
+		self.assertTrue(runner.done)
+		self.assertEqual(runner.status, 'FAILURE')
 
 	def test_disabled_workflow_and_scan_do_not_start(self):
 		from secator.runners import Scan, Workflow
@@ -166,6 +193,13 @@ class TestAi(unittest.TestCase):
 					self.assertTrue(call.failed)
 					self.assertIn('disabled by configuration', items[-1].content)
 		self.assertNotEqual(engine.check_action({'action': 'shell', 'command': 'naabu -host 192.0.2.10'}).kind, 'disabled')
+
+	def test_child_processes_get_the_switch(self):
+		from secator.ai.tools.shell import _disabled_env
+		self.assertEqual(_disabled_env(), {})
+		with disable('tasks', 'nmap'), disable('workflows', 'host_recon'):
+			self.assertEqual(_disabled_env(), {
+				'SECATOR_TASKS_OVERRIDES_NMAP_DISABLED': '1', 'SECATOR_WORKFLOWS_OVERRIDES_HOST_RECON_DISABLED': '1'})
 
 
 if __name__ == '__main__':

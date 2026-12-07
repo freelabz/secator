@@ -50,6 +50,15 @@ def _sanitized_env():
 	return {k: v for k, v in os.environ.items() if not sensitive(k.upper())}
 
 
+def _disabled_env():
+	"""The variables that disable, in a child process or the sandbox, the runners config disables here
+	(``_sanitized_env`` drops every ``SECATOR_*`` variable, and the sandbox has its own config)."""
+	return {
+		f"SECATOR_{kind.upper()}S_OVERRIDES_{name.upper()}_DISABLED": "1"
+		for kind in ("task", "workflow", "scan")
+		for name in getattr(CONFIG, f"{kind}s").overrides if is_disabled(name, kind)}
+
+
 def _scrub_secrets(text):
 	"""``text`` without the secret values of the environment and without credentials in URLs."""
 	for name, value in os.environ.items():
@@ -119,8 +128,7 @@ def _ensure_sandbox_container(ctx):
 			run = _docker(
 				"run", "-d", "--name", name, "--memory", _SANDBOX_MEMORY, "--pids-limit", _SANDBOX_PIDS,
 				*(["--network", _SANDBOX_NETWORK] if _SANDBOX_NETWORK else []),
-				*[arg for task in CONFIG.tasks.overrides if is_disabled(task)
-				  for arg in ("-e", f"SECATOR_TASKS_OVERRIDES_{task.upper()}_DISABLED=1")],
+				*[arg for var in _disabled_env() for arg in ("-e", f"{var}=1")],
 				"-v", f"{name}:/work", "-v", f"{reports}:{reports}", "-w", "/work",
 				"--entrypoint", "sleep", image, "infinity")
 		if run.returncode != 0:
@@ -250,7 +258,7 @@ class RunShell(BaseTool):
 			# task. No tty: a command that prompts (sudo) fails at once instead of hanging the run.
 			runner = CommandTask(
 				[exec_command], hooks=hooks.get(Task, {}), context=context,
-				**{**child_run_opts(ctx), "print_cmd": False, "dangerous": False, "env": _sanitized_env(),
+				**{**child_run_opts(ctx), "print_cmd": False, "dangerous": False, "env": {**_sanitized_env(), **_disabled_env()},
 				   "tty": False, "description": call.description})
 			ctx.record_runner(runner, context["task_id"])
 			runner.max_timeout = timeout

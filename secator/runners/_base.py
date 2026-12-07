@@ -734,6 +734,13 @@ class Runner:
 				self._finalize()
 				return
 
+			# A task, workflow or scan disabled by config ends here, before it starts anything
+			if self.config.type in ('task', 'workflow', 'scan') and is_disabled(self.config.name, self.config.type):
+				rtype, name = self.config.type, self.config.name.split('/')[0]
+				yield from self._process_item(Error(message=f'{rtype.capitalize()} {name} is disabled by configuration ({rtype}s.overrides.{name}.disabled)'))  # noqa: E501
+				self.mark_completed()  # also for an async run: no Celery result will complete it
+				return
+
 			# Loop and process items
 			for item in self.yielder():
 				yield from self._process_item(item)
@@ -1106,11 +1113,6 @@ class Runner:
 				print_remote_info=self.print_remote_info,
 				print_remote_title=f'[bold gold3]{self.__class__.__name__.capitalize()}[/] [bold magenta]{self.name}[/] results',
 			)
-			return
-
-		# A disabled workflow or scan does not start (a disabled task errors in its own yielder)
-		if self.config.type in ('workflow', 'scan') and is_disabled(self.config.name, self.config.type):
-			yield Error(message=f'{self.config.type.capitalize()} {self.config.name} is disabled by configuration ({self.config.type}s.overrides.{self.config.name}.disabled)')  # noqa: E501
 			return
 
 		# Build Celery workflow

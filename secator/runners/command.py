@@ -169,7 +169,7 @@ class Command(Runner):
 	profile = 'small'
 
 	# Disabled tasks end in an error before starting their process; a workflow skips them.
-	# Overridable via `secator config set tasks.overrides.<task>.disabled true`.
+	# Overridable via `secator config set tasks.overrides.<task>.disabled true` (see Runner.__iter__).
 	disabled = False
 
 	# Max execution timeout (seconds). If None, defaults to CONFIG.celery.task_max_timeout.
@@ -540,10 +540,6 @@ class Command(Runner):
 			dict: Serialized object.
 		"""
 		try:
-			if self.disabled:
-				yield Error(message=f'Task {self.__class__.__name__} is disabled by configuration (tasks.overrides.{self.__class__.__name__}.disabled)')  # noqa: E501
-				return
-
 			# Abort if it has children tasks
 			if self.has_children:
 				return

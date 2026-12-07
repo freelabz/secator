@@ -39,7 +39,6 @@ class Scan(Runner):
 
 		# Build chain of workflows
 		sigs = []
-		sig = None
 		for name, workflow_opts in self.config.workflows.items():
 			run_opts = self.run_opts.copy()
 			run_opts.pop('profiles', None)
@@ -92,10 +91,10 @@ class Scan(Runner):
 				self.add_subtask(task_id, task_info['name'], task_info['descr'])
 			sigs.append(celery_workflow)
 
-		if sigs:
-			sig = chain(
-				mark_runner_started.si([], self).set(queue='small'),
-				*sigs,
-				mark_runner_completed.si([], self).set(queue='results'),
-			)
-		return sig
+		# Always a chain, even when every workflow was skipped (conditions or config): the scan
+		# then just starts and completes with its skip messages
+		return chain(
+			mark_runner_started.si([], self).set(queue='small'),
+			*sigs,
+			mark_runner_completed.si([], self).set(queue='results'),
+		)

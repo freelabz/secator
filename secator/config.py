@@ -1441,7 +1441,7 @@ class Config(DotMap):
 		if not folder.is_dir():
 			return None
 		candidates = [
-			f.stem for f in folder.glob(pattern)
+			f.stem for f in (folder.glob if section == 'tasks' else folder.rglob)(pattern)
 			if not f.stem.startswith('_') and (remainder == f.stem or remainder.startswith(f.stem + '_'))
 		]
 		return max(candidates, key=len) if candidates else None

@@ -2,6 +2,7 @@
 import fnmatch
 import ipaddress
 import re
+import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
@@ -115,11 +116,12 @@ class PermissionEngine:
 			category: [rule for text in config.get(category, []) for rule in self._config_rules(text)]
 			for category in ('deny', 'allow', 'ask')}
 		# The tools of tasks disabled by config (tasks.overrides.<task>.disabled): denied in every mode.
+		# Not a task run by this Python interpreter: denying it would deny every python command.
 		from secator.loader import discover_tasks
 		from secator.runners._helpers import is_disabled
 		self.disabled = [
 			Rule('shell', cls.cmd.split()[0]) for cls in discover_tasks()
-			if getattr(cls, 'cmd', None) and is_disabled(cls.__name__)]
+			if getattr(cls, 'cmd', None) and cls.cmd.split()[0] != sys.executable and is_disabled(cls.__name__)]
 		self.runtime_allow = Grants()   # rules granted during the run; a subagent reads this list live
 		self.approved_shell_commands = set()
 		self._parsed = ('', None)       # the last shell command read: a check, its approvals and its re-check share it

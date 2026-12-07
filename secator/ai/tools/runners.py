@@ -143,7 +143,7 @@ def resolve_task(name, tool="run_task"):
 	try:
 		task_cls = Task.get_task_class(name)
 	except TaskNotFoundError:
-		if name in {t["name"] for t in find_templates() if t.get("type") == "workflow"}:
+		if name in {t["name"] for t in find_templates() if t.get("type") == "workflow"} and not is_disabled(name, "workflow"):
 			hint = f" '{name}' IS a workflow — call it with run_workflow, not run_task."
 		else:
 			available = sorted(
