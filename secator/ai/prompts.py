@@ -341,15 +341,81 @@ def build_sandbox_loopback() -> str:
 	)
 
 
+def _shell_proxy_prefix(proxy_url: str) -> str:
+	"""Env-var prefix that routes a child process's EXTERNAL fetches through ``proxy_url``, or ''
+	when the scheme is not one secator supports (parity with ``web.check_proxy_url``, so a
+	mis-set proxy skips the guidance instead of handing the model a broken prefix).
+
+	Userinfo (``user:pass@``) is stripped: this prefix is rendered into the system prompt, which
+	is sent to the model provider, so a proxy password must never travel in it (host:port only is
+	also shell-safe, no metacharacters to quote). An authenticated proxy therefore needs its
+	credentials supplied to run_shell out of band, not through this guidance.
+
+	socks proxies get ``ALL_PROXY`` (git/curl honour it for socks natively — no PySocks, unlike
+	the requests path); http/https proxies get the standard HTTP proxy vars. Both the lower- and
+	UPPER-case names are set (wget/Go/others differ, and Go prefers the upper-case ones), so an
+	inherited conflicting value cannot win. Each prefix also clears ``no_proxy``/``NO_PROXY`` for
+	that one command: egress is proxy-only, so an inherited exclusion would make the fetch connect
+	directly and fail with no DNS."""
+	from urllib.parse import urlparse, urlunparse
+	from secator.ai.tools.web import _PROXY_SCHEMES
+	try:
+		parts = urlparse(proxy_url)
+		scheme = parts.scheme.lower()
+		port = parts.port
+	except ValueError:
+		return ''
+	if scheme not in _PROXY_SCHEMES:
+		return ''
+	host = parts.hostname or ''
+	if not host:  # scheme-only URL (e.g. "http://"): no usable proxy, skip the guidance
+		return ''
+	if ':' in host:  # IPv6 literal: parts.hostname drops the brackets the authority needs back
+		host = f'[{host}]'
+	netloc = f'{host}:{port}' if port else host
+	safe_url = urlunparse((parts.scheme, netloc, parts.path, parts.params, parts.query, parts.fragment))
+	assignments = ['no_proxy=', 'NO_PROXY=']  # clear inherited exclusions for this command only
+	if scheme.startswith('socks'):
+		assignments.append(f'ALL_PROXY={safe_url}')
+	# set lower- AND upper-case so an inherited conflicting var can't take precedence (Go reads
+	# the upper-case names first); explicit assignment is safe — the HTTP_PROXY CGI-hijack risk is
+	# about TRUSTING an inherited value, not about setting our own.
+	for name in ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'):
+		assignments.append(f'{name}={safe_url}')
+	return ' '.join(assignments)
+
+
+def build_shell_proxy_guidance() -> str:
+	"""run_shell proxy guidance, rendered into ``<shell_environment>`` ONLY when a usable web proxy
+	is configured (``addons.ai.web_proxy_url`` with a supported scheme); empty otherwise, so the
+	common no-proxy prompt is unchanged. Tells the model to route run_shell's EXTERNAL/INTERNET
+	fetches through the proxy — NOT its traffic to in-scope scan targets."""
+	from secator.ai.tools.web import web_proxy
+	prefix = _shell_proxy_prefix(web_proxy())
+	if not prefix:
+		return ''
+	return (
+		"Outbound internet egress for run_shell is available ONLY through a configured web proxy. "
+		"Commands that FETCH EXTERNAL/INTERNET resources (git clone, curl, wget, pip install, "
+		"go install, package/tool downloads, …) have no direct DNS or egress and fail with "
+		'"could not resolve host" unless you prefix them with the proxy env, e.g.:\n'
+		f"    {prefix} git clone https://example.com/org/repo\n"
+		"Use this ONLY for fetching external resources — do NOT route traffic aimed at in-scope "
+		"scan targets through this proxy (those are reached directly, through the permission "
+		"engine).\n\n"
+	)
+
+
 def build_shell_environment(isolated: bool) -> str:
 	"""The ``<shell_environment>`` block for where run_shell runs: the sandbox container or the host."""
+	proxy = build_shell_proxy_guidance()
 	if not isolated:
-		return load_prompt("constraints/shell_host.md")
+		return Template(load_prompt("constraints/shell_host.md")).safe_substitute(shell_proxy=proxy)
 	from secator.ai.tools.shell import _sandbox_image
 	image = _sandbox_image()
 	return Template(load_prompt("constraints/shell_sandbox.md")).safe_substitute(
 		sandbox_image=image, sandbox_packages=build_sandbox_packages(image),
-		sandbox_loopback=build_sandbox_loopback())
+		sandbox_loopback=build_sandbox_loopback(), shell_proxy=proxy)
 
 
 def build_subagent_permissions(engine, isolated: bool = False, max_unapproved: int = 0) -> str:

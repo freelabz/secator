@@ -643,6 +643,101 @@ class TestIsolationPrompts(unittest.TestCase):
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestShellProxyGuidance(unittest.TestCase):
+	"""When ``addons.ai.web_proxy_url`` is set, the <shell_environment> block tells the model to
+	route run_shell's EXTERNAL fetches (git clone, curl, pip, …) through that proxy with a
+	ready-to-paste env prefix; when empty, nothing about a proxy is added."""
+
+	def _guidance(self, proxy_url):
+		from secator.config import CONFIG
+		from secator.ai.prompts import build_shell_proxy_guidance
+		with patch.dict(CONFIG.addons.ai, {'web_proxy_url': proxy_url}):
+			return build_shell_proxy_guidance()
+
+	def _blocks(self, proxy_url):
+		"""Both rendered <shell_environment> blocks (host + sandbox) for a given proxy url."""
+		from secator.config import CONFIG
+		from secator.ai.prompts import build_shell_environment
+		with patch.dict(CONFIG.addons.ai, {'web_proxy_url': proxy_url}):
+			with patch("secator.ai.tools.shell._sandbox_image", return_value="freelabz/secator:1.2.3-lite"):
+				return build_shell_environment(False), build_shell_environment(True)
+
+	def test_http_proxy_exports_http_https(self):
+		g = self._guidance('http://proxy.example:3128')
+		self.assertIn('http_proxy=http://proxy.example:3128', g)
+		self.assertIn('https_proxy=http://proxy.example:3128', g)
+		self.assertNotIn('ALL_PROXY=', g)
+		self.assertIn('git clone https://example.com/org/repo', g)
+		# external fetches only — never force in-scope scan targets through the proxy
+		self.assertIn('scan targets', g)
+
+	def test_socks_proxy_exports_all_proxy_and_http(self):
+		# socks: ALL_PROXY for git/curl + http_proxy/https_proxy so wget/Go (which ignore
+		# ALL_PROXY) also route through it.
+		g = self._guidance('socks5h://proxy.example:1080')
+		self.assertIn('ALL_PROXY=socks5h://proxy.example:1080', g)
+		self.assertIn('http_proxy=socks5h://proxy.example:1080', g)
+		self.assertIn('https_proxy=socks5h://proxy.example:1080', g)
+
+	def test_credentials_are_stripped_from_prompt(self):
+		# the system prompt reaches the model provider, so the proxy password must never be in it.
+		for url in ('http://alice:s3cret@proxy.example:3128', 'socks5h://bob:hunter2@proxy.example:1080'):
+			g = self._guidance(url)
+			self.assertNotIn('s3cret', g)
+			self.assertNotIn('hunter2', g)
+			self.assertNotIn('alice', g)
+			self.assertNotIn('bob', g)
+			self.assertIn('proxy.example:', g)  # host:port is still shown
+
+	def test_ipv6_proxy_host_keeps_brackets(self):
+		# parts.hostname drops the brackets an IPv6 authority needs; the prefix must put them back.
+		g = self._guidance('http://[::1]:3128')
+		self.assertIn('http_proxy=http://[::1]:3128', g)
+		self.assertIn('https_proxy=http://[::1]:3128', g)
+		self.assertNotIn('::1:3128', g)  # malformed (unbracketed) form must not appear
+		gs = self._guidance('socks5h://[2001:db8::1]:1080')
+		self.assertIn('ALL_PROXY=socks5h://[2001:db8::1]:1080', gs)
+		self.assertIn('http_proxy=socks5h://[2001:db8::1]:1080', gs)
+
+	def test_prefix_clears_inherited_no_proxy(self):
+		# egress is proxy-only, so an inherited no_proxy/NO_PROXY exclusion must not let the
+		# external fetch connect directly; the prefix clears both for that one command.
+		for url in ('http://proxy.example:3128', 'socks5h://proxy.example:1080'):
+			g = self._guidance(url)
+			self.assertIn('no_proxy= NO_PROXY=', g)
+
+	def test_prefix_sets_lower_and_upper_proxy_vars(self):
+		# both cases are set so an inherited conflicting value (Go reads the upper-case names
+		# first) cannot take precedence over the configured proxy.
+		g = self._guidance('http://proxy.example:3128')
+		for var in ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'):
+			self.assertIn(f'{var}=http://proxy.example:3128', g)
+
+	def test_empty_proxy_adds_no_guidance(self):
+		self.assertEqual(self._guidance(''), '')
+
+	def test_unsupported_scheme_adds_no_guidance(self):
+		# a scheme-less or unsupported proxy is what web.check_proxy_url rejects: skip the
+		# guidance rather than emit a broken prefix the model would paste verbatim.
+		self.assertEqual(self._guidance('proxy.example:3128'), '')
+		self.assertEqual(self._guidance('ftp://proxy.example:3128'), '')
+
+	def test_hostless_proxy_adds_no_guidance(self):
+		# a scheme-only URL has no usable host: skip rather than emit "http_proxy=http://".
+		self.assertEqual(self._guidance('http://'), '')
+		self.assertEqual(self._guidance('socks5h://'), '')
+
+	def test_rendered_blocks_gate_on_proxy(self):
+		# proxy set -> both host and sandbox blocks carry the env prefix
+		for blk in self._blocks('http://proxy.example:3128'):
+			self.assertIn('http_proxy=http://proxy.example:3128', blk)
+		# no proxy -> neither block mentions a proxy at all
+		for blk in self._blocks(''):
+			self.assertNotIn('proxy', blk.lower())
+			self.assertNotIn('${shell_proxy}', blk)
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestScopeInPrompt(unittest.TestCase):
 	"""Authorized scope is surfaced in the system prompt so the model stays in
 	scope up front (fewer guardrail-denied retries), and is omitted when absent."""
