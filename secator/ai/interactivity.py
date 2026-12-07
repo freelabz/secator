@@ -58,7 +58,7 @@ class Answer:
 	mode: str = ""         # mode the user switches to with it
 	steers: tuple = ()     # no answer to the prompt: the messages the user sent instead
 	compact: bool = False  # not an answer: compact the history and ask again
-	retry_fallback: bool = False  # not an answer: run the last turn again on the fallback model
+	fallback: bool = False  # not an answer: re-run the last turn on the fallback model (the whole turn stays on it)
 
 
 def pause(seconds, aborted):
@@ -246,7 +246,7 @@ class Tui(Frontend):
 			return None
 		if prompt.kind == "permission":
 			return self._granted(prompt, Answer(text))
-		return Answer("", retry_fallback=True) if text == "/retry-fallback" else Answer(text)
+		return Answer("", fallback=True) if text in ("/fallback", "/retry-fallback") else Answer(text)
 
 	def _drain_jobs(self):
 		"""Show what the background jobs produce while the user is asked, not only at the next turn."""
@@ -437,10 +437,11 @@ def _format_token_breakdown(token_count, ctx_window, by_role):
 	return token_str, format_token_count(ctx_window, compact=True), roles
 
 
-def format_llm_status(token_count, ctx_window, by_role, model=None):
-	"""The spinner line shown during a model call: a message, the model and the token counts."""
+def format_llm_status(token_count, ctx_window, by_role, model=None, fallback=False):
+	"""The spinner line shown during a model call: a message, the model (tagged on the fallback) and the token counts."""
 	token_str, ctx_str, role_str = _format_token_breakdown(token_count, ctx_window, by_role)
-	model_str = f"{escape(model.rsplit('/', 1)[-1] or model)} • " if model else ""
+	name = (escape(model.rsplit('/', 1)[-1] or model) + (" (fallback)" if fallback else "")) if model else ""
+	model_str = f"{name} • " if model else ""
 	return (
 		f"[bold orange3]{random.choice(LLM_SPINNER_MESSAGES)}[/]"
 		f" [gray42] • {model_str}{token_str}/[dim red]{ctx_str}[/] ({role_str})[/]"

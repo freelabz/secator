@@ -92,6 +92,7 @@
      "description": "Subagent",
      "opts": {
       "dangerous": false,
+      "fallback_model": "",
       "interactive": false,
       "max_iterations": 20,
       "mode": "scan",

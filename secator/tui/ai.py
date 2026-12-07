@@ -47,6 +47,7 @@ _ACTION_VERBS = {
 _NOTICES = {
 	"error": ("[red]✖ {}[/]", "err"),
 	"mode_changed": ("[dim]↻ Switched to [b]{}[/] mode[/]", "note"),
+	"model_changed": ("[dim]↻ Model → [b]{}[/] for this turn[/]", "note"),
 	"note": ("[dim]{}[/]", "note"),
 	"chat_compacted": ("[dim]{}[/]", "note"),
 }
@@ -82,11 +83,16 @@ class AITUI(TUIApp):
 			"every tool result. With sensitive-data encryption on, hosts, IPs and emails appear "
 			"as the [TYPE:hash] placeholders the model received. Display only: nothing sent or "
 			"saved changes. Run it again to return to the conversation."),
-		"/retry-fallback": SlashCommand(
-			"", "retry the last turn on the fallback model",
+		"/fallback": SlashCommand(
+			"", "re-run the last turn on the fallback model",
 			"Sends the last turn again, with the whole conversation, to the fallback model "
-			"(--fallback-model / addons.ai.fallback_model), without the reply the model declined it "
-			"with. One turn only: the next one is back on the model."),
+			"(--fallback-model / addons.ai.fallback_model), without the reply the model declined it with. "
+			"The fallback stays on for the rest of this turn; your next message goes back to your model. "
+			"Most refusals, content blocks and outages already fail over on their own — this is the manual "
+			"escape hatch for the ones that do not."),
+		"/retry-fallback": SlashCommand(
+			"", "re-run the last turn on the fallback model (alias of /fallback)",
+			"Deprecated alias of /fallback.", hidden=True),
 	}
 	CSS = TUIApp.CSS + """
 	#model-view { display: none; }
@@ -198,15 +204,21 @@ class AITUI(TUIApp):
 		"""`/model-view`: toggle the model view (display only: nothing sent or stored changes)."""
 		await self._set_model_view(not self._model_view_on)
 
-	async def _slash_retry_fallback(self, text: str) -> None:
-		"""`/retry-fallback`: the answer to the end-of-turn prompt (not the first one); the run checks the fallback."""
+	async def _slash_fallback(self, text: str) -> None:
+		"""`/fallback`: answer the end-of-turn prompt so the run re-runs the last turn on the fallback model."""
 		pend, (messages, _, _) = self._pending_ask, self._model_snapshot() or ([], [], False)
 		if pend is None or pend[3] != "stopped" or not any(m.get("role") == "assistant" for m in messages):
-			await self._append_note(Text("Nothing to retry yet: wait for the turn to end.", style="#6b7187"))
+			await self._append_note(Text(
+				"Nothing to retry: /fallback re-runs the last turn on the fallback model once this turn ends.",
+				style="#6b7187"))
 			return
 		if self._active_choice is not None:
 			self._restore_input()
 		self._resolve_pending(text)
+
+	async def _slash_retry_fallback(self, text: str) -> None:
+		"""Deprecated alias of `/fallback`."""
+		await self._slash_fallback(text)
 
 	async def _set_model_view(self, on: bool) -> None:
 		view = self._model_view()

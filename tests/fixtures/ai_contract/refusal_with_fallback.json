@@ -50,9 +50,23 @@
     "stored": "yes"
    },
    {
+    "_type": "ai",
+    "ai_type": "model_changed",
+    "content": "gpt-4o",
+    "context": "",
+    "extra_data": {
+     "from": "gpt-4o-mini",
+     "reason": "refused",
+     "until": "turn"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
     "_type": "warning",
     "context": "",
-    "message": "'gpt-4o-mini' declined this turn (refusal); retrying it on 'gpt-4o'.",
+    "message": "'gpt-4o-mini' declined this turn; continuing this turn on 'gpt-4o'. Your next answer to the end-of-turn prompt goes back to 'gpt-4o-mini'.",
     "stored": "no"
    },
    {
@@ -137,6 +151,7 @@
   "stored_order": [
    "prompt",
    "response",
+   "model_changed",
    "response"
   ],
   "usage": {

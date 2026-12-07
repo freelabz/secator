@@ -483,5 +483,34 @@ class TestSubagentPermissionsPrompt(unittest.TestCase):
 		self.assertIn("ONCE", text)
 
 
+@unittest.skipUnless(HAS_AI, 'ai addon not installed')
+class TestSubagentModelInheritance(unittest.TestCase):
+	"""A subagent inherits the parent's ACTIVE model; on the fallback it has no fallback of its own."""
+
+	def _child_opts(self, **ctx_fields):
+		"""Spawn one run_subagent call and return the run_opts the child runner was built with."""
+		from unittest.mock import MagicMock
+		call = Call("run_subagent", {'objective': 'x', 'targets': ['10.0.0.5'], 'description': 'd'}, id='call_1')
+		ctx = ActionContext(targets=['10.0.0.5'], model='main', permission_engine=_engine(), backend=_Backend(),
+		                    context={}, budget=Budget(), **ctx_fields)
+		self.assertIsNone(_check(call, ctx))
+		child = MagicMock(reports_folder=None)
+		child.__iter__.return_value = iter([])
+		task_cls = MagicMock(return_value=child, **{"get_task_class.side_effect": Task.get_task_class})
+		with patch.object(runners, 'Task', task_cls), patch.object(subagent, '_evidence', return_value=""):
+			list(TOOLS_BY_NAME['run_subagent'].run(call, ctx))
+		return task_cls.call_args[1]['run_opts']
+
+	def test_on_the_main_model_the_child_inherits_it_and_the_parents_fallback(self):
+		opts = self._child_opts(fallback_model='fb')
+		self.assertEqual((opts['model'], opts['fallback_model']), ('main', 'fb'))
+
+	def test_on_the_fallback_the_child_runs_there_with_no_further_fallback(self):
+		# The parent is on its fallback: the child starts there too, and the main model already declined
+		# this work, so the child has nothing left to fall back to.
+		opts = self._child_opts(fallback_model='fb', model_override='fb', override_reason='refused')
+		self.assertEqual((opts['model'], opts['fallback_model']), ('fb', ''))
+
+
 if __name__ == '__main__':
 	unittest.main()

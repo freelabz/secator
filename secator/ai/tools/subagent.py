@@ -108,7 +108,7 @@ def blocked_handback(ctx):
 		"declaring them (run_subagent `commands` / `targets`), or do that work yourself.")
 	content = "\n".join(parts)
 	ctx.history.add_assistant(ctx.encryptor.encrypt(content))
-	return Ai(content=content, ai_type="response", mode=ctx.mode, model=ctx.model, summary=True, extra_data={
+	return Ai(content=content, ai_type="response", mode=ctx.mode, model=ctx.active_model, summary=True, extra_data={
 		"blocked_unapproved": list(ctx.blocked["unapproved"]), "blocked_denied": list(ctx.blocked["denied"])})
 
 
@@ -246,9 +246,14 @@ class RunSubagent(BaseTool):
 			child.opts = opts = {
 				"prompt": build_subagent_prompt(objective, targets, _evidence(ctx, targets)),
 				"mode": call.state["mode"], "subagent": True, "interactive": False}
-			# The child runs on the parent's model and credentials, whatever it was told.
-			opts.update({
-				key: value for key in ("model", "fallback_model", "api_key", "api_base") if (value := getattr(ctx, key))})
+			# The child runs on the parent's ACTIVE model and credentials, whatever it was told: while the parent
+			# is on its fallback the child starts there too. On the fallback it has nothing further to fall back
+			# to (the main model already declined this work), so its own fallback is cleared.
+			opts["model"] = ctx.active_model
+			opts["fallback_model"] = "" if ctx.model_override else ctx.fallback_model
+			for key in ("api_key", "api_base"):
+				if value := getattr(ctx, key):
+					opts[key] = value
 			opts["sensitive"] = ctx.encryptor.enabled
 			if ctx.encryptor.enabled:
 				opts.update(prompt=ctx.encryptor.encrypt_known(opts["prompt"]), pii_map=dict(ctx.encryptor.pii_map))

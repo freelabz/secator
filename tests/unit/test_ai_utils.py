@@ -362,15 +362,15 @@ ECHOED_5XX = "upstream error on body.messages: 'runs in a fresh context window'"
 	(("ContextWindowExceededError", "context_length_exceeded"), "overflow", "ContextWindowExceededError: ", 1),
 	# a prompt over the window reported as a server error is not retried either
 	(("InternalServerError", OVERFLOW_5XX), "overflow", "ContextWindowExceededError: ", 1),
-	# a server error that only echoes prompt text is a server error
-	(("InternalServerError", ECHOED_5XX), "error", "InternalServerError: ", 3),
-	(("InternalServerError", "boom"), "error", "InternalServerError: ", 3),
-	(("ServiceUnavailableError", "overloaded"), "error", "ServiceUnavailableError: ", 3),
+	# a server error that only echoes prompt text is the model being unavailable (retried, then failover/ask)
+	(("InternalServerError", ECHOED_5XX), "unavailable", "InternalServerError: ", 3),
+	(("InternalServerError", "boom"), "unavailable", "InternalServerError: ", 3),
+	(("ServiceUnavailableError", "overloaded"), "unavailable", "ServiceUnavailableError: ", 3),
 	(("RateLimitError", "rate limited"), "rate_limit", "rate limited", 3),
 	(("APIConnectionError", "all connection attempts failed"), "connection", "all connection attempts failed", 3),
 	(("InternalServerError", "Connection error."), "connection", "Connection error.", 3),
-	# a request that hangs is cut by the request timeout and retried, then ends the run with an error
-	(("Timeout", "Request timed out"), "error", "Timeout: ", 3),
+	# a request that hangs is cut by the request timeout and retried, then the model is unavailable
+	(("Timeout", "Request timed out"), "unavailable", "Timeout: ", 3),
 	(("AuthenticationError", "401 invalid key"), "auth", "401 invalid key", 1),
 	# the call/result pairing of a request is repaired before it is sent: a 400 about it has nothing left to fix
 	(("BadRequestError", "tool_use ids were found without tool_result blocks"), "error", "BadRequestError: ", 1),
@@ -397,6 +397,51 @@ def test_any_other_exception_is_an_error_reply(completion):
 	completion.side_effect = KeyError("choices")
 	reply, waits = _call()
 	assert (reply.stop, reply.error, waits) == ("error", "KeyError: 'choices'", [])
+
+
+# --- content block: a safety/cybersecurity refusal that re-sending would only hit again -------------------
+
+BLOCK_MSG = "This content was flagged for possible cybersecurity risk."
+
+
+@pytest.mark.parametrize("cls", ["BadRequestError", "InternalServerError", "ServiceUnavailableError"])
+def test_a_content_block_is_its_own_class_and_is_not_retried(completion, cls):
+	"""However the provider wraps it, a flagged/blocked message fails over at once: `blocked`, no retries."""
+	completion.side_effect = _error(cls, BLOCK_MSG)
+	reply, waits = _call()
+	assert (reply.stop, reply.tool_calls, waits) == ("blocked", [], [])
+	assert BLOCK_MSG in reply.error
+	assert completion.call_count == 1  # re-sending the same content just gets blocked again
+
+
+@pytest.mark.parametrize("message, blocked", [
+	("This content was flagged for possible cybersecurity risk.", True),
+	("Request blocked by the safety classifier", True),
+	("Response blocked for policy reasons", True),
+	("blocking this request (content policy)", True),
+	("a safeguard stopped this request", True),
+	# a bare "block"/"blocks" in unrelated text is NOT a content block (echoed prompt / tool-result errors)
+	("tool_use ids were found without tool_result blocks", False),
+	("upstream error on body.messages: 'inspect a code block'", False),
+	("rate limited", False),
+])
+def test_content_block_matches_whole_words_only(message, blocked):
+	from secator.ai.llm import _is_content_block
+	assert _is_content_block(message) is blocked
+
+
+def test_an_unknown_model_is_unavailable(completion):
+	"""A NotFoundError (unknown/retired model or a route that does not serve it) is the model being unavailable."""
+	completion.side_effect = _error("NotFoundError", "model not found")
+	reply, waits = _call()
+	assert (reply.stop, waits) == ("unavailable", []) and "NotFoundError: " in reply.error
+
+
+def test_a_window_overflow_that_mentions_a_blocked_word_stays_overflow(completion):
+	"""An explicit context-window error still drives trimming even if its message mentions a flagged/blocked word."""
+	completion.side_effect = _error("ContextWindowExceededError", "prompt flagged as too long for the window")
+	reply, _ = _call()
+	assert reply.stop == "overflow"
 
 
 @pytest.mark.parametrize("headers, expected", [

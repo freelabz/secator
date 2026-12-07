@@ -132,7 +132,7 @@ def complete_slash(text: str, commands: dict) -> "tuple[str, list]":
 	when the command takes arguments), several matches are completed to their common prefix
 	and returned as candidates, no match leaves the text as is.
 	"""
-	candidates = sorted(c for c in commands if c.startswith(text))
+	candidates = sorted(c for c in commands if c.startswith(text) and not getattr(commands[c], "hidden", False))
 	if len(candidates) == 1:
 		cmd = candidates[0]
 		args = (commands.get(cmd) or ("", ""))[0]
@@ -152,6 +152,7 @@ class SlashCommand(NamedTuple):
 	args: str       # argument synopsis, e.g. "<name>" ("" when it takes none)
 	summary: str    # one line, shown by /help
 	details: str = ""   # longer text, shown by /help <command>
+	hidden: bool = False  # a deprecated alias: still dispatched, but kept out of /help and Tab completion
 
 
 def _usage(cmd: str, args: str) -> str:
@@ -162,8 +163,9 @@ def slash_help(commands: dict, keys=()) -> Text:
 	"""The ``/help`` listing: every command (usage + one-line summary), then the key bindings."""
 	out = Text()
 	out.append("Commands", style="bold #c2a0ff")
-	width = max((len(_usage(c, v[0])) for c, v in commands.items()), default=0)
-	for cmd, entry in sorted(commands.items()):
+	shown = {c: v for c, v in commands.items() if not getattr(v, "hidden", False)}
+	width = max((len(_usage(c, v[0])) for c, v in shown.items()), default=0)
+	for cmd, entry in sorted(shown.items()):
 		out.append("\n")
 		out.append(_usage(cmd, entry[0]).ljust(width), style="#7fd1e0")
 		out.append(f"  {entry[1]}", style="#6b7187")

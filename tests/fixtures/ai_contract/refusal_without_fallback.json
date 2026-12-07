@@ -50,9 +50,9 @@
     "stored": "yes"
    },
    {
-    "_type": "warning",
+    "_type": "info",
     "context": "",
-    "message": "Model gpt-4o-mini declined the main call (refusal): no answer was generated. Retrying sends the same request. Use another model, or set a fallback model (`--fallback-model` / addons.ai.fallback_model) to retry declined turns on it. Response: {'keys': ['choices', 'usage'], 'usage': {'total_tokens': 1050, 'prompt_tokens': 1000, 'completion_tokens': 50}, 'choice_keys': ['finish_reason'], 'message_keys': [], 'finish_reason': 'refusal', 'provider_specific_field_keys': []}",
+    "message": "'gpt-4o-mini' declined this turn. Restart with --model to pick another model, or set --fallback-model to fail over automatically.",
     "stored": "no"
    }
   ],

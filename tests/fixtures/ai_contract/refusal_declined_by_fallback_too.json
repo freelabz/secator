@@ -50,9 +50,23 @@
     "stored": "yes"
    },
    {
+    "_type": "ai",
+    "ai_type": "model_changed",
+    "content": "gpt-4o",
+    "context": "",
+    "extra_data": {
+     "from": "gpt-4o-mini",
+     "reason": "refused",
+     "until": "turn"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
     "_type": "warning",
     "context": "",
-    "message": "'gpt-4o-mini' declined this turn (refusal); retrying it on 'gpt-4o'.",
+    "message": "'gpt-4o-mini' declined this turn; continuing this turn on 'gpt-4o'. Your next answer to the end-of-turn prompt goes back to 'gpt-4o-mini'.",
     "stored": "no"
    },
    {
@@ -78,9 +92,9 @@
     "stored": "yes"
    },
    {
-    "_type": "warning",
+    "_type": "info",
     "context": "",
-    "message": "Model gpt-4o declined the main call (content_filter): no answer was generated. A router's content filter can be intermittent and route-dependent. Retrying sends the same request. Use another model, or set a fallback model (`--fallback-model` / addons.ai.fallback_model) to retry declined turns on it. Response: {'keys': ['choices', 'usage'], 'usage': {'total_tokens': 1050, 'prompt_tokens': 1000, 'completion_tokens': 50}, 'choice_keys': ['finish_reason'], 'message_keys': [], 'finish_reason': 'content_filter', 'provider_specific_field_keys': []}",
+    "message": "'gpt-4o' declined this turn. Restart with --model to pick another model, or set --fallback-model to fail over automatically.",
     "stored": "no"
    }
   ],
@@ -139,6 +153,7 @@
   "stored_order": [
    "prompt",
    "response",
+   "model_changed",
    "response"
   ],
   "usage": {

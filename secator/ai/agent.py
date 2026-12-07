@@ -113,7 +113,6 @@ class Run(ActionContext):
 	calls: list = field(default_factory=list)     # tool calls of the last reply
 	stop: Any = None              # `stopped` doc of a `stop` call: the end of the turn, and its prompt
 	question: str = ""            # text the turn ended on, put back to the user
-	model_once: str = ""          # model of the next call only (the fallback after a refusal)
 	compact: bool = False         # the user asked for a compaction
 	compact_failed: int = 0       # tokens of the history when its summary last failed
 	resumed: bool = False         # the conversation was read back from the store
@@ -135,7 +134,8 @@ class Agent:
 			State.TOOLS: self.tools, State.SETTLE: self.settle, State.WAIT: self.wait}
 		self.replies = {
 			"tools": self._on_tools, "end": self._on_text, "length": self._on_text, "refusal": self._on_refusal,
-			"overflow": self._on_overflow, "rate_limit": self._on_rate_limit, **dict.fromkeys(FAILURES, self._on_failure)}
+			"overflow": self._on_overflow, "rate_limit": self._on_rate_limit, "blocked": self._on_blocked,
+			"unavailable": self._on_unavailable, **dict.fromkeys(FAILURES, self._on_failure)}
 
 	# --- driver ---------------------------------------------------------------------------------------------
 
@@ -316,7 +316,7 @@ class Agent:
 		ctx.compact = False
 		if ctx.subagent:
 			yield Ai(content='', ai_type="token_usage", extra_data={
-				"tokens": ctx.history.count_tokens(ctx.model), "context_window": get_context_window(ctx.model)})
+				"tokens": ctx.history.count_tokens(ctx.active_model), "context_window": get_context_window(ctx.active_model)})
 		self._save_map()
 		self.frontend.save()  # every step, not only at the end of a turn: a run killed mid-turn resumes from here
 		self.frontend.report()
@@ -355,20 +355,20 @@ class Agent:
 
 	def _compact(self, force=False):
 		"""Shrink the history when it nears the window, or when the user asks."""
-		ctx, history = self.ctx, self.ctx.history
-		if not (force or history.should_compact(ctx.model)):
+		ctx, history, model = self.ctx, self.ctx.history, self.ctx.active_model
+		if not (force or history.should_compact(model)):
 			return
-		old = history.count_tokens(ctx.model)
+		old = history.count_tokens(model)
 		if not force and old < ctx.compact_failed * RECOMPACT_GROWTH:  # each attempt is a billed model call
 			return
 		status = f"[bold orange3]Compacting chat history...[/] [gray42] • {format_token_count(old, icon='arrow_up')}[/]"
 		with self.frontend.status(status):
 			summary, kept, error = history.compact(
-				ctx.model, lambda prompt: self._side(prompt, ctx.model, "compaction"), force=force, window=ctx.window)
+				model, lambda prompt: self._side(prompt, model, "compaction"), force=force, window=ctx.window)
 		ctx.compact_failed = old if error else 0
 		if error:
 			yield Warning(message=f"The chat history could not be summarised ({error}): going on without a summary.")
-		new = history.count_tokens(ctx.model)
+		new = history.count_tokens(model)
 		if summary or new < old:
 			yield Ai(
 				content=f"Chat history compacted: {old} -> {new} estimated tokens", ai_type="chat_compacted",
@@ -419,10 +419,11 @@ class Agent:
 
 	def model(self):
 		ctx = self.ctx
+		model = ctx.active_model
 		messages = self._with_jobs(ctx.history.to_messages(ctx.window))
-		by_role = ctx.history.count_tokens_by_role(ctx.model)
-		status = format_llm_status(by_role["total"], get_context_window(ctx.model), by_role, model=ctx.model)
-		model, ctx.model_once = ctx.model_once or ctx.model, ""
+		by_role = ctx.history.count_tokens_by_role(model)
+		status = format_llm_status(
+			by_role["total"], get_context_window(model), by_role, model=model, fallback=bool(ctx.model_override))
 		with self.frontend.status(status):
 			reply = call_llm(
 				messages, model, ctx.temperature, ctx.api_base, ctx.api_key, tools=ctx.schemas, wait=self.pause,
@@ -493,19 +494,71 @@ class Agent:
 		return State.PREPARE
 
 	def _on_refusal(self, reply):
-		"""A declined call is billed and shown; it is tried once on the fallback model, else the user is asked."""
+		"""A declined call is billed and shown; the whole turn switches to the fallback, else the user is asked."""
 		ctx = self.ctx
 		category = reply.category or "refusal"
 		yield self._response(reply, f"'{reply.model}' declined this turn ({category}).")
-		fallback = ctx.fallback_model
-		# A refusal to show reasoning is about the request, not the model.
-		if fallback and fallback != reply.model and reply.model == ctx.model and category != "reasoning_extraction":
-			yield Warning(message=f"'{reply.model}' declined this turn ({category}); retrying it on '{fallback}'.")
-			ctx.model_once = fallback
+		# A refusal to show reasoning is about the request, not the model, so it never switches.
+		if category != "reasoning_extraction" and (yield from self._failover(reply, "refused")):
 			return State.MODEL
-		yield Warning(message=reply.error)
+		yield from self._settle_with_hint(reply)
 		ctx.stop, ctx.question = None, ""
 		return State.SETTLE
+
+	def _on_blocked(self, reply):
+		"""A provider content block: re-sending is pointless, so switch to the fallback at once, else ask or fail."""
+		return (yield from self._unusable(reply, "blocked"))
+
+	def _on_unavailable(self, reply):
+		"""The model cannot serve this turn (unknown/retired, 5xx, overloaded, timeout): switch, else ask or fail."""
+		return (yield from self._unusable(reply, "unavailable"))
+
+	def _unusable(self, reply, reason):
+		ctx = self.ctx
+		if reply.usage:  # a response that is not a chat completion is still billed
+			yield self._usage(reply, "main")
+		if (yield from self._failover(reply, reason)):
+			return State.MODEL
+		# No usable fallback: an interactive run asks (it must not fail silently); otherwise it ends as it did before.
+		if not self.frontend.interactive:
+			for text in FAILURES["error"]:
+				yield Error(message=text.format(model=reply.model, error=reply.error))
+			return State.FAILED
+		yield from self._settle_with_hint(reply, unavailable=reason != "blocked")
+		ctx.stop, ctx.question = None, ""
+		return State.SETTLE
+
+	def _failover(self, reply, reason):
+		"""Switch the rest of this turn to the fallback model when one is usable; whether it switched.
+
+		A usable fallback is configured, differs from the model that just failed, and is not already in use
+		(so a fallback that also fails does not loop). The switch is a persisted ``model_changed`` marker plus
+		one notice; it lasts until the next user turn clears it.
+		"""
+		ctx = self.ctx
+		fallback = ctx.fallback_model
+		if ctx.model_override or not fallback or fallback == reply.model:
+			return False
+		ctx.model_override, ctx.override_reason = fallback, reason
+		ctx.history.model = fallback  # trim and count against the fallback's window from the first request
+		yield Ai(content=fallback, ai_type="model_changed", extra_data={
+			"from": reply.model, "reason": reason, "until": "turn"})
+		why = "is unavailable right now" if reason == "unavailable" else (
+			"was content-blocked" if reason == "blocked" else "declined this turn")
+		yield Warning(message=(
+			f"'{reply.model}' {why}; continuing this turn on '{fallback}'. "
+			f"Your next answer to the end-of-turn prompt goes back to '{reply.model}'."))
+		return True
+
+	def _settle_with_hint(self, reply, unavailable=False):
+		"""No usable fallback: end the turn with a short, actionable hint instead of a silent stop."""
+		ctx = self.ctx
+		why = f"'{reply.model}' is unavailable right now" if unavailable else f"'{reply.model}' declined this turn"
+		can_fallback = ctx.fallback_model and ctx.fallback_model != reply.model and not ctx.model_override
+		hint = (f"Use /fallback to switch to '{ctx.fallback_model}', or restart with --model to pick another model."
+		        if can_fallback else
+		        "Restart with --model to pick another model, or set --fallback-model to fail over automatically.")
+		yield Info(message=f"{why}. {hint}")
 
 	def _on_overflow(self, reply):
 		"""The provider's window is smaller than the one the history is trimmed to: send three quarters of it,
@@ -514,10 +567,10 @@ class Agent:
 		if not ctx.budget.grant("overflow"):
 			yield Error(message=reply.error)
 			return State.FAILED
-		sent = min(ctx.history.count_tokens(ctx.model), ctx.history._trim_budget(ctx.window))
+		sent = min(ctx.history.count_tokens(ctx.active_model), ctx.history._trim_budget(ctx.window))
 		ctx.window = int(sent * 0.75)
 		yield Warning(message=(
-			f"Prompt over the context window of '{ctx.model}': retrying with history compacted or trimmed "
+			f"Prompt over the context window of '{ctx.active_model}': retrying with history compacted or trimmed "
 			f"to {ctx.window} tokens."))
 		yield from self._compact(force=True)
 		return State.MODEL
@@ -546,7 +599,7 @@ class Agent:
 
 	def tools(self):
 		ctx = self.ctx
-		ctx.result_budget = ctx.history.get_action_budget(ctx.model)
+		ctx.result_budget = ctx.history.get_action_budget(ctx.active_model)
 		ctx.stop = None
 		self._save_map()     # the reply's placeholders are stored before the history that references them
 		self.frontend.save()  # the reply that asked for the calls outlives a run killed while they run
@@ -628,8 +681,8 @@ class Agent:
 		if answer.compact:
 			yield from self._compact(force=True)
 			return State.WAIT
-		if answer.retry_fallback:
-			return (yield from self._retry_fallback())
+		if answer.fallback:
+			return (yield from self._fallback())
 		ctx.stop, ctx.question = None, ""  # asked: whatever ends the next turn is a new question
 		text = ctx.encryptor.decrypt(answer.text).strip().casefold()
 		if answer.text == DISMISS_ANSWER or not text:  # nothing was said: it is never a message
@@ -645,6 +698,11 @@ class Agent:
 			yield Warning(message=f"Stopping: this run was extended {LIMITS['extension']} times. Start it again to go on.")
 			return State.DONE
 		ctx.budget.clear("nudge")
+		if ctx.model_override:  # a new user turn ends the fallback: the next call is back on the model they chose
+			yield Ai(content=ctx.model, ai_type="model_changed", extra_data={
+				"from": ctx.model_override, "reason": "cleared", "until": "turn"})
+			ctx.model_override, ctx.override_reason = "", ""
+			ctx.history.model = ctx.model  # trim and count against the chosen model's window again
 		previous, ctx.prompt = (ctx.mode, ctx.mode_is_auto), answer.text
 		turn = self._user_turn(answer.text, content=answer.text)
 		if answer.mode or ctx.mode_is_auto:
@@ -657,20 +715,28 @@ class Agent:
 			yield Ai(content=ctx.mode, ai_type="mode_changed")
 		return State.PREPARE
 
-	def _retry_fallback(self):
-		"""The last turn again on the fallback model, without the declined text reply and the nudges after it."""
+	def _fallback(self):
+		"""``/fallback``: re-run the last turn on the fallback model, dropping the declined reply and the nudges
+		after it. The fallback stays on for the whole re-run turn; the next user turn goes back to the model."""
 		ctx = self.ctx
 		fallback, history, nudge = ctx.fallback_model, ctx.history.messages, ctx.encryptor.encrypt(NUDGE)
+		if ctx.model_override:  # already on the fallback for this turn: nothing to re-run, no extra cost
+			yield Info(message=f"Already on '{ctx.model_override}' for this turn; your next message goes back to '{ctx.model}'.")
+			return State.WAIT
 		if not fallback or not any(m["role"] == "assistant" for m in history):
 			yield Warning(message=(
-				"No turn to retry yet." if fallback else
-				"No fallback model to retry on: set `--fallback-model` or addons.ai.fallback_model."))
+				"Nothing to retry yet: /fallback re-runs the last turn on the fallback model." if fallback else
+				"No fallback model set: use --fallback-model or `secator config set addons.ai.fallback_model <model>`."))
 			return State.WAIT
 		while (history[-1]["role"] == "user" and history[-1].get("content") == nudge
 		       or history[-1]["role"] == "assistant" and "tool_calls" not in history[-1]):
 			history.pop()
-		yield Warning(message=f"Retrying the last turn on '{fallback}'.")
-		ctx.stop, ctx.question, ctx.model_once = None, "", fallback
+		yield Ai(content=fallback, ai_type="model_changed", extra_data={
+			"from": ctx.model, "reason": "user", "until": "turn"})
+		yield Warning(message=f"Retrying the last turn on '{fallback}' for the rest of this turn.")
+		ctx.stop, ctx.question = None, ""
+		ctx.model_override, ctx.override_reason = fallback, "user"
+		ctx.history.model = fallback  # trim and count against the fallback's window
 		ctx.budget.clear("nudge")
 		return State.MODEL
 

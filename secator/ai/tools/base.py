@@ -189,6 +189,8 @@ class ActionContext:
 	api_key: str = ""
 	api_base: str = ""
 	fallback_model: str = ""
+	model_override: str = ""      # the model this turn talks to: the fallback, set by a failover or /fallback
+	override_reason: str = ""     # why the override is on: refused | blocked | unavailable | user
 	encryptor: Any = field(default_factory=NullEncryptor)
 	dry_run: bool = False
 	verbose: bool = False
@@ -219,6 +221,11 @@ class ActionContext:
 	unapproved_streak: int = 0    # subagent: denials in a row that nobody could approve
 	blocked: Dict = field(default_factory=lambda: {"unapproved": {}, "denied": {}}, repr=False)
 	_query_engine: Any = field(default=None, repr=False)
+
+	@property
+	def active_model(self):
+		"""The model this turn talks to: the override (the fallback) while one is on, else the model the user chose."""
+		return self.model_override or self.model
 
 	def __post_init__(self):
 		if self.permission_engine is None:  # a context built by hand is checked like any run, with the default rules
