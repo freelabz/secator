@@ -2,6 +2,7 @@ import unittest
 from rich.text import Text
 from secator.output_types import Vulnerability
 from secator.output_types.error import Error
+from secator.output_types.info import Info
 from secator.output_types.warning import Warning
 from secator.utils import rich_escape
 
@@ -174,6 +175,60 @@ class TestWarningRich(unittest.TestCase):
 		warn = Warning(message='[bold]careful[/] now')
 		assert warn.message == 'careful now'
 		assert Text.from_markup(warn.__rich__()).spans[-1].style == 'bold'
+
+	def test_warning_renders_yellow_tag_and_message(self):
+		# A warning reads yellow for both the WRN tag and the message (typical terminal look).
+		warn = Warning(message='watch out')
+		text = Text.from_markup(warn.__rich__())
+		tag_span = text.spans[0]
+		assert text.plain[tag_span.start:tag_span.end] == 'WRN'
+		assert 'yellow' in str(tag_span.style)
+		# the message span is also yellow
+		msg_styles = [str(s.style) for s in text.spans if text.plain[s.start:s.end] == 'watch out']
+		assert any('yellow' in s for s in msg_styles)
+
+	def test_warning_trailing_backslash_no_leaked_close_tag(self):
+		# A message ending in a backslash must not leak a literal '[/]' (the backslash would
+		# escape the '[' of a trailing close tag): the style is left open to end-of-line.
+		warn = Warning(message='regex ending ' + chr(92))
+		plain = Text.from_markup(warn.__rich__()).plain
+		assert '[/]' not in plain
+		assert plain == '[WRN] regex ending ' + chr(92)
+
+
+class TestInfoRich(unittest.TestCase):
+
+	def test_info_renders_grey_tag_and_message(self):
+		# An info line reads grey/dim for both the INF tag and the message.
+		info = Info(message='Loaded 3 targets')
+		text = Text.from_markup(info.__rich__())
+		assert text.plain == '[INF] Loaded 3 targets'
+		# every styled span is dim (grey); the old blue tag is gone
+		styles = [str(s.style) for s in text.spans]
+		assert styles and all('dim' in s for s in styles)
+		assert not any('blue' in s for s in styles)
+
+	def test_info_trailing_backslash_no_leaked_close_tag(self):
+		# A message ending in a backslash must not leak a literal '[/]': the style is left
+		# open to end-of-line rather than closed with a trailing tag the backslash escapes.
+		info = Info(message='drive D:' + chr(92))
+		plain = Text.from_markup(info.__rich__()).plain
+		assert '[/]' not in plain
+		assert plain == '[INF] drive D:' + chr(92)
+
+	def test_info_not_markup_rendered_literally(self):
+		# A message that is not valid markup (a stray '[/]' or an unknown style) is shown
+		# literally rather than swallowed by the surrounding [dim] style or crashing render.
+		for text in [t for t in NOT_MARKUP if t != '[bold]']:   # '[bold]' is valid markup: applied
+			info = Info(message=f'got {text}')
+			assert info.message == f'got {text}'   # the stored message is never mutated
+			assert Text.from_markup(info.__rich__()).plain == f'[INF] got {text}'
+
+	def test_info_keeps_valid_markup(self):
+		info = Info(message='[bold]careful[/] now')
+		text = Text.from_markup(info.__rich__())
+		assert text.plain == '[INF] careful now'
+		assert any('bold' in str(s.style) for s in text.spans)
 
 
 class TestRichEscape(unittest.TestCase):
