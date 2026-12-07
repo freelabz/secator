@@ -157,7 +157,8 @@ class TestRunEndStoreFinalization(_StoreTestBase):
 		from secator.output_types import Url
 		mod = importlib.import_module('secator.tasks.httpx')
 		(self.tmp / 'run').mkdir(exist_ok=True)
-		with mock.patch.object(Runner, 'run_hooks', _passthrough_hooks):
+		with mock.patch.object(Runner, 'run_hooks', _passthrough_hooks), \
+				mock.patch.object(Runner, '_item_hooks', lambda self, phase, items: items):
 			task = mod.httpx(['http://localhost'], reports_folder=str(self.tmp / 'run'),
 				context={'drivers': ['json'], 'workspace_id': 'ws'})
 		url = Url(url='http://localhost/a', _context={'workspace_id': 'ws'})
@@ -190,7 +191,8 @@ class TestRunEndStoreFinalization(_StoreTestBase):
 		from secator.hooks import json as json_driver
 		mod = importlib.import_module('secator.tasks.httpx')
 		(self.tmp / 'run').mkdir(exist_ok=True)
-		with mock.patch.object(Runner, 'run_hooks', _passthrough_hooks):
+		with mock.patch.object(Runner, 'run_hooks', _passthrough_hooks), \
+				mock.patch.object(Runner, '_item_hooks', lambda self, phase, items: items):
 			task = mod.httpx(['http://localhost'], reports_folder=str(self.tmp / 'run'),
 				context={'drivers': ['json'], 'workspace_id': 'ws'}, **opts)
 		json_driver.update_runner(task)

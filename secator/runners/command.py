@@ -2,7 +2,6 @@ import copy
 import getpass
 import logging
 import os
-import queue
 import re
 import shlex
 import shutil
@@ -10,6 +9,7 @@ import signal
 import subprocess
 import sys
 import threading
+from contextlib import nullcontext
 
 from time import time
 
@@ -253,7 +253,6 @@ class Command(Runner):
 		# Monitor thread (lazy initialization)
 		self.monitor_thread = None
 		self.monitor_stop_event = None
-		self.monitor_queue = None
 		self.process_start_time = None
 		# self.retry_count = 0  # TODO: remove this
 
@@ -290,8 +289,6 @@ class Command(Runner):
 		"""Initialize monitor thread objects when needed (lazy initialization)."""
 		if self.monitor_stop_event is None:
 			self.monitor_stop_event = threading.Event()
-		if self.monitor_queue is None:
-			self.monitor_queue = queue.Queue()
 
 	def toDict(self):
 		res = super().toDict()
@@ -632,7 +629,6 @@ class Command(Runner):
 				if not line:
 					break
 				yield from self.process_line(line)
-				yield from self.process_monitor_queue()
 
 			# Run hooks after cmd has completed successfully
 			result = self.run_hooks('on_cmd_done', sub='end')
@@ -689,17 +685,6 @@ class Command(Runner):
 			if isinstance(sub, str):
 				yield from self.run_item_loaders(sub)
 
-	def process_monitor_queue(self):
-		"""Process and yield any queued items from monitor thread."""
-		if self.monitor_queue is None:
-			return
-		while not self.monitor_queue.empty():
-			try:
-				monitor_item = self.monitor_queue.get_nowait()
-				yield monitor_item
-			except queue.Empty:
-				break
-
 	def print_description(self):
 		"""Print description"""
 		if self.sync and not self.has_children and self.caller and self.description and self.print_cmd:
@@ -744,6 +729,10 @@ class Command(Runner):
 		else:
 			error = Error.from_exception(exc)
 		yield error
+
+	def stop(self, force=False):
+		super().stop(force)
+		self.stop_process(sig=signal.SIGKILL if force else signal.SIGINT)
 
 	def stop_process(self, exit_ok=False, sig=signal.SIGINT):
 		"""Sends signal to running process, if any.
@@ -805,8 +794,7 @@ class Command(Runner):
 				if (current_time - last_stats_time) >= CONFIG.runners.stat_update_frequency:
 					stats_items = list(self._collect_stats(procs))
 					for stat_item in stats_items:
-						if self.monitor_queue is not None:
-							self.monitor_queue.put(stat_item)
+						self.add_result(stat_item)
 					last_stats_time = current_time
 
 					# Check memory usage from collected stats
@@ -814,8 +802,7 @@ class Command(Runner):
 						total_mem = sum(stat_item.memory for stat_item in stats_items)
 						if total_mem > self.memory_limit_mb:
 							warning = Warning(message=f'Memory limit {self.memory_limit_mb}MB exceeded (actual: {total_mem:.2f}MB)')
-							if self.monitor_queue is not None:
-								self.monitor_queue.put(warning)
+							self.add_result(warning)
 							self.stop_process(exit_ok=True, sig=signal.SIGTERM)
 							break
 
@@ -825,8 +812,7 @@ class Command(Runner):
 					elapsed_time = current_time - self.process_start_time
 					if elapsed_time > max_timeout:
 						warning = Warning(message=f'Task timeout {max_timeout}s exceeded: incomplete results saved')
-						if self.monitor_queue is not None:
-							self.monitor_queue.put(warning)
+						self.add_result(warning)
 						self.timed_out = True
 						self.stop_process(exit_ok=True, sig=signal.SIGTERM)
 						break
@@ -835,7 +821,7 @@ class Command(Runner):
 				# TODO: remove this
 				# if CONFIG.celery.task_max_retries and self.retry_count >= CONFIG.celery.task_max_retries:
 				# 	warning = Warning(message=f'Max retries {CONFIG.celery.task_max_retries} exceeded (actual: {self.retry_count})')
-				# 	self.monitor_queue.put(warning)
+				# 	self.add_result(warning)
 				# 	self.stop_process(exit_ok=False, sig=signal.SIGTERM)
 				# 	break
 
@@ -846,8 +832,7 @@ class Command(Runner):
 			except Exception as e:
 				self.debug(f'Monitor thread error: {e}', sub='monitor')
 				warning = Warning(message=f'Monitor thread error: {e}')
-				if self.monitor_queue is not None:
-					self.monitor_queue.put(warning)
+				self.add_result(warning)
 				break
 
 			# Sleep before the next check. Stats are gated to stat_update_frequency above, so a
@@ -1036,8 +1021,6 @@ class Command(Runner):
 		Returns:
 			tuple: (sudo password, error).
 		"""
-		global _SUDO_PASSWORD_CACHE
-		sudo_password = None
 
 		# Check if sudo is required by the command
 		if not re.search(r'\bsudo\b', command):
@@ -1082,39 +1065,43 @@ class Command(Runner):
 		with _SUDO_PROMPT_LOCK:
 			if _SUDO_PASSWORD_CACHE is not None:  # another task prompted while we waited
 				return _SUDO_PASSWORD_CACHE, None
-			self._print('[bold red]Please enter sudo password to continue.[/]', rich=True)
-			for _ in range(3):
-				user = getpass.getuser()
-				self._print(rf'\[sudo] password for {user}: ▌', rich=True)
-				try:
-					sudo_password = getpass.getpass()
-				except (EOFError, ValueError, OSError):
-					# has_tty can disagree with the real stdin (closed / redirected under Celery or
-					# gevent, dumb terminals): getpass then blows up on termios / a closed stream.
-					# Degrade to the same graceful error as the no-TTY case instead of crashing.
-					error = (
-						'Sudo password required but no usable TTY (non-interactive mode). '
-						'Retry without sudo-requiring options (e.g. use nmap -sT instead of -sS), '
-						'or configure passwordless sudo.'
-					)
-					return -1, error
-				result = subprocess.run(
-					['sudo', '-S', '-p', '', 'true'],
-					input=sudo_password + '\n',
-					text=True,
-					capture_output=True,
+			return self.ask(self._read_sudo_password)
+
+	def _read_sudo_password(self):
+		"""Prompt for the sudo password, up to 3 times. Returns (password, error)."""
+		global _SUDO_PASSWORD_CACHE
+		self._print('[bold red]Please enter sudo password to continue.[/]', rich=True)
+		for _ in range(3):
+			user = getpass.getuser()
+			self._print(rf'\[sudo] password for {user}: ▌', rich=True)
+			try:
+				sudo_password = getpass.getpass()
+			except (EOFError, ValueError, OSError):
+				# has_tty can disagree with the real stdin (closed / redirected under Celery or
+				# gevent, dumb terminals): getpass then blows up on termios / a closed stream.
+				# Degrade to the same graceful error as the no-TTY case instead of crashing.
+				error = (
+					'Sudo password required but no usable TTY (non-interactive mode). '
+					'Retry without sudo-requiring options (e.g. use nmap -sT instead of -sS), '
+					'or configure passwordless sudo.'
 				)
-				if result.returncode == 0:
-					_SUDO_PASSWORD_CACHE = sudo_password
-					return sudo_password, None  # Password is correct
-				self._print('Sorry, try again.')
-			error = 'Sudo password verification failed after 3 attempts.'
-			return -1, error
+				return -1, error
+			result = subprocess.run(
+				['sudo', '-S', '-p', '', 'true'],
+				input=sudo_password + '\n',
+				text=True,
+				capture_output=True,
+			)
+			if result.returncode == 0:
+				_SUDO_PASSWORD_CACHE = sudo_password
+				return sudo_password, None  # Password is correct
+			self._print('Sorry, try again.')
+		error = 'Sudo password verification failed after 3 attempts.'
+		return -1, error
 
 	def _wait_for_end(self):
 		"""Wait for process to finish and process output and return code."""
 		self._stop_monitor_thread()
-		yield from self.process_monitor_queue()
 		if not self.process:
 			return
 		for line in self.process.stdout.readlines():
@@ -1123,7 +1110,9 @@ class Command(Runner):
 		self.return_code = 0 if self.exit_ok else self.process.returncode
 		self.process.stdout.close()
 		self.return_code = 0 if self.ignore_return_code else self.return_code
-		self.output = self.output.rstrip()
+		pipeline = getattr(self, '_pipeline', None)
+		with pipeline.lock if pipeline else nullcontext():  # the pipeline thread appends to the output too
+			self.output = self.output.rstrip()
 		self.killed = self.return_code == -2 or self.killed
 		self.debug(f'return code: {self.return_code}', sub='end')
 

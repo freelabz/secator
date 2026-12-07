@@ -139,42 +139,82 @@ def on_build(self, task_spec):
 	return task_spec
 
 
-def update_finding(self, item):
-	if not is_output_type(item):
-		return item
+def _prepare_finding(self, item):
+	"""The doc of a finding, its ``_id``, and whether it is new (then ``_id`` is a new ObjectId)."""
 	ensure_mongo_run_id(self.context)
 	for key in (f'{self.config.type}_id', f'{self.config.type}_chunk_id'):
 		cur = item._context.get(key)
 		if cur and not ObjectId.is_valid(cur):
 			item._context[key] = self.context.get(key)
+	update = item.toDict()
+	if ObjectId.is_valid(item._uuid):
+		return update, ObjectId(item._uuid), False
+	# Stamp an explicit untagged default so tag_duplicates can index-seek untagged
+	# findings (`_tagged: False`) instead of a `$ne: True` whole-workspace scan (#1315).
+	# Execution-metadata types (stat/info/warning/error) are NOT dedupable and are
+	# dropped by tag_duplicates, so stamping them `_tagged: False` clogged the untagged
+	# backlog forever (the bulk of it at scale) AND starved real findings out of the bounded
+	# scan window. Stamp them `_tagged: True` so they never enter the backlog.
+	update.setdefault('_tagged', item._type in CONFIG.addons.mongodb.duplicate_exclude_types)
+	# The mongodb driver OWNS the finding identity: mint the ObjectId up front and
+	# store `_uuid = str(_id)` so the persisted `_uuid` IS the native primary key.
+	# (runner core pre-stamps a uuid4 `_uuid` in add_result for backends with no
+	# server-side id — json/sqlite — but on Mongo that uuid4 left `_uuid != _id`,
+	# so a get-by-uuid became a per-workspace scan instead of an `_id` index-seek,
+	# and it diverged from `_related`, which already references findings by str(_id).)
+	oid = ObjectId()
+	update['_uuid'] = str(oid)
+	return update, oid, True
+
+
+def update_findings(self, items):
+	"""Write a batch of findings in one bulk write.
+
+	A finding the bulk write does not take (e.g. one over MongoDB's 16MB limit) is written on its
+	own by ``update_finding``, which skips an oversized one with a warning. A new finding takes its
+	ObjectId as ``_uuid`` once written, as in ``update_finding``."""
+	items = [item for item in items if is_output_type(item)]
+	if not items:
+		return
+	start_time = time.time()
+	ops, created = [], {}
+	for item in items:
+		update, _id, new = _prepare_finding(self, item)
+		if new:
+			created[len(ops)] = str(_id)
+			ops.append(pymongo.InsertOne({**update, '_id': _id}))
+		else:
+			ops.append(pymongo.UpdateOne({'_id': _id}, {'$set': update}))
+	failed = set()
+	try:
+		get_mongodb_client().main['findings'].bulk_write(ops, ordered=False)
+	except pymongo.errors.BulkWriteError as e:
+		failed = {error['index'] for error in e.details.get('writeErrors', [])}
+	except pymongo.errors.DocumentTooLarge:  # raised before anything is sent
+		failed = set(range(len(ops)))
+	for index, item in enumerate(items):
+		if index in failed:
+			update_finding(self, item)
+		elif index in created:
+			item._uuid = created[index]
+	debug(f'{len(ops)} findings in {time.time() - start_time:.4f}s', sub='hooks.mongodb', verbose=True)
+
+
+def update_finding(self, item):
+	if not is_output_type(item):
+		return item
 	start_time = time.time()
 	client = get_mongodb_client()
 	db = client.main
-	update = item.toDict()
+	update, _id, new = _prepare_finding(self, item)
 	_type = item._type
-	_id = ObjectId(item._uuid) if ObjectId.is_valid(item._uuid) else None
 	try:
-		if _id:
+		if not new:
 			db['findings'].update_one({'_id': _id}, {'$set': update})
 			status = 'UPDATED'
 		else:
-			# Stamp an explicit untagged default so tag_duplicates can index-seek untagged
-			# findings (`_tagged: False`) instead of a `$ne: True` whole-workspace scan (#1315).
-			# Execution-metadata types (stat/info/warning/error) are NOT dedupable and are
-			# dropped by tag_duplicates, so stamping them `_tagged: False` clogged the untagged
-			# backlog forever (the bulk of it at scale) AND starved real findings out of the bounded
-			# scan window. Stamp them `_tagged: True` so they never enter the backlog.
-			update.setdefault('_tagged', _type in CONFIG.addons.mongodb.duplicate_exclude_types)
-			# The mongodb driver OWNS the finding identity: mint the ObjectId up front and
-			# store `_uuid = str(_id)` so the persisted `_uuid` IS the native primary key.
-			# (runner core pre-stamps a uuid4 `_uuid` in add_result for backends with no
-			# server-side id — json/sqlite — but on Mongo that uuid4 left `_uuid != _id`,
-			# so a get-by-uuid became a per-workspace scan instead of an `_id` index-seek,
-			# and it diverged from `_related`, which already references findings by str(_id).)
-			oid = ObjectId()
-			update['_uuid'] = str(oid)
-			db['findings'].insert_one({**update, '_id': oid})
-			item._uuid = str(oid)
+			db['findings'].insert_one({**update, '_id': _id})
+			item._uuid = str(_id)
 			status = 'CREATED'
 	except pymongo.errors.DocumentTooLarge:
 		# The finding exceeds MongoDB's 16MB BSON limit (usually huge outputs).
@@ -313,6 +353,7 @@ HOOKS = {
 		'on_init': [update_runner],
 		'on_start': [update_runner],
 		'on_item': [update_finding],
+		'on_items': [update_findings],
 		'on_interval': [update_runner],
 		'on_duplicate': [update_finding],
 		'on_end': [update_runner],
@@ -322,6 +363,7 @@ HOOKS = {
 		'on_init': [update_runner],
 		'on_start': [update_runner],
 		'on_item': [update_finding],
+		'on_items': [update_findings],
 		'on_interval': [update_runner],
 		'on_duplicate': [update_finding],
 		'on_end': [update_runner],
@@ -331,6 +373,7 @@ HOOKS = {
 		'on_init': [update_runner],
 		'on_start': [update_runner],
 		'on_item': [update_finding],
+		'on_items': [update_findings],
 		'on_duplicate': [update_finding],
 		'on_interval': [update_runner],
 		'on_end': [update_runner],

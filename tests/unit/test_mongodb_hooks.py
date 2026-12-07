@@ -155,3 +155,48 @@ class TestTagDuplicatesBaselineProjection(unittest.TestCase):
         self.assertFalse(updates[str(new_doc["_id"])]["_context.workspace_duplicate"])
         self.assertEqual(updates[str(new_doc["_id"])]["_related"], [str(base_doc["_id"])])
         self.assertTrue(updates[str(base_doc["_id"])]["_context.workspace_duplicate"])
+
+
+class TestMongoBulkFindings(unittest.TestCase):
+    """`update_findings` writes a batch in one bulk write, with the same identity rule as
+    `update_finding`: a new finding gets a new ObjectId as `_uuid`, set once the write succeeds."""
+
+    def test_one_bulk_write_and_native_ids(self):
+        from bson.objectid import ObjectId
+        client = MagicMock()
+        coll = client.main.__getitem__.return_value
+        stored = Info(message="stored")
+        stored._uuid = str(ObjectId())
+        new = Vulnerability(name='CVE-2025-53020', id='CVE-2025-53020', matched_at='h:80')
+        with patch.object(mongodb, "get_mongodb_client", return_value=client):
+            mongodb.update_findings(_FakeRunner(), [stored, new])
+        self.assertEqual(coll.bulk_write.call_count, 1)
+        ops = coll.bulk_write.call_args.args[0]
+        self.assertIsInstance(ops[0], pymongo.UpdateOne)
+        self.assertIsInstance(ops[1], pymongo.InsertOne)
+        self.assertEqual(ops[1]._doc["_uuid"], str(ops[1]._doc["_id"]))
+        self.assertEqual(new._uuid, str(ops[1]._doc["_id"]))
+        self.assertFalse(ops[1]._doc["_tagged"])
+
+    def test_too_large_falls_back_to_one_write_each(self):
+        client = _client_raising_too_large()
+        coll = client.main.__getitem__.return_value
+        coll.bulk_write.side_effect = pymongo.errors.DocumentTooLarge("too large")
+        runner = _FakeRunner()
+        with patch.object(mongodb, "get_mongodb_client", return_value=client):
+            mongodb.update_findings(runner, [Info(message="a"), Info(message="b")])
+        self.assertEqual(coll.insert_one.call_count, 2)
+        self.assertEqual(len([r for r in runner.results if isinstance(r, Warning)]), 2)
+
+    def test_failed_writes_retried_alone_and_written_ids_kept(self):
+        client = MagicMock()
+        coll = client.main.__getitem__.return_value
+        coll.bulk_write.side_effect = pymongo.errors.BulkWriteError(
+            {"writeErrors": [{"index": 1, "code": 10334, "errmsg": "too large"}]})
+        first, second = Info(message="a"), Info(message="b")
+        with patch.object(mongodb, "get_mongodb_client", return_value=client):
+            mongodb.update_findings(_FakeRunner(), [first, second])
+        ops = coll.bulk_write.call_args.args[0]
+        self.assertEqual(first._uuid, str(ops[0]._doc["_id"]))  # written by the bulk: its id is kept
+        self.assertEqual(coll.insert_one.call_count, 1)  # the failed one, written on its own
+        self.assertEqual(second._uuid, str(coll.insert_one.call_args[0][0]["_id"]))

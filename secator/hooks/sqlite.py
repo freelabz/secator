@@ -164,27 +164,35 @@ def update_runner(self):
 
 
 def update_finding(self, item):
-	if not is_output_type(item):
-		return item
+	update_findings(self, [item])
+	return item
+
+
+def update_findings(self, items):
+	"""Upsert a batch of findings in one transaction."""
+	rows = []
+	for item in items:
+		if not is_output_type(item):
+			continue
+		if not item._uuid:
+			item._uuid = str(uuid.uuid4())
+		data = item.toDict()
+		data['_uuid'] = item._uuid
+		ctx = data.get('_context') or {}
+		rows.append((item._uuid, item._type, ctx.get('workspace_id'),
+			int(bool(data.get('is_false_positive'))), int(bool(data.get('_tagged'))), json.dumps(data, default=str)))
+	if not rows:
+		return
 	conn = get_sqlite_conn()
-	if not item._uuid:
-		item._uuid = str(uuid.uuid4())
-	data = item.toDict()
-	data['_uuid'] = item._uuid
-	ctx = data.get('_context') or {}
-	workspace_id = ctx.get('workspace_id')
-	payload = json.dumps(data, default=str)
-	conn.execute(
+	conn.executemany(
 		"INSERT INTO findings (uuid, type, workspace_id, is_false_positive, _tagged, data) "
 		"VALUES (?, ?, ?, ?, ?, ?) "
 		"ON CONFLICT(uuid) DO UPDATE SET "
 		"type=excluded.type, workspace_id=excluded.workspace_id, "
 		"is_false_positive=excluded.is_false_positive, _tagged=excluded._tagged, data=excluded.data",
-		(item._uuid, item._type, workspace_id,
-			int(bool(data.get('is_false_positive'))), int(bool(data.get('_tagged'))), payload),
+		rows,
 	)
 	conn.commit()
-	return item
 
 
 def build_pending_doc(parent, task_spec, child_type):
@@ -292,6 +300,7 @@ HOOKS = {
 		'on_init': [update_runner],
 		'on_start': [update_runner],
 		'on_item': [update_finding],
+		'on_items': [update_findings],
 		'on_interval': [update_runner],
 		'on_duplicate': [update_finding],
 		'on_end': [update_runner],
@@ -301,6 +310,7 @@ HOOKS = {
 		'on_init': [update_runner],
 		'on_start': [update_runner],
 		'on_item': [update_finding],
+		'on_items': [update_findings],
 		'on_interval': [update_runner],
 		'on_duplicate': [update_finding],
 		'on_end': [update_runner],
@@ -310,6 +320,7 @@ HOOKS = {
 		'on_init': [update_runner],
 		'on_start': [update_runner],
 		'on_item': [update_finding],
+		'on_items': [update_findings],
 		'on_duplicate': [update_finding],
 		'on_interval': [update_runner],
 		'on_end': [update_runner],
