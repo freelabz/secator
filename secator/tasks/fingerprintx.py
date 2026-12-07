@@ -47,13 +47,18 @@ class fingerprintx(Recon):
 		ip = item['ip']
 		host = item.get('host') or ip
 		service = item['protocol']
-		metadata = item.get('metadata', {})
+		metadata = item.get('metadata') or {}
 		cpes = metadata.pop('cpes', [])
 		confidence = metadata.pop('confidence', 'high')
-		# A bare version (mysql: '8.0.46'), or for HTTP the Server header ('nginx/1.25.5', 'Apache/2.4.62 (Debian)')
-		product, version = split_version(item.get('version'))
+		metadata.pop('responseHeaders', None)  # the HTTP probe reports them
+		# A bare version (mysql: '8.0.46'), or for HTTP the Server header ('nginx/1.25.5', 'Apache/2.4.62 (Debian)').
+		# SSH reports none: read it from the banner ('SSH-2.0-OpenSSH_9.6p1 Ubuntu-3' -> 'OpenSSH_9.6p1 Ubuntu-3').
+		raw_version = item.get('version')
+		if not raw_version and service == 'ssh':
+			raw_version = metadata.get('banner', '').strip().split('-', 2)[-1]
+		product, version = split_version(raw_version)
 		product = product or service
-		extra_data = {'name': service, 'product': product, 'version': version, **metadata}
+		extra_data = {**metadata, 'name': service, 'product': product, 'version': version}
 		yield Port(
 			port=item['port'],
 			ip=ip,

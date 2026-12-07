@@ -525,10 +525,18 @@ class TestConfidenceByNature(unittest.TestCase):
 	def test_fingerprintx_versionless_service_yields_port_only(self):
 		from secator.tasks.fingerprintx import fingerprintx
 		task = fingerprintx.__new__(fingerprintx)
-		item = {'host': 'h', 'ip': '192.0.2.10', 'port': 6379, 'protocol': 'redis', 'tls': False, 'transport': 'tcp'}
+		item = {'host': 'h', 'ip': '192.0.2.10', 'port': 6379, 'protocol': 'redis', 'tls': False, 'metadata': None}
 		results = list(fingerprintx.on_json_loaded(task, item))
 		self.assertEqual(len(results), 1)
 		self.assertEqual((results[0].host, results[0].service_name), ('h', 'redis'))
+
+	def test_fingerprintx_ssh_version_from_banner(self):
+		from secator.tasks.fingerprintx import fingerprintx
+		task = fingerprintx.__new__(fingerprintx)
+		item = {'ip': '192.0.2.10', 'port': 22, 'protocol': 'ssh', 'metadata': {'banner': 'SSH-2.0-OpenSSH_9.6p1 Ubuntu-3\r\n'}}
+		port, tech = list(fingerprintx.on_json_loaded(task, item))
+		self.assertEqual(port.service_name, 'OpenSSH/9.6p1')
+		self.assertEqual((tech.version, port.extra_data['name']), ('9.6p1', 'ssh'))
 
 	def test_fingerprintx_server_header_with_os_comment(self):
 		from secator.tasks.fingerprintx import fingerprintx
