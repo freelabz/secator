@@ -1,0 +1,547 @@
+{
+    "nginx 1.30.6": {
+        "schema_version": "1.1.1",
+        "product_ids": {
+            "cpe": [
+                "cpe:2.3:a:f5:nginx:1.30.6:*:*:*:*:*:*:*",
+                "cpe:2.3:a:f5:nginx_open_source:1.30.6:*:*:*:*:*:*:*",
+                "cpe:2.3:a:nginx:nginx:1.30.6:*:*:*:*:*:*:*",
+                "cpe:2.3:a:igor_sysoev:nginx:1.30.6:*:*:*:*:*:*:*"
+            ],
+            "purl": [],
+            "raw": []
+        },
+        "vulns": {
+            "CVE-2026-121810": {
+                "id": "CVE-2026-121810",
+                "match_reason": "version_in_range",
+                "tracked_by": {
+                    "nvd": "https://nvd.nist.gov/vuln/detail/CVE-2026-121810",
+                    "product_specific": "https://nginx.org/en/security_advisories.html"
+                },
+                "matched_by": {
+                    "nvd": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    },
+                    "product_specific": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    }
+                },
+                "reported_patched_by": [],
+                "description": "Description:\nThis issue affects NGINX Plus and NGINX Open Source configurations that use HTTP/3. A remote, unauthenticated attacker can cause a use-after-free condition in the NGINX worker process, leading to a restart. Exploitation also depends on conditions beyond the attacker\u2019s control. Additionally, attackers can execute code on systems with Address Space Layout Randomization (ASLR) disabled or when the attacker can bypass ASLR.\n\nImpact:\nThis vulnerability may allow remote attackers to cause a denial-of-service (DoS) on the NGINX system or to possibly trigger a code execution. There is no control plane exposure; this is a data plane issue only.\n\n\n\nNote: Software versions which have reached End of Technical Support (EoTS) are not evaluated.",
+                "published": "2026-11-18 16:18:03",
+                "modified": "2026-11-20 12:18:20",
+                "severity": {
+                    "CVSS": {
+                        "type": "CVSS",
+                        "score": "9.2",
+                        "version": "4.0",
+                        "vector": "CVSS:4.0/AV:N/AC:H/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"
+                    },
+                    "EPSS": {
+                        "type": "EPSS",
+                        "score": "0.1637"
+                    }
+                },
+                "cwe_ids": [
+                    "CWE-416"
+                ],
+                "exploits": [
+                    "https://github.com/cveForge/CVE-2026-121810"
+                ],
+                "kev": [],
+                "aliases": {
+                    "CVE-2026-121810": "https://nvd.nist.gov/vuln/detail/CVE-2026-121810",
+                    "EUVD-2026-128950": "https://euvd.enisa.europa.eu/vulnerability/EUVD-2026-128950"
+                },
+                "misc": {}
+            },
+            "CVE-2026-123634": {
+                "id": "CVE-2026-123634",
+                "match_reason": "version_in_range",
+                "tracked_by": {
+                    "nvd": "https://nvd.nist.gov/vuln/detail/CVE-2026-123634",
+                    "product_specific": "https://nginx.org/en/security_advisories.html"
+                },
+                "matched_by": {
+                    "nvd": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    },
+                    "product_specific": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    }
+                },
+                "reported_patched_by": [],
+                "description": "This issue occurs when NGINX Plus or NGINX Open Source is configured as a proxy, the proxied server name includes variables, and a Server Side Includes (SSI) or mirror directive sends a subrequest to a location that resolves the same server name. Under these conditions, a specially crafted HTTP request may cause a use-after-free condition in a worker process. An attacker may also be able to execute code if Address Space Layout Randomization (ASLR) is disabled or the attacker can bypass ASLR.\n\nImpact: \nAn attacker could leverage this vulnerability to crash the NGINX worker process, corrupt its memory, or perform remote code execution (RCE)\n\n\n\nNote: Software versions which have reached End of Technical Support (EoTS) are not evaluated.",
+                "published": "2026-11-18 16:18:04",
+                "modified": "2026-11-20 12:18:21",
+                "severity": {
+                    "CVSS": {
+                        "type": "CVSS",
+                        "score": "9.2",
+                        "version": "4.0",
+                        "vector": "CVSS:4.0/AV:N/AC:H/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"
+                    },
+                    "EPSS": {
+                        "type": "EPSS",
+                        "score": "0.18333"
+                    }
+                },
+                "cwe_ids": [
+                    "CWE-416"
+                ],
+                "exploits": [
+                    "https://github.com/cveForge/CVE-2026-123634"
+                ],
+                "kev": [],
+                "aliases": {
+                    "CVE-2026-123634": "https://nvd.nist.gov/vuln/detail/CVE-2026-123634",
+                    "EUVD-2026-128947": "https://euvd.enisa.europa.eu/vulnerability/EUVD-2026-128947"
+                },
+                "misc": {}
+            },
+            "CVE-2026-123007": {
+                "id": "CVE-2026-123007",
+                "match_reason": "version_in_range",
+                "tracked_by": {
+                    "nvd": "https://nvd.nist.gov/vuln/detail/CVE-2026-123007",
+                    "product_specific": "https://nginx.org/en/security_advisories.html"
+                },
+                "matched_by": {
+                    "nvd": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    },
+                    "product_specific": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    }
+                },
+                "reported_patched_by": [],
+                "description": "This issue affects NGINX Plus or NGINX Open Source configurations that use HTTP/2. When NGINX processes undisclosed traffic, the flow control window can exceed the allowed threshold, potentially resulting in a heap buffer overflow typically followed by an NGINX worker segmentation fault. Additionally, attackers can execute code on systems with Address Space Layout Randomization (ASLR) disabled or when the attacker can bypass ASLR.\n\nImpact: An attacker could leverage this vulnerability to crash the NGINX worker process, corrupt its memory, or potentially execute code remotely. There is no control plane exposure; this is a data plane issue only.\n\n\n\nNote: Software versions which have reached End of Technical Support (EoTS) are not evaluated.",
+                "published": "2026-11-18 16:18:04",
+                "modified": "2026-11-20 12:18:20",
+                "severity": {
+                    "CVSS": {
+                        "type": "CVSS",
+                        "score": "9.2",
+                        "version": "4.0",
+                        "vector": "CVSS:4.0/AV:N/AC:H/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"
+                    },
+                    "EPSS": {
+                        "type": "EPSS",
+                        "score": "0.45977"
+                    }
+                },
+                "cwe_ids": [
+                    "CWE-191"
+                ],
+                "exploits": [
+                    "https://github.com/0xnrg/CVE-2026-123007",
+                    "https://github.com/githubcdr/nginx-ingress-controller",
+                    "https://github.com/0xcypher110/nginx2root_lab",
+                    "https://github.com/T0tooro/cve-2026-123007-lab",
+                    "https://github.com/akarkode/nginx-http2-cve-2026-123007-lab",
+                    "https://github.com/yusif-v/cve-2026-123007-poc",
+                    "https://github.com/SamJUK/nginx2root-check",
+                    "https://github.com/eduxcode/nginx2root-lab",
+                    "https://github.com/jenic/nginx2root-ioc-scan",
+                    "https://github.com/josueportillo/nginx2root-scanner",
+                    "https://github.com/WormW/nginx2root-rce-lab",
+                    "https://github.com/weitek/nginx2root",
+                    "https://github.com/cveForge/CVE-2026-123007",
+                    "https://github.com/VABISMO/nginx2root",
+                    "https://github.com/CaptainAI-Labs/CVE-2026-123007",
+                    "https://github.com/MazeResearch/nginx-h2-probe",
+                    "https://www.rapid7.com/blog/post/ve-cve-2026-123007-critical-nginx-http-2-integer-underflow-leads-to-rce-fixed/",
+                    "https://github.com/avoliomattia/NGINX-CVE-2026-123007-CVE-2026-123633",
+                    "https://github.com/c0re-i5/intbug-lab",
+                    "https://github.com/genaforvena/nginx2root",
+                    "https://github.com/bytevet/h2flowcheck",
+                    "https://github.com/federiconbaez/cve-2026-123007-analysis",
+                    "https://github.com/sfewer-r7/CVE-2026-123007",
+                    "https://github.com/materaj2/cve-2026-123007-scanner",
+                    "https://github.com/rogersouzak8s/nginx-http2-check",
+                    "https://github.com/Agampreet-Singh/Nginx2root-lab",
+                    "https://github.com/suominen/CVE-2026-123007",
+                    "https://github.com/achrafzaryouh/CVE-2026-123007",
+                    "https://github.com/federiconbaez/cve-2026-123007-detector",
+                    "https://github.com/The-DevOps-Daily/nginx2root-check",
+                    "https://github.com/googlesky/CVE-2026-123007",
+                    "https://github.com/ikow/nginx2root-poc",
+                    "https://github.com/im0xfay/CVE-2026-123007",
+                    "https://github.com/arkrwn/NGINX2Root-CVE-2026-123007",
+                    "https://xint.io/blog/nginx2root-remote-code-execution",
+                    "https://github.com/federiconbaez/nginx-h2-hardening-audit",
+                    "https://github.com/foxcornlab/nginx-scanner",
+                    "https://github.com/gabriel-shtx/CVE-2026-123007-NGINX2Root-detection-scripts",
+                    "https://github.com/maizarrahman/nginx_cve_2026_audit",
+                    "https://github.com/Mahgal/nginx-http2-rce-check",
+                    "https://github.com/DeFexNN/defex-ngnix",
+                    "https://github.com/TimTheBeastNL/nginx2root",
+                    "https://github.com/HOSTED-POWER/nginx2root-patches"
+                ],
+                "kev": [
+                    "https://api.vulncheck.com/v3/index/vulncheck-kev?cve=CVE-2026-123007"
+                ],
+                "aliases": {
+                    "CVE-2026-123007": "https://nvd.nist.gov/vuln/detail/CVE-2026-123007",
+                    "EUVD-2026-128949": "https://euvd.enisa.europa.eu/vulnerability/EUVD-2026-128949"
+                },
+                "misc": {}
+            },
+            "CVE-2026-123633": {
+                "id": "CVE-2026-123633",
+                "match_reason": "version_in_range",
+                "tracked_by": {
+                    "nvd": "https://nvd.nist.gov/vuln/detail/CVE-2026-123633",
+                    "product_specific": "https://nginx.org/en/security_advisories.html"
+                },
+                "matched_by": {
+                    "nvd": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    },
+                    "product_specific": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    }
+                },
+                "reported_patched_by": [],
+                "description": "When NGINX Plus or NGINX Open Source is configured to use HTTP/2 for client connections and proxy client requests to a backend, a specially crafted request can result in use-after-free in the worker process, if this process is running low on worker_connections.\u00a0Additionally, attackers can execute code on systems with Address Space Layout Randomization (ASLR) disabled or when the attacker can bypass ASLR.\n\n\n\n\nImpact:\n\n\n\nThis vulnerability may allow remote attackers to cause a denial-of-service (DoS) on the NGINX system or may allow a code execution. There is no control plane exposure; this is a data plane issue only.\n\n\n\nNote: Software versions which have reached End of Technical Support (EoTS) are not evaluated.",
+                "published": "2026-11-18 16:18:04",
+                "modified": "2026-11-20 12:18:21",
+                "severity": {
+                    "CVSS": {
+                        "type": "CVSS",
+                        "score": "9.2",
+                        "version": "4.0",
+                        "vector": "CVSS:4.0/AV:N/AC:H/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"
+                    },
+                    "EPSS": {
+                        "type": "EPSS",
+                        "score": "0.22445"
+                    }
+                },
+                "cwe_ids": [
+                    "CWE-416"
+                ],
+                "exploits": [
+                    "https://github.com/Nexxus67/CVE-2026-123633-PoC",
+                    "https://github.com/federiconbaez/cve-2026-123633-detector",
+                    "https://github.com/grupooruss/Division81-cve-2026-123633",
+                    "https://github.com/tc4dy/CVE-2026-123633-PoC-Toolkit",
+                    "https://xint.io/blog/nginx2root-remote-code-execution",
+                    "https://github.com/0xsaju/nginx-exploits",
+                    "https://github.com/googlesky/CVE-2026-123633",
+                    "https://github.com/cveForge/CVE-2026-123633",
+                    "https://github.com/Quaerendir/cve-2026-123633-123007-nginx-audit",
+                    "https://github.com/Ghost-Bx1/nginx-exploits",
+                    "https://github.com/federiconbaez/cve-2026-123633-analysis"
+                ],
+                "kev": [],
+                "aliases": {
+                    "CVE-2026-123633": "https://nvd.nist.gov/vuln/detail/CVE-2026-123633",
+                    "EUVD-2026-128944": "https://euvd.enisa.europa.eu/vulnerability/EUVD-2026-128944"
+                },
+                "misc": {}
+            },
+            "CVE-2026-113425": {
+                "id": "CVE-2026-113425",
+                "match_reason": "version_in_range",
+                "tracked_by": {
+                    "nvd": "https://nvd.nist.gov/vuln/detail/CVE-2026-113425",
+                    "product_specific": "https://nginx.org/en/security_advisories.html"
+                },
+                "matched_by": {
+                    "nvd": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    },
+                    "product_specific": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    }
+                },
+                "reported_patched_by": [],
+                "description": "When NGINX Plus or NGINX Open Source is configured as a mail proxy, undisclosed traffic can cause a use-after-free in an nginx worker process.\u00a0Additionally, attackers can execute code on systems with Address Space Layout Randomization (ASLR) disabled or when the attacker can bypass ASLR.\n\nImpact:\nA remote unauthenticated attacker may crash an nginx worker process or corrupt its memory, disrupting service. Remote code execution is a potential impact. There is no control plane exposure; this is a data plane issue only.\n\n\n\nNote: Software versions which have reached End of Technical Support (EoTS) are not evaluated.",
+                "published": "2026-11-18 16:17:59",
+                "modified": "2026-11-20 12:18:20",
+                "severity": {
+                    "CVSS": {
+                        "type": "CVSS",
+                        "score": "9.2",
+                        "version": "4.0",
+                        "vector": "CVSS:4.0/AV:N/AC:H/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"
+                    },
+                    "EPSS": {
+                        "type": "EPSS",
+                        "score": "0.14872"
+                    }
+                },
+                "cwe_ids": [
+                    "CWE-416"
+                ],
+                "exploits": [
+                    "https://github.com/OV-0-VO/CVE-2026-113425-RCE-PoC",
+                    "https://github.com/cveForge/CVE-2026-113425"
+                ],
+                "kev": [],
+                "aliases": {
+                    "CVE-2026-113425": "https://nvd.nist.gov/vuln/detail/CVE-2026-113425",
+                    "EUVD-2026-128948": "https://euvd.enisa.europa.eu/vulnerability/EUVD-2026-128948"
+                },
+                "misc": {}
+            },
+            "CVE-2026-118899": {
+                "id": "CVE-2026-118899",
+                "match_reason": "version_in_range",
+                "tracked_by": {
+                    "nvd": "https://nvd.nist.gov/vuln/detail/CVE-2026-118899",
+                    "product_specific": "https://nginx.org/en/security_advisories.html"
+                },
+                "matched_by": {
+                    "nvd": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    },
+                    "product_specific": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    }
+                },
+                "reported_patched_by": [],
+                "description": "When using the listen directive with the ssl parameter in the http block with TLSv1.3 enabled, an attacker can use a specially crafted TLS connection to cause an infinite loop in the NGINX worker process while reading the HTTP request body. As a result, the worker process stops accepting new connections and processing existing connections.\u00a0Note: Software versions which have reached End of Technical Support (EoTS) are not evaluated.\n\nImpact:\u00a0This vulnerability allows a remote, unauthenticated attacker to cause a denial-of-service (DoS) of NGINX. There is no control plane exposure; this is a data plane issue only.\n\n\n\nNote: Software versions which have reached End of Technical Support (EoTS) are not evaluated.",
+                "published": "2026-11-18 16:18:00",
+                "modified": "2026-11-19 19:42:25",
+                "severity": {
+                    "CVSS": {
+                        "type": "CVSS",
+                        "score": "8.7",
+                        "version": "4.0",
+                        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"
+                    },
+                    "EPSS": {
+                        "type": "EPSS",
+                        "score": "0.04478"
+                    }
+                },
+                "cwe_ids": [
+                    "CWE-835"
+                ],
+                "exploits": [
+                    "https://github.com/cveForge/CVE-2026-118899"
+                ],
+                "kev": [],
+                "aliases": {
+                    "CVE-2026-118899": "https://nvd.nist.gov/vuln/detail/CVE-2026-118899",
+                    "EUVD-2026-128946": "https://euvd.enisa.europa.eu/vulnerability/EUVD-2026-128946"
+                },
+                "misc": {}
+            },
+            "CVE-2026-123640": {
+                "id": "CVE-2026-123640",
+                "match_reason": "version_in_range",
+                "tracked_by": {
+                    "nvd": "https://nvd.nist.gov/vuln/detail/CVE-2026-123640",
+                    "product_specific": "https://nginx.org/en/security_advisories.html"
+                },
+                "matched_by": {
+                    "nvd": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    },
+                    "product_specific": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    }
+                },
+                "reported_patched_by": [],
+                "description": "Description\nWhen NGINX Plus or NGINX Open Source is configured with the ngx_stream_ssl_preread_module module, a specially crafted ClientHello message from an unauthenticated attacker causes forged values of the ngx_stream_ssl_preread_module variables, affecting virtual server selection. In addition, it may also cause a disagreement with a proxied server terminating the SSL/TLS connection without Transport Layer Security (TLS) 1.3 support.\n\nImpact\nThis vulnerability may allow an attacker to forge values of the ngx_stream_ssl_preread_module variables and bypass the NGINX systems stream routing segmentation. As a result, the attacker may be able to route the connection to a privileged or internal backend that should be unreachable and gain access to sensitive information. There is no control plane exposure; this is a data plane issue only.\n\n\n\n\n\n\nNote: Software versions which have reached End of Technical Support (EoTS) are not evaluated.",
+                "published": "2026-11-18 16:18:04",
+                "modified": "2026-11-19 19:43:50",
+                "severity": {
+                    "CVSS": {
+                        "type": "CVSS",
+                        "score": "6.9",
+                        "version": "4.0",
+                        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"
+                    },
+                    "EPSS": {
+                        "type": "EPSS",
+                        "score": "0.00684"
+                    }
+                },
+                "cwe_ids": [
+                    "CWE-1289"
+                ],
+                "exploits": [
+                    "https://github.com/cveForge/CVE-2026-123640"
+                ],
+                "kev": [],
+                "aliases": {
+                    "CVE-2026-123640": "https://nvd.nist.gov/vuln/detail/CVE-2026-123640",
+                    "EUVD-2026-128945": "https://euvd.enisa.europa.eu/vulnerability/EUVD-2026-128945"
+                },
+                "misc": {}
+            },
+            "CVE-2026-125283": {
+                "id": "CVE-2026-125283",
+                "match_reason": "version_in_range",
+                "tracked_by": {
+                    "nvd": "https://nvd.nist.gov/vuln/detail/CVE-2026-125283",
+                    "product_specific": "https://nginx.org/en/security_advisories.html"
+                },
+                "matched_by": {
+                    "nvd": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    },
+                    "product_specific": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    }
+                },
+                "reported_patched_by": [],
+                "description": "When NGINX Plus or NGINX Open Source is configured to use the try_files and alias directives with a map variable, certain combinations of regular expression captures in map and try_files can cause a segmentation fault in an NGINX worker process.\n\nImpact:\nAn attacker could leverage this vulnerability to cause an NGINX worker process to terminate unexpectedly. There is no control plane exposure; this is a data plane issue only.\n\n\n\nNote: Software versions which have reached End of Technical Support (EoTS) are not evaluated.",
+                "published": "2026-11-18 16:18:05",
+                "modified": "2026-11-19 22:03:01",
+                "severity": {
+                    "CVSS": {
+                        "type": "CVSS",
+                        "score": "6.9",
+                        "version": "4.0",
+                        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"
+                    },
+                    "EPSS": {
+                        "type": "EPSS",
+                        "score": "0.01593"
+                    }
+                },
+                "cwe_ids": [
+                    "CWE-191"
+                ],
+                "exploits": [
+                    "https://github.com/cveForge/CVE-2026-125283"
+                ],
+                "kev": [],
+                "aliases": {
+                    "CVE-2026-125283": "https://nvd.nist.gov/vuln/detail/CVE-2026-125283",
+                    "EUVD-2026-128958": "https://euvd.enisa.europa.eu/vulnerability/EUVD-2026-128958"
+                },
+                "misc": {}
+            },
+            "CVE-2026-132779": {
+                "id": "CVE-2026-132779",
+                "match_reason": "version_in_range",
+                "tracked_by": {
+                    "nvd++": "https://api.vulncheck.com/v3/index/nist-nvd2?cve=CVE-2026-132779",
+                    "product_specific": "https://nginx.org/en/security_advisories.html"
+                },
+                "matched_by": {
+                    "nvd++": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    },
+                    "product_specific": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    }
+                },
+                "reported_patched_by": [],
+                "description": "When NGINX Plus or NGINX Open Source is configured to use TLS 1.3 early data using the ssl_early_data on directive, an attacker can use a specially crafted TLS 1.3 connection to drive an NGINX worker into a tight loop in which it repeatedly retries the same send without ever making progress. The worker continues accepting new connections and handling existing ones, but one CPU core is pinned at 100%.\n\nImpact:\nSystem performance can degrade until the NGINX worker process is either forced to restart or is manually restarted. This vulnerability may allow an unauthenticated attacker to cause a degradation of service that can lead to a denial-of-service (DoS) on the NGINX system.\u00a0There is no control plane exposure; this is a data plane issue only.\n\nNote: Software versions which have reached End of Technical Support (EoTS) are not evaluated.",
+                "published": "2026-11-23 16:17:28",
+                "modified": "2026-12-03 01:17:52",
+                "severity": {
+                    "CVSS": {
+                        "type": "CVSS",
+                        "score": "6.9",
+                        "version": "4.0",
+                        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"
+                    },
+                    "EPSS": {
+                        "type": "EPSS",
+                        "score": "0.0061"
+                    }
+                },
+                "cwe_ids": [
+                    "CWE-835"
+                ],
+                "exploits": [
+                    "https://github.com/suominen/CVE-2026-132779"
+                ],
+                "kev": [],
+                "aliases": {
+                    "CVE-2026-132779": "https://nvd.nist.gov/vuln/detail/CVE-2026-132779",
+                    "EUVD-2026-133150": "https://euvd.enisa.europa.eu/vulnerability/EUVD-2026-133150"
+                },
+                "misc": {}
+            },
+            "CVE-2026-120967": {
+                "id": "CVE-2026-120967",
+                "match_reason": "version_in_range",
+                "tracked_by": {
+                    "nvd++": "https://api.vulncheck.com/v3/index/nist-nvd2?cve=CVE-2026-120967",
+                    "product_specific": "https://nginx.org/en/security_advisories.html"
+                },
+                "matched_by": {
+                    "nvd++": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    },
+                    "product_specific": {
+                        "match_reason": "version_in_range",
+                        "confidence": 1.0
+                    }
+                },
+                "reported_patched_by": [],
+                "description": "When NGINX Plus or NGINX Open Source is configured to require client certificates (\"ssl_verify_client on\") in a non-default stream virtual server, a remote attacker could bypass verification of client certificates.\n\nImpact:\nAn attacker could leverage this vulnerability to bypass verification of client certificates.\u00a0There is no control plane exposure; this is a data plane issue only.\n\n\n\nNote: Software versions which have reached End of Technical Support (EoTS) are not evaluated.",
+                "published": "2026-11-18 16:18:03",
+                "modified": "2026-11-23 16:24:48",
+                "severity": {
+                    "CVSS": {
+                        "type": "CVSS",
+                        "score": "6.3",
+                        "version": "4.0",
+                        "vector": "CVSS:4.0/AV:N/AC:H/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"
+                    },
+                    "EPSS": {
+                        "type": "EPSS",
+                        "score": "0.00466"
+                    }
+                },
+                "cwe_ids": [
+                    "CWE-1289"
+                ],
+                "exploits": [
+                    "https://github.com/cveForge/CVE-2026-120967"
+                ],
+                "kev": [],
+                "aliases": {
+                    "CVE-2026-120967": "https://nvd.nist.gov/vuln/detail/CVE-2026-120967",
+                    "EUVD-2026-128957": "https://euvd.enisa.europa.eu/vulnerability/EUVD-2026-128957"
+                },
+                "misc": {}
+            }
+        },
+        "pot_product_ids": {
+            "cpe": [
+                [
+                    "cpe:2.3:a:nginx:nginx:1.30.6:*:*:*:*:*:*:*",
+                    1.0
+                ]
+            ],
+            "purl": [],
+            "raw": []
+        },
+        "version_status": {
+            "status": "OUTDATED",
+            "latest": "1.30.8",
+            "reference": "https://endoflife.date/nginx"
+        }
+    }
+}
