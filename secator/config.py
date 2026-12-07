@@ -360,10 +360,12 @@ class Tasks(StrictModel):
 
 class Workflows(StrictModel):
 	exporters: List[str] = ['csv', 'txt', 'markdown']
+	overrides: Dict[str, Dict[str, Any]] = {}
 
 
 class Scans(StrictModel):
 	exporters: List[str] = ['csv', 'txt', 'markdown']
+	overrides: Dict[str, Dict[str, Any]] = {}
 
 
 class Profiles(StrictModel):
@@ -1299,7 +1301,8 @@ class Config(DotMap):
 
 		A variable ``SECATOR_<UPPERCASED_DOTTED_KEY>`` overrides the matching config key (dots replaced
 		by underscores), e.g. ``SECATOR_CELERY_BROKER_URL``. Dynamic dict keys are also supported, e.g.
-		``SECATOR_TASKS_OVERRIDES_NMAP_MAX_TIMEOUT=500`` maps to ``tasks.overrides.nmap.max_timeout``.
+		``SECATOR_TASKS_OVERRIDES_NMAP_MAX_TIMEOUT=500`` maps to ``tasks.overrides.nmap.max_timeout``, and
+		``SECATOR_WORKFLOWS_OVERRIDES_HOST_RECON_DISABLED=1`` to ``workflows.overrides.host_recon.disabled``.
 		"""
 		prefix = 'SECATOR_'
 		for var in os.environ:
@@ -1377,14 +1380,14 @@ class Config(DotMap):
 		remainder = key[len(map_key) + 1:].lower()  # e.g. 'nmap_max_timeout'
 		dotted_prefix = '.'.join(p.lower() for p in path_parts)
 
-		# tasks.overrides maps a task name -> {attr: value}. The task name may itself contain
-		# underscores (e.g. search_vulns), so disambiguate it against the known task list.
-		if [p.lower() for p in path_parts] == ['tasks', 'overrides']:
-			task_name = Config._match_task_name(remainder)
-			if not task_name or remainder == task_name:
+		# tasks / workflows / scans.overrides map a name -> {attr: value}. The name may itself contain
+		# underscores (e.g. search_vulns, host_recon), so disambiguate it against the known names.
+		if dotted_prefix in ('tasks.overrides', 'workflows.overrides', 'scans.overrides'):
+			name = Config._match_task_name(remainder, dotted_prefix.split('.')[0])
+			if not name or remainder == name:
 				return None
-			attr = remainder[len(task_name) + 1:]
-			return f'{dotted_prefix}.{task_name}.{attr}'
+			attr = remainder[len(name) + 1:]
+			return f'{dotted_prefix}.{name}.{attr}'
 
 		# Generic single-level dynamic dict (e.g. wordlists.defaults): the remainder is the leaf key.
 		return f'{dotted_prefix}.{remainder}'
@@ -1419,23 +1422,26 @@ class Config(DotMap):
 		return typing.get_origin(annotation) is dict
 
 	@staticmethod
-	def _match_task_name(remainder):
-		"""Return the longest task name that prefixes an underscored remainder, else None.
+	def _match_task_name(remainder, section='tasks'):
+		"""Return the longest task (or workflow / scan) name that prefixes an underscored remainder, else None.
 
 		Task names are read from the ``secator/tasks`` package directory (filenames match task class
-		names by convention), avoiding any task imports at config-load time.
+		names by convention), workflow and scan names from ``secator/configs/<section>``, avoiding any
+		imports at config-load time.
 
 		Args:
 			remainder (str): Lowercased underscored remainder, e.g. 'search_vulns_input_chunk_size'.
+			section (str): 'tasks', 'workflows' or 'scans'.
 
 		Returns:
-			str | None: Matching task name, e.g. 'search_vulns'.
+			str | None: Matching name, e.g. 'search_vulns'.
 		"""
-		tasks_dir = Path(__file__).parent / 'tasks'
-		if not tasks_dir.is_dir():
+		root = Path(__file__).parent
+		folder, pattern = (root / 'tasks', '*.py') if section == 'tasks' else (root / 'configs' / section, '*.yaml')
+		if not folder.is_dir():
 			return None
 		candidates = [
-			f.stem for f in tasks_dir.glob('*.py')
+			f.stem for f in (folder.glob if section == 'tasks' else folder.rglob)(pattern)
 			if not f.stem.startswith('_') and (remainder == f.stem or remainder.startswith(f.stem + '_'))
 		]
 		return max(candidates, key=len) if candidates else None

@@ -2,8 +2,9 @@ import logging
 from dotmap import DotMap
 
 from secator.config import CONFIG
-from secator.output_types.info import Info
+from secator.output_types import Info, Warning
 from secator.runners._base import Runner
+from secator.runners._helpers import disabled_message, is_disabled
 from secator.runners.workflow import Workflow
 from secator.safe_eval import safe_eval_condition
 from secator.utils import merge_opts
@@ -38,7 +39,6 @@ class Scan(Runner):
 
 		# Build chain of workflows
 		sigs = []
-		sig = None
 		for name, workflow_opts in self.config.workflows.items():
 			run_opts = self.run_opts.copy()
 			run_opts.pop('profiles', None)
@@ -65,6 +65,11 @@ class Scan(Runner):
 				self.add_result(Info(message=f'Skipped workflow {name} because condition is not met: {condition}'))
 				continue
 
+			# Skip a disabled workflow: the rest of the scan still runs
+			if is_disabled(name, 'workflow'):
+				self.add_result(Warning(message=f'Skipped workflow {name}: {disabled_message("workflow", name)}'))
+				continue
+
 			# Build workflow
 			workflow = Workflow(
 				config,
@@ -86,10 +91,10 @@ class Scan(Runner):
 				self.add_subtask(task_id, task_info['name'], task_info['descr'])
 			sigs.append(celery_workflow)
 
-		if sigs:
-			sig = chain(
-				mark_runner_started.si([], self).set(queue='small'),
-				*sigs,
-				mark_runner_completed.si([], self).set(queue='results'),
-			)
-		return sig
+		# Always a chain, even when every workflow was skipped (conditions or config): the scan
+		# then just starts and completes with its skip messages
+		return chain(
+			mark_runner_started.si([], self).set(queue='small'),
+			*sigs,
+			mark_runner_completed.si([], self).set(queue='results'),
+		)

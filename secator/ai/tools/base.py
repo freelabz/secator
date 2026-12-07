@@ -18,7 +18,7 @@ _DESCRIPTION_SCHEMA = {
 	"type": "string",
 	"description": "A short plain-English statement of your INTENT — WHY you are running this, in 4-10 words. "
 	               "Do NOT paste the command, and do NOT just repeat the task name; describe the PURPOSE. "
-	               "BAD (never do this): 'nmap', 'httpx', 'curl -sk http://...'. "
+	               "BAD (never do this): 'naabu', 'httpx', 'curl -sk http://...'. "
 	               "GOOD: 'Scan for open services and versions', 'Probe which HTTP methods are allowed', "
 	               "'Fire the reflected-XSS payload at level 1'. Shown to the user in place of the bare task name."
 }

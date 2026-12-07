@@ -2,6 +2,7 @@
 import base64
 import os
 import re
+import shlex
 import subprocess
 import threading
 
@@ -11,6 +12,7 @@ from secator.ai.tools.runners import Task, child_context, child_run_opts
 from secator.config import CONFIG
 from secator.definitions import VERSION
 from secator.output_types import Ai, Info, Warning
+from secator.runners._helpers import disabled_reason, is_disabled
 from secator.rich import console, maybe_status
 from secator.utils import strip_ansi
 
@@ -47,6 +49,20 @@ def _sanitized_env():
 	def sensitive(name):
 		return name.startswith(SENSITIVE_ENV_PREFIXES) or any(s in name for s in ("KEY", "SECRET", "TOKEN", "PASSWORD"))
 	return {k: v for k, v in os.environ.items() if not sensitive(k.upper())}
+
+
+def _disabled_env():
+	"""The variables that disable, in a child process or the sandbox, the runners config disables here
+	(``_sanitized_env`` drops every ``SECATOR_*`` variable, and the sandbox has its own config)."""
+	env = {}
+	for kind in ("task", "workflow", "scan"):
+		for name in getattr(CONFIG, f"{kind}s").overrides:
+			if is_disabled(name, kind):
+				prefix = f"SECATOR_{kind.upper()}S_OVERRIDES_{name.upper()}_DISABLED"
+				env[prefix] = "1"
+				if disabled_reason(name, kind):
+					env[f"{prefix}_REASON"] = disabled_reason(name, kind)
+	return env
 
 
 def _scrub_secrets(text):
@@ -118,6 +134,7 @@ def _ensure_sandbox_container(ctx):
 			run = _docker(
 				"run", "-d", "--name", name, "--memory", _SANDBOX_MEMORY, "--pids-limit", _SANDBOX_PIDS,
 				*(["--network", _SANDBOX_NETWORK] if _SANDBOX_NETWORK else []),
+				*[arg for var, value in _disabled_env().items() for arg in ("-e", f"{var}={value}")],
 				"-v", f"{name}:/work", "-v", f"{reports}:{reports}", "-w", "/work",
 				"--entrypoint", "sleep", image, "infinity")
 		if run.returncode != 0:
@@ -150,7 +167,9 @@ def _teardown_sandbox_container(ctx):
 def _wrap_docker_exec(name, command):
 	"""The command to run on the host so that ``command`` runs in the sandbox, whatever its quoting."""
 	encoded = base64.b64encode(command.encode()).decode()
-	return f"docker exec {name} sh -lc 'echo {encoded} | base64 -d | sh'"
+	# The current disabled runners, also in a sandbox created before they were disabled
+	env = "".join(f" -e {shlex.quote(f'{var}={value}')}" for var, value in _disabled_env().items())
+	return f"docker exec{env} {name} sh -lc 'echo {encoded} | base64 -d | sh'"
 
 
 def _timeout(requested, background=False):
@@ -209,13 +228,19 @@ class RunShell(BaseTool):
 		return f"shell: {call.get('command', '')[:40]}"
 
 	def preflight(self, call, ctx):
-		"""Refuse to read the installation's secrets: no rule, approval or bypass lifts this on the host."""
+		"""Refuse to read the installation's secrets, or to run the tool of a disabled task: no rule, approval or
+		bypass lifts this on the host (a disabled task's tool is refused in the sandbox too)."""
 		command, engine = call.get("command", ""), ctx.permission_engine
 		# The permission check has read the command: its parsed form is the one checked here.
-		denial = None if ctx.isolated else secret_read(engine.parsed(command))
+		parsed = engine.parsed(command)
+		denial = None if ctx.isolated else secret_read(parsed)
+		disabled = next((v.reason for v in map(engine.check_command, parsed.commands) if v.kind == "disabled"), None)
+		denial = denial or disabled
 		if not denial:
 			return None
 		call.failed = True
+		if disabled and denial == disabled:
+			yield Warning(message=disabled)
 		yield Ai(content=command, ai_type="shell")
 		yield Ai(content=f"[denied] {denial}", ai_type="shell_output")
 		return True
@@ -244,7 +269,7 @@ class RunShell(BaseTool):
 			# task. No tty: a command that prompts (sudo) fails at once instead of hanging the run.
 			runner = CommandTask(
 				[exec_command], hooks=hooks.get(Task, {}), context=context,
-				**{**child_run_opts(ctx), "print_cmd": False, "dangerous": False, "env": _sanitized_env(),
+				**{**child_run_opts(ctx), "print_cmd": False, "dangerous": False, "env": {**_sanitized_env(), **_disabled_env()},
 				   "tty": False, "description": call.description})
 			ctx.record_runner(runner, context["task_id"])
 			runner.max_timeout = timeout

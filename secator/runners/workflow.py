@@ -1,9 +1,9 @@
 from dotmap import DotMap
 
 from secator.config import CONFIG
-from secator.output_types import Info
+from secator.output_types import Info, Warning
 from secator.runners._base import Runner
-from secator.runners._helpers import resolve_task_queue
+from secator.runners._helpers import disabled_message, is_disabled, resolve_task_queue
 from secator.runners.task import Task
 from secator.safe_eval import safe_eval_condition
 from secator.tree import build_runner_tree, walk_runner_tree
@@ -100,6 +100,12 @@ class Workflow(Runner):
 
 				# Get task class
 				task = Task.get_task_class(node.name)
+
+				# Skip a disabled task: the rest of the workflow still runs
+				if is_disabled(task.__name__):
+					reason = disabled_message('task', task.__name__)
+					self.add_result(Warning(message=f'Skipped task [bold gold3]{node.name}[/]: {reason}'))
+					return
 
 				# Merge task options (order of priority with overrides)
 				task_opts = merge_opts(self.config.default_options.toDict(), node.opts, opts)

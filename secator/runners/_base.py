@@ -23,7 +23,7 @@ from secator.output_types import (
 )
 from secator.report import Report
 from secator.rich import console, console_stdout, live_is_active
-from secator.runners._helpers import get_task_folder_id, run_extractors
+from secator.runners._helpers import disabled_message, get_task_folder_id, is_disabled, run_extractors
 from secator.scope import as_scope_list, host_in_scope
 from secator.query import QueryEngine
 from secator.query._stream import StreamView
@@ -734,6 +734,13 @@ class Runner:
 				self._finalize()
 				return
 
+			# A task, workflow or scan disabled by config ends here, before it starts anything
+			if self.config.type in ('task', 'workflow', 'scan') and is_disabled(self.config.name, self.config.type):
+				rtype = self.config.type
+				yield from self._process_item(Warning(message=disabled_message(rtype, self.config.name)))
+				self.mark_completed()  # also for an async run: no Celery result will complete it
+				return
+
 			# Loop and process items
 			for item in self.yielder():
 				yield from self._process_item(item)
@@ -764,7 +771,7 @@ class Runner:
 			error = Error.from_exception(e)
 			self.add_result(error)
 			self.revoked = True
-			if not self.sync:  # yield latest results from Celery
+			if not self.sync and self.celery_result:  # yield latest results from Celery (never dispatch here)
 				self.stop_celery_tasks()
 				for item in self.yielder():
 					yield from self._process_item(item)
