@@ -4,6 +4,7 @@ from secator.definitions import (DELAY, HOST_PORT, OPT_NOT_SUPPORTED, PROXY, RAT
 from secator.output_types import Port, Technology
 from secator.serializers import JSONSerializer
 from secator.tasks._categories import Recon
+from secator.technology import split_version
 
 
 @task()
@@ -49,10 +50,9 @@ class fingerprintx(Recon):
 		metadata = item.get('metadata', {})
 		cpes = metadata.pop('cpes', [])
 		confidence = metadata.pop('confidence', 'high')
-		# The version is a bare version (mysql: '8.0.46'), or a product/version pair for HTTP (the Server header)
-		product, version = service, item.get('version', '')
-		if '/' in version:
-			product, version = version.split('/', 1)
+		# A bare version (mysql: '8.0.46'), or for HTTP the Server header ('nginx/1.25.5', 'Apache/2.4.62 (Debian)')
+		product, version = split_version(item.get('version'))
+		product = product or service
 		extra_data = {'name': service, 'product': product, 'version': version, **metadata}
 		yield Port(
 			port=item['port'],

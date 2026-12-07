@@ -530,6 +530,19 @@ class TestConfidenceByNature(unittest.TestCase):
 		self.assertEqual(len(results), 1)
 		self.assertEqual((results[0].host, results[0].service_name), ('h', 'redis'))
 
+	def test_fingerprintx_server_header_with_os_comment(self):
+		from secator.tasks.fingerprintx import fingerprintx
+		task = fingerprintx.__new__(fingerprintx)
+		item = {'ip': '192.0.2.10', 'port': 80, 'protocol': 'http', 'version': 'Apache/2.4.62 (Debian)'}
+		port, tech = list(fingerprintx.on_json_loaded(task, item))
+		self.assertEqual(port.service_name, 'Apache/2.4.62')
+		self.assertEqual(tech.version, '2.4.62')
+		# a Server header with no version names the product only
+		item['version'] = 'nginx'
+		results = list(fingerprintx.on_json_loaded(task, item))
+		self.assertEqual(len(results), 1)
+		self.assertEqual(results[0].extra_data['product'], 'nginx')
+
 	def test_passive_output_maps_pin_low(self):
 		from secator.definitions import CONFIDENCE
 		from secator.output_types import Subdomain, Exploit, UserAccount
