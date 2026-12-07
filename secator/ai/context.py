@@ -6,10 +6,12 @@ folders (``.git``, ``.obsidian``, editor swap files, ...) are ignored, symlinked
 folders are followed once (loops are skipped), and files are loaded in the
 order of their path relative to ``ai/`` (POSIX, sorted).
 
-Each file is a Markdown document with an optional YAML frontmatter block that
-scopes *when* it is autoloaded onto the system prompt. The frontmatter keys:
+Each file is a Markdown document with a YAML frontmatter block that declares
+what it is and scopes *when* it is autoloaded onto the system prompt. A file
+without a frontmatter ``type`` is ignored, so unrelated Markdown (notes, READMEs,
+editor files) dropped in the folder never reaches the model. The frontmatter keys:
 
-``type``: ``context`` (default) | ``rule`` | ``mode``. ``context`` and ``rule``
+``type`` (required): ``context`` | ``rule`` | ``mode``. ``context`` and ``rule``
 are both injected into the system prompt, each wrapped in its own
 ``<type:relative/path.md>`` block so the model can attribute a rule to its file.
 ``mode`` is reserved for a future custom-system-prompt feature and is not
@@ -20,12 +22,13 @@ string matches a workspace NAME or ID (exact); a mapping forces the
 interpretation — ``{id: ...}``, ``{name: ...}`` or ``{regex: ...}`` (the regex
 is ``re.search``-ed against the workspace name).
 
-A file with no frontmatter is global (all modes, all workspaces). Everything
+A file with only a ``type`` is global (all modes, all workspaces). Everything
 after the frontmatter (the body) is appended verbatim to the system prompt.
 
 Profiles can also pull a file in explicitly via an ``ai_context`` key, so running
 with a custom profile loads engagement context regardless of the frontmatter
-scope (an explicit include always wins — frontmatter scope is NOT re-checked).
+scope (an explicit include always wins — frontmatter scope is NOT re-checked; the
+``type`` is still required).
 An include is matched against the path relative to ``ai/`` first (``rules/x.md``;
 a bare ``x.md`` therefore picks the top-level file), then by file name when
 exactly one file has that name. An ambiguous file name (several subfolders hold
@@ -35,6 +38,7 @@ Example file (``~/.secator/templates/ai/acme.md``); the frontmatter below scopes
 it to scan+exploit modes on any ``acme-*`` workspace:
 
 	---
+	type: context
 	modes: [scan, exploit]
 	workspaces:
 	  - regex: ^acme-.*$
@@ -58,11 +62,11 @@ _FRONTMATTER = re.compile(r'^---\s*\n(.*?)\n---\s*\n?', re.DOTALL)
 # token budget. Oversized bodies are truncated (with a marker) rather than dropped.
 _MAX_BODY_CHARS = 20000
 
-# `type:` frontmatter — what the file is. `context` (default) and `rule` are both
+# `type:` frontmatter (required) — what the file is. `context` and `rule` are both
 # injected into the system prompt, each wrapped in its own `<type:relpath>` block
 # so the model can attribute a rule to its file. `mode` is RESERVED for a future
-# custom-system-prompt feature and is NOT injected as context yet.
-_DEFAULT_TYPE = 'context'
+# custom-system-prompt feature and is NOT injected as context yet. A file without
+# a `type` is not an AI context file and is ignored.
 _TYPES = ('context', 'rule', 'mode')
 _APPEND_TYPES = ('context', 'rule')
 
@@ -254,8 +258,9 @@ def load_context_blocks(mode, workspace_name=None, workspace_id=None, includes=N
 	Returns:
 		list[str]: rendered context blocks, each wrapped as
 		``<type:relative/path.md>\n<body>\n</type>`` (type is ``context`` or
-		``rule``), deterministically ordered by relative path. ``type: mode`` files
-		are skipped (reserved for a future feature).
+		``rule``), deterministically ordered by relative path. Files without a
+		frontmatter ``type`` are ignored, and ``type: mode`` files are skipped
+		(reserved for a future feature).
 	"""
 	ctx_dir = _ai_context_dir()
 	if not ctx_dir.is_dir():
@@ -268,12 +273,17 @@ def load_context_blocks(mode, workspace_name=None, workspace_id=None, includes=N
 		if parsed is None:
 			continue
 		meta, body = parsed
+		forced = rel in forced_paths
+		ctype = meta.get('type')
+		if not ctype:  # not declared as an AI context file
+			if forced:
+				console.print(Warning(message=(
+					f'AI context include {rel!r} has no frontmatter `type`: add `type: context` to load it.')))
+			continue
 		if not body:
 			continue
-		ctype = meta.get('type') or _DEFAULT_TYPE
 		if ctype not in _APPEND_TYPES:  # e.g. `type: mode` — reserved, not injected yet
 			continue
-		forced = rel in forced_paths
 		if forced or (_mode_matches(meta, mode) and _workspace_matches(meta, workspace_name, workspace_id)):
 			# Tag each block with its type + relative path so the model can tell which
 			# user rule/context came from which file.
