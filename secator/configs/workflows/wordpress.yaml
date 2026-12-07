@@ -16,6 +16,12 @@ input_types:
   - host
   - host:port
 
+options:
+  scanners:
+    type: list
+    default: [wpscan, wpprobe]
+    help: WordPress scanners to use (wpscan, wpprobe)
+
 tasks:
   httpx:
     description: URL probe
@@ -25,11 +31,13 @@ tasks:
   _group/hunt_wordpress:
     wpscan:
       description: WPScan
+      if: "'wpscan' in opts.scanners"
       targets_:
       - url.url
 
     wpprobe:
       description: WPProbe
+      if: "'wpprobe' in opts.scanners"
       targets_:
       - url.url
 
