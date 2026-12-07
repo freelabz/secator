@@ -119,9 +119,10 @@ class PermissionEngine:
 		# Not a task run by this Python interpreter: denying it would deny every python command.
 		from secator.loader import discover_tasks
 		from secator.runners._helpers import is_disabled
-		self.disabled = [
-			Rule('shell', cls.cmd.split()[0]) for cls in discover_tasks()
-			if getattr(cls, 'cmd', None) and cls.cmd.split()[0] != sys.executable and is_disabled(cls.__name__)]
+		self.disabled_tasks = {
+			cls.cmd.split()[0]: cls.__name__ for cls in discover_tasks()
+			if getattr(cls, 'cmd', None) and cls.cmd.split()[0] != sys.executable and is_disabled(cls.__name__)}
+		self.disabled = [Rule('shell', binary) for binary in self.disabled_tasks]
 		self.runtime_allow = Grants()   # rules granted during the run; a subagent reads this list live
 		self.approved_shell_commands = set()
 		self._parsed = ('', None)       # the last shell command read: a check, its approvals and its re-check share it
@@ -210,8 +211,9 @@ class PermissionEngine:
 		"""Verdict for one command run on the host: the tools of disabled tasks, multi-word deny rules, then its name."""
 		if self._find(self.disabled, 'shell', [shell.command_name(tokens[0])], deny=True) is not None:
 			from secator.runners._helpers import disabled_message
+			task = next((t for b, t in self.disabled_tasks.items() if match_name(shell.command_name(tokens[0]), b, True)), None)
 			return Verdict('deny', 'disabled', 'shell', tokens[0], (
-				f'{tokens[0]}: {disabled_message()} Do not run it again: use another tool'))
+				f'{tokens[0]}: {disabled_message("task", task)} Do not run it again: use another tool'))
 		for ptype, pattern in self.rules['deny']:
 			if ptype == 'shell' and ' ' in pattern and shell.command_matches(tokens, pattern):
 				return Verdict('deny', 'rule_deny', 'shell', tokens[0], f'Denied by rule: shell({pattern})')

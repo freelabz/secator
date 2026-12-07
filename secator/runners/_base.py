@@ -737,7 +737,7 @@ class Runner:
 			# A task, workflow or scan disabled by config ends here, before it starts anything
 			if self.config.type in ('task', 'workflow', 'scan') and is_disabled(self.config.name, self.config.type):
 				rtype = self.config.type
-				yield from self._process_item(Warning(message=disabled_message(rtype)))
+				yield from self._process_item(Warning(message=disabled_message(rtype, self.config.name)))
 				self.mark_completed()  # also for an async run: no Celery result will complete it
 				return
 

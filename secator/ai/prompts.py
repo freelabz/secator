@@ -238,19 +238,22 @@ def build_disabled_section() -> str:
 	"""One line naming the tasks, workflows and scans config disables (``<type>s.overrides.<name>.disabled``),
 	or ``''`` when none is."""
 	from secator.loader import discover_tasks
-	from secator.runners._helpers import is_disabled
+	from secator.runners._helpers import disabled_reason, is_disabled
 	names = []
 	for cls in discover_tasks():
 		if is_disabled(cls.__name__):
 			binary = (getattr(cls, 'cmd', None) or '').split(' ')[0]
 			kind = 'task and binary' if binary == cls.__name__ else f'task, binary {binary}' if binary else 'task'
-			names.append(f'{cls.__name__} ({kind})')
+			names.append((cls.__name__, kind, disabled_reason(cls.__name__)))
 	for kind in ('workflow', 'scan'):
-		names += [f'{name} ({kind})' for name in getattr(CONFIG, f'{kind}s').overrides if is_disabled(name, kind)]
+		names += [
+			(name, kind, disabled_reason(name, kind))
+			for name in getattr(CONFIG, f'{kind}s').overrides if is_disabled(name, kind)]
 	if not names:
 		return ""
-	return (f"<disabled>\nDisabled on this system for security or license reasons: {', '.join(names)}. Do not call "
-	        "them or run them through run_shell, and do not retry them; pick an enabled tool instead.\n</disabled>")
+	items = '; '.join(f'{name} ({kind})' + (f': {reason}' if reason else '') for name, kind, reason in names)
+	return (f"<disabled>\nDisabled on this system (for security or license reasons unless stated): {items}. Do not "
+	        "call them or run them through run_shell, and do not retry them; pick an enabled tool instead.\n</disabled>")
 
 
 def build_scope_section(in_scope=None, out_of_scope=None) -> str:

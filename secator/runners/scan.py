@@ -67,7 +67,7 @@ class Scan(Runner):
 
 			# Skip a disabled workflow: the rest of the scan still runs
 			if is_disabled(name, 'workflow'):
-				self.add_result(Warning(message=f'Skipped workflow {name}: {disabled_message("workflow")}'))
+				self.add_result(Warning(message=f'Skipped workflow {name}: {disabled_message("workflow", name)}'))
 				continue
 
 			# Build workflow

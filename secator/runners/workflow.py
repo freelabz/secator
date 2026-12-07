@@ -103,7 +103,8 @@ class Workflow(Runner):
 
 				# Skip a disabled task: the rest of the workflow still runs
 				if is_disabled(task.__name__):
-					self.add_result(Warning(message=f'Skipped task [bold gold3]{node.name}[/]: {disabled_message()}'))
+					reason = disabled_message('task', task.__name__)
+					self.add_result(Warning(message=f'Skipped task [bold gold3]{node.name}[/]: {reason}'))
 					return
 
 				# Merge task options (order of priority with overrides)

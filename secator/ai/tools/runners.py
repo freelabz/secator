@@ -197,7 +197,7 @@ def _refuse_shell_tasks(name, classes, tool):
 
 def _refuse_disabled(name, runner_type, tool):
 	if is_disabled(name, runner_type):
-		raise ToolError(f"{runner_type.capitalize()} '{name}': {disabled_message(runner_type)} Do not use it again: "
+		raise ToolError(f"{runner_type.capitalize()} '{name}': {disabled_message(runner_type, name)} Do not use it again: "
 		                f"pick another {runner_type} from the library reference.", level="warning")
 
 

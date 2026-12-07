@@ -11,7 +11,7 @@ from secator.ai.tools.runners import Task, child_context, child_run_opts
 from secator.config import CONFIG
 from secator.definitions import VERSION
 from secator.output_types import Ai, Info, Warning
-from secator.runners._helpers import is_disabled
+from secator.runners._helpers import disabled_reason, is_disabled
 from secator.rich import console, maybe_status
 from secator.utils import strip_ansi
 
@@ -53,10 +53,15 @@ def _sanitized_env():
 def _disabled_env():
 	"""The variables that disable, in a child process or the sandbox, the runners config disables here
 	(``_sanitized_env`` drops every ``SECATOR_*`` variable, and the sandbox has its own config)."""
-	return {
-		f"SECATOR_{kind.upper()}S_OVERRIDES_{name.upper()}_DISABLED": "1"
-		for kind in ("task", "workflow", "scan")
-		for name in getattr(CONFIG, f"{kind}s").overrides if is_disabled(name, kind)}
+	env = {}
+	for kind in ("task", "workflow", "scan"):
+		for name in getattr(CONFIG, f"{kind}s").overrides:
+			if is_disabled(name, kind):
+				prefix = f"SECATOR_{kind.upper()}S_OVERRIDES_{name.upper()}_DISABLED"
+				env[prefix] = "1"
+				if disabled_reason(name, kind):
+					env[f"{prefix}_REASON"] = disabled_reason(name, kind)
+	return env
 
 
 def _scrub_secrets(text):
@@ -128,7 +133,7 @@ def _ensure_sandbox_container(ctx):
 			run = _docker(
 				"run", "-d", "--name", name, "--memory", _SANDBOX_MEMORY, "--pids-limit", _SANDBOX_PIDS,
 				*(["--network", _SANDBOX_NETWORK] if _SANDBOX_NETWORK else []),
-				*[arg for var in _disabled_env() for arg in ("-e", f"{var}=1")],
+				*[arg for var, value in _disabled_env().items() for arg in ("-e", f"{var}={value}")],
 				"-v", f"{name}:/work", "-v", f"{reports}:{reports}", "-w", "/work",
 				"--entrypoint", "sleep", image, "infinity")
 		if run.returncode != 0:

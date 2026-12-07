@@ -34,9 +34,19 @@ def is_disabled(name, runner_type='task'):
 	return bool(get_task_overrides(str(name).split('/')[0], runner_type).get('disabled'))
 
 
-def disabled_message(runner_type='task'):
-	"""What a user, or the ai task, is told about a disabled task, workflow or scan."""
-	return f'This {runner_type} was disabled for security or license reasons.'
+def disabled_reason(name, runner_type='task'):
+	"""The reason config gives for disabling a runner (``<runner_type>s.overrides.<name>.disabled_reason``), or None."""
+	reason = get_task_overrides(str(name).split('/')[0], runner_type).get('disabled_reason')
+	if isinstance(reason, (list, tuple)):  # an env value with commas is parsed as a list
+		reason = ', '.join(str(r) for r in reason)
+	return str(reason).strip() or None if reason else None
+
+
+def disabled_message(runner_type='task', name=None):
+	"""What a user, or the ai task, is told about a disabled task, workflow or scan: its configured reason, else a
+	generic one."""
+	return (disabled_reason(name, runner_type) if name else None) or (
+		f'This {runner_type} was disabled for security or license reasons.')
 
 
 def chunking_needed(count, sync, input_chunk_size, file_flag=None, is_chunk=False):

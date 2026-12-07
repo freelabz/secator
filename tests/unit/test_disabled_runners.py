@@ -12,9 +12,13 @@ from secator.template import TemplateLoader
 from secator.utils_test import FIXTURES_TASKS, META_OPTS, mock_command
 
 
-def disable(section, *names):
-	"""Disable runners in the live config for the duration of a test."""
-	return mock.patch.dict(f'secator.config.CONFIG.{section}', {'overrides': {n: {'disabled': True} for n in names}})
+REASON = 'Not available here: ask an operator.'
+
+
+def disable(section, *names, reason=None):
+	"""Disable runners in the live config for the duration of a test, with an optional reason."""
+	opts = {'disabled': True, **({'disabled_reason': reason} if reason else {})}
+	return mock.patch.dict(f'secator.config.CONFIG.{section}', {'overrides': {n: dict(opts) for n in names}})
 
 
 class TestConfig(unittest.TestCase):
@@ -35,6 +39,21 @@ class TestConfig(unittest.TestCase):
 		with mock.patch.dict(os.environ, {'SECATOR_WORKFLOWS_OVERRIDES_RDP_DISABLED': '1'}):
 			config = Config.parse(print_errors=False)
 		self.assertEqual(config.workflows.overrides['rdp']['disabled'], 1)
+
+	def test_env_var_reason(self):
+		env = {
+			'SECATOR_TASKS_OVERRIDES_NMAP_DISABLED': '1',
+			'SECATOR_TASKS_OVERRIDES_NMAP_DISABLED_REASON': 'Not available here, ask an operator.',
+			'SECATOR_WORKFLOWS_OVERRIDES_CIDR_RECON_DISABLED_REASON': 'On request only.',
+		}
+		with mock.patch.dict(os.environ, env):
+			config = Config.parse(print_errors=False)
+		self.assertEqual(config.workflows.overrides['cidr_recon']['disabled_reason'], 'On request only.')
+		with mock.patch('secator.runners._helpers.CONFIG', config):
+			from secator.runners._helpers import disabled_message, disabled_reason
+			self.assertEqual(disabled_reason('nmap'), 'Not available here, ask an operator.')  # a comma: parsed as a list
+			self.assertEqual(disabled_message('task', 'nmap/light'), 'Not available here, ask an operator.')
+			self.assertEqual(disabled_message('task', 'naabu'), 'This task was disabled for security or license reasons.')
 
 	def test_unknown_name_ignored(self):
 		with mock.patch.dict(os.environ, {'SECATOR_WORKFLOWS_OVERRIDES_NOPE_DISABLED': '1'}):
@@ -100,6 +119,14 @@ class TestWorkflowAndScan(unittest.TestCase):
 			'Skipped task nmap/light: This task was disabled for security or license reasons.',
 			[r.message for r in runner.results if isinstance(r, Warning)])
 
+	def test_skips_give_the_reason(self):
+		with disable('tasks', 'nmap', reason=REASON):
+			runner = self._workflow(run_opts={'scanners': ['naabu', 'nmap']})
+		self.assertIn(f'Skipped task nmap/light: {REASON}', [r.message for r in runner.results if isinstance(r, Warning)])
+		with disable('workflows', 'host_recon', reason=REASON):
+			runner = self._scan()
+		self.assertIn(f'Skipped workflow host_recon: {REASON}', [r.message for r in runner.results if isinstance(r, Warning)])
+
 	def test_disabled_workflow_skipped_in_scan(self):
 		with disable('workflows', 'host_recon'):
 			runner = self._scan()
@@ -158,6 +185,23 @@ class TestAi(unittest.TestCase):
 		self.assertIn('host_recon (workflow)', line)
 		self.assertIn('Do not call them or run them through run_shell', line)
 		self.assertIn('for security or license reasons', line)
+
+	def test_reasons_reach_the_ai(self):
+		from secator.ai.guardrails import PermissionEngine
+		from secator.ai.prompts import build_disabled_section
+		from secator.ai.tools.base import ToolError
+		from secator.ai.tools.runners import resolve_task
+		from secator.ai.tools.shell import _disabled_env
+		from secator.config import AiAddon
+		with disable('tasks', 'nmap', reason=REASON), disable('workflows', 'host_recon'):
+			line = build_disabled_section()
+			with self.assertRaisesRegex(ToolError, f"'nmap': {REASON}"):
+				resolve_task('nmap')
+			engine = PermissionEngine(AiAddon.model_fields['permissions'].default, targets=['192.0.2.10'])
+			self.assertIn(REASON, engine.check_action({'action': 'shell', 'command': 'sudo nmap 192.0.2.10'}).reason)
+			self.assertEqual(_disabled_env()['SECATOR_TASKS_OVERRIDES_NMAP_DISABLED_REASON'], REASON)
+		self.assertIn(f'nmap (task and binary): {REASON}', line)
+		self.assertIn('host_recon (workflow)', line)
 
 	def test_run_task_and_run_workflow_refused(self):
 		from secator.ai.tools.base import ToolError
