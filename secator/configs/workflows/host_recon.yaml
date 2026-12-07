@@ -27,6 +27,11 @@ options:
     default: [nmap]
     help: Port scanners to use (naabu, nmap)
 
+  fingerprinters:
+    type: list
+    default: [nmap]
+    help: Service fingerprinters to use (fingerprintx, nmap)
+
   exploiters:
     type: list
     default: [search_vulns]
@@ -49,6 +54,13 @@ tasks:
       description: Find open ports (light)
       if: "'nmap' in opts.scanners and not opts.passive"
 
+  fingerprintx:
+    description: Detect services and versions
+    targets_:
+    - type: port
+      field: '{host}:{port}'
+    if: "'fingerprintx' in opts.fingerprinters and not opts.passive"
+
   nmap:
     description: Detect services and versions
     version_detection: true
@@ -65,7 +77,7 @@ tasks:
     - type: port
       field: port
       condition: port.host in targets and opts.scanners
-    if: not opts.passive
+    if: "'nmap' in opts.fingerprinters and not opts.passive"
 
   sshaudit:
     description: Audit SSH port

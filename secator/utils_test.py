@@ -72,6 +72,7 @@ INPUTS_TASKS = {
 	DOCKER_IMAGE: 'redis:latest',
 	GIT_REPOSITORY: 'https://github.com/freelabz/secator',
 	'ai': 'example.com',
+	'fingerprintx': 'fake.com:22',
 	'gf': 'http://testphp.vulnweb.com/hpp?pp=1',
 	'maigret': 'Linus__Torvalds',
 	'searchsploit': 'apache',

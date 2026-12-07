@@ -553,7 +553,7 @@ class AiAddon(StrictModel):
 			'redis-cli,nc,ncat,nmap,sqlmap,nikto,gobuster,feroxbuster,ffuf,'
 			'socat,telnet,openssl,ssh,scp,rsync,ping,traceroute,tcpdump,ss,netstat,'
 			# secator itself and the tools it ships tasks for: their targets are read from the task definitions.
-			'secator,httpx,httpx-toolkit,nuclei,subfinder,naabu,dnsx,katana,gau,gospider,cariddi,dalfox,arjun,'
+			'secator,httpx,httpx-toolkit,nuclei,subfinder,naabu,fingerprintx,dnsx,katana,gau,gospider,cariddi,dalfox,arjun,'
 			'x8,wafw00f,wpscan,wpprobe,testssl.sh,ssh-audit,fping,mapcidr,urlfinder,xurlfind3r,searchsploit,'
 			'bup,getasn,jswhois,whoisdomain,h8mail,maigret,grype,trivy,gitleaks,trufflehog)',
 			'task(*)',
