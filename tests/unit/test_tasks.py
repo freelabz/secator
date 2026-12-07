@@ -401,6 +401,47 @@ class TestSearchVulnsGrouping(unittest.TestCase):
 		exploit, = self._exploits(['https://notgithub.com/alice/poc'])
 		self.assertEqual((exploit.name, exploit.id), ('Notgithub exploit', 'CVE-2000-0001-exploit'))
 
+	def _load_created_cpe_fixture(self):
+		fixture_path = os.path.join(
+			os.path.dirname(__file__), '..', 'fixtures', 'search_vulns_created_cpe_output.json'
+		)
+		with open(fixture_path) as f:
+			return json.load(f)
+
+	def test_created_cpe_version_in_range_matches_are_kept(self):
+		"""A version resolved via a created product ID (`--use-created-product-ids`) is a real
+		version match (`match_reason: version_in_range`), not the general-product guess: every CVE
+		is kept (none skipped as uncertain), carries its CWE tag(s), and a KEV-listed one is tagged
+		`actively-exploited`. This is the case that otherwise fails for versions absent from NVD's
+		CPE dictionary."""
+		fixture = self._load_created_cpe_fixture()
+		task = search_vulns.__new__(search_vulns)
+		task.inputs = ['nginx 1.30.6']
+		task.matched_at = '10.0.0.1:80'
+		task.run_opts = {}
+		task.get_opt_value = lambda k: False
+		results = list(search_vulns.on_json_loaded(task, dict([next(iter(fixture.items()))])))
+		vulns = {v.id: v for v in results if isinstance(v, Vulnerability)}
+		raw = next(iter(fixture.values()))['vulns']
+
+		# Sanity: the fixture is a created-CPE capture — all version_in_range, nothing uncertain.
+		self.assertTrue(all(d['match_reason'] == 'version_in_range' for d in raw.values()))
+		# Every version_in_range CVE is kept (none skipped), the nginx 1.30.x case included.
+		self.assertEqual(set(vulns), set(raw))
+		skipped = [r for r in results if isinstance(r, Info) and 'general product' in r.message]
+		self.assertEqual(skipped, [])
+		# CWE tags carried through, and no match is flagged uncertain / low-confidence.
+		for cve, v in vulns.items():
+			for cwe in raw[cve]['cwe_ids']:
+				self.assertIn(cwe, v.tags)
+			self.assertNotIn('uncertain', v.tags)
+			self.assertEqual(v.confidence, 'high')
+		# The KEV-listed CVE is tagged actively-exploited.
+		kev_cves = [cve for cve, d in raw.items() if d.get('kev')]
+		self.assertTrue(kev_cves)
+		for cve in kev_cves:
+			self.assertIn('actively-exploited', vulns[cve].tags)
+
 
 class TestNmapIdsConfidence(unittest.TestCase):
 	"""On an IDS mass-scan host, `confidence` is computed PER PORT: every port is

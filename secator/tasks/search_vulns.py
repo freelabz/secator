@@ -21,7 +21,12 @@ UNCERTAIN_MATCH = 'general_product_uncertain'
 class search_vulns(Vuln):
 	"""Search for known vulnerabilities in software by product name or CPE."""
 
-	cmd = 'search_vulns'
+	# `--use-created-product-ids` is a pure fallback: search_vulns only synthesises and validates a
+	# CPE from the query (gated by a 0.5 match threshold + `cpe_matches_query`) when normal
+	# CPE-dictionary resolution fails. It therefore strictly adds coverage for versions not yet
+	# catalogued in NVD's CPE dictionary (e.g. a freshly released version), which otherwise return
+	# "Could not find matching software for query", without changing queries that already resolve.
+	cmd = 'search_vulns --use-created-product-ids'
 	output_types = [Vulnerability, Exploit]
 	tags = ['vuln', 'recon']
 	input_flag = '-q'
@@ -52,7 +57,7 @@ class search_vulns(Vuln):
 		TIMEOUT: OPT_NOT_SUPPORTED,
 		USER_AGENT: OPT_NOT_SUPPORTED,
 	}
-	install_version = '1.0.9'
+	install_version = '1.2.8'
 	install_cmd = 'pipx install --force search_vulns==[install_version]'
 	# `-u` refreshes the local vuln DB, but upstream's update() first runs an unguarded
 	# version check (is_version_outdated: GitHub releases/latest redirect -> .split()),
@@ -208,11 +213,17 @@ class search_vulns(Vuln):
 
 	@staticmethod
 	def extract_tags(item):
-		"""Extract tags from vulnerability item."""
+		"""Extract tags from vulnerability item.
+
+		Field names moved between search_vulns releases; read the new ones and fall back to the old
+		so the parser tolerates both: CWE is a list under `cwe_ids` (1.2.8) or a single `cwe_id`
+		(1.0.9); known-exploited is a `kev` list of references (1.2.8) or a `cisa_known_exploited`
+		boolean (1.0.9).
+		"""
 		tags = []
-		if item.get('cwe_id'):
-			tags.append(item['cwe_id'])
-		if item.get('cisa_known_exploited'):
+		cwe_ids = item.get('cwe_ids') or ([item['cwe_id']] if item.get('cwe_id') else [])
+		tags.extend(cwe_ids)
+		if item.get('kev') or item.get('cisa_known_exploited'):
 			tags.append('actively-exploited')
 		return tags
 
@@ -253,17 +264,20 @@ class search_vulns(Vuln):
 		if item.get('published'):
 			extra['published'] = item['published']
 
-		# Add CVSS version
-		if item.get('cvss_ver'):
-			extra['cvss_version'] = item['cvss_ver']
+		# Add CVSS version: 1.2.8 nests it under `severity.CVSS.version`, 1.0.9 had top-level `cvss_ver`.
+		cvss_version = item.get('severity', {}).get('CVSS', {}).get('version') or item.get('cvss_ver')
+		if cvss_version:
+			extra['cvss_version'] = cvss_version
 
-		# Add CWE ID
-		if item.get('cwe_id'):
-			extra['cwe_id'] = item['cwe_id']
+		# Add CWE IDs: 1.2.8 `cwe_ids` (list), 1.0.9 `cwe_id` (str).
+		cwe_ids = item.get('cwe_ids') or ([item['cwe_id']] if item.get('cwe_id') else [])
+		if cwe_ids:
+			extra['cwe_ids'] = cwe_ids
 
-		# Add CISA known exploited flag
-		if item.get('cisa_known_exploited'):
-			extra['cisa_known_exploited'] = item['cisa_known_exploited']
+		# Add known-exploited (KEV) flag: 1.2.8 `kev` (list of references), 1.0.9 `cisa_known_exploited` (bool).
+		kev = item.get('kev') or item.get('cisa_known_exploited')
+		if kev:
+			extra['kev'] = kev
 
 		# Add product IDs
 		if item.get('product_ids'):
