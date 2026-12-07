@@ -57,3 +57,29 @@ class TestWorkflowOverrides(unittest.TestCase):
 	def test_no_override_keeps_run_opts(self):
 		skipped = self._skipped({'scanners': ['nmap']})
 		self.assertTrue(any('naabu' in m for m in skipped))
+
+
+class TestScans(unittest.TestCase):
+	"""host, domain and network scans run host_recon: the pin and the ban apply inside them too."""
+
+	PINNED = {'host_recon': {'scanners': ['naabu'], 'fingerprinters': ['fingerprintx']}}
+
+	def _tasks(self, scan, run_opts):
+		from secator.runners.scan import Scan
+		from secator.template import TemplateLoader
+		with mock.patch.dict('secator.config.CONFIG.tasks', {'disabled': ['nmap']}), \
+				mock.patch.dict('secator.config.CONFIG.workflows', {'overrides': self.PINNED}):
+			runner = Scan(TemplateLoader(name=f'scan/{scan}'), inputs=['example.com'], run_opts=run_opts)
+			runner.build_celery_workflow()
+		return [info['name'] for info in runner.celery_ids_map.values()]
+
+	def test_scans_run_naabu_and_fingerprintx_never_nmap(self):
+		asked = {'scanners': ['nmap'], 'fingerprinters': ['nmap'],
+				 'host_recon_scanners': ['nmap'], 'host_recon_fingerprinters': ['nmap']}
+		for scan in ('host', 'domain', 'network'):
+			for run_opts in ({}, asked):
+				with self.subTest(scan=scan, run_opts=run_opts):
+					tasks = self._tasks(scan, dict(run_opts))
+					self.assertIn('naabu', tasks)
+					self.assertIn('fingerprintx', tasks)
+					self.assertFalse([t for t in tasks if t.split('/')[0] == 'nmap'])
