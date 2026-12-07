@@ -1,4 +1,4 @@
-"""tasks.disabled refuses a task everywhere it can start; workflows.overrides pins workflow options."""
+"""tasks.disabled refuses a task (skipped inside a workflow); workflows.overrides pins workflow options."""
 import json
 import os
 import unittest
@@ -46,6 +46,12 @@ class TestWorkflowOverrides(unittest.TestCase):
 		with mock.patch.dict('secator.config.CONFIG.workflows', {'overrides': {'host_recon': {'scanners': ['naabu']}}}):
 			skipped = self._skipped(run_opts)
 		self.assertTrue(any('nmap/light' in m for m in skipped))
+		self.assertFalse(any('naabu' in m for m in skipped))
+
+	def test_disabled_task_skipped_in_workflow(self):
+		with mock.patch.dict('secator.config.CONFIG.tasks', {'disabled': ['nmap']}):
+			skipped = self._skipped({'scanners': ['naabu', 'nmap']})
+		self.assertIn('Skipped task [bold gold3]nmap/light[/] because it is disabled (tasks.disabled)', skipped)
 		self.assertFalse(any('naabu' in m for m in skipped))
 
 	def test_no_override_keeps_run_opts(self):

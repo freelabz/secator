@@ -105,6 +105,11 @@ class Workflow(Runner):
 				# Get task class
 				task = Task.get_task_class(node.name)
 
+				# Skip a disabled task: the rest of the workflow still runs
+				if task.__name__ in CONFIG.tasks.disabled:
+					self.add_result(Info(message=f'Skipped task [bold gold3]{node.name}[/] because it is disabled (tasks.disabled)'))  # noqa: E501
+					return
+
 				# Merge task options (order of priority with overrides)
 				task_opts = merge_opts(self.config.default_options.toDict(), node.opts, opts)
 
