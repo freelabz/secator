@@ -223,6 +223,10 @@ def _filter_shape(tokens):
 	takes = "eABCm" if grep else "nc"
 	long_takes = ("--regexp", "--max-count", "--after-context", "--before-context", "--context") if grep else \
 		("--lines", "--bytes")
+	# GNU tools accept any unambiguous prefix of a long option (`--reg=` is `--regexp=`): only these exact ones pass
+	long_flags = ("--ignore-case", "--invert-match", "--count", "--line-number", "--fixed-strings", "--extended-regexp",
+	              "--perl-regexp", "--word-regexp", "--line-regexp", "--only-matching", "--quiet", "--silent",
+	              "--no-messages", "--color", "--colour") if grep else ("--quiet", "--silent", "--verbose")
 	patterns, operands, index = 0, [], 0
 	while index < len(args):
 		arg = args[index]
@@ -232,7 +236,7 @@ def _filter_shape(tokens):
 			break
 		if arg.startswith("--"):
 			key = arg.split("=")[0]
-			if grep and key in ("--recursive", "--dereference-recursive", "--file", "--directories", "--devices"):
+			if key not in long_takes + long_flags:
 				return False
 			if key in long_takes and "=" not in arg:
 				index += 1
@@ -292,10 +296,15 @@ def _capture(command, timeout):
 
 def _side_run(ctx, command, timeout=5):
 	"""Output of a short check the harness runs where the model's commands run (host or sandbox)."""
-	if ctx.isolated:
-		command = _wrap_docker_exec(_sandbox_container_name(ctx), command)
+	if ctx.isolated:  # bounded inside the sandbox too: killing the host-side docker exec would leave it running
+		command = _wrap_docker_exec(
+			_sandbox_container_name(ctx), f"timeout -s KILL {timeout} sh -c {shlex.quote(command)}")
 	output, code, timed_out = _capture(command, timeout)
 	return "" if timed_out else _scrub_secrets(_plain(output))
+
+
+def _has_flag(tokens, flag):
+	return flag is not None and any(token == flag or token.startswith(f"{flag}=") for token in tokens)
 
 
 def _usage_help(ctx, command, text):
@@ -306,15 +315,17 @@ def _usage_help(ctx, command, text):
 	getopt = _GETOPT_RE.search(match.string)
 	flags = [f"-{getopt.group(1)}"] if getopt else _FLAG_RE.findall(match.string[match.end():])
 	commands = ctx.permission_engine.parsed(command).commands
-	found = next(((flag, tokens) for flag in flags for tokens in reversed(commands)
-	              if any(token == flag or token.startswith(f"{flag}=") for token in tokens)), None)
-	if not found:
+	flag = next((flag for flag in flags if any(_has_flag(tokens, flag) for tokens in commands)), None)
+	having = [tokens for tokens in commands if _has_flag(tokens, flag)]
+	# a wrapper (`timeout 5 tool ...`) is listed with the command it runs: keep the command
+	having = [t for t in having if not any(len(o) < len(t) and t[-len(o):] == o for o in having)]
+	if len(having) != 1:  # none, or several: which of them failed is unknown
 		return ""
-	flag, tokens = found
+	tokens = having[0]
 	binary = next((token for token in tokens if not _ASSIGN_RE.match(token)), "")
 	# The check runs from the harness: a binary named by a path, after a `cd`, or under a command-local PATH may be
 	# another one there.
-	moved = any(tokens[0] in ("cd", "pushd") for tokens in commands) or any(t.startswith("PATH=") for t in tokens)
+	moved = any(tokens[0] in ("cd", "pushd") for tokens in commands) or re.search(r"(?:^|[\s;&|(])PATH=", command)
 	if moved or not _NAME_RE.fullmatch(binary) or _INTERPRETER_RE.fullmatch(binary):
 		return ""
 	for option in ("--help", "-h"):
@@ -354,7 +365,8 @@ def _missing_help(ctx, text):
 	if not match:
 		return ""
 	name = match.group(1)
-	listed = _side_run(ctx, 'IFS=:; for d in $PATH; do ls "$d"; done 2>/dev/null').split()
+	listed = _side_run(ctx, 'IFS=:; for d in $PATH; do for f in "$d"/*; do [ -f "$f" ] && [ -x "$f" ] && '
+	                        'echo "${f##*/}"; done; done 2>/dev/null').split()
 	close = [found for found in dict.fromkeys(listed) if found.startswith(name) and found != name]
 	close = list(dict.fromkeys(close + difflib.get_close_matches(name, set(listed), n=5, cutoff=0.7)))[:5]
 	if close:

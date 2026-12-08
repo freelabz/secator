@@ -2,6 +2,7 @@
 """The runner tools of the ai task (run_shell, run_task, run_workflow, run_subagent) and their context."""
 
 import pytest
+import base64
 import json
 import unittest
 from contextlib import contextmanager
@@ -544,7 +545,7 @@ class TestShellProbes(unittest.TestCase):
 		'nuclei -h | grep -m 3 -e json -e out', 'man -P cat curl', 'command -v rg jq', 'type nmap', 'which go python3',
 		'sh -n x.sh', 'bash -n a.sh b.sh', 'python3 -m py_compile exploit.py', 'python3 --version',
 		'python3.12 --version', 'nuclei -h | head -n 10', 'nuclei -h | head -c200', 'nuclei -h | grep -ie json',
-		'nuclei -h | grep -m 3 json', 'nuclei -h | grep --regexp=json',
+		'nuclei -h | grep -m 3 json', 'nuclei -h | grep --regexp=json', 'nuclei -h | grep --ignore-case json',
 	)
 	NOT_PROBES = (
 		'', 'nuclei -h; id', 'nuclei -h && curl x', 'nuclei -h || id', 'nuclei -h & id', 'nuclei -h > out.txt',
@@ -556,6 +557,8 @@ class TestShellProbes(unittest.TestCase):
 		'python3.12 exploit.py --help', 'python3.12 help', 'nuclei -h | head -n 10 123', 'nuclei -h | tail -5 f',
 		'nuclei -h | grep -e json /etc/passwd', 'nuclei -h | grep -m 3 json /etc/passwd', 'nuclei -h | grep',
 		'nuclei -h | head -n *', 'sh -n *.sh', 'nuclei -h | grep x?', 'bash -n ~/x.sh',
+		# GNU tools take a prefix of a long option: `--reg=` is `--regexp=`, which leaves the file as the operand
+		'nuclei -h | grep --reg=. /etc/passwd', 'nuclei -h | head --li=1 /etc/passwd',
 	)
 
 	def test_allowlist_accepts_read_only_shapes(self):
@@ -706,6 +709,12 @@ class TestShellFailureHelp(unittest.TestCase):
 			for command in ('cd /opt/t && ./tool --bad', '/opt/t/tool --bad', 'cd /opt/t && tool --bad',
 			                'PATH=/opt/t tool --bad'):
 				self.assertEqual(_usage_help(self._ctx(), command, 'unknown option: --bad'), '')
+			# a full parse keeps a command-local PATH out of the command's words
+			ctx = self._ctx()
+			with patch.object(type(ctx.permission_engine), 'parsed', return_value=SimpleNamespace(commands=[['tool', '--bad']])):
+				self.assertEqual(_usage_help(ctx, 'PATH=/opt/t tool --bad', 'unknown option: --bad'), '')
+			# several commands hold the flag: which one failed is unknown
+			self.assertEqual(_usage_help(self._ctx(), 'ls --colr && grep --colr x', 'unrecognized option --colr'), '')
 		side.assert_not_called()
 
 	def test_side_checks_run_where_the_command_ran(self):
@@ -714,6 +723,21 @@ class TestShellFailureHelp(unittest.TestCase):
 			self.assertEqual(run.call_args[0][0], 'nuclei --help')
 			_side_run(ActionContext(targets=['t.com'], model='m', isolated=True), 'nuclei --help')
 			self.assertTrue(run.call_args[0][0].startswith('docker exec'))
+			inner = base64.b64decode(run.call_args[0][0].split('echo ')[1].split(' |')[0]).decode()
+			self.assertEqual(inner, "timeout -s KILL 5 sh -c 'nuclei --help'")  # bounded in the sandbox too
+
+	def test_close_names_are_executable_files_only(self):
+		import os
+		import tempfile
+		with tempfile.TemporaryDirectory() as folder:
+			for name, mode in (('python3-notes.txt', 0o644), ('python3-tool', 0o755)):
+				with open(f'{folder}/{name}', 'w') as f:
+					f.write('')
+				os.chmod(f'{folder}/{name}', mode)
+			os.mkdir(f'{folder}/python3-dir')
+			with patch.dict(os.environ, {'PATH': folder}):
+				out = _missing_help(self._ctx(), 'sh: 1: python3-notes: not found')
+		self.assertEqual(out, '\n[python3-notes is not on PATH; close names that are: python3-tool]')
 
 	def test_capture_kills_the_whole_pipeline_on_timeout(self):
 		import time
