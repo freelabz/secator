@@ -72,7 +72,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "[exit 0 | 3,000 lines | 14 KB | full output: <TMP>/reports/ws_remote_respawn_re_reads_a_past_output/tasks/<N>/.outputs/shell/1.log (grep it) or get_runner(runner_id='<OID>', output_grep='...') if the file is gone]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>",
+    "content": "[exit 0 | 3,000 lines | full output: get_runner(runner_id='<OID>', output_grep='...')]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -99,7 +99,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "[exit 0 | 3,000 lines | 14 KB | full output: <TMP>/reports/ws_remote_respawn_re_reads_a_past_output/tasks/<N>/.outputs/shell/1.log (grep it) or get_runner(runner_id='<OID>', output_grep='...') if the file is gone]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>"
+         "content": "[exit 0 | 3,000 lines | full output: get_runner(runner_id='<OID>', output_grep='...')]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>"
         }
        ],
        "status": "success",
@@ -427,7 +427,7 @@
           {
            "_type": "ai",
            "ai_type": "shell_output",
-           "content": "[exit 0 | 3,000 lines | 14 KB | full output: <TMP>/reports/ws_remote_respawn_re_reads_a_past_output/tasks/<N>/.outputs/shell/1.log (grep it) or get_runner(runner_id='<OID>', output_grep='...') if the file is gone]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>"
+           "content": "[exit 0 | 3,000 lines | full output: get_runner(runner_id='<OID>', output_grep='...')]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>"
           }
          ],
          "status": "success",
@@ -570,7 +570,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "[exit 0 | 3,000 lines | 14 KB | full output: <TMP>/reports/ws_remote_respawn_re_reads_a_past_output/tasks/<N>/.outputs/shell/1.log (grep it) or get_runner(runner_id='<OID>', output_grep='...') if the file is gone]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>",
+    "content": "[exit 0 | 3,000 lines | full output: get_runner(runner_id='<OID>', output_grep='...')]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -596,7 +596,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "[exit 0 | 3,000 lines | 14 KB | full output: <TMP>/reports/ws_remote_respawn_re_reads_a_past_output/tasks/<N>/.outputs/shell/1.log (grep it) or get_runner(runner_id='<OID>', output_grep='...') if the file is gone]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>"
+         "content": "[exit 0 | 3,000 lines | full output: get_runner(runner_id='<OID>', output_grep='...')]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>"
         }
        ],
        "status": "success",
@@ -694,7 +694,7 @@
      "findings_total": "<int>",
      "last_updated": "<DATE>",
      "name": "command",
-     "output": "[10 lines matching 3,000]\n2909:2909\n2919:2919\n2929:2929\n2939:2939\n2949:2949\n2959:2959\n2969:2969\n2979:2979\n2989:2989\n2999:2999",
+     "output": "[10 of 3,000 lines match]\n2909:2909\n2919:2919\n2929:2929\n2939:2939\n2949:2949\n2959:2959\n2969:2969\n2979:2979\n2989:2989\n2999:2999",
      "progress": 100,
      "query": {
       "_context.task_id": "<OID>"

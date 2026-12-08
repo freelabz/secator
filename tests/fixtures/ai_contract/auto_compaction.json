@@ -72,7 +72,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "[exit 0 | 1,500 lines | 6 KB | full output: <TMP>/reports/ws_auto_compaction/tasks/<N>/.outputs/shell/1.log (grep it) or get_runner(runner_id='<UUID>', output_grep='...') if the file is gone]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>",
+    "content": "[exit 0 | 1,500 lines | full output: get_runner(runner_id='<UUID>', output_grep='...')]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -99,7 +99,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "[exit 0 | 1,500 lines | 6 KB | full output: <TMP>/reports/ws_auto_compaction/tasks/<N>/.outputs/shell/1.log (grep it) or get_runner(runner_id='<UUID>', output_grep='...') if the file is gone]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>"
+         "content": "[exit 0 | 1,500 lines | full output: get_runner(runner_id='<UUID>', output_grep='...')]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>"
         }
        ],
        "status": "success",
@@ -160,7 +160,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "[exit 0 | 1,500 lines | 6 KB | full output: <TMP>/reports/ws_auto_compaction/tasks/<N>/.outputs/shell/2.log (grep it) or get_runner(runner_id='<UUID>', output_grep='...') if the file is gone]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>",
+    "content": "[exit 0 | 1,500 lines | full output: get_runner(runner_id='<UUID>', output_grep='...')]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -187,7 +187,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "[exit 0 | 1,500 lines | 6 KB | full output: <TMP>/reports/ws_auto_compaction/tasks/<N>/.outputs/shell/2.log (grep it) or get_runner(runner_id='<UUID>', output_grep='...') if the file is gone]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>"
+         "content": "[exit 0 | 1,500 lines | full output: get_runner(runner_id='<UUID>', output_grep='...')]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>"
         }
        ],
        "status": "success",
@@ -248,7 +248,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "[exit 0 | 1,500 lines | 6 KB | full output: <TMP>/reports/ws_auto_compaction/tasks/<N>/.outputs/shell/3.log (grep it) or get_runner(runner_id='<UUID>', output_grep='...') if the file is gone]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>",
+    "content": "[exit 0 | 1,500 lines | full output: get_runner(runner_id='<UUID>', output_grep='...')]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -275,7 +275,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "[exit 0 | 1,500 lines | 6 KB | full output: <TMP>/reports/ws_auto_compaction/tasks/<N>/.outputs/shell/3.log (grep it) or get_runner(runner_id='<UUID>', output_grep='...') if the file is gone]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>"
+         "content": "[exit 0 | 1,500 lines | full output: get_runner(runner_id='<UUID>', output_grep='...')]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>"
         }
        ],
        "status": "success",
@@ -336,7 +336,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "[exit 0 | 1,500 lines | 6 KB | full output: <TMP>/reports/ws_auto_compaction/tasks/<N>/.outputs/shell/4.log (grep it) or get_runner(runner_id='<UUID>', output_grep='...') if the file is gone]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>",
+    "content": "[exit 0 | 1,500 lines | full output: get_runner(runner_id='<UUID>', output_grep='...')]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -363,7 +363,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "[exit 0 | 1,500 lines | 6 KB | full output: <TMP>/reports/ws_auto_compaction/tasks/<N>/.outputs/shell/4.log (grep it) or get_runner(runner_id='<UUID>', output_grep='...') if the file is gone]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>"
+         "content": "[exit 0 | 1,500 lines | full output: get_runner(runner_id='<UUID>', output_grep='...')]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>"
         }
        ],
        "status": "success",
@@ -459,7 +459,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "[exit 0 | 1,500 lines | 6 KB | full output: <TMP>/reports/ws_auto_compaction/tasks/<N>/.outputs/shell/5.log (grep it) or get_runner(runner_id='<UUID>', output_grep='...') if the file is gone]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>",
+    "content": "[exit 0 | 1,500 lines | full output: get_runner(runner_id='<UUID>', output_grep='...')]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -486,7 +486,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "[exit 0 | 1,500 lines | 6 KB | full output: <TMP>/reports/ws_auto_compaction/tasks/<N>/.outputs/shell/5.log (grep it) or get_runner(runner_id='<UUID>', output_grep='...') if the file is gone]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>"
+         "content": "[exit 0 | 1,500 lines | full output: get_runner(runner_id='<UUID>', output_grep='...')]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>"
         }
        ],
        "status": "success",
@@ -547,7 +547,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "[exit 0 | 1,500 lines | 6 KB | full output: <TMP>/reports/ws_auto_compaction/tasks/<N>/.outputs/shell/6.log (grep it) or get_runner(runner_id='<UUID>', output_grep='...') if the file is gone]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>",
+    "content": "[exit 0 | 1,500 lines | full output: get_runner(runner_id='<UUID>', output_grep='...')]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -574,7 +574,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "[exit 0 | 1,500 lines | 6 KB | full output: <TMP>/reports/ws_auto_compaction/tasks/<N>/.outputs/shell/6.log (grep it) or get_runner(runner_id='<UUID>', output_grep='...') if the file is gone]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>"
+         "content": "[exit 0 | 1,500 lines | full output: get_runner(runner_id='<UUID>', output_grep='...')]\n<NUMBERS>...(1,420 lines omitted)...\n<NUMBERS>"
         }
        ],
        "status": "success",
