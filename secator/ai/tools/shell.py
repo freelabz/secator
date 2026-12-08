@@ -289,11 +289,11 @@ class RunShell(BaseTool):
 			raise ToolError(f"Shell command failed: {e}")
 		# Secrets are removed before the cut: one in the dropped middle would otherwise survive.
 		call.failed = runner.return_code != 0 or runner.timed_out
-		raw = strip_ansi(runner.output)
+		raw = runner.output
 		if runner.process is None and runner.errors:
 			# The command never started (an init error, e.g. a driver hook failed): say why.
 			raw = "[not run] " + "\n".join(_error_cause(e) for e in runner.errors)
-		output = clip(_scrub_secrets(raw or "(no output)"), _MAX_OUTPUT_CHARS)
+		output = clip(_scrub_secrets(strip_ansi(raw) or "(no output)"), _MAX_OUTPUT_CHARS)
 		if runner.timed_out:
 			ceiling = CONFIG.celery.task_max_timeout
 			cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""

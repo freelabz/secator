@@ -359,7 +359,7 @@ class TestRunShell(unittest.TestCase):
 		raises) never reaches the code that sets `timed_out`: the call must still come back
 		failed, with the runner's error in the output instead of an AttributeError."""
 		def failing_hook(runner):
-			raise RuntimeError('driver refused the run')
+			raise RuntimeError('driver \x1b[31mrefused\x1b[0m the run')
 
 		ctx = ActionContext(targets=['t.com'], model='m')
 		call = Call("run_shell", {'command': 'echo never-runs'})
@@ -370,6 +370,7 @@ class TestRunShell(unittest.TestCase):
 		out = [r for r in results if isinstance(r, Ai) and r.ai_type == 'shell_output'][-1].content
 		self.assertNotIn('never-runs', out)
 		self.assertIn('driver refused the run', out)
+		self.assertNotIn('\x1b', out)
 		self.assertTrue(call.failed)
 
 	@patch('secator.tasks.command.command')
