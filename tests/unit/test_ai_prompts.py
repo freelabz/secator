@@ -596,6 +596,14 @@ class TestIsolationPrompts(unittest.TestCase):
 				self.assertIn("/tmp/ws/.outputs/", blk)  # $runner_dir substituted
 				self.assertIn('rc=$?; echo "exit=$rc"', blk)  # shell vars are not Template vars
 				self.assertNotIn("probe=true", blk)
+				# write-and-run a self-contained script in one call (deps included)
+				self.assertIn("uv run --with", blk)
+				self.assertIn('python3 -m venv "$V"', blk)  # reusable venv, $V not a Template var
+				self.assertIn("/tmp/ws/.venv", blk)  # $runner_dir in the venv path substituted
+				# compute the argument in the command that uses it
+				self.assertIn('cat "$(find . -name pyproject.toml | head -n1)"', blk)
+				self.assertIn("${f##*/}", blk)  # POSIX parameter expansion survives templating
+				self.assertIn("xargs -0", blk)  # busybox fan-out, -0 not -d
 				self.assertLess(p.index("<shell_efficiency>"), p.index("<operating_rules>"))
 		self.assertNotIn("<shell_efficiency>", self._prompt("chat", True))  # chat has no shell
 
