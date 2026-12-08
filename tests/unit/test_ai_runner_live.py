@@ -90,13 +90,10 @@ class TestGetRunnerPerBackend(unittest.TestCase):
 			self.assertTrue(view["_context"]["ai_query_result"])
 			self.assertEqual(view["_context"]["tool_call_id"], "t")
 			self.assertNotIn("output", view)
-			# the stored output, re-read with bounded options
-			dicts, errors = _results("get_runner", ctx, runner_id=rid, output_grep=r"^line 29\d$", max_matches=3)
+			# the stored output, grepped
+			dicts, errors = _results("get_runner", ctx, runner_id=rid, output_grep=r"^line 29[89]$")
 			self.assertEqual(errors, [], rid)
-			self.assertEqual(dicts[0]["output"],
-			                 "[10 lines matching 300, first 3 shown]\n290:line 290\n291:line 291\n292:line 292")
-			dicts, _ = _results("get_runner", ctx, runner_id=rid, output_lines="299-")
-			self.assertEqual(dicts[0]["output"], "[lines 299-300 of 300]\n299:line 299\n300:line 300")
+			self.assertEqual(dicts[0]["output"], "[2 of 300 lines match]\n298:line 298\n299:line 299")
 
 	def test_json(self):
 		from secator.query.json import JsonBackend
@@ -185,48 +182,38 @@ class TestGetRunnerPerBackend(unittest.TestCase):
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
-class TestOutputSlice(unittest.TestCase):
-	"""What get_runner returns of a stored output: numbered lines, bounded."""
+class TestGrepOutput(unittest.TestCase):
+	"""What get_runner returns of a stored output: the matching lines, numbered, bounded."""
 
-	TEXT = "\n".join(f"line {i}" for i in range(1, 1001))
+	def test_matches_are_numbered_and_capped(self):
+		from secator.ai.tools.runner_admin import _MAX_MATCHES, _grep_output
+		text = "\n".join(f"line {i}" for i in range(1, 1001))
+		self.assertEqual(_grep_output(text, "^line 1.5$"), "[10 of 1,000 lines match]\n" + "\n".join(
+			f"1{i}5:line 1{i}5" for i in range(10)))
+		out = _grep_output(text, "line").split("\n")
+		self.assertEqual(out[0], f"[1,000 of 1,000 lines match, first {_MAX_MATCHES} shown]")
+		self.assertEqual(len(out), _MAX_MATCHES + 1)
+		self.assertEqual(_grep_output(text, "nothing"), "[0 of 1,000 lines match]")
 
-	def _slice(self, **kw):
-		from secator.ai.tools.runner_admin import _output_slice
-		return _output_slice(self.TEXT, **kw)
-
-	def test_line_ranges(self):
-		self.assertEqual(self._slice(lines="2-3"), "[lines 2-3 of 1,000]\n2:line 2\n3:line 3")
-		self.assertEqual(self._slice(lines="7"), "[lines 7-7 of 1,000]\n7:line 7")
-		self.assertEqual(self._slice(lines=" 999 - 5000 "), "[lines 999-1,000 of 1,000]\n999:line 999\n1000:line 1000")
-
-	def test_grep_within_a_range_and_match_cap(self):
-		self.assertEqual(self._slice(grep="5$", lines="1-30"), "[3 lines matching 1,000]\n5:line 5\n15:line 15\n25:line 25")
-		out = self._slice(grep="line", max_matches=2)
-		self.assertEqual(out, "[1,000 lines matching 1,000, first 2 shown]\n1:line 1\n2:line 2")
-		self.assertEqual(self._slice(grep="nothing"), "[0 lines matching 1,000]")
-
-	def test_char_cap_and_long_lines(self):
+	def test_char_cap(self):
+		from secator.ai.tools.runner_admin import _grep_output
 		from secator.ai.tools.shell import _MAX_OUTPUT_CHARS
-		from secator.ai.tools.runner_admin import _output_slice
-		out = self._slice(lines="1-")
+		out = _grep_output("\n".join("x" * 500 for _ in range(100)), "x")
 		self.assertLessEqual(len(out), _MAX_OUTPUT_CHARS + 60)
-		self.assertIn(", first ", out.split("\n")[0])
-		row = _output_slice("x" * 5000, lines="1").split("\n")[1]
-		self.assertEqual(row, "1:" + "x" * 1000 + "...")
+		self.assertTrue(out.startswith("[100 of 100 lines match, first 50 shown]"))
 
 	def test_cleans_and_scrubs_what_it_returns(self):
-		from secator.ai.tools.runner_admin import _output_slice
+		from secator.ai.tools.runner_admin import _grep_output
 		with patch.dict("os.environ", {"SOME_API_KEY": "sk-zzzz12345678"}):
-			out = _output_slice("\x1b[31mred\x1b[0m key=sk-zzzz12345678", lines="1")
+			out = _grep_output("\x1b[31mred\x1b[0m key=sk-zzzz12345678", "red")
 		self.assertNotIn("sk-zzzz12345678", out)
 		self.assertNotIn("\x1b", out)
 
-	def test_bad_options_are_tool_errors(self):
+	def test_bad_regex_is_a_tool_error(self):
 		from secator.ai.tools.base import ToolError
+		from secator.ai.tools.runner_admin import _grep_output
 		with self.assertRaises(ToolError):
-			self._slice(grep="(")
-		with self.assertRaises(ToolError):
-			self._slice(lines="a-b")
+			_grep_output("a", "(")
 
 	def test_a_runner_without_output_says_so(self):
 		engine = MagicMock()
@@ -462,10 +449,6 @@ class TestRunnerRulesPrompt(unittest.TestCase):
 		self.assertFalse(tool_matches_mode("stop_runner", MODES["chat"]["tools"]))
 
 
-if __name__ == '__main__':
-	unittest.main()
-
-
 class _FakeApi:
 	"""The api driver's store, in memory: runners are created, updated and read back as sent."""
 
@@ -510,4 +493,8 @@ class TestShellOutputOnApi(unittest.TestCase):
 			self.assertIn(runner_id, api.runners)
 			dicts, errors = _results("get_runner", ctx, runner_id=runner_id, output_grep="^49[89]$")
 		self.assertEqual(errors, [])
-		self.assertEqual(dicts[0]["output"], "[2 lines matching 500]\n498:498\n499:499")
+		self.assertEqual(dicts[0]["output"], "[2 of 500 lines match]\n498:498\n499:499")
+
+
+if __name__ == '__main__':
+	unittest.main()

@@ -5,7 +5,6 @@ import re
 import shlex
 import subprocess
 import threading
-from pathlib import Path
 
 from secator.ai.guardrails.shell import secret_read
 from secator.ai.tools.base import BaseTool, ToolError, _BACKGROUND_SCHEMA, _DESCRIPTION_SCHEMA, clip
@@ -15,14 +14,10 @@ from secator.definitions import VERSION
 from secator.output_types import Ai, Info, Warning
 from secator.runners._helpers import disabled_reason, is_disabled
 from secator.rich import console, maybe_status
-from secator.utils import debug, strip_ansi
+from secator.utils import strip_ansi
 
 _MAX_OUTPUT_CHARS = 4000
-_HEAD_LINES, _TAIL_LINES = 60, 20   # lines of a long output the model reads; all of it is saved to a file
-# Characters of an output kept on the command's runner record (its first and last half), which get_runner re-reads
-# when the file is gone: a run resumed in a new process or on another host.
-_STORED_CHARS = 1_000_000
-_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")   # terminal hyperlinks and titles, which strip_ansi leaves
+_HEAD_LINES, _TAIL_LINES = 60, 20   # lines of a long output the model reads; get_runner greps all of it
 _SHELL_TIMEOUT = 30
 SENSITIVE_ENV_PREFIXES = (
 	"SECATOR_", "ANTHROPIC_", "OPENAI_", "GOOGLE_", "AZURE_", "AWS_", "GCP_", "GITHUB_TOKEN", "GITLAB_TOKEN",
@@ -80,74 +75,21 @@ def _scrub_secrets(text):
 	return _CREDS_URL_RE.sub("[REDACTED]", text)
 
 
-def _plain(text):
-	"""Output as a terminal leaves it: no escape codes, and a line redrawn with carriage returns at its last state."""
-	text = strip_ansi(_OSC_RE.sub("", text or ""))
-	return "\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in text.split("\n"))
-
-
-def _save_output(ctx, text):
-	"""Write a command's full output to ``<reports folder>/.outputs/shell/<n>.log``; returns its path, or ''.
-
-	The reports folder is mounted at its own path in the sandbox, so the model can read the file from there too.
-	"""
-	workspace = getattr(ctx, "workspace", "")
-	if not workspace or workspace == "None":
-		return ""
-	folder = Path(workspace) / ".outputs" / "shell"
-	try:
-		folder.mkdir(parents=True, exist_ok=True)
-		index = len(os.listdir(folder))
-		while True:  # the calls of a turn run in parallel: an exclusive creation gives each its own number
-			index += 1
-			try:
-				with open(folder / f"{index}.log", "x", encoding="utf-8") as f:
-					f.write(text)
-				return str(folder / f"{index}.log")
-			except FileExistsError:
-				continue
-	except OSError as e:
-		debug(f"could not save the shell output: {e}", sub="ai.shell")
-		return ""
-
-
-def _stored(text):
-	"""The output kept on the runner record: all of it, or its first and last ``_STORED_CHARS / 2`` characters."""
-	if len(text) <= _STORED_CHARS:
-		return text
-	half = _STORED_CHARS // 2
-	cut = text[half:-half]
-	return (f"{text[:half]}\n...({len(cut):,} characters, {cut.count(chr(10)):,} line breaks omitted: only the "
-	        f"first and last {half:,} characters are kept)...\n{text[-half:]}")
-
-
-def _view(text, end, save=lambda: "", runner_id=""):
+def _view(text, end, runner_id):
 	"""What the model reads of a command's output: all of it then a status line when short, else a status line
-	naming where the full output is, then its head and tail. That line comes first: a result cut to the token
-	budget keeps it.
-
-	``end`` is how the command ended (``exit 0``); ``save`` writes the full output when it is cut and returns where;
-	``runner_id`` is the command's runner, whose record keeps the output for get_runner.
-	"""
+	naming how to grep all of it, then its first and last lines. That line comes first: a result cut to the token
+	budget keeps it. ``end`` is how the command ended (``exit 0``)."""
 	if not text.strip():
 		return f"(no output, {end})"
-	text = text.rstrip("\n")  # a final line break ends the last line, it starts no other
-	lines = text.split("\n")
+	lines = text.rstrip("\n").split("\n")
 	status = f"{end} | {len(lines):,} line{'' if len(lines) == 1 else 's'}"
 	if len(lines) <= _HEAD_LINES + _TAIL_LINES and len(text) <= _MAX_OUTPUT_CHARS:
-		return f"{text}\n[{status}]"
-	size = len(text.encode())
-	size = f"{size:,} B" if size < 1024 else f"{size / 1024:,.0f} KB" if size < 1024**2 else f"{size / 1024**2:,.1f} MB"
-	path = save()
-	again = f"get_runner(runner_id='{runner_id}', output_grep='...')" if runner_id else ""
-	if path:
-		where = f"full output: {path} (grep it) or {again} if the file is gone" if again else f"full output: {path}, grep it"
-	else:
-		where = f"full output: {again}" if again else "full output not saved"
+		return "\n".join([*lines, f"[{status}]"])
 	if len(lines) > _HEAD_LINES + _TAIL_LINES:
-		omitted = f"...({len(lines) - _HEAD_LINES - _TAIL_LINES:,} lines omitted)..."
-		text = "\n".join(lines[:_HEAD_LINES] + [omitted] + lines[-_TAIL_LINES:])
-	return f"[{status} | {size} | {where}]\n{clip(text, _MAX_OUTPUT_CHARS)}"
+		lines = [*lines[:_HEAD_LINES], f"...({len(lines) - _HEAD_LINES - _TAIL_LINES:,} lines omitted)...",
+		         *lines[-_TAIL_LINES:]]
+	return (f"[{status} | full output: get_runner(runner_id='{runner_id}', output_grep='...')]\n"
+	        + clip("\n".join(lines), _MAX_OUTPUT_CHARS))
 
 
 def _docker(*args, timeout=None):
@@ -270,15 +212,15 @@ class RunShell(BaseTool):
 	runner_type = "task"
 	untrusted = True
 	background = False
-	truncation_hint = ('\nToo much output. When the output was long, the status line at the start of this result names '
-	                   'the file holding all of it: grep that file rather than re-running the command.')
+	truncation_hint = ('\nToo much output: grep all of it with the get_runner call that the status line at the start '
+	                   'of this result names, rather than re-running the command.')
 	schema = {"type": "function", "function": {
 		"name": "run_shell",
 		"description": "Run an arbitrary shell command for exploration, exploitation, or data analysis. "
 		               "Commands default to a 30s timeout; if one times out and just needs longer (a slow "
 		               "install, a long scan), re-run it with a higher `timeout`. The result has a status line (exit code, "
-		               "line count). A long output shows only its first and last lines, and its status line, first, "
-		               "names the file holding all of it — grep that file instead of re-running the command. "
+		               "line count). A long output shows only its first and last lines; its status line, first, "
+		               "names the get_runner call that greps all of it — use it instead of re-running the command. "
 		               "Example (good): run_shell(command='curl -sk https://10.0.0.1/ | head -50', description='Grab the HTTP banner'). "  # noqa: E501
 		               "Bad: run_shell() — no command.",
 		"parameters": {
@@ -341,12 +283,11 @@ class RunShell(BaseTool):
 			if call.background and ctx.jobs.cancelled(call):
 				return  # cancelled while the sandbox started, maybe after the cancel stopped waiting
 		context, hooks = child_context(call, ctx)
-		hooks, full = {**hooks.get(Task, {})}, {}
+		hooks = {**hooks.get(Task, {})}
 
 		def keep_output(runner):
 			# Before the drivers store the runner on its end: they keep this output, never the raw one.
-			full["text"] = _scrub_secrets(_plain(runner.output))
-			runner.output = _stored(full["text"])
+			runner.output = _scrub_secrets(strip_ansi(runner.output))
 
 		hooks["on_end"] = [keep_output, *hooks.get("on_end", [])]
 		timeout = _timeout(call.get("timeout"), call.background)
@@ -365,11 +306,10 @@ class RunShell(BaseTool):
 			runner.run()
 		except Exception as e:
 			raise ToolError(f"Shell command failed: {e}")
-		# Secrets are removed before the output is saved or cut.
+		# Secrets are removed before the cut: one in the dropped middle would otherwise survive.
 		call.failed = runner.return_code != 0 or runner.timed_out
-		text = full.get("text", _scrub_secrets(_plain(runner.output)))
 		end = f"timed out after {timeout}s" if runner.timed_out else f"exit {runner.return_code}"
-		output = _view(text, end, lambda: _save_output(ctx, text), context["task_id"])
+		output = _view(_scrub_secrets(strip_ansi(runner.output)), end, context["task_id"])
 		if runner.timed_out:
 			ceiling = CONFIG.celery.task_max_timeout
 			cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""

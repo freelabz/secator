@@ -17,9 +17,7 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai.tools.runners import (
 		RunTask, _MAX_CHILD_ITERATIONS, _build_hooks_from_context, _sanitize_child_opts, child_context,
 		child_run_opts, resolves_to_ai_task)
-	from secator.ai.tools.shell import (
-		_HEAD_LINES, _MAX_OUTPUT_CHARS, _STORED_CHARS, _TAIL_LINES, _plain, _save_output, _sandbox_image, _stored,
-		_timeout, _view)
+	from secator.ai.tools.shell import _HEAD_LINES, _MAX_OUTPUT_CHARS, _TAIL_LINES, _sandbox_image, _timeout, _view
 	from secator.ai.tools.subagent import _MAX_SUBAGENTS_PER_TURN, _evidence, build_subagent_prompt
 	from secator.ai.encryption import SensitiveDataEncryptor, _decrypt_dict
 	from secator.ai.agent import Budget
@@ -403,32 +401,23 @@ class TestRunShell(unittest.TestCase):
 		self.assertRegex(results[1].content, r'\n\[exit 3 \| \d+ lines?\]$')
 
 	@patch('secator.tasks.command.command')
-	def test_long_output_is_saved_scrubbed_and_named(self, mock_task_cls):
-		"""The full output goes to the run's .outputs/shell/<n>.log, secrets removed first; the result names it."""
+	def test_long_output_is_scrubbed_and_names_get_runner(self, mock_task_cls):
+		"""Secrets are removed before the cut; the status line names the get_runner call that greps all of it."""
 		import os as _os
-		import tempfile
 		big = "\n".join(f"line {i} key=sk-abcdef123456" for i in range(500))
 		mock_task_cls.return_value = _command(big)
-		with tempfile.TemporaryDirectory() as folder, patch.dict(_os.environ, {'ANTHROPIC_API_KEY': 'sk-abcdef123456'}):
-			ctx = ActionContext(targets=['t.com'], model='m')
-			ctx.workspace = folder
-			results = _run("run_shell", {'command': 'dump'}, ctx)
-			content, runner_id = results[1].content, results[1].extra_data['runner_id']
-			path = f"{folder}/.outputs/shell/1.log"
-			saved = open(path).read()
-		self.assertNotIn('sk-abcdef123456', saved)
-		self.assertEqual(saved.count('[REDACTED]'), 500)
+		with patch.dict(_os.environ, {'ANTHROPIC_API_KEY': 'sk-abcdef123456'}):
+			results = _run("run_shell", {'command': 'dump'}, ActionContext(targets=['t.com'], model='m'))
+		content, runner_id = results[1].content, results[1].extra_data['runner_id']
 		self.assertNotIn('sk-abcdef123456', content)
 		self.assertTrue(content.startswith(
-			f"[exit 0 | 500 lines | 12 KB | full output: {path} (grep it) or "
-			f"get_runner(runner_id='{runner_id}', output_grep='...') if the file is gone]\nline 0 "))
+			f"[exit 0 | 500 lines | full output: get_runner(runner_id='{runner_id}', output_grep='...')]\nline 0 "))
 
 	@patch('secator.tasks.command.command')
-	def test_runner_record_keeps_the_scrubbed_capped_output(self, mock_task_cls):
-		"""A hook run before the drivers store the runner on its end swaps the raw output for the kept one."""
+	def test_runner_record_keeps_the_scrubbed_output(self, mock_task_cls):
+		"""A hook run before the drivers store the runner on its end swaps the raw output for the scrubbed one."""
 		import os as _os
-		raw = "\x1b[1mtoken=sk-abcdef123456\x1b[0m\n" + "y\n" * (_STORED_CHARS // 2)
-		task = mock_task_cls.return_value = _command(raw)
+		task = mock_task_cls.return_value = _command("\x1b[1mtoken=sk-abcdef123456\x1b[0m\nok\n")
 
 		def run():
 			for hook in mock_task_cls.call_args.kwargs['hooks']['on_end']:
@@ -438,9 +427,7 @@ class TestRunShell(unittest.TestCase):
 			content = _run("run_shell", {'command': 'dump'}, ActionContext(targets=['t.com'], model='m'))[1].content
 		self.assertNotIn('sk-abcdef123456', task.output)
 		self.assertNotIn('\x1b', task.output)
-		self.assertLessEqual(len(task.output), _STORED_CHARS + 100)
-		self.assertIn('line breaks omitted: only the first and last 500,000 characters are kept', task.output)
-		self.assertTrue(content.startswith(f'[exit 0 | {_STORED_CHARS // 2 + 1:,} lines'))  # counted on all of it
+		self.assertTrue(content.endswith('\nok\n[exit 0 | 2 lines]'))
 
 	def test_clip_short_text_unchanged(self):
 		self.assertEqual(clip('short', 100), 'short')
@@ -468,69 +455,33 @@ class TestShellView(unittest.TestCase):
 	"""What the model reads of a shell output: the output, or its head and tail, and a status line."""
 
 	def test_empty_output_names_the_exit_code(self):
-		self.assertEqual(_view('', 'exit 0'), '(no output, exit 0)')
-		self.assertEqual(_view('  \n', 'exit 2'), '(no output, exit 2)')
+		self.assertEqual(_view('', 'exit 0', 'r1'), '(no output, exit 0)')
+		self.assertEqual(_view('  \n', 'exit 2', 'r1'), '(no output, exit 2)')
 
 	def test_short_output_gets_a_short_status_line(self):
-		save = MagicMock(return_value='/x/1.log')
-		self.assertEqual(_view('a\nb', 'exit 1', save), 'a\nb\n[exit 1 | 2 lines]')
-		save.assert_not_called()
+		self.assertEqual(_view('a\nb\n', 'exit 1', 'r1'), 'a\nb\n[exit 1 | 2 lines]')
+		self.assertEqual(_view('ok', 'exit 0', 'r1'), 'ok\n[exit 0 | 1 line]')
 
 	def test_long_output_keeps_head_and_tail_lines(self):
 		lines = [f'l{i}' for i in range(1000)]
-		out = _view('\n'.join(lines), 'exit 0', lambda: '/r/.outputs/shell/7.log')
-		shown = out.split('\n')
-		self.assertEqual(shown[0], '[exit 0 | 1,000 lines | 5 KB | full output: /r/.outputs/shell/7.log, grep it]')
+		shown = _view('\n'.join(lines), 'exit 0', 'r1').split('\n')
+		self.assertEqual(shown[0], "[exit 0 | 1,000 lines | full output: get_runner(runner_id='r1', output_grep='...')]")
 		self.assertEqual(shown[1:_HEAD_LINES + 1], lines[:_HEAD_LINES])
 		self.assertEqual(shown[_HEAD_LINES + 1], f'...({1000 - _HEAD_LINES - _TAIL_LINES:,} lines omitted)...')
 		self.assertEqual(shown[_HEAD_LINES + 2:], lines[-_TAIL_LINES:])
 
-	def test_status_line_names_the_runner_when_given(self):
-		text = '\n'.join(f'l{i}' for i in range(1000))
-		again = "get_runner(runner_id='r1', output_grep='...')"
-		self.assertIn(f"full output: /x.log (grep it) or {again} if the file is gone]",
-		              _view(text, 'exit 0', lambda: '/x.log', 'r1').split('\n')[0])
-		self.assertTrue(_view(text, 'exit 0', runner_id='r1').split('\n')[0].endswith(f'| full output: {again}]'))
-		self.assertEqual(_view('ok', 'exit 0', runner_id='r1'), 'ok\n[exit 0 | 1 line]')
-
-	def test_stored_output_keeps_head_and_tail_under_the_cap(self):
-		self.assertEqual(_stored('a\nb'), 'a\nb')
-		half = _STORED_CHARS // 2
-		for text in ('\n'.join(f'{i:07d}' for i in range(300_000)), 'z' * (3 * half)):  # many lines, or a single one
-			with self.subTest(lines=text.count('\n')):
-				kept = _stored(text)
-				head, marker, tail = kept.split('\n...(')[0], kept.split('...(')[1].split(')...')[0], kept.split(')...\n')[1]
-				self.assertEqual((head, tail), (text[:half], text[-half:]))
-				self.assertTrue(marker.startswith(f"{len(text) - 2 * half:,} characters, {text[half:-half].count(chr(10)):,} "))
-
 	def test_long_lines_stay_under_the_char_cap(self):
-		out = _view('\n'.join('y' * 500 for _ in range(30)), 'exit 0')
+		out = _view('\n'.join('y' * 500 for _ in range(30)), 'exit 0', 'r1')
 		self.assertLessEqual(len(out), _MAX_OUTPUT_CHARS + 120)
 		self.assertIn('truncated', out)
-		self.assertTrue(out.split('\n')[0].endswith('| full output not saved]'))
+		self.assertTrue(out.split('\n')[0].startswith('[exit 0 | 30 lines | full output: get_runner('))
 
-	def test_saved_file_survives_a_cut_to_the_token_budget(self):
+	def test_status_line_survives_a_cut_to_the_token_budget(self):
 		from secator.ai.history import truncate_to_tokens
 		from secator.ai.prompts import format_tool_result
-		for path, where in (('/r/.outputs/shell/7.log', 'full output: /r/.outputs/shell/7.log'), ('', 'not saved')):
-			with self.subTest(path=path):
-				out = _view('\n'.join(f'line {i} ' + 'z' * 40 for i in range(500)), 'exit 0', lambda: path)
-				text = format_tool_result('run_shell', 'success', 1, [{'content': out}])
-				self.assertIn(where, truncate_to_tokens(text, 100, 'gpt-4o'))
-
-	def test_plain_drops_ansi_and_progress_redraws(self):
-		self.assertEqual(_plain('\x1b[32mok\x1b[0m\n 10%\r 50%\r100%\r\nend\r\n'), 'ok\n100%\nend\n')
-		link = '\x1b]8;;https://x/doc\x1b\\\x1b[1m--color\x1b[0m\x1b]8;;\x1b\\'
-		self.assertEqual(_plain(f'{link} x\x1b]0;title\x07'), '--color x')
-
-	def test_saved_outputs_are_numbered(self):
-		import tempfile
-		with tempfile.TemporaryDirectory() as folder:
-			ctx = SimpleNamespace(workspace=folder)
-			first, second = _save_output(ctx, 'a'), _save_output(ctx, 'b')
-			self.assertEqual((first, second), (f'{folder}/.outputs/shell/1.log', f'{folder}/.outputs/shell/2.log'))
-			self.assertEqual(open(second).read(), 'b')
-		self.assertEqual(_save_output(SimpleNamespace(), 'a'), '')
+		out = _view('\n'.join(f'line {i} ' + 'z' * 40 for i in range(500)), 'exit 0', 'r1')
+		text = format_tool_result('run_shell', 'success', 1, [{'content': out}])
+		self.assertIn("get_runner(runner_id='r1', output_grep='...')", truncate_to_tokens(text, 100, 'gpt-4o'))
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
