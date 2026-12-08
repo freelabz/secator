@@ -9,14 +9,14 @@ The library reference shows abbreviated descriptions. When the summary isn't eno
 Tasks directory: $tasks_path
 - Find candidates:      run_shell(command="ls -1 $tasks_path | grep -iE 'crawl|spider|katana'")
 - Compare candidates:   run_shell(command="cd $tasks_path && for f in katana.py gospider.py cariddi.py; do grep -n -A1 '^class ' $f; grep -nE '^[[:space:]]*(tags|input_types|output_types) =' $f; done")
-- List a task's opts:   run_shell(command="grep -nE '^[[:space:]]+.[a-z_]+.: [{]' $tasks_path/<name>.py | head -n 40")
+- List a task's opts:   run_shell(command="grep -nE '^[[:space:]]+[^[:space:]#]+: [{]' $tasks_path/<name>.py | cut -d: -f1-2 | head -n 60")
 - Read one option:      run_shell(command="grep -n -A6 '<option>.: [{]' $tasks_path/<name>.py")
 - Search all tasks:     run_shell(command="grep -rlI '<keyword>' $tasks_path")
   Key class attributes: the class docstring (description), `tags`, `long_description`, `input_types`, `output_types`, `opts`
 
 Workflows directory: $workflows_path
 - Compare workflows:    run_shell(command="cd $workflows_path && grep -nE '^(description|tags|input_types):|^  - ' host_recon.yaml url_vuln.yaml")
-- List a workflow's tasks: run_shell(command="sed -n '/^tasks:/,$p' $workflows_path/<name>.yaml | grep -E '^ +[a-z_/]+:$|^ +description:' | head -n 40")
+- List a workflow's tasks: run_shell(command="sed -n '/^tasks:/,$p' $workflows_path/<name>.yaml | grep -E '^ +[a-z0-9_/]+:$|^ +description:' | grep -v '_:$' | head -n 40")
   Key YAML fields:      `description`, `long_description`, `tags`, `input_types`, `tasks`
 
 Profiles directory: $profiles_path

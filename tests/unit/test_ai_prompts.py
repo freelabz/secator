@@ -594,7 +594,7 @@ class TestIsolationPrompts(unittest.TestCase):
 				self.assertNotIn("${shell_efficiency}", p)
 				blk = p.split("<shell_efficiency>", 1)[1].split("</shell_efficiency>", 1)[0]
 				self.assertIn("/tmp/ws/.outputs/", blk)  # $runner_dir substituted
-				self.assertIn('echo "exit=$?"', blk)  # shell vars are not Template vars
+				self.assertIn('rc=$?; echo "exit=$rc"', blk)  # shell vars are not Template vars
 				self.assertNotIn("probe=true", blk)
 				self.assertLess(p.index("<shell_efficiency>"), p.index("<operating_rules>"))
 		self.assertNotIn("<shell_efficiency>", self._prompt("chat", True))  # chat has no shell
