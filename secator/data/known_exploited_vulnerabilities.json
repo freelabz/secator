@@ -1,9 +1,25 @@
 {
     "title": "CISA Catalog of Known Exploited Vulnerabilities",
-    "catalogVersion": "2026.12.04",
-    "dateReleased": "2026-12-04T18:49:17.5459Z",
-    "count": 1814,
+    "catalogVersion": "2026.12.07",
+    "dateReleased": "2026-12-07T17:52:49.0146Z",
+    "count": 1815,
     "vulnerabilities": [
+        {
+            "cveID": "CVE-2026-145693",
+            "vendorProject": "Microsoft",
+            "product": "Exchange Server",
+            "vulnerabilityName": "Microsoft Exchange Server Improper Neutralization of Input During Web Page Generation (Cross-site Scripting) Vulnerability",
+            "dateAdded": "2026-12-07",
+            "shortDescription": "Microsoft Exchange Server contains an improper neutralization of input during web page generation vulnerability in Outlook on the web. An unauthenticated attacker can send a specially crafted email that, when viewed by a user in OWA, can execute attacker-controlled script in the user's session, allowing the attacker to read or send mail as that user.",
+            "requiredAction": "Apply mitigations in accordance with vendor instructions, ensuring compliance with CISA\u2019s BOD 26-04 Prioritizing Security Updates Based on Risk (see URL in Notes) guidance and CISA\u2019s \u201cForensics Triage Requirements\u201d (see URL in Notes). Follow applicable BOD 26-04 guidance for cloud services or discontinue use of the product if mitigations are unavailable. Stakeholders are responsible for evaluating each asset's internet exposure and ensuring adherence to BOD 26-04 patching guidelines.",
+            "dueDate": "2026-12-10",
+            "knownRansomwareCampaignUse": "Unknown",
+            "forensicTriage": "Yes",
+            "notes": "Immediately apply and verify Microsoft\u2019s recommended mitigations. Apply the permanent security update as soon as it becomes available. For more information, please see: https:\/\/msrc.microsoft.com\/update-guide\/vulnerability\/CVE-2026-145693 ; https:\/\/techcommunity.microsoft.com\/blog\/exchange\/addressing-the-exchange-server-december-2026-vulnerability-cve-2026-145693\/4579588?utm_source=chatgpt.com ; BOD 26-04: https:\/\/www.cisa.gov\/news-events\/directives\/bod-26-04-prioritizing-security-updates-based-risk ; Forensics Triage Requirements: https:\/\/www.cisa.gov\/news-events\/directives\/bod-26-04-implementation-guidance-prioritizing-security-updates-based-risk ; https:\/\/nvd.nist.gov\/vuln\/detail\/CVE-2026-145693",
+            "cwes": [
+                "CWE-79"
+            ]
+        },
         {
             "cveID": "CVE-2026-139934",
             "vendorProject": "Microsoft",
