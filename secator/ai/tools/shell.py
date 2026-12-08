@@ -114,7 +114,7 @@ def _view(text, end, save=lambda: ""):
 	if not text.strip():
 		return f"(no output, {end})"
 	lines = text.split("\n")
-	status = f"{end} · {len(lines):,} line{'' if len(lines) == 1 else 's'}"
+	status = f"{end} | {len(lines):,} line{'' if len(lines) == 1 else 's'}"
 	if len(lines) <= _HEAD_LINES + _TAIL_LINES and len(text) <= _MAX_OUTPUT_CHARS:
 		return f"{text}\n[{status}]"
 	size = len(text.encode())
@@ -122,9 +122,9 @@ def _view(text, end, save=lambda: ""):
 	path = save()
 	where = f"full output: {path}, grep it" if path else "full output not saved"
 	if len(lines) > _HEAD_LINES + _TAIL_LINES:
-		omitted = f"…({len(lines) - _HEAD_LINES - _TAIL_LINES:,} lines omitted)…"
+		omitted = f"...({len(lines) - _HEAD_LINES - _TAIL_LINES:,} lines omitted)..."
 		text = "\n".join(lines[:_HEAD_LINES] + [omitted] + lines[-_TAIL_LINES:])
-	return f"{clip(text, _MAX_OUTPUT_CHARS)}\n[{status} · {size} · {where}]"
+	return f"{clip(text, _MAX_OUTPUT_CHARS)}\n[{status} | {size} | {where}]"
 
 
 def _docker(*args, timeout=None):
