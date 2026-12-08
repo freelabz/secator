@@ -16,8 +16,8 @@ _FINDING_IMMUTABLE_FIELDS = {"_uuid", "_type", "_id", "_context", "id"}
 # Fields add_finding / update_finding never take from the model: the scope lives on `_context`, a verdict is
 # only set by the mark_vuln_* tools (which require their proof), the sort keys are derived from other fields.
 _AGENT_READONLY_FIELDS = frozenset({
-	"workspace_id", "verified", "status", "is_false_positive", "is_acknowledged", "verdict", "confidence_nb",
-	"severity_nb"})
+	"workspace_id", "verified", "verified_by", "verified_at", "fixed_at", "status", "is_false_positive",
+	"is_acknowledged", "verdict", "confidence_nb", "severity_nb"})
 _CONFIDENCE_NB = {"high": 1, "medium": 2, "low": 3}
 # Operators that evaluate code or arbitrary expressions on every document.
 _FORBIDDEN_QUERY_OPERATORS = frozenset({"$where", "$expr", "$function", "$accumulator"})
@@ -280,6 +280,10 @@ class QueryWorkspace(BaseTool):
 			"_group_count, _group_uuids (EVERY member's _uuid) and _group_members ({value: [_uuids]}, "
 			"values: matched_at for vulnerability/exploit, match for technology/tag, host for ip, "
 			"else _source)."), default=False),
+		"include_duplicates": _param("boolean", (
+			"Duplicates (extra copies of a finding, listed in its `_related` and sharing its identity) are "
+			"hidden by default, so a page may hold fewer rows than limit. Notes and updates on the main "
+			"finding cover its duplicates. Set true to list them too."), default=False),
 	}, ["query", "description"])
 
 	def empty_result(self, call):
@@ -321,15 +325,13 @@ class QueryWorkspace(BaseTool):
 		described = {"description": description} if description else {}
 		try:
 			shown = json.dumps(query, separators=(',', ':'))
-			search = query
-			# Hidden duplicates are skipped, so the model never acts on a copy clients do not show; a
-			# `_context` filter of its own is respected.
-			if not is_local and "_context" not in query and "_context.workspace_duplicate" not in query:
-				search = {**query, "_context.workspace_duplicate": {"$ne": True}}
-			results = engine.search(search, limit=limit, offset=offset)
+			results = engine.search(query, limit=limit, offset=offset)
 			if is_local:  # this driver writes at the end of the run
 				results = _union_live_results(results, ctx.results or [], query, limit)
 			page = len(results)
+			if not call.get("include_duplicates"):  # flagged duplicates only; findings without the flag are kept
+				results = [r for r in results
+				           if not ((r.get("_context") if isinstance(r, dict) else r._context) or {}).get("workspace_duplicate")]
 			if group and group_cls._group_by:
 				results = group_findings(results, list(group_cls._group_by), group_cls._group_aggregate, with_members=True)
 			elif group:
@@ -337,7 +339,7 @@ class QueryWorkspace(BaseTool):
 			yield Ai(content=shown, ai_type="query", extra_data={
 				"results": len(results), "limit": limit, "offset": offset, **({"group": True} if group else {}), **described})
 			if limit > 0 and page == limit:
-				total = engine.count(search)
+				total = engine.count(query)
 				if total > offset + page:
 					note = (f"Showing results {offset}-{offset + page} of {total}. "
 					        f"Re-query with offset={offset + limit} for the next page.")

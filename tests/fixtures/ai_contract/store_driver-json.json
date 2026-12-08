@@ -177,6 +177,7 @@
       "description": "",
       "epss_score": 0.0,
       "extra_data": {},
+      "fixed_at": 0,
       "id": "",
       "impact": "",
       "ip": "",
@@ -193,7 +194,9 @@
       "severity_nb": 2,
       "status": "",
       "tags": [],
-      "verified": false
+      "verified": false,
+      "verified_at": 0,
+      "verified_by": ""
      }
     },
     "message": null,

@@ -157,10 +157,12 @@ class TestPrompts(unittest.TestCase):
 		"""Monitor mode queries each type grouped without duplicates, re-checks in batches per host,
 		and records a verdict on every _uuid of an entity."""
 		p = get_system_prompt("monitor", workspace_path="<ws>", backend=None)
-		self.assertIn('"_duplicate": {"$ne": true}, "_context.workspace_duplicate": {"$ne": true}', p)
+		self.assertIn('"_duplicate": {"$ne": true}, "is_false_positive": {"$ne": true}', p)
+		self.assertIn("Pass include_duplicates=true to list them too.", p)
 		self.assertIn("group=True)", p)
 		self.assertIn("batches per HOST, never one finding per command", p)
 		self.assertIn("EVERY `_uuid` of the entity", p)
+		self.assertIn("NEVER act on the `_uuid`s in a finding's `_related`", p)
 		self.assertIn("do not retry it another way", p)
 
 	def test_query_tool_describes_every_group_key(self):
