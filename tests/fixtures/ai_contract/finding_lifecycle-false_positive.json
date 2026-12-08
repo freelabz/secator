@@ -89,6 +89,7 @@
       "description": "",
       "epss_score": 0.0,
       "extra_data": {},
+      "fixed_at": 0,
       "id": "",
       "impact": "",
       "ip": "",
@@ -105,7 +106,9 @@
       "severity_nb": 2,
       "status": "",
       "tags": [],
-      "verified": false
+      "verified": false,
+      "verified_at": 0,
+      "verified_by": ""
      }
     },
     "message": null,
@@ -311,6 +314,7 @@
       "extra_data": {
        "checked": true
       },
+      "fixed_at": 0,
       "id": "",
       "impact": "",
       "ip": "",
@@ -327,7 +331,9 @@
       "severity_nb": 1,
       "status": "",
       "tags": [],
-      "verified": false
+      "verified": false,
+      "verified_at": 0,
+      "verified_by": ""
      }
     },
     "message": null,
@@ -490,6 +496,7 @@
        },
        "false_positive_reason": "Not reproducible"
       },
+      "fixed_at": 0,
       "id": "",
       "impact": "",
       "ip": "",
@@ -506,7 +513,9 @@
       "severity_nb": 1,
       "status": "FALSE_POSITIVE",
       "tags": [],
-      "verified": false
+      "verified": false,
+      "verified_at": 0,
+      "verified_by": ""
      }
     },
     "message": null,

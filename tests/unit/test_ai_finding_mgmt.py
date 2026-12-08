@@ -171,6 +171,35 @@ class TestFindingMgmtTools(unittest.TestCase):
 		self.assertTrue(ai and ai[0].extra_data.get('finding') and ai[0].extra_data.get('attempt'))
 		self.assertIn('SQLi', ai[0].content)  # names the vuln, not the raw uuid
 
+	def test_exploited_stamps_first_verification(self):
+		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi', 'id': 'CVE-1', 'matched_at': 'http://x'}
+		e = FakeEngine([vuln])
+		with unittest.mock.patch('secator.ai.tools.verdicts.time.time', return_value=1000.5):
+			list(dispatch(Call('mark_vuln_exploited', {'_uuid': 'u1', 'poc': 'x'}), self._ctx(e)))
+		v = e.search({'_uuid': 'u1'})[0]
+		self.assertEqual((v['verified_by'], v['verified_at']), ('ai', 1000))
+		# a later success keeps the first confirmation date
+		with unittest.mock.patch('secator.ai.tools.verdicts.time.time', return_value=2000):
+			list(dispatch(Call('mark_vuln_exploited', {'_uuid': 'u1', 'poc': 'y'}), self._ctx(e)))
+		self.assertEqual(e.search({'_uuid': 'u1'})[0]['verified_at'], 1000)
+
+	def test_failed_attempt_on_exploited_vuln_does_not_stamp_verification(self):
+		# the status stays EXPLOITED (sticky), but a failure is no confirmation
+		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi', 'id': '', 'matched_at': '', 'status': 'EXPLOITED'}
+		e = FakeEngine([vuln])
+		list(dispatch(Call('mark_vuln_exploit_failed', {'_uuid': 'u1', 'reason': 'WAF'}), self._ctx(e)))
+		v = e.search({'_uuid': 'u1'})[0]
+		self.assertEqual(v['status'], 'EXPLOITED')
+		self.assertNotIn('verified_at', v)
+
+	def test_exploit_failed_does_not_stamp_verification(self):
+		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi', 'id': '', 'matched_at': ''}
+		e = FakeEngine([vuln])
+		list(dispatch(Call('mark_vuln_exploit_failed', {'_uuid': 'u1', 'reason': 'WAF'}), self._ctx(e)))
+		v = e.search({'_uuid': 'u1'})[0]
+		self.assertNotIn('verified_at', v)
+		self.assertNotIn('verified_by', v)
+
 	def test_exploited_fills_remediation_and_impact(self):
 		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi', 'id': '', 'matched_at': ''}
 		e = FakeEngine([vuln])
@@ -250,6 +279,17 @@ class TestFindingMgmtTools(unittest.TestCase):
 		ai = [o for o in out if isinstance(o, Ai) and o.ai_type == 'mark_vuln_fixed']
 		self.assertTrue(ai and ai[0].extra_data.get('finding'))
 		self.assertIn('RCE', ai[0].content)
+
+	def test_fixed_stamps_fixed_at_on_status_change(self):
+		e = FakeEngine([{'_uuid': 'u5', '_type': 'vulnerability', 'name': 'RCE', 'status': 'EXPLOITED'}])
+		with unittest.mock.patch('secator.ai.tools.verdicts.time.time', return_value=1234.9):
+			list(dispatch(Call('mark_vuln_fixed', {'_uuid': 'u5'}), self._ctx(e)))
+		v = e.search({'_uuid': 'u5'})[0]
+		self.assertEqual((v['status'], v['fixed_at']), ('FIXED', 1234))
+		# marking an already FIXED vuln fixed again keeps the date it became FIXED
+		with unittest.mock.patch('secator.ai.tools.verdicts.time.time', return_value=5000):
+			list(dispatch(Call('mark_vuln_fixed', {'_uuid': 'u5'}), self._ctx(e)))
+		self.assertEqual(e.search({'_uuid': 'u5'})[0]['fixed_at'], 1234)
 
 	def test_fixed_records_no_exploit_attempt(self):
 		# FIXED is a remediation status, not an exploitation verdict — no ExploitAttempt is yielded.
