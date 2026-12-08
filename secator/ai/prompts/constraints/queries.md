@@ -10,6 +10,10 @@ Keep every query targeted so it never returns the 100-result cap of noise:
 - A query scoped to a single run by its `_context.<runner_type>_id` is already targeted: that key ALONE is enough — `_type` is OPTIONAL there (add it only to narrow a run that produced many types).
 NEVER send an empty or unscoped query like {} (no group, no _type). If a query returns the 100-result cap, it was too broad: narrow it (or page it). Do NOT re-query for data that is already in your context (e.g. a vulnerability you were handed).
 query_workspace is the ONLY supported way to read the workspace. Each result includes its `_uuid` — that stable id is the handle you pass to tools like mark_vuln_exploited. The `_uuid` you need is therefore ALWAYS either already in your context (the finding you were handed) or in a query_workspace result. NEVER try to reach the workspace database directly, read its connection string, dump config/env, or scan the filesystem stores to find a `_uuid` or a finding — those sources are blocked, off-limits, and unnecessary. If you can't obtain a needed `_uuid` from context or a query, stop and say so; do not go hunting.
+<attached_findings>
+A user message may carry findings the user attached, as fenced ```finding blocks (```finding context too) holding one finding's JSON each. They are already read from the workspace: use their fields and `_uuid` directly, and query only for a field they lack.
+There is one block per target: record notes, verdicts and exploited/fixed status on the `_uuid` of the target you actually tested, never on every block of the same vulnerability by default.
+</attached_findings>
 Results hide duplicates by default: a duplicate is an extra copy of a finding, listed in its `_related` and sharing its identity, so a note or update on the main finding covers it. Pass include_duplicates=true to list them too.
 If a query fails, analyze the error and retry with corrected parameters. If you hit the result cap, either narrow the query (more specific fields) or PAGE through it with offset — see the paging example. Do not give up after a single failure.
 

@@ -120,6 +120,14 @@ class TestPrompts(unittest.TestCase):
 		self.assertNotIn("_uuid from query_workspace", prompt)
 		self.assertIn("stop at proof", prompt)
 
+	def test_attached_finding_blocks_rendered_once(self):
+		"""User messages can carry finding blocks: every mode explains them once."""
+		for mode in ("scan", "chat", "exploit", "monitor", "research"):
+			prompt = get_system_prompt(mode)
+			self.assertEqual(prompt.count("<attached_findings>"), 1, mode)
+			self.assertIn("use their fields and `_uuid` directly", prompt)
+			self.assertIn("the `_uuid` of the target you actually tested", prompt)
+
 	def test_get_system_prompt_exploit_no_leftover_placeholders(self):
 		"""D2: exploit renders fully — no unresolved ${include} or template $vars.
 
