@@ -109,7 +109,8 @@ def _save_output(ctx, text):
 
 
 def _view(text, end, save=lambda: ""):
-	"""What the model reads of a command's output: all of it when short, else its head and tail, then a status line.
+	"""What the model reads of a command's output: all of it then a status line when short, else a status line
+	naming the saved file, then its head and tail. That line comes first: a result cut to the token budget keeps it.
 
 	``end`` is how the command ended (``exit 0``); ``save`` writes the full output when it is cut and returns where.
 	"""
@@ -126,7 +127,7 @@ def _view(text, end, save=lambda: ""):
 	if len(lines) > _HEAD_LINES + _TAIL_LINES:
 		omitted = f"...({len(lines) - _HEAD_LINES - _TAIL_LINES:,} lines omitted)..."
 		text = "\n".join(lines[:_HEAD_LINES] + [omitted] + lines[-_TAIL_LINES:])
-	return f"{clip(text, _MAX_OUTPUT_CHARS)}\n[{status} | {size} | {where}]"
+	return f"[{status} | {size} | {where}]\n{clip(text, _MAX_OUTPUT_CHARS)}"
 
 
 def _docker(*args, timeout=None):
@@ -249,15 +250,15 @@ class RunShell(BaseTool):
 	runner_type = "task"
 	untrusted = True
 	background = False
-	truncation_hint = ('\nToo much output. A long shell output is saved in full in .outputs/shell/<n>.log under your '
-	                   'runner folder (ls -t it for the newest): grep that file rather than re-running the command.')
+	truncation_hint = ('\nToo much output. When the output was long, the status line at the start of this result names '
+	                   'the file holding all of it: grep that file rather than re-running the command.')
 	schema = {"type": "function", "function": {
 		"name": "run_shell",
 		"description": "Run an arbitrary shell command for exploration, exploitation, or data analysis. "
 		               "Commands default to a 30s timeout; if one times out and just needs longer (a slow "
-		               "install, a long scan), re-run it with a higher `timeout`. The result ends with a status line "
-		               "(exit code, line count). A long output shows only its first and last lines: the status line "
-		               "then names the file holding all of it — grep that file instead of re-running the command. "
+		               "install, a long scan), re-run it with a higher `timeout`. The result has a status line (exit code, "
+		               "line count). A long output shows only its first and last lines, and its status line, first, "
+		               "names the file holding all of it — grep that file instead of re-running the command. "
 		               "Example (good): run_shell(command='curl -sk https://10.0.0.1/ | head -50', description='Grab the HTTP banner'). "  # noqa: E501
 		               "Bad: run_shell() — no command.",
 		"parameters": {

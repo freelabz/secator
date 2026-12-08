@@ -417,7 +417,7 @@ class TestRunShell(unittest.TestCase):
 		self.assertNotIn('sk-abcdef123456', saved)
 		self.assertEqual(saved.count('[REDACTED]'), 500)
 		self.assertNotIn('sk-abcdef123456', content)
-		self.assertTrue(content.endswith(f"[exit 0 | 500 lines | 12 KB | full output: {path}, grep it]"))
+		self.assertTrue(content.startswith(f"[exit 0 | 500 lines | 12 KB | full output: {path}, grep it]\nline 0 "))
 
 	def test_clip_short_text_unchanged(self):
 		self.assertEqual(clip('short', 100), 'short')
@@ -457,16 +457,25 @@ class TestShellView(unittest.TestCase):
 		lines = [f'l{i}' for i in range(1000)]
 		out = _view('\n'.join(lines), 'exit 0', lambda: '/r/.outputs/shell/7.log')
 		shown = out.split('\n')
-		self.assertEqual(shown[:_HEAD_LINES], lines[:_HEAD_LINES])
-		self.assertEqual(shown[_HEAD_LINES], f'...({1000 - _HEAD_LINES - _TAIL_LINES:,} lines omitted)...')
-		self.assertEqual(shown[_HEAD_LINES + 1:-1], lines[-_TAIL_LINES:])
-		self.assertEqual(shown[-1], '[exit 0 | 1,000 lines | 5 KB | full output: /r/.outputs/shell/7.log, grep it]')
+		self.assertEqual(shown[0], '[exit 0 | 1,000 lines | 5 KB | full output: /r/.outputs/shell/7.log, grep it]')
+		self.assertEqual(shown[1:_HEAD_LINES + 1], lines[:_HEAD_LINES])
+		self.assertEqual(shown[_HEAD_LINES + 1], f'...({1000 - _HEAD_LINES - _TAIL_LINES:,} lines omitted)...')
+		self.assertEqual(shown[_HEAD_LINES + 2:], lines[-_TAIL_LINES:])
 
 	def test_long_lines_stay_under_the_char_cap(self):
 		out = _view('\n'.join('y' * 500 for _ in range(30)), 'exit 0')
 		self.assertLessEqual(len(out), _MAX_OUTPUT_CHARS + 120)
 		self.assertIn('truncated', out)
-		self.assertTrue(out.endswith('| full output not saved]'))
+		self.assertTrue(out.split('\n')[0].endswith('| full output not saved]'))
+
+	def test_saved_file_survives_a_cut_to_the_token_budget(self):
+		from secator.ai.history import truncate_to_tokens
+		from secator.ai.prompts import format_tool_result
+		for path, where in (('/r/.outputs/shell/7.log', 'full output: /r/.outputs/shell/7.log'), ('', 'not saved')):
+			with self.subTest(path=path):
+				out = _view('\n'.join(f'line {i} ' + 'z' * 40 for i in range(500)), 'exit 0', lambda: path)
+				text = format_tool_result('run_shell', 'success', 1, [{'content': out}])
+				self.assertIn(where, truncate_to_tokens(text, 100, 'gpt-4o'))
 
 	def test_plain_drops_ansi_and_progress_redraws(self):
 		self.assertEqual(_plain('\x1b[32mok\x1b[0m\n 10%\r 50%\r100%\r\nend\r\n'), 'ok\n100%\nend\n')
