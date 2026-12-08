@@ -103,10 +103,7 @@ class TestHandleQuery(unittest.TestCase):
 		ai_results = [r for r in results if isinstance(r, Ai)]
 		self.assertEqual(len(ai_results), 1)
 		self.assertEqual(ai_results[0].extra_data['results'], 2)
-		# Non-local backend: hidden duplicates are excluded from the search.
-		mock_engine.search.assert_called_once_with(
-			{'port': 80, '_context.workspace_duplicate': {'$ne': True}}, limit=10, offset=0)
-		# ...but the query shown to the user stays the model's own (no injected key).
+		mock_engine.search.assert_called_once_with({'port': 80}, limit=10, offset=0)
 		self.assertEqual(ai_results[0].content, '{"port":80}')
 
 		# Query results are marked observation-only so the runner doesn't re-report them.
@@ -146,18 +143,24 @@ class TestHandleQuery(unittest.TestCase):
 		mock_engine.search.assert_called_once_with({'_type': 'vulnerability'}, limit=100, offset=0)
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')
-	def test_query_respects_explicit_context_filter(self, mock_get_engine):
-		"""An explicit _context filter from the model is left untouched (not fought)."""
+	def test_query_hides_flagged_duplicates_unless_asked(self, mock_get_engine):
+		"""Flagged duplicates are dropped by default (unflagged findings kept); include_duplicates lists all."""
 		mock_engine = MagicMock()
 		mock_engine.backend.name = "mongodb"
-		mock_engine.search.return_value = []
+		mock_engine.search.return_value = [
+			{'_uuid': 'main', '_type': 'url', '_context': {'workspace_duplicate': False}},
+			{'_uuid': 'dup', '_type': 'url', '_context': {'workspace_duplicate': True}},
+			{'_uuid': 'untagged', '_type': 'url', '_context': {}},
+		]
 		mock_get_engine.return_value = mock_engine
 		ctx = ActionContext(targets=['t.com'], model='m', context={'workspace_id': 'ws1'})
 
-		q = {'_type': 'vulnerability', '_context.workspace_duplicate': True}
-		list(dispatch(Call('query_workspace', {'query': q}), ctx))
+		def uuids(args):
+			results = dispatch(Call('query_workspace', {'query': {'_type': 'url'}, **args}), ctx)
+			return [r['_uuid'] for r in results if isinstance(r, dict)]
 
-		mock_engine.search.assert_called_once_with(q, limit=100, offset=0)
+		self.assertEqual(uuids({}), ['main', 'untagged'])
+		self.assertEqual(uuids({'include_duplicates': True}), ['main', 'dup', 'untagged'])
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')
 	def test_query_stringified_json_is_coerced(self, mock_get_engine):
@@ -173,7 +176,7 @@ class TestHandleQuery(unittest.TestCase):
 
 		self.assertFalse([r for r in results if isinstance(r, Error)], 'stringified query must not error')
 		mock_engine.search.assert_called_once_with(
-			{'_type': 'url', 'verified': True, '_context.workspace_duplicate': {'$ne': True}}, limit=100, offset=0)
+			{'_type': 'url', 'verified': True}, limit=100, offset=0)
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')
 	def test_query_string_with_trailing_junk_is_recovered(self, mock_get_engine):
@@ -187,7 +190,7 @@ class TestHandleQuery(unittest.TestCase):
 
 		self.assertFalse([r for r in results if isinstance(r, Error)])
 		mock_engine.search.assert_called_once_with(
-			{'_type': 'url', '_context.workspace_duplicate': {'$ne': True}}, limit=100, offset=0)
+			{'_type': 'url'}, limit=100, offset=0)
 
 	def test_query_unparseable_string_returns_clean_error(self):
 		"""A non-JSON string yields an Error the LLM can act on — not a crash."""
