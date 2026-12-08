@@ -20,6 +20,7 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai.tools.shell import (
 		_HEAD_LINES, _MAX_OUTPUT_CHARS, _TAIL_LINES, is_probe, _missing_help, _plain, _save_output, _sandbox_image,
 		_side_run, _timeout, _usage_help, _view)
+	from secator.ai.tools.shell import _capture
 	from secator.ai.tools.subagent import _MAX_SUBAGENTS_PER_TURN, _evidence, build_subagent_prompt
 	from secator.ai.encryption import SensitiveDataEncryptor, _decrypt_dict
 	from secator.ai.agent import Budget
@@ -512,6 +513,9 @@ class TestShellProbes(unittest.TestCase):
 		'sh -n', './tool -h', '/tmp/x --help', 'nuclei -h | grep -r json /', 'nuclei -h | grep json /etc/passwd',
 		'nuclei -h | grep -f patterns', 'nuclei -h | head /etc/shadow', 'command id', 'man curl', 'shutdown -h',
 		'which $HOME', 'nuclei -h | grep "$(id)"', "nuclei -h | grep 'unterminated", 'nuclei -h\nid', 'curl --help x',
+		'python3.12 exploit.py --help', 'python3.12 help', 'nuclei -h | head -n 10 123', 'nuclei -h | tail -5 f',
+		'nuclei -h | grep -e json /etc/passwd', 'nuclei -h | grep -m 3 json /etc/passwd', 'nuclei -h | grep',
+		'nuclei -h | head -n *', 'sh -n *.sh', 'nuclei -h | grep x?', 'bash -n ~/x.sh',
 	)
 
 	def test_allowlist_accepts_read_only_shapes(self):
@@ -579,7 +583,18 @@ class TestShellFailureHelp(unittest.TestCase):
 	"""A usage error gets the help lines of the refused option; a missing command gets close names."""
 
 	def _ctx(self):
-		return ActionContext(targets=['t.com'], model='m')
+		"""A run whose rules allow everything: the help checks are not what these tests are about."""
+		return ActionContext(targets=['t.com'], model='m', dangerous=True)
+
+	def test_help_runs_only_when_the_rules_allow_it(self):
+		ctx = ActionContext(targets=['t.com'], model='m')
+		for decision, calls in (('deny', 0), ('ask', 0), ('allow', 1)):
+			with self.subTest(decision=decision), \
+					patch('secator.ai.tools.shell._side_run', return_value=_NUCLEI_HELP) as side, \
+					patch.object(ctx.permission_engine, 'check_action', return_value=SimpleNamespace(decision=decision)):
+				out = _usage_help(ctx, 'nuclei -json', 'flag provided but not defined: -json')
+				self.assertEqual(side.call_count, calls)
+				self.assertEqual(bool(out), bool(calls))
 
 	def test_unknown_flag_gets_its_help_lines(self):
 		with patch('secator.ai.tools.shell._side_run', return_value=_NUCLEI_HELP) as side:
@@ -638,12 +653,18 @@ class TestShellFailureHelp(unittest.TestCase):
 		side.assert_not_called()
 
 	def test_side_checks_run_where_the_command_ran(self):
-		done = SimpleNamespace(stdout=b'usage\n', returncode=0)
-		with patch('secator.ai.tools.shell.subprocess.run', return_value=done) as run:
-			self.assertEqual(_side_run(self._ctx(), 'nuclei --help'), 'usage')
+		with patch('secator.ai.tools.shell._capture', return_value=('usage\n', 0, False)) as run:
+			self.assertEqual(_side_run(self._ctx(), 'nuclei --help'), 'usage\n')
 			self.assertEqual(run.call_args[0][0], 'nuclei --help')
 			_side_run(ActionContext(targets=['t.com'], model='m', isolated=True), 'nuclei --help')
 			self.assertTrue(run.call_args[0][0].startswith('docker exec'))
+
+	def test_capture_kills_the_whole_pipeline_on_timeout(self):
+		import time
+		start = time.monotonic()
+		output, code, timed_out = _capture('echo started; sleep 30 | cat', 1)
+		self.assertLess(time.monotonic() - start, 10)  # communicate() returned: no pipeline child kept the pipe open
+		self.assertEqual((output, code, timed_out), ('started', -1, True))
 
 	def test_missing_command_gets_close_names(self):
 		with patch('secator.ai.tools.shell._side_run', return_value='httpx-toolkit\nnuclei\nhttp\nls\n'):

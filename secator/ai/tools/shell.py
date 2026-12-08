@@ -4,6 +4,7 @@ import difflib
 import os
 import re
 import shlex
+import signal
 import subprocess
 import threading
 from pathlib import Path
@@ -161,7 +162,7 @@ def _segments(command):
 		elif char == "|":
 			segments, current = segments + [current], ""
 			continue
-		elif char in ";&<>$`\\(){}\n":
+		elif char in ";&<>$`\\(){}\n*?[~":  # glob and tilde words would expand to file names
 			return None
 		current += char
 	try:
@@ -235,17 +236,32 @@ def is_probe(command):
 	return bool(segments) and all(segments) and _probe_shape(segments[0]) and all(map(_filter_shape, segments[1:]))
 
 
+def ran_as_probe(args, result=""):
+	"""Whether a saved run_shell call ran as a probe: a replay of the history hides it, as the live view did. A call
+	refused, or whose sandbox did not start, was shown."""
+	def true(value):
+		return value is True or str(value).lower() == "true"
+	result = str(result or "")
+	refused = result.startswith('{"error"') or "[denied] " in result or "[sandbox error]" in result
+	return isinstance(args, dict) and true(args.get("probe")) and not true(args.get("background")) and \
+		is_probe(args.get("command")) and not refused
+
+
 def _capture(command, timeout):
 	"""Output, exit code and whether it timed out, of a command run on the host without a runner."""
 	try:
-		done = subprocess.run(command, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-		                      stderr=subprocess.STDOUT, timeout=timeout if timeout > 0 else None,
-		                      env={**_sanitized_env(), **_disabled_env()})
-		return done.stdout.decode(errors="replace").rstrip(), done.returncode, False
-	except subprocess.TimeoutExpired as e:
-		return (e.output or b"").decode(errors="replace").rstrip(), -1, True
+		proc = subprocess.Popen(command, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+		                        stderr=subprocess.STDOUT, env={**_sanitized_env(), **_disabled_env()},
+		                        start_new_session=True)
 	except OSError as e:
 		return str(e), 126, False
+	try:
+		output, _ = proc.communicate(timeout=timeout if timeout > 0 else None)
+		return output.decode(errors="replace").rstrip(), proc.returncode, False
+	except subprocess.TimeoutExpired:
+		os.killpg(proc.pid, signal.SIGKILL)  # the whole pipeline, not only its shell
+		output, _ = proc.communicate()
+		return output.decode(errors="replace").rstrip(), -1, True
 
 
 def _side_run(ctx, command, timeout=5):
@@ -276,7 +292,12 @@ def _usage_help(ctx, command, text):
 	if moved or not _NAME_RE.fullmatch(binary) or _INTERPRETER_RE.fullmatch(binary):
 		return ""
 	for option in ("--help", "-h"):
-		help_text = _side_run(ctx, f"{shlex.quote(binary)} {option}")
+		help_command = f"{shlex.quote(binary)} {option}"
+		# Run only what the permission rules allow without asking: nobody approves a check the harness makes.
+		if not ctx.dangerous and ctx.permission_engine.check_action(
+				{"action": "shell", "command": help_command}).decision != "allow":
+			continue
+		help_text = _side_run(ctx, help_command)
 		if help_text.count("\n") >= 3:
 			break
 	else:

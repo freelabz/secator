@@ -1443,7 +1443,7 @@ class TUIApp(App):
 		Messages the loop injects under the ``user`` role (per-iteration instructions) are
 		hidden, as they are live; the model-facing history itself is left untouched."""
 		from secator.ai.history import classify_user_message
-		from secator.ai.tools.shell import is_probe
+		from secator.ai.tools.shell import ran_as_probe
 		from secator.tui.render import markdown_text
 		from secator.tui.widgets import ToolCallPanel
 
@@ -1493,13 +1493,11 @@ class TUIApp(App):
 							args = json.loads(show(json.dumps(args)))
 						except ValueError:
 							pass
-					probe = isinstance(args, dict) and args.get("probe") is True and not args.get("background") and \
-						is_probe(args.get("command"))
-					if name == "run_shell" and probe:
-						continue  # a probe is not shown live either
 					result = results.get(tc.get("id")) if isinstance(tc, dict) else None
 					if isinstance(result, str):
 						result = show(result)
+					if name == "run_shell" and ran_as_probe(args, result):
+						continue  # a probe is not shown live either
 					await convo.mount(ToolCallPanel(str(name), args, result))
 		convo.scroll_end(animate=False)
 
