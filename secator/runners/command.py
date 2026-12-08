@@ -148,8 +148,11 @@ class Command(Runner):
 	# Sudo
 	requires_sudo = False
 
-	# Return code
+	# Return code, and run state flags (class defaults: a run that ends before its
+	# process starts, e.g. on an init error, still exposes them)
 	return_code = -1
+	killed = False
+	timed_out = False
 
 	# Exit ok
 	exit_ok = False
