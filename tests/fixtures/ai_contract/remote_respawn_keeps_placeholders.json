@@ -72,7 +72,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "aws_access_key_id=AKIAIOSFODNN7EXAMPLE\naws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "content": "aws_access_key_id=AKIAIOSFODNN7EXAMPLE\naws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n[exit 0 | 2 lines]",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -99,7 +99,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "aws_access_key_id=[SECRET:6b2a0a0018a1]\naws_secret_access_key=[SECRET:720eecd5eec3]"
+         "content": "aws_access_key_id=[SECRET:6b2a0a0018a1]\naws_secret_access_key=[SECRET:720eecd5eec3]\n[exit 0 | 2 lines]"
         }
        ],
        "status": "success",
@@ -352,7 +352,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "content": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n[exit 0 | 1 line]",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -379,7 +379,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+         "content": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n[exit 0 | 1 line]"
         }
        ],
        "status": "success",
@@ -469,7 +469,7 @@
           {
            "_type": "ai",
            "ai_type": "shell_output",
-           "content": "aws_access_key_id=[SECRET:6b2a0a0018a1]\naws_secret_access_key=[SECRET:720eecd5eec3]"
+           "content": "aws_access_key_id=[SECRET:6b2a0a0018a1]\naws_secret_access_key=[SECRET:720eecd5eec3]\n[exit 0 | 2 lines]"
           }
          ],
          "status": "success",
@@ -624,7 +624,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "aws_access_key_id=AKIAIOSFODNN7EXAMPLE\naws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "content": "aws_access_key_id=AKIAIOSFODNN7EXAMPLE\naws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n[exit 0 | 2 lines]",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -650,7 +650,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "aws_access_key_id=[SECRET:6b2a0a0018a1]\naws_secret_access_key=[SECRET:720eecd5eec3]"
+         "content": "aws_access_key_id=[SECRET:6b2a0a0018a1]\naws_secret_access_key=[SECRET:720eecd5eec3]\n[exit 0 | 2 lines]"
         }
        ],
        "status": "success",

@@ -72,7 +72,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "slow-done",
+    "content": "slow-done\n[exit 0 | 1 line]",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -99,7 +99,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "slow-done"
+         "content": "slow-done\n[exit 0 | 1 line]"
         }
        ],
        "status": "success",
