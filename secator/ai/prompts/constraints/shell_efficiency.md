@@ -18,8 +18,8 @@ not a chain of small ones.
    a whole file or print a whole page. Know the size first: wc -l, head -c 2000.
 3. Cap every output you cannot predict: | head -n 40, grep -m 5, jq '.[:10]', sort | uniq -c.
 4. Run quiet: -q / -s / --silent flags, 2>/dev/null for known noise. For builds and installs,
-   send the log to a file and print only the exit code and the error lines (keep the exit code):
-   cmd > $runner_dir/.outputs/build.log 2>&1; rc=$?; echo "exit=$rc"; grep -iE 'error|fail' $runner_dir/.outputs/build.log | tail -n 20; exit $rc
+   send the log to its own file and print only the exit code and the error lines (keep the exit code):
+   cmd > $runner_dir/.outputs/<step>.log 2>&1; rc=$?; echo "exit=$rc"; grep -iE 'error|fail' $runner_dir/.outputs/<step>.log | tail -n 20; exit $rc
 5. Big output you may need again: save it under $runner_dir/.outputs/, then grep the file. Do not
    re-run a scan to see a part that was cut.
 6. Empty output is an answer. If a grep prints nothing, the string is not there: widen the

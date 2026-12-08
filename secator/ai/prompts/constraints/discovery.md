@@ -9,7 +9,7 @@ The library reference shows abbreviated descriptions. When the summary isn't eno
 Tasks directory: $tasks_path
 - Find candidates:      run_shell(command="ls -1 $tasks_path | grep -iE 'crawl|spider|katana'")
 - Compare candidates:   run_shell(command="cd $tasks_path && for f in katana.py gospider.py cariddi.py; do grep -n -A1 '^class ' $f; grep -nE '^[[:space:]]*(tags|input_types|output_types) =' $f; done")
-- List a task's opts:   run_shell(command="grep -nE '^[[:space:]]+[^[:space:]#]+: [{]' $tasks_path/<name>.py | cut -d: -f1-2 | head -n 60")
+- List a task's opts:   run_shell(command="sed -n '/^\topts = {/,/^\t}/p' $tasks_path/<name>.py | grep -oE '^[[:space:]]+[^[:space:]#]+: [{]' | head -n 60")
 - Read one option:      run_shell(command="grep -n -A6 '<option>.: [{]' $tasks_path/<name>.py")
 - Search all tasks:     run_shell(command="grep -rlI '<keyword>' $tasks_path")
   Key class attributes: the class docstring (description), `tags`, `long_description`, `input_types`, `output_types`, `opts`
