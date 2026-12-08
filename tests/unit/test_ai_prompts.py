@@ -112,6 +112,14 @@ class TestPrompts(unittest.TestCase):
 		self.assertIn("exploitation verification specialist", prompt)
 		self.assertIn("proof-of-concept", prompt)
 
+	def test_get_system_prompt_exploit_uses_given_context(self):
+		"""Exploit mode starts from the facts it was given and handles several vulnerabilities in turn."""
+		prompt = get_system_prompt("exploit")
+		self.assertIn("already lists the exploits linked to it", prompt)
+		self.assertIn("ONE AT A TIME, most severe first", prompt)
+		self.assertNotIn("_uuid from query_workspace", prompt)
+		self.assertIn("stop at proof", prompt)
+
 	def test_get_system_prompt_exploit_no_leftover_placeholders(self):
 		"""D2: exploit renders fully — no unresolved ${include} or template $vars.
 
