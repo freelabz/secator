@@ -1,8 +1,11 @@
 """Tools on runners that already exist: list_runners, get_runner, stop_runner."""
+import re
+
 from secator.ai.runner_history import (
 	TERMINAL_STATUSES, _own_ids, filter_runners, find_runner_doc, runner_live_view, runner_scope)
 from secator.ai.tools.base import BaseTool, ToolError, _function, result_context
 from secator.ai.tools.runners import stop_runner
+from secator.ai.tools.shell import _MAX_OUTPUT_CHARS, _plain, _scrub_secrets
 from secator.output_types import Ai, Info, Warning
 from secator.query._base import RUNNER_ORDER_DESC
 
@@ -17,6 +20,8 @@ _RUNNER_TYPE_SCHEMA = {
 }
 _SELF_ID_KEYS = ("task_id", "task_chunk_id", "workflow_id", "scan_id")
 _ITSELF = "That runner is this AI run itself (or runs it): end your turn with stop instead."
+_MAX_MATCHES, _MAX_LINE_CHARS = 50, 1000
+_LINES_RE = re.compile(r"\s*(\d+)\s*(-)?\s*(\d+)?\s*")
 
 
 def _query_context(call, ctx):
@@ -33,6 +38,38 @@ def _lookup(call, ctx):
 	doc, rtype = find_runner_doc(
 		engine, call.get("runner_id"), call.get("runner_type"), ctx.context.get("workspace_id") or None)
 	return engine, doc, rtype
+
+
+def _output_slice(text, grep=None, lines=None, max_matches=_MAX_MATCHES):
+	"""Lines of a stored output numbered like ``grep -n``: a range (``'A-B'``, ``'A-'``, ``'A'``), the ones matching
+	a regex, or both; a status line first, at most ``_MAX_OUTPUT_CHARS`` in all."""
+	rows = _scrub_secrets(_plain(text)).split("\n")
+	first, last = 1, len(rows)
+	if lines:
+		m = _LINES_RE.fullmatch(str(lines))
+		if not m:
+			raise ToolError("output_lines takes a line range like '120-180', or '120-' up to the end.")
+		first = max(int(m.group(1)), 1)
+		last = min(int(m.group(3)) if m.group(3) else last if m.group(2) else first, last)
+	picked = list(enumerate(rows[first - 1:last], first))
+	if grep:
+		try:
+			pattern = re.compile(str(grep))
+		except re.error as e:
+			raise ToolError(f"output_grep is not a valid regex: {e}")
+		picked = [(n, row) for n, row in picked if pattern.search(row)]
+	total = len(picked)
+	shown, size = [], 0
+	limit = max_matches if isinstance(max_matches, int) and max_matches > 0 else _MAX_MATCHES
+	for n, row in picked[:limit] if grep else picked:
+		row = f"{n}:{row[:_MAX_LINE_CHARS]}{'...' if len(row) > _MAX_LINE_CHARS else ''}"
+		if size + len(row) > _MAX_OUTPUT_CHARS:
+			break
+		shown.append(row)
+		size += len(row) + 1
+	what = f"{total:,} line{'' if total == 1 else 's'} matching" if grep else f"lines {first:,}-{max(last, first):,} of"
+	status = f"[{what} {len(rows):,}{'' if len(shown) == total else f', first {len(shown):,} shown'}]"
+	return "\n".join([status, *shown])
 
 
 class ListRunners(BaseTool):
@@ -103,8 +140,18 @@ class GetRunner(BaseTool):
 		"Get the LIVE status of one task / workflow / scan, running or finished: status, "
 		"progress, targets, timing, child runners (workflows/scans), counts of what it found "
 		"so far by type, its errors/warnings, and the `query` that scopes query_workspace to "
-		"its findings. Example: get_runner(runner_id='<id>', runner_type='scan')."
-	), {"runner_id": _RUNNER_ID_SCHEMA, "runner_type": _RUNNER_TYPE_SCHEMA}, ["runner_id"])
+		"its findings. Example: get_runner(runner_id='<id>', runner_type='scan'). It also re-reads the output of a "
+		"past command, e.g. the runner_id a long run_shell output names, even when its file is gone: pass "
+		"output_grep or output_lines (at most 4,000 characters come back)."
+	), {
+		"runner_id": _RUNNER_ID_SCHEMA, "runner_type": _RUNNER_TYPE_SCHEMA,
+		"output_grep": {"type": "string", "description": "Return the lines of its stored output matching this "
+		                "regex (Python syntax), numbered like grep -n."},
+		"output_lines": {"type": "string", "description": "Return this line range of its stored output, e.g. "
+		                 "'120-180', or '120-' up to the end."},
+		"max_matches": {"type": "integer", "default": _MAX_MATCHES,
+		                "description": f"With output_grep, the most matching lines returned (default {_MAX_MATCHES})."},
+	}, ["runner_id"])
 
 	def run(self, call, ctx):
 		runner_id = str(call.get("runner_id") or "").strip()
@@ -115,6 +162,11 @@ class GetRunner(BaseTool):
 			raise ToolError(f"Runner {runner_id!r} not found in this workspace. Use a runner_id from a run result "
 			                f"or list_runners (`run_id`).")
 		view = runner_live_view(engine, doc, rtype, workspace_id=ctx.context.get("workspace_id") or None)
+		grep, lines = call.get("output_grep"), call.get("output_lines")
+		if grep or lines:
+			stored = doc.get("output")
+			view["output"] = _output_slice(stored, grep, lines, call.get("max_matches")) if stored and isinstance(
+				stored, str) else "(this runner has no stored output)"
 		yield {"_type": "runner_status", **view, "_context": _query_context(call, ctx)}
 
 
