@@ -809,3 +809,28 @@ class TestDelayValidatorsDefault(unittest.TestCase):
 			Task.delay('dummy-config', ['example.com'])
 		self.assertIsInstance(captured.get('validators'), dict)
 		self.assertEqual(captured['validators'], {})
+
+
+class TestStoredOutputCap(unittest.TestCase):
+	"""The output in a runner's stored record is capped in bytes: its first and last halves are kept."""
+
+	def test_output_over_the_cap_keeps_head_and_tail(self):
+		from secator.config import CONFIG
+		from secator.runners._base import Runner
+		cap = CONFIG.runners.max_stored_output_bytes
+		self.assertEqual(Runner._stored_output(MagicMock(output='short')), 'short')
+		for char in ('a', 'é', '€', '😀'):  # 1 to 4 bytes each: a cut never leaves a broken character
+			with self.subTest(char=char):
+				text = 'HEAD' + char * cap + 'TAIL'
+				kept = Runner._stored_output(MagicMock(output=text))
+				self.assertLessEqual(len(kept.encode()), cap + 60)
+				self.assertTrue(kept.startswith('HEAD') and kept.endswith('TAIL'))
+				self.assertRegex(kept, r'\n\.\.\.\([\d,]+ bytes omitted\)\.\.\.\n')
+				self.assertNotIn('�', kept)
+
+	def test_cap_applies_to_the_stored_record(self):
+		from secator.config import CONFIG
+		cmd = MyCommand(TARGETS)
+		cmd.output = 'x' * (CONFIG.runners.max_stored_output_bytes * 3)
+		self.assertLessEqual(len(cmd.toDict()['output']), CONFIG.runners.max_stored_output_bytes + 60)
+		self.assertEqual(len(cmd.output), CONFIG.runners.max_stored_output_bytes * 3)  # the runner keeps all of it

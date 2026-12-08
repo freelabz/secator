@@ -1194,7 +1194,7 @@ class Runner:
 				'chunk_count': self.chunk_count,
 				'sync': self.sync,
 				'done': self.done,
-				'output': self.output,
+				'output': self._stored_output(),
 				'progress': self.progress,
 				'last_updated_db': self.last_updated_db,
 				'context': {**self.context, 'celery_ids': list(self.celery_ids_map.keys())},
@@ -1205,6 +1205,15 @@ class Runner:
 		# not a config-sourced default), so config/opts carry no secret. The user-supplied
 		# value is redacted where it actually lands: run_opts (resolved_opts) and the cmd.
 		return data
+
+	def _stored_output(self):
+		"""The output kept in the runner's stored record: its first and last bytes when over the size cap."""
+		data, cap = self.output.encode(), CONFIG.runners.max_stored_output_bytes
+		if cap <= 0 or len(data) <= cap:
+			return self.output
+		half = cap // 2
+		return (f'{data[:half].decode(errors="ignore")}\n...({len(data) - 2 * half:,} bytes omitted)...\n'
+		        f'{data[-half:].decode(errors="ignore")}')
 
 	def run_hooks(self, hook_type, *args, sub='hooks', phase=None, once=False):
 		""" "Run hooks of a certain type.
