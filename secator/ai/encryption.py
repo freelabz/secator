@@ -33,16 +33,17 @@ _KV_PASSWORD_EQ_KEYS = r"(?:pass|(?-i:pwd|Pwd|(?<=_)PWD))"
 
 def _kv_pattern(keys: str, eq_only_keys: Optional[str] = None) -> re.Pattern:
 	"""Build a ``key=value`` / ``key: value`` pattern; the value is one of the groups ``v1``..``v12``."""
+	# An unquoted value ends at a line break, raw or serialized (``\n`` of JSON text, not ``\\n``).
 	def _eq(a, b, c, d):
 		# key=value (query strings, env files, CLI flags); `==` is a comparison, not a value
 		return (r"[ \t]*=(?!=)[ \t]*(?:" + _KV_QUOTED.format(a, b, d)
-			+ r"|(?P<" + c + r">[^\s\"'&;,<>=][^\s\"'&;<>]*))")
+			+ r"|(?P<" + c + r">(?!\\[nr])[^\s\"'&;,<>=](?:\\\\|\\(?![nr])|[^\s\"'&;<>\\])*))")
 	body = (
 		keys + r"(?:" + _eq("v1", "v2", "v3", "v10")
 		# key: value / "key": "value" (JSON, YAML, headers, tool output like `login: x password: y`).
 		# A bare 12-hex value is a bracket-stripped placeholder hash, never re-encrypted.
 		+ r"|(?:\\?[\"'])?[ \t]*:[ \t]*(?:" + _KV_QUOTED.format("v4", "v5", "v11")
-		+ r"|(?![0-9a-f]{12}(?![0-9A-Za-z]))(?P<v6>[^\s\"'&;,<>]+))"
+		+ r"|(?![0-9a-f]{12}(?![0-9A-Za-z]))(?P<v6>(?!\\[nr])(?:\\\\|\\(?![nr])|[^\s\"'&;,<>\\])+))"
 		r")"
 	)
 	if eq_only_keys:

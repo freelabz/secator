@@ -84,6 +84,15 @@ class TestEncryptAfterEscapes(unittest.TestCase):
 				out = self.enc.encrypt(raw)
 				self.assertEqual(out, raw.replace(secret, self.enc._hash_value(secret, "password")))
 
+	def test_unquoted_secret_ends_at_line_break(self):
+		# A serialized newline ends an unquoted value: the next line is not part of the secret.
+		for raw in ("password=hunter2xyz\nnext line", "secret_key: hunter2xyz\r\nnext", "password=hunter2xyz\n[x]"):
+			with self.subTest(raw=raw):
+				out = self._check(raw, "hunter2xyz", "password" if raw.startswith("password") else "secret")
+				self.assertIn("\\n", out)
+		# ``\\n`` is a backslash then the letter n: it stays inside the value.
+		self._check("password=ab\\ncd next", "ab\\\\ncd", "password")
+
 	def test_escaped_quote_inside_escaped_quotes(self):
 		# JSON in JSON: an escaped quote inside the value is ``\\\\\\"`` and does not close it.
 		inner = json.dumps({"password": 'ab"cd xyz'})
