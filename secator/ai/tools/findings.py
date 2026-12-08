@@ -16,8 +16,8 @@ _FINDING_IMMUTABLE_FIELDS = {"_uuid", "_type", "_id", "_context", "id"}
 # Fields add_finding / update_finding never take from the model: the scope lives on `_context`, a verdict is
 # only set by the mark_vuln_* tools (which require their proof), the sort keys are derived from other fields.
 _AGENT_READONLY_FIELDS = frozenset({
-	"workspace_id", "verified", "status", "is_false_positive", "is_acknowledged", "verdict", "confidence_nb",
-	"severity_nb"})
+	"workspace_id", "verified", "verified_by", "verified_at", "fixed_at", "status", "is_false_positive",
+	"is_acknowledged", "verdict", "confidence_nb", "severity_nb"})
 _CONFIDENCE_NB = {"high": 1, "medium": 2, "low": 3}
 # Operators that evaluate code or arbitrary expressions on every document.
 _FORBIDDEN_QUERY_OPERATORS = frozenset({"$where", "$expr", "$function", "$accumulator"})

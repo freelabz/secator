@@ -1,5 +1,6 @@
 """Verdicts on a vulnerability: the mark_vuln_* tools, the attempts they record, the status derived from them."""
 import threading
+import time
 from datetime import datetime, timezone
 
 from secator.ai.tools.base import BaseTool, ToolError, _function, _param
@@ -76,6 +77,9 @@ def _recompute_vuln_rollup(ctx, vuln, pending):
 		else:
 			status, poc = "EXPLOIT FAILED", ""
 		update = {"status": status, "verified": status == "EXPLOITED", "poc": poc, "extra_data.exploit_attempts": counts}
+		# The first confirmation keeps its date: a later success does not move it.
+		if status == "EXPLOITED" and not current.get("verified_at"):
+			update.update(verified_by="ai", verified_at=int(time.time()))
 		primary = None
 		for occurrence in occurrences:
 			if not occurrence.get("_uuid"):
@@ -91,6 +95,7 @@ class _MarkVuln(BaseTool):
 	auto_allow = True
 	verdict = ""        # verdict of the exploit attempt the call records; none is recorded when empty
 	direct = None       # the `$set` of a verdict the tool owns; None derives the status from the attempts
+	stamp = ""          # field set to the time of the call when the verdict changes the status
 	enrich = ()         # arguments that fill the vulnerability's own fields
 	reason_key = ""     # `extra_data` key keeping the reason
 	failure = ""        # how a failed write names the verdict
@@ -124,6 +129,8 @@ class _MarkVuln(BaseTool):
 		confidence = update.pop("confidence", "").lower()
 		if confidence in _CONFIDENCE_NB:
 			update.update(confidence=confidence, confidence_nb=_CONFIDENCE_NB[confidence])
+		if self.stamp and vuln.get("status") != self.direct["status"]:
+			update[self.stamp] = int(time.time())
 		if self.direct and attempt:
 			update["extra_data.exploit_attempts"] = _attempt_counts(_attempts(ctx, vuln, attempt))
 		if reason:
@@ -279,6 +286,7 @@ class MarkVulnFalsePositive(_MarkVuln):
 class MarkVulnFixed(_MarkVuln):
 	name = "mark_vuln_fixed"
 	direct = {"status": "FIXED", "verified": False}
+	stamp = "fixed_at"
 	reason_key = "fixed_reason"
 	failure = "fixed"
 	message = "Marked {label} as fixed{reason}"
