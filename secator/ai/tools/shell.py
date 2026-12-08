@@ -22,6 +22,9 @@ from secator.utils import debug, strip_ansi
 
 _MAX_OUTPUT_CHARS = 4000
 _HEAD_LINES, _TAIL_LINES = 60, 20   # lines of a long output the model reads; all of it is saved to a file
+# Characters of an output kept on the command's runner record (its first and last half), which get_runner re-reads
+# when the file is gone: a run resumed in a new process or on another host.
+_STORED_CHARS = 1_000_000
 _OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")   # terminal hyperlinks and titles, which strip_ansi leaves
 _SHELL_TIMEOUT = 30
 SENSITIVE_ENV_PREFIXES = (
@@ -127,11 +130,23 @@ def _save_output(ctx, text):
 		return ""
 
 
-def _view(text, end, save=lambda: ""):
-	"""What the model reads of a command's output: all of it then a status line when short, else a status line
-	naming the saved file, then its head and tail. That line comes first: a result cut to the token budget keeps it.
+def _stored(text):
+	"""The output kept on the runner record: all of it, or its first and last ``_STORED_CHARS / 2`` characters."""
+	if len(text) <= _STORED_CHARS:
+		return text
+	half = _STORED_CHARS // 2
+	head, tail = text[:half].rsplit("\n", 1)[0], text[-half:].split("\n", 1)[-1]
+	omitted = text.count("\n") - head.count("\n") - tail.count("\n") - 1
+	return f"{head}\n...({omitted:,} lines omitted: only the first and last {half // 1000:,} KB are kept)...\n{tail}"
 
-	``end`` is how the command ended (``exit 0``); ``save`` writes the full output when it is cut and returns where.
+
+def _view(text, end, save=lambda: "", runner_id=""):
+	"""What the model reads of a command's output: all of it then a status line when short, else a status line
+	naming where the full output is, then its head and tail. That line comes first: a result cut to the token
+	budget keeps it.
+
+	``end`` is how the command ended (``exit 0``); ``save`` writes the full output when it is cut and returns where;
+	``runner_id`` is the command's runner, whose record keeps the output for get_runner.
 	"""
 	if not text.strip():
 		return f"(no output, {end})"
@@ -142,7 +157,11 @@ def _view(text, end, save=lambda: ""):
 	size = len(text.encode())
 	size = f"{size:,} B" if size < 1024 else f"{size / 1024:,.0f} KB" if size < 1024**2 else f"{size / 1024**2:,.1f} MB"
 	path = save()
-	where = f"full output: {path}, grep it" if path else "full output not saved"
+	again = f"get_runner(runner_id='{runner_id}', output_grep='...')" if runner_id else ""
+	if path:
+		where = f"full output: {path} (grep it) or {again} if the file is gone" if again else f"full output: {path}, grep it"
+	else:
+		where = f"full output: {again}" if again else "full output not saved"
 	if len(lines) > _HEAD_LINES + _TAIL_LINES:
 		omitted = f"...({len(lines) - _HEAD_LINES - _TAIL_LINES:,} lines omitted)..."
 		text = "\n".join(lines[:_HEAD_LINES] + [omitted] + lines[-_TAIL_LINES:])
@@ -543,6 +562,7 @@ class RunShell(BaseTool):
 			if call.background and ctx.jobs.cancelled(call):
 				return  # cancelled while the sandbox started, maybe after the cancel stopped waiting
 		timeout = _timeout(call.get("timeout"), call.background)
+		full = {}
 		# A probe runs without a runner, so nothing stores it: the model reads it and it stays in the history,
 		# but no chat item is made.
 		if call.get("probe") is True and not call.background and is_probe(command):
@@ -555,11 +575,19 @@ class RunShell(BaseTool):
 			debug(f"probe {command!r}: exit {code}", sub="ai.probe")
 		else:
 			context, hooks = child_context(call, ctx)
+			hooks = {**hooks.get(Task, {})}
+
+			def keep_output(runner):
+				# Before the drivers store the runner on its end: they keep this output, never the raw one.
+				full["text"] = _scrub_secrets(_plain(runner.output))
+				runner.output = _stored(full["text"])
+
+			hooks["on_end"] = [keep_output, *hooks.get("on_end", [])]
 			try:
 				# The command task is built directly, so its output is kept: its hooks are the ones of a
 				# task. No tty: a command that prompts (sudo) fails at once instead of hanging the run.
 				runner = CommandTask(
-					[exec_command], hooks=hooks.get(Task, {}), context=context,
+					[exec_command], hooks=hooks, context=context,
 					**{**child_run_opts(ctx), "print_cmd": False, "dangerous": False,
 					   "env": {**_sanitized_env(), **_disabled_env()}, "tty": False, "description": call.description})
 				ctx.record_runner(runner, context["task_id"])
@@ -573,9 +601,9 @@ class RunShell(BaseTool):
 			output, code, timed_out = runner.output, runner.return_code, runner.timed_out
 		# Secrets are removed before the output is saved or cut.
 		call.failed = code != 0 or timed_out
-		text = _scrub_secrets(_plain(output))
+		text = full.get("text", _scrub_secrets(_plain(output)))
 		end = f"timed out after {timeout}s" if timed_out else f"exit {code}"
-		output = _view(text, end, lambda: _save_output(ctx, text))
+		output = _view(text, end, lambda: _save_output(ctx, text), context.get("task_id", ""))
 		if timed_out:
 			ceiling = CONFIG.celery.task_max_timeout
 			cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""

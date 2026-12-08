@@ -1,0 +1,716 @@
+{
+ "run_1": {
+  "context_keys": "ai_cache_write_tokens ai_cached_tokens ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_cache_write_tokens -ai_cached_tokens -ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:remote_respawn_re_reads_a_past_output] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:remote_respawn_re_reads_a_past_output] run the scenario",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Using model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "seq 1 3000",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell long",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "[exit 0 | 3,000 lines | 14 KB | full output: <TMP>/reports/ws_remote_respawn_re_reads_a_past_output/tasks/<N>/.outputs/shell/1.log (grep it) or get_runner(runner_id='<OID>', output_grep='...') if the file is gone]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "ai",
+         "ai_type": "shell_output",
+         "content": "[exit 0 | 3,000 lines | 14 KB | full output: <TMP>/reports/ws_remote_respawn_re_reads_a_past_output/tasks/<N>/.outputs/shell/1.log (grep it) or get_runner(runner_id='<OID>', output_grep='...') if the file is gone]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>"
+        }
+       ],
+       "status": "success",
+       "task": "run_shell"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "long"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "Counted.",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "Counted.",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   },
+   {
+    "_type": "ai",
+    "ai_type": "stopped",
+    "content": "Counted.",
+    "context": "",
+    "extra_data": {
+     "choices": [],
+     "multiple": false,
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "value": ""
+    },
+    "message": null,
+    "status": "pending",
+    "stored": {
+     "extra_data": {
+      "choices": [],
+      "multiple": false,
+      "permission_type": "",
+      "prompt_uuid": "<str>",
+      "run_ended": true,
+      "value": ""
+     }
+    }
+   }
+  ],
+  "requests": {
+   "remote_respawn_re_reads_a_past_output": [
+    {
+     "new": [
+      {
+       "content": "[scenario:remote_respawn_re_reads_a_past_output] run the scenario",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "run_shell"
+      ],
+      "content": ""
+     },
+     "roles": "su",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "cancel_background_job",
+      "change_mode",
+      "check_background_jobs",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploit_in_progress",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "long"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "Counted."
+     },
+     "roles": "suatu"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [],
+  "stored_order": [
+   "prompt",
+   "response",
+   "shell",
+   "shell_output",
+   "tool_result",
+   "response",
+   "stopped"
+  ],
+  "usage": {
+   "ai_completion_tokens": 100,
+   "ai_cost": 0.002,
+   "ai_prompt_tokens": 2000,
+   "ai_tokens": 2100,
+   "model_calls": 2,
+   "other_billed_calls": 0,
+   "response_docs": 2,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ },
+ "run_2_new_message": {
+  "context_keys": "ai_cache_write_tokens ai_cached_tokens ai_completion_tokens ai_cost ai_mode_is_auto ai_model ai_prompt_tokens ai_tokens drivers session_id session_name task_id workspace_id",
+  "items": [
+   {
+    "_type": "target",
+    "context": "-ai_cache_write_tokens -ai_cached_tokens -ai_completion_tokens -ai_cost -ai_mode_is_auto -ai_model -ai_prompt_tokens -ai_tokens -session_name",
+    "name": "127.0.0.1",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:remote_respawn_re_reads_a_past_output] which counts past 2900 end in 9?",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:remote_respawn_re_reads_a_past_output] which counts past 2900 end in 9?",
+     "role": "user"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "info",
+    "context": "",
+    "message": "Resumed session from DB (6 messages), model: gpt-4o-mini, mode: scan",
+    "stored": "no"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "get_runner"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[get_runner] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "runner_status",
+         "name": "command",
+         "status": "SUCCESS"
+        }
+       ],
+       "status": "success",
+       "task": "get_runner"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "get_runner",
+     "role": "tool",
+     "tool_call_id": "again"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "done",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "done",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes",
+    "summary": true
+   },
+   {
+    "_type": "ai",
+    "ai_type": "stopped",
+    "content": "done",
+    "context": "",
+    "extra_data": {
+     "choices": [],
+     "multiple": false,
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "value": ""
+    },
+    "message": null,
+    "status": "pending",
+    "stored": {
+     "extra_data": {
+      "choices": [],
+      "multiple": false,
+      "permission_type": "",
+      "prompt_uuid": "<str>",
+      "run_ended": true,
+      "value": ""
+     }
+    }
+   }
+  ],
+  "requests": {
+   "remote_respawn_re_reads_a_past_output": [
+    {
+     "new": [
+      {
+       "content": "[scenario:remote_respawn_re_reads_a_past_output] run the scenario",
+       "role": "user"
+      },
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "run_shell"
+       ]
+      },
+      {
+       "content": {
+        "json": {
+         "count": 1,
+         "results": [
+          {
+           "_type": "ai",
+           "ai_type": "shell_output",
+           "content": "[exit 0 | 3,000 lines | 14 KB | full output: <TMP>/reports/ws_remote_respawn_re_reads_a_past_output/tasks/<N>/.outputs/shell/1.log (grep it) or get_runner(runner_id='<OID>', output_grep='...') if the file is gone]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>"
+          }
+         ],
+         "status": "success",
+         "task": "run_shell"
+        },
+        "tail": "",
+        "wrapped": true
+       },
+       "role": "tool",
+       "tool_call_id": "long"
+      },
+      {
+       "content": "Counted.",
+       "role": "assistant"
+      },
+      {
+       "content": "[scenario:remote_respawn_re_reads_a_past_output] which counts past 2900 end in 9?",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "get_runner"
+      ],
+      "content": ""
+     },
+     "roles": "suatau",
+     "tools": [
+      "add_finding",
+      "add_note",
+      "cancel_background_job",
+      "change_mode",
+      "check_background_jobs",
+      "fetch_url",
+      "get_runner",
+      "list_runners",
+      "mark_vuln_exploit_failed",
+      "mark_vuln_exploit_in_progress",
+      "mark_vuln_exploited",
+      "mark_vuln_false_positive",
+      "mark_vuln_fixed",
+      "query_workspace",
+      "run_shell",
+      "run_subagent",
+      "run_task",
+      "run_workflow",
+      "stop",
+      "stop_runner",
+      "update_finding",
+      "update_plan",
+      "web_search"
+     ]
+    },
+    {
+     "new": [
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "get_runner"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "again"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [],
+      "content": "done"
+     },
+     "roles": "suatauatu"
+    }
+   ]
+  },
+  "status": "SUCCESS",
+  "stored_only": [
+   {
+    "_type": "ai",
+    "ai_type": "prompt",
+    "content": "[scenario:remote_respawn_re_reads_a_past_output] run the scenario",
+    "context": "",
+    "extra_data": {},
+    "message": {
+     "content": "[scenario:remote_respawn_re_reads_a_past_output] run the scenario",
+     "role": "user"
+    },
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 1,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "run_shell"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell",
+    "content": "seq 1 3000",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "description": "Shell long",
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": null,
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "shell_output",
+    "content": "[exit 0 | 3,000 lines | 14 KB | full output: <TMP>/reports/ws_remote_respawn_re_reads_a_past_output/tasks/<N>/.outputs/shell/1.log (grep it) or get_runner(runner_id='<OID>', output_grep='...') if the file is gone]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_shell",
+    "extra_data": {
+     "runner_id": "<str>"
+    },
+    "message": null,
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_shell] 1 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": "task"
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "ai",
+         "ai_type": "shell_output",
+         "content": "[exit 0 | 3,000 lines | 14 KB | full output: <TMP>/reports/ws_remote_respawn_re_reads_a_past_output/tasks/<N>/.outputs/shell/1.log (grep it) or get_runner(runner_id='<OID>', output_grep='...') if the file is gone]\n<NUMBERS>...(2,920 lines omitted)...\n<NUMBERS>"
+        }
+       ],
+       "status": "success",
+       "task": "run_shell"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "run_shell",
+     "role": "tool",
+     "tool_call_id": "long"
+    },
+    "status": ""
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "Counted.",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "content": "Counted.",
+     "role": "assistant"
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "summary": true
+   },
+   {
+    "_type": "ai",
+    "ai_type": "stopped",
+    "content": "Counted.",
+    "context": "",
+    "extra_data": {
+     "choices": [],
+     "multiple": false,
+     "permission_type": "",
+     "prompt_uuid": "<str>",
+     "run_ended": true,
+     "value": ""
+    },
+    "message": null,
+    "status": "timed_out"
+   }
+  ],
+  "stored_order": [
+   "prompt",
+   "response",
+   "shell",
+   "shell_output",
+   "tool_result",
+   "response",
+   "stopped",
+   "prompt",
+   "response",
+   "tool_result",
+   "response",
+   "stopped"
+  ],
+  "usage": {
+   "ai_completion_tokens": 100,
+   "ai_cost": 0.002,
+   "ai_prompt_tokens": 2000,
+   "ai_tokens": 2100,
+   "model_calls": 2,
+   "other_billed_calls": 0,
+   "response_docs": 2,
+   "subagent_calls": 0,
+   "unbilled_calls": 0,
+   "uncosted_calls": 0
+  }
+ },
+ "tool_results": {
+  "again": {
+   "count": 1,
+   "results": [
+    {
+     "_type": "runner_status",
+     "description": "Shell long",
+     "done": true,
+     "elapsed": "<float>",
+     "end_time": "<DATE>",
+     "findings": {},
+     "findings_total": "<int>",
+     "last_updated": "<DATE>",
+     "name": "command",
+     "output": "[10 lines matching 3,000]\n2909:2909\n2919:2919\n2929:2929\n2939:2939\n2949:2949\n2959:2959\n2969:2969\n2979:2979\n2989:2989\n2999:2999",
+     "progress": 100,
+     "query": {
+      "_context.task_id": "<OID>"
+     },
+     "runner_id": "<OID>",
+     "runner_type": "task",
+     "start_time": "<DATE>",
+     "status": "SUCCESS",
+     "targets": [
+      "seq 1 3000"
+     ],
+     "targets_count": 1
+    }
+   ],
+   "status": "success",
+   "task": "get_runner"
+  }
+ }
+}

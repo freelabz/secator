@@ -18,8 +18,8 @@ if ADDONS_ENABLED['ai']:
 		RunTask, _MAX_CHILD_ITERATIONS, _build_hooks_from_context, _sanitize_child_opts, child_context,
 		child_run_opts, resolves_to_ai_task)
 	from secator.ai.tools.shell import (
-		_HEAD_LINES, _MAX_OUTPUT_CHARS, _TAIL_LINES, is_probe, _missing_help, _plain, _save_output, _sandbox_image,
-		_side_run, _timeout, _usage_help, _view)
+		_HEAD_LINES, _MAX_OUTPUT_CHARS, _STORED_CHARS, _TAIL_LINES, is_probe, _missing_help, _plain, _save_output,
+		_sandbox_image, _side_run, _stored, _timeout, _usage_help, _view)
 	from secator.ai.tools.shell import _capture
 	from secator.ai.tools.subagent import _MAX_SUBAGENTS_PER_TURN, _evidence, build_subagent_prompt
 	from secator.ai.encryption import SensitiveDataEncryptor, _decrypt_dict
@@ -380,7 +380,7 @@ class TestRunShell(unittest.TestCase):
 		content = results[1].content
 		self.assertLess(len(content), len(big))
 		# body is bounded by the cap (plus the marker and status lines)
-		self.assertLessEqual(len(content), _MAX_OUTPUT_CHARS + 120)
+		self.assertLessEqual(len(content), _MAX_OUTPUT_CHARS + 200)
 		self.assertIn('truncated', content)
 		# head + tail preserved so the model sees the start AND the final lines
 		self.assertIn('HEAD_LINE', content)
@@ -413,13 +413,35 @@ class TestRunShell(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as folder, patch.dict(_os.environ, {'ANTHROPIC_API_KEY': 'sk-abcdef123456'}):
 			ctx = ActionContext(targets=['t.com'], model='m')
 			ctx.workspace = folder
-			content = _run("run_shell", {'command': 'dump'}, ctx)[1].content
+			results = _run("run_shell", {'command': 'dump'}, ctx)
+			content, runner_id = results[1].content, results[1].extra_data['runner_id']
 			path = f"{folder}/.outputs/shell/1.log"
 			saved = open(path).read()
 		self.assertNotIn('sk-abcdef123456', saved)
 		self.assertEqual(saved.count('[REDACTED]'), 500)
 		self.assertNotIn('sk-abcdef123456', content)
-		self.assertTrue(content.startswith(f"[exit 0 | 500 lines | 12 KB | full output: {path}, grep it]\nline 0 "))
+		self.assertTrue(content.startswith(
+			f"[exit 0 | 500 lines | 12 KB | full output: {path} (grep it) or "
+			f"get_runner(runner_id='{runner_id}', output_grep='...') if the file is gone]\nline 0 "))
+
+	@patch('secator.tasks.command.command')
+	def test_runner_record_keeps_the_scrubbed_capped_output(self, mock_task_cls):
+		"""A hook run before the drivers store the runner on its end swaps the raw output for the kept one."""
+		import os as _os
+		raw = "\x1b[1mtoken=sk-abcdef123456\x1b[0m\n" + "y\n" * (_STORED_CHARS // 2)
+		task = mock_task_cls.return_value = _command(raw)
+
+		def run():
+			for hook in mock_task_cls.call_args.kwargs['hooks']['on_end']:
+				hook(task)
+		task.run.side_effect = run
+		with patch.dict(_os.environ, {'ANTHROPIC_API_KEY': 'sk-abcdef123456'}):
+			content = _run("run_shell", {'command': 'dump'}, ActionContext(targets=['t.com'], model='m'))[1].content
+		self.assertNotIn('sk-abcdef123456', task.output)
+		self.assertNotIn('\x1b', task.output)
+		self.assertLessEqual(len(task.output), _STORED_CHARS + 100)
+		self.assertIn('lines omitted: only the first and last 500 KB are kept', task.output)
+		self.assertTrue(content.startswith(f'[exit 0 | {_STORED_CHARS // 2 + 2:,} lines'))  # counted on all of it
 
 	def test_clip_short_text_unchanged(self):
 		self.assertEqual(clip('short', 100), 'short')
@@ -463,6 +485,24 @@ class TestShellView(unittest.TestCase):
 		self.assertEqual(shown[1:_HEAD_LINES + 1], lines[:_HEAD_LINES])
 		self.assertEqual(shown[_HEAD_LINES + 1], f'...({1000 - _HEAD_LINES - _TAIL_LINES:,} lines omitted)...')
 		self.assertEqual(shown[_HEAD_LINES + 2:], lines[-_TAIL_LINES:])
+
+	def test_status_line_names_the_runner_when_given(self):
+		text = '\n'.join(f'l{i}' for i in range(1000))
+		again = "get_runner(runner_id='r1', output_grep='...')"
+		self.assertIn(f"full output: /x.log (grep it) or {again} if the file is gone]",
+		              _view(text, 'exit 0', lambda: '/x.log', 'r1').split('\n')[0])
+		self.assertTrue(_view(text, 'exit 0', runner_id='r1').split('\n')[0].endswith(f'| full output: {again}]'))
+		self.assertEqual(_view('ok', 'exit 0', runner_id='r1'), 'ok\n[exit 0 | 1 line]')
+
+	def test_stored_output_keeps_head_and_tail_under_the_cap(self):
+		self.assertEqual(_stored('a\nb'), 'a\nb')
+		text = '\n'.join(f'{i:07d}' for i in range(300_000))  # 2.4 MB
+		kept = _stored(text)
+		self.assertLessEqual(len(kept), _STORED_CHARS + 100)
+		self.assertTrue(kept.startswith('0000000\n') and kept.endswith('\n0299999'))
+		lines = kept.split('\n')
+		marker = next(line for line in lines if line.startswith('...('))
+		self.assertEqual(int(marker[4:].split(' ')[0].replace(',', '')) + len(lines) - 1, 300_000)
 
 	def test_long_lines_stay_under_the_char_cap(self):
 		out = _view('\n'.join('y' * 500 for _ in range(30)), 'exit 0')

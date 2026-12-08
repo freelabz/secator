@@ -57,6 +57,25 @@ def test_shell(run_ai, command, expect, status):
 	assert [c['status'] for c in children] == [status]
 
 
+def test_past_shell_output_is_re_read_from_the_store(run_ai, driver):
+	"""A long output names its runner; get_runner re-reads it from the store once the file is gone, on each driver."""
+	from tests.integration.ai.conftest import driver_context
+
+	def re_read(req):
+		Path(req.find(r'full output: (\S+\.log)')).unlink()  # as for a run resumed on another host
+		runner_id = req.find(r"get_runner\(runner_id='([^']+)'")
+		return tools(call('get_runner', id='gr', runner_id=runner_id, output_grep=r'^29\d9$'),
+		             call('get_runner', id='lines', runner_id=runner_id, output_lines='1-2'))
+
+	run = run_ai(f'basic_shell_reread_{driver}', [
+		tools(call('run_shell', id='sh', command='seq 1 3000', description='Count')), re_read, say('ok'),
+	], context=driver_context(driver))
+	assert run.status == 'SUCCESS'
+	assert _result_items(run, 'gr')['results'][0]['output'] == '[10 lines matching 3,000]\n' + '\n'.join(
+		f'{n}:{n}' for n in range(2909, 3000, 10))
+	assert _result_items(run, 'lines')['results'][0]['output'] == '[lines 1-2 of 3,000]\n1:1\n2:2'
+
+
 def test_shell_output_has_no_terminal_escapes(run_ai):
 	"""The model reads plain text: no ANSI colour codes in a failed command's output."""
 	run = run_ai('basic_shell_ansi', [
