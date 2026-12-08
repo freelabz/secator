@@ -77,8 +77,9 @@ def _recompute_vuln_rollup(ctx, vuln, pending):
 		else:
 			status, poc = "EXPLOIT FAILED", ""
 		update = {"status": status, "verified": status == "EXPLOITED", "poc": poc, "extra_data.exploit_attempts": counts}
-		# The first confirmation keeps its date: a later success does not move it.
-		if status == "EXPLOITED" and not current.get("verified_at"):
+		# Stamped on a successful attempt only (a failure keeps a sticky EXPLOITED, it confirms nothing);
+		# the first confirmation keeps its date: a later success does not move it.
+		if counts["success"] and not current.get("verified_at"):
 			update.update(verified_by="ai", verified_at=int(time.time()))
 		primary = None
 		for occurrence in occurrences:

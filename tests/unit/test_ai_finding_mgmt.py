@@ -183,6 +183,15 @@ class TestFindingMgmtTools(unittest.TestCase):
 			list(dispatch(Call('mark_vuln_exploited', {'_uuid': 'u1', 'poc': 'y'}), self._ctx(e)))
 		self.assertEqual(e.search({'_uuid': 'u1'})[0]['verified_at'], 1000)
 
+	def test_failed_attempt_on_exploited_vuln_does_not_stamp_verification(self):
+		# the status stays EXPLOITED (sticky), but a failure is no confirmation
+		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi', 'id': '', 'matched_at': '', 'status': 'EXPLOITED'}
+		e = FakeEngine([vuln])
+		list(dispatch(Call('mark_vuln_exploit_failed', {'_uuid': 'u1', 'reason': 'WAF'}), self._ctx(e)))
+		v = e.search({'_uuid': 'u1'})[0]
+		self.assertEqual(v['status'], 'EXPLOITED')
+		self.assertNotIn('verified_at', v)
+
 	def test_exploit_failed_does_not_stamp_verification(self):
 		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi', 'id': '', 'matched_at': ''}
 		e = FakeEngine([vuln])
