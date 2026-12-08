@@ -1,6 +1,7 @@
 """run_shell: one command as a child `command` task, on the host or in the run's sandbox container."""
 import base64
 import difflib
+import json
 import os
 import re
 import shlex
@@ -239,8 +240,11 @@ def is_probe(command):
 def ran_as_probe(args, result=""):
 	"""Whether a saved run_shell call ran as a probe: a replay of the history hides it, as the live view did. A call
 	refused, or whose sandbox did not start, was shown."""
-	def true(value):
-		return value is True or str(value).lower() == "true"
+	def true(value):  # as admission coerces a boolean argument given as a string
+		try:
+			return value is True or json.loads(value) is True
+		except (TypeError, ValueError):
+			return False
 	result = str(result or "")
 	refused = result.startswith('{"error"') or "[denied] " in result or "[sandbox error]" in result
 	return isinstance(args, dict) and true(args.get("probe")) and not true(args.get("background")) and \
