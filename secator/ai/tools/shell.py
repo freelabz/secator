@@ -19,6 +19,7 @@ from secator.utils import debug, strip_ansi
 
 _MAX_OUTPUT_CHARS = 4000
 _HEAD_LINES, _TAIL_LINES = 60, 20   # lines of a long output the model reads; all of it is saved to a file
+_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")   # terminal hyperlinks and titles, which strip_ansi leaves
 _SHELL_TIMEOUT = 30
 SENSITIVE_ENV_PREFIXES = (
 	"SECATOR_", "ANTHROPIC_", "OPENAI_", "GOOGLE_", "AZURE_", "AWS_", "GCP_", "GITHUB_TOKEN", "GITLAB_TOKEN",
@@ -77,8 +78,9 @@ def _scrub_secrets(text):
 
 
 def _plain(text):
-	"""Output as a terminal leaves it: no ANSI codes, and a line redrawn with carriage returns at its last state."""
-	return "\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in strip_ansi(text or "").split("\n"))
+	"""Output as a terminal leaves it: no escape codes, and a line redrawn with carriage returns at its last state."""
+	text = strip_ansi(_OSC_RE.sub("", text or ""))
+	return "\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in text.split("\n"))
 
 
 def _save_output(ctx, text):

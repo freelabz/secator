@@ -470,6 +470,8 @@ class TestShellView(unittest.TestCase):
 
 	def test_plain_drops_ansi_and_progress_redraws(self):
 		self.assertEqual(_plain('\x1b[32mok\x1b[0m\n 10%\r 50%\r100%\r\nend\r\n'), 'ok\n100%\nend\n')
+		link = '\x1b]8;;https://x/doc\x1b\\\x1b[1m--color\x1b[0m\x1b]8;;\x1b\\'
+		self.assertEqual(_plain(f'{link} x\x1b]0;title\x07'), '--color x')
 
 	def test_saved_outputs_are_numbered(self):
 		import tempfile
