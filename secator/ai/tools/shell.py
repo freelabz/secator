@@ -249,8 +249,8 @@ class RunShell(BaseTool):
 	runner_type = "task"
 	untrusted = True
 	background = False
-	truncation_hint = ('\nToo much output — re-run with a narrower command (filter/grep, '
-	                   'limit the range, or target a single item).')
+	truncation_hint = ('\nToo much output. A long shell output is saved in full in .outputs/shell/<n>.log under your '
+	                   'runner folder (ls -t it for the newest): grep that file rather than re-running the command.')
 	schema = {"type": "function", "function": {
 		"name": "run_shell",
 		"description": "Run an arbitrary shell command for exploration, exploitation, or data analysis. "

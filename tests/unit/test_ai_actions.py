@@ -399,7 +399,7 @@ class TestRunShell(unittest.TestCase):
 		results = _run("run_shell", {'command': 'echo oops; exit 3'}, ctx)
 
 		self.assertTrue(results[1].content.startswith('oops'))
-		self.assertRegex(results[1].content, r'\n\[exit 3 | \d+ lines?\]$')
+		self.assertRegex(results[1].content, r'\n\[exit 3 \| \d+ lines?\]$')
 
 	@patch('secator.tasks.command.command')
 	def test_long_output_is_saved_scrubbed_and_named(self, mock_task_cls):
