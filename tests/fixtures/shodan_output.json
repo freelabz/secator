@@ -1,0 +1,86 @@
+{
+  "ip_str": "10.0.0.1",
+  "os": "Linux",
+  "org": "Example Org",
+  "isp": "Example ISP",
+  "asn": "AS64500",
+  "country_name": "Wonderland",
+  "city": "Example City",
+  "last_update": "2026-11-30T08:49:35.190817",
+  "hostnames": ["www.example.com", "api.example.com", "host-10-0-0-1.isp.example.net"],
+  "domains": ["example.com", "example.net"],
+  "tags": ["cloud", "self-signed"],
+  "ports": [22, 80, 443],
+  "vulns": ["CVE-2021-40438", "CVE-2021-41773"],
+  "data": [
+    {
+      "port": 80,
+      "transport": "tcp",
+      "product": "Apache httpd",
+      "version": "2.4.49",
+      "cpe": ["cpe:/a:apache:http_server:2.4.49"],
+      "cpe23": ["cpe:2.3:a:apache:http_server:2.4.49"],
+      "timestamp": "2026-11-29T10:00:00.000000",
+      "data": "HTTP/1.1 200 OK\r\nServer: Apache/2.4.49 (Unix)\r\n",
+      "_shodan": {"module": "http", "crawler": "c0", "id": "a1", "options": {}},
+      "http": {
+        "status": 200,
+        "title": "Example Domain",
+        "server": "Apache/2.4.49 (Unix)",
+        "host": "www.example.com",
+        "redirects": [],
+        "components": {"jQuery": {"categories": ["JavaScript libraries"]}}
+      },
+      "vulns": {
+        "CVE-2021-41773": {
+          "verified": true,
+          "cvss": 7.5,
+          "cvss_version": 3,
+          "epss": 0.97,
+          "ranking_epss": 0.99,
+          "kev": true,
+          "summary": "Path traversal in Apache HTTP Server 2.4.49.",
+          "references": ["https://example.com/advisory/CVE-2021-41773"]
+        }
+      }
+    },
+    {
+      "port": 443,
+      "transport": "tcp",
+      "product": "Apache httpd",
+      "version": "2.4.49",
+      "cpe23": ["cpe:2.3:a:apache:http_server:2.4.49"],
+      "timestamp": "2026-11-29T10:05:00.000000",
+      "data": "HTTP/1.1 200 OK\r\n",
+      "_shodan": {"module": "https", "crawler": "c0", "id": "a2", "options": {}},
+      "http": {"status": 200, "title": "Example Domain", "server": "Apache/2.4.49 (Unix)", "host": "www.example.com", "redirects": []},
+      "ssl": {
+        "versions": ["TLSv1.2", "TLSv1.3", "-TLSv1", "-SSLv3"],
+        "cipher": {"version": "TLSv1.3", "bits": 256, "name": "TLS_AES_256_GCM_SHA384"},
+        "jarm": "00000000000000000000000000000000000000000000000000000000000000",
+        "cert": {
+          "subject": {"CN": "www.example.com"},
+          "issuer": {"C": "US", "O": "Example CA", "CN": "Example CA R1"},
+          "issued": "20260101000000Z",
+          "expires": "20270101000000Z",
+          "expired": false,
+          "serial": 123456789,
+          "version": 2,
+          "sig_alg": "sha256WithRSAEncryption",
+          "fingerprint": {"sha1": "aa", "sha256": "bb"},
+          "pubkey": {"bits": 2048, "type": "rsa"}
+        }
+      }
+    },
+    {
+      "port": 22,
+      "transport": "tcp",
+      "product": "OpenSSH",
+      "version": "8.2p1",
+      "cpe23": ["cpe:2.3:a:openbsd:openssh:8.2p1"],
+      "timestamp": "2026-11-28T10:00:00.000000",
+      "data": "SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.5\r\n",
+      "_shodan": {"module": "ssh", "crawler": "c0", "id": "a3", "options": {}}
+    }
+  ]
+}

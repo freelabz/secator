@@ -202,6 +202,7 @@ for addon, module in [
 	('trace', 'memray'),
 	('build', 'hatch'),
 	('ai', 'litellm'),
+	('shodan', 'shodan'),
 ]:
 	ADDONS_ENABLED[addon] = is_importable(module)
 

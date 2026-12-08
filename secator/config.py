@@ -465,6 +465,11 @@ class WebSearchConfig(StrictModel):
 	tavily_api_key: Secret = ''
 
 
+class ShodanAddon(StrictModel):
+	enabled: bool = False
+	api_key: Secret = ''
+
+
 class AiAddon(StrictModel):
 	api_key: Secret = ''
 	api_base: str = ''
@@ -658,6 +663,7 @@ class Addons(StrictModel):
 	mongodb: MongodbAddon = MongodbAddon()
 	sqlite: SqliteAddon = SqliteAddon()
 	vulners: VulnersAddon = VulnersAddon()
+	shodan: ShodanAddon = ShodanAddon()
 	discord: DiscordAddon = DiscordAddon()
 	celery_events: CeleryEventsAddon = CeleryEventsAddon()
 	api: ApiAddon = ApiAddon()

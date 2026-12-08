@@ -54,6 +54,10 @@ tasks:
       description: Find open ports (light)
       if: "'nmap' in opts.scanners and not opts.passive"
 
+    shodan:
+      description: Find open ports, services and CVEs from Shodan data
+      if: opts.passive
+
   fingerprintx:
     description: Detect services and versions
     targets_:
