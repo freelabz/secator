@@ -146,6 +146,24 @@ def test_replay_decrypts_for_display():
 	asyncio.run(_replay_decrypt_body())
 
 
+async def _replay_probe_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		msgs = [{"role": "assistant", "content": "", "tool_calls": [
+			_tc("c1", "run_shell", {"command": "nuclei -h | grep -i json", "probe": True}),
+			_tc("c2", "run_shell", {"command": "nuclei -u t -jsonl", "probe": True}),
+			_tc("c3", "run_shell", {"command": "nuclei -version"})]}]
+		await app._replay_history(msgs)
+		await pilot.pause(0.05)
+		# the probe stays hidden, as it is live; a command that is not a probe shape shows, marked or not
+		assert [p.command for p in app._convo().query(ToolCallPanel)] == ["nuclei -u t -jsonl", "nuclei -version"]
+
+
+def test_replay_hides_probes():
+	asyncio.run(_replay_probe_body())
+
+
 async def _replay_selectable_body():
 	from unittest import mock
 	from secator.tui.widgets import SelectableStatic

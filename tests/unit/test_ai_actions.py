@@ -18,7 +18,8 @@ if ADDONS_ENABLED['ai']:
 		RunTask, _MAX_CHILD_ITERATIONS, _build_hooks_from_context, _sanitize_child_opts, child_context,
 		child_run_opts, resolves_to_ai_task)
 	from secator.ai.tools.shell import (
-		_HEAD_LINES, _MAX_OUTPUT_CHARS, _TAIL_LINES, _plain, _save_output, _sandbox_image, _timeout, _view)
+		_HEAD_LINES, _MAX_OUTPUT_CHARS, _TAIL_LINES, is_probe, _missing_help, _plain, _save_output, _sandbox_image,
+		_side_run, _timeout, _usage_help, _view)
 	from secator.ai.tools.subagent import _MAX_SUBAGENTS_PER_TURN, _evidence, build_subagent_prompt
 	from secator.ai.encryption import SensitiveDataEncryptor, _decrypt_dict
 	from secator.ai.agent import Budget
@@ -490,6 +491,171 @@ class TestShellView(unittest.TestCase):
 			self.assertEqual((first, second), (f'{folder}/.outputs/shell/1.log', f'{folder}/.outputs/shell/2.log'))
 			self.assertEqual(open(second).read(), 'b')
 		self.assertEqual(_save_output(SimpleNamespace(), 'a'), '')
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestShellProbes(unittest.TestCase):
+	"""Read-only checks marked `probe` run without a chat item; only the shapes the harness allows qualify."""
+
+	PROBES = (
+		'nuclei -h', 'ffuf --version', 'httpx -version', 'ssh -V', 'tool help', 'git log --help', 'secator x nuclei --help',
+		"nuclei -h 2>&1 | grep -iE -- '-(j|json|o)' | head -n 10", "nuclei -h | grep -E 'json$'", 'nuclei -h | tail -5',
+		'nuclei -h | grep -m 3 -e json -e out', 'man -P cat curl', 'command -v rg jq', 'type nmap', 'which go python3',
+		'sh -n x.sh', 'bash -n a.sh b.sh', 'python3 -m py_compile exploit.py', 'python3 --version',
+	)
+	NOT_PROBES = (
+		'', 'nuclei -h; id', 'nuclei -h && curl x', 'nuclei -h || id', 'nuclei -h & id', 'nuclei -h > out.txt',
+		'nuclei -h 2> err', 'nuclei -h < in', 'echo `id`', 'which $(id)', 'nuclei -h | tee out', 'nuclei -h | sh',
+		'nuclei -u x -json', 'nuclei -h -u x -silent', 'python3 help', 'python3 x.py --help', 'bash x.sh', 'bash -n -c id',
+		'sh -n', './tool -h', '/tmp/x --help', 'nuclei -h | grep -r json /', 'nuclei -h | grep json /etc/passwd',
+		'nuclei -h | grep -f patterns', 'nuclei -h | head /etc/shadow', 'command id', 'man curl', 'shutdown -h',
+		'which $HOME', 'nuclei -h | grep "$(id)"', "nuclei -h | grep 'unterminated", 'nuclei -h\nid', 'curl --help x',
+	)
+
+	def test_allowlist_accepts_read_only_shapes(self):
+		for command in self.PROBES:
+			with self.subTest(command=command):
+				self.assertTrue(is_probe(command))
+
+	def test_allowlist_rejects_anything_else(self):
+		for command in self.NOT_PROBES:
+			with self.subTest(command=command):
+				self.assertFalse(is_probe(command))
+
+	def _execute(self, command, probe=True):
+		tool_call = SimpleNamespace(id="call_1", function=SimpleNamespace(name="run_shell", arguments=json.dumps(
+			{"command": command, "description": "Check the tool", "probe": probe})))
+		ctx = ActionContext(targets=['t.com'], model='m', tools={'run_shell'}, dangerous=True)
+		outcome, items = _drain(execute([tool_call], ctx))
+		return outcome, items, ctx
+
+	def test_probe_makes_no_chat_item_but_reaches_the_model(self):
+		with patch('secator.ai.tools.shell.debug') as log:
+			outcome, items, ctx = self._execute('python3 --version')
+		self.assertEqual([i.ai_type for i in items if isinstance(i, Ai)], ['tool_result'])
+		self.assertIn('Python 3', outcome.results[0].content)
+		self.assertIn('[exit 0 | 1 line]', outcome.results[0].content)
+		self.assertTrue(items[-1].message['content'])  # the result stays in the conversation history
+		log.assert_called_once()
+		self.assertIn('probe', log.call_args[0][0])
+
+	@patch('secator.tasks.command.command')
+	def test_probe_runner_is_not_stored(self, mock_task_cls):
+		mock_task_cls.return_value = _command('v1.2.3')
+		self._execute('nuclei -version')
+		opts = mock_task_cls.call_args[1]
+		self.assertEqual(opts['hooks'], {})
+		self.assertFalse(opts['enable_reports'])
+		self.assertFalse(opts['print_item'])
+
+	def test_ineligible_probe_runs_as_a_normal_command(self):
+		_, items, _ = self._execute('echo hi; echo there')
+		self.assertEqual([i.ai_type for i in items if isinstance(i, Ai)], ['shell', 'shell_output', 'tool_result'])
+
+	def test_probe_flag_is_in_the_schema(self):
+		from secator.ai.tools import TOOL_SCHEMAS
+		props = TOOL_SCHEMAS['run_shell']['function']['parameters']['properties']
+		self.assertEqual(props['probe']['type'], 'boolean')
+
+
+_NUCLEI_HELP = """Usage:
+  nuclei [flags]
+
+Flags:
+   -u, -target string[]  target URLs/hosts to scan
+   -j, -jsonl            write output in JSONL(ines) format
+   -o, -output string    output file to write found issues/vulnerabilities
+   -silent               display findings only
+   -colour-mode string   colour the output
+                         (auto, always or never)
+OUTPUT:
+   -stats                display statistics
+"""
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestShellFailureHelp(unittest.TestCase):
+	"""A usage error gets the help lines of the refused option; a missing command gets close names."""
+
+	def _ctx(self):
+		return ActionContext(targets=['t.com'], model='m')
+
+	def test_unknown_flag_gets_its_help_lines(self):
+		with patch('secator.ai.tools.shell._side_run', return_value=_NUCLEI_HELP) as side:
+			out = _usage_help(self._ctx(), 'nuclei -u https://t -json', 'flag provided but not defined: -json')
+		side.assert_called_once_with(unittest.mock.ANY, 'nuclei --help')
+		self.assertEqual(out, '\n[help for the failing flag, from nuclei --help]\n'
+		                      '   -j, -jsonl            write output in JSONL(ines) format')
+
+	def test_error_formats_and_wrappers(self):
+		cases = (
+			('timeout 5 ffuf -u x --colour', "ffuf: unrecognized option '--colour'", 'ffuf'),
+			('X=1 tool --frmt json', 'Error: unknown flag: --frmt', 'tool'),
+			('tool -z', "tool: invalid option -- 'z'", 'tool'),
+			('tool --nope', 'Error: No such option: --nope', 'tool'),
+			('tool --a --nope', 'error: unrecognized arguments: --nope', 'tool'),
+		)
+		for command, error, binary in cases:
+			with self.subTest(error=error), patch('secator.ai.tools.shell._side_run', return_value=_NUCLEI_HELP) as side:
+				out = _usage_help(self._ctx(), command, f'some output\n{error}\nmore')
+				self.assertEqual(side.call_args[0][1], f'{binary} --help')
+				self.assertIn(f'{binary} --help', out)
+
+	def test_falls_back_to_short_help(self):
+		with patch('secator.ai.tools.shell._side_run', side_effect=['', _NUCLEI_HELP]) as side:
+			out = _usage_help(self._ctx(), 'nuclei -outptu x', 'flag provided but not defined: -outptu')
+		self.assertEqual(side.call_args[0][1], 'nuclei -h')
+		self.assertIn('-o, -output string', out)  # the closest option name
+
+	def test_wrapped_description_comes_with_its_option(self):
+		with patch('secator.ai.tools.shell._side_run', return_value=_NUCLEI_HELP):
+			out = _usage_help(self._ctx(), 'nuclei -colour', 'flag provided but not defined: -colour')
+		self.assertTrue(out.endswith('colour the output\n                         (auto, always or never)'))
+		with patch('secator.ai.tools.shell._side_run', return_value=_NUCLEI_HELP):
+			out = _usage_help(self._ctx(), 'nuclei -silen', 'flag provided but not defined: -silen')
+		self.assertTrue(out.endswith('display findings only'))
+
+	def test_short_flag_is_not_matched_inside_other_names(self):
+		with patch('secator.ai.tools.shell._side_run', return_value=_NUCLEI_HELP):
+			out = _usage_help(self._ctx(), 'nuclei -t x', 'flag provided but not defined: -t')
+		self.assertEqual(out, '\n[nuclei --help lists no option like -t]')
+
+	def test_option_absent_from_help_says_so(self):
+		with patch('secator.ai.tools.shell._side_run', return_value=_NUCLEI_HELP):
+			out = _usage_help(self._ctx(), 'nuclei -zzz', 'flag provided but not defined: -zzz')
+		self.assertEqual(out, '\n[nuclei --help lists no option like -zzz]')
+
+	def test_other_failures_get_nothing(self):
+		with patch('secator.ai.tools.shell._side_run') as side:
+			self.assertEqual(_usage_help(self._ctx(), 'curl https://t', 'curl: (6) Could not resolve host'), '')
+			self.assertEqual(_usage_help(self._ctx(), 'python3 x.py --bad', 'unrecognized arguments: --bad'), '')
+		side.assert_not_called()
+
+	def test_side_checks_run_where_the_command_ran(self):
+		done = SimpleNamespace(stdout='usage\n', stderr='')
+		with patch('secator.ai.tools.shell.subprocess.run', return_value=done) as run:
+			self.assertEqual(_side_run(self._ctx(), 'nuclei --help'), 'usage\n')
+			self.assertEqual(run.call_args[0][0], 'nuclei --help')
+			_side_run(ActionContext(targets=['t.com'], model='m', isolated=True), 'nuclei --help')
+			self.assertTrue(run.call_args[0][0].startswith('docker exec'))
+
+	def test_missing_command_gets_close_names(self):
+		with patch('secator.ai.tools.shell._side_run', return_value='httpx-toolkit\nnuclei\nhttp\nls\n'):
+			out = _missing_help(self._ctx(), 'sh: 1: httpx: not found')
+		self.assertEqual(out, '\n[httpx is not on PATH; close names that are: httpx-toolkit, http]')
+		with patch('secator.ai.tools.shell._side_run', return_value='ls\ncat\n'):
+			self.assertIn('nor any close name', _missing_help(self._ctx(), 'zsh: command not found: qqqq'))
+		self.assertEqual(_missing_help(self._ctx(), 'something else'), '')
+
+	@patch('secator.ai.tools.shell._side_run', return_value=_NUCLEI_HELP)
+	@patch('secator.tasks.command.command')
+	def test_help_is_added_to_the_failed_call(self, mock_task_cls, _):
+		mock_task_cls.return_value = MagicMock(
+			output='flag provided but not defined: -json', timed_out=False, return_code=2)
+		results = _run("run_shell", {'command': 'nuclei -u https://t -json'}, self._ctx())
+		self.assertEqual(results[-1].content, (
+			'flag provided but not defined: -json\n[exit 2 | 1 line]\n[help for the failing flag, from nuclei --help]\n'
+			'   -j, -jsonl            write output in JSONL(ines) format'))
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
