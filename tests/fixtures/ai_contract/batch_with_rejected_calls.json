@@ -69,7 +69,7 @@
      "tool_name": "run_shell"
     },
     "message": {
-     "content": "{\"error\":\"Tool call 'bad_json' rejected: malformed JSON arguments (Expecting value: line 1 column 13 (char 12))\",\"raw_arguments\":\"{\\\"command\\\": \",\"expected_schema\":{\"command\":\"string\",\"timeout\":\"integer\",\"description\":\"string\",\"background\":\"boolean\"},\"hint\":\"Retry with properly formatted JSON arguments.\"}",
+     "content": "{\"error\":\"Tool call 'bad_json' rejected: malformed JSON arguments (Expecting value: line 1 column 13 (char 12))\",\"raw_arguments\":\"{\\\"command\\\": \",\"expected_schema\":{\"command\":\"string\",\"timeout\":\"integer\",\"description\":\"string\",\"background\":\"boolean\",\"probe\":\"boolean\"},\"hint\":\"Retry with properly formatted JSON arguments.\"}",
      "name": "run_shell",
      "role": "tool",
      "tool_call_id": "bad_json"

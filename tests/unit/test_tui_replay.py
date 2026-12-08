@@ -146,6 +146,37 @@ def test_replay_decrypts_for_display():
 	asyncio.run(_replay_decrypt_body())
 
 
+async def _replay_probe_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		msgs = [{"role": "assistant", "content": "", "tool_calls": [
+			_tc("c1", "run_shell", {"command": "nuclei -h | grep -i json", "probe": True}),
+			_tc("c2", "run_shell", {"command": "nuclei -u t -jsonl", "probe": True}),
+			_tc("c3", "run_shell", {"command": "nuclei -version"}),
+			_tc("c4", "run_shell", {"command": "python3 --version", "probe": True, "background": True}),
+			_tc("c5", "run_shell", {"command": "which go", "probe": "true", "background": "false"}),
+			_tc("c6", "run_shell", {"command": "which rg", "probe": True}),
+			_tc("c7", "run_shell", {"command": "which jq", "probe": " true "}),
+			_tc("c8", "run_shell", {"command": "which dig", "probe": True, "background": " true "}),
+			_tc("c9", "run_shell", {"command": ["which", "go"], "probe": True}),
+			_tc("c10", "run_shell", {"command": "nuclei -h", "probe": True})]},
+			{"role": "tool", "tool_call_id": "c10", "content": format_tool_result(
+				"run_shell", "success", 1, [{"content": "usage: [denied] is a word here\n[exit 0 | 1 line]"}])},
+			{"role": "tool", "tool_call_id": "c6", "content": '{"error":"Action denied by guardrails"}'}]
+		await app._replay_history(msgs)
+		await pilot.pause(0.05)
+		# the probe stays hidden, as it is live; a command that is not a probe shape shows, marked or not
+		shown = [p.command for p in app._convo().query(ToolCallPanel)]
+		# a background call is no probe; a refused probe was shown live; a malformed command does not break replay
+		assert shown == [
+			"nuclei -u t -jsonl", "nuclei -version", "python3 --version", "which rg", "which dig", "['which', 'go']"]
+
+
+def test_replay_hides_probes():
+	asyncio.run(_replay_probe_body())
+
+
 async def _replay_selectable_body():
 	from unittest import mock
 	from secator.tui.widgets import SelectableStatic
