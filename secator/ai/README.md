@@ -120,7 +120,8 @@ A tool with `background` set (not `None`) can run a call as a job. The model pic
 tool offers a `background` param: `run_shell` runs as a job when the call says `background: true`.
 The others decide by rule: `run_subagent` always, and `run_task` / `run_workflow` when the child
 is heavy (`_is_heavy_runner`: every workflow, a long, chunked or wide task; set in their
-`preflight`). Inside a subagent, which is a job already, its own children run in the foreground.
+`preflight`). Inside a subagent, which is a job already, its `run_task` / `run_workflow` calls run in
+the foreground; its `run_shell` can still start a job of its own.
 The run keeps its jobs in `Run.jobs` (`tools/jobs.py`); a context without them (a plugin, a
 context built by hand) runs every call in the foreground.
 
