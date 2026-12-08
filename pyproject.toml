@@ -14,7 +14,7 @@ artifacts = [
 
 [project]
 name = 'secator'
-version = "0.63.0"
+version = "0.64.0"
 authors = [{ name = 'FreeLabz', email = 'sales@freelabz.com' }]
 readme = 'README.md'
 description = "The pentester's swiss knife."
