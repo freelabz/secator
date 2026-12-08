@@ -31,18 +31,23 @@ _KV_QUOTED = (r"(?:\"(?P<{0}>(?:[^\"\\\r\n]|\\.)+)\"|'(?P<{1}>(?:[^'\\\r\n]|\\.)
 _KV_PASSWORD_EQ_KEYS = r"(?:pass|(?-i:pwd|Pwd|(?<=_)PWD))"
 
 
-def _kv_pattern(keys: str, eq_only_keys: Optional[str] = None) -> re.Pattern:
-	"""Build a ``key=value`` / ``key: value`` pattern; the value is one of the groups ``v1``..``v12``."""
+def _kv_pattern(keys: str, eq_only_keys: Optional[str] = None, serialized: bool = False) -> re.Pattern:
+	"""Build a ``key=value`` / ``key: value`` pattern; the value is one of the groups ``v1``..``v12``.
+
+	In ``serialized`` (JSON) text an unquoted value also ends at an escaped line break (``\\n``, not ``\\\\n``):
+	elsewhere a backslash then ``n`` is part of the value."""
+	stop, rest = (r"(?!\\[nr])", r"(?:\\\\|\\(?![nr])|[^\s\"'&;<>\\])") if serialized else ("", r"[^\s\"'&;<>]")
+
 	def _eq(a, b, c, d):
 		# key=value (query strings, env files, CLI flags); `==` is a comparison, not a value
 		return (r"[ \t]*=(?!=)[ \t]*(?:" + _KV_QUOTED.format(a, b, d)
-			+ r"|(?P<" + c + r">[^\s\"'&;,<>=][^\s\"'&;<>]*))")
+			+ r"|(?P<" + c + r">" + stop + r"[^\s\"'&;,<>=]" + rest + r"*))")
 	body = (
 		keys + r"(?:" + _eq("v1", "v2", "v3", "v10")
 		# key: value / "key": "value" (JSON, YAML, headers, tool output like `login: x password: y`).
 		# A bare 12-hex value is a bracket-stripped placeholder hash, never re-encrypted.
 		+ r"|(?:\\?[\"'])?[ \t]*:[ \t]*(?:" + _KV_QUOTED.format("v4", "v5", "v11")
-		+ r"|(?![0-9a-f]{12}(?![0-9A-Za-z]))(?P<v6>[^\s\"'&;,<>]+))"
+		+ r"|(?![0-9a-f]{12}(?![0-9A-Za-z]))(?P<v6>" + stop + rest.replace("<>", ",<>") + r"+))"
 		r")"
 	)
 	if eq_only_keys:
@@ -132,6 +137,9 @@ PII_PATTERNS = {
 	"host": re.compile(
 		r"(?<![A-Za-z0-9_-])(?<![A-Za-z0-9_-]\.)(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?\.)+[a-zA-Z]{2,}\b"),
 }
+# The patterns of serialized (JSON) text, i.e. tool results: there a key/value secret ends at an escaped line break.
+_SERIALIZED_PATTERNS = {**PII_PATTERNS, "kv_password": _kv_pattern(_KV_PASSWORD_KEYS, _KV_PASSWORD_EQ_KEYS, True),
+                        "kv_secret": _kv_pattern(_KV_SECRET_KEYS, serialized=True)}
 
 # Placeholder type minted for each pattern (default: the pattern name). Kept to a few types
 # so the model can still tell a password from another secret.
@@ -413,13 +421,13 @@ class SensitiveDataEncryptor:
 		sub_range(last, len(text))
 		return "".join(out)
 
-	def encrypt(self, text: str) -> str:
-		"""Encrypt all sensitive data in text."""
+	def encrypt(self, text: str, serialized: bool = False) -> str:
+		"""Encrypt all sensitive data in text; ``serialized`` when it is JSON text, like a tool result."""
 		if not text:
 			return text
 		if self._hosts_re:
 			text = self._sub_outside_placeholders(text, self._hosts_re, "target")
-		for pii_type, pattern in PII_PATTERNS.items():
+		for pii_type, pattern in (_SERIALIZED_PATTERNS if serialized else PII_PATTERNS).items():
 			text = self._sub_outside_placeholders(text, pattern, pii_type)
 		return text
 
@@ -487,7 +495,7 @@ class NullEncryptor:
 		self.pii_map: Dict[str, str] = {}
 		self.hash_map: Dict[str, str] = {}
 
-	def encrypt(self, text):
+	def encrypt(self, text, serialized=False):
 		return text
 
 	encrypt_known = encrypt_finding = decrypt = encrypt
