@@ -31,6 +31,10 @@ def _records(run, status=None):
 	        and (status is None or (r.get('extra_data') or {}).get('status') == status)]
 
 
+# The status line run_shell ends a short output with.
+_DONE = '\n[exit 0 | 1 line]'
+
+
 def _outputs(run, *call_ids):
 	return [r['content'] for c in call_ids for r in run.tool_json(c)['results'] if r.get('ai_type') == 'shell_output']
 
@@ -118,7 +122,7 @@ def test_a_job_read_before_it_is_passed_on_is_queried_once(run_ai):
 		say('done'),
 	], context={'drivers': ['json']})
 	assert marker in run.tool_result('chk')
-	assert [r['content'] for r in run.tool_json('q')['results']] == [marker]
+	assert [r['content'] for r in run.tool_json('q')['results']] == [marker + _DONE]
 
 
 @pytest.mark.slow
@@ -173,7 +177,7 @@ def test_mixed_jobs_checks_and_queries_over_many_turns_on_the_json_driver(run_ai
 				assert not any(e in str(message.get('content')) for e in _OUR_ERRORS), message
 	assert not dirty, dirty
 	assert sorted(r['url'] for r in run.tool_json('urls')['results']) == sorted(urls)
-	assert sorted(r['content'].strip() for r in run.tool_json('shells')['results']) == sorted(shells)
+	assert sorted(r['content'].strip() for r in run.tool_json('shells')['results']) == sorted(s + _DONE for s in shells)
 
 
 def test_two_background_and_one_foreground_in_one_turn(run_ai):
@@ -194,7 +198,7 @@ def test_two_background_and_one_foreground_in_one_turn(run_ai):
 	assert 2 <= gap < 5, f'turn took {gap:.1f}s: it should wait for the 2s foreground call only'
 	assert 'sync-done' in r1.tool_result('fg')
 	assert 'bg-1' in r1.tool_result('bg1') and 'bg-2' in r1.tool_result('bg2')
-	assert sorted(_outputs(run, 'chk', 'chk2')) == ['one', 'two']  # each once
+	assert sorted(_outputs(run, 'chk', 'chk2')) == ['one' + _DONE, 'two' + _DONE]  # each once
 
 
 def test_cancel_background_job(run_ai):
@@ -276,7 +280,7 @@ def test_finished_job_results_are_reported_once(run_ai):
 	])
 	first = run.tool_json('chk1')['results']
 	second = run.tool_json('chk2')['results']
-	assert _outputs(run, 'chk1') == ['once']
+	assert _outputs(run, 'chk1') == ['once' + _DONE]
 	assert not [r for r in first + second if r.get('_type') == 'stat']
 	assert not _outputs(run, 'chk2'), second
 

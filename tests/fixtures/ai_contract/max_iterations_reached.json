@@ -72,7 +72,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "it0",
+    "content": "it0\n[exit 0 | 1 line]",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -99,7 +99,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "it0"
+         "content": "it0\n[exit 0 | 1 line]"
         }
        ],
        "status": "success",
@@ -160,7 +160,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "it1",
+    "content": "it1\n[exit 0 | 1 line]",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -187,7 +187,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "it1"
+         "content": "it1\n[exit 0 | 1 line]"
         }
        ],
        "status": "success",
@@ -248,7 +248,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "it2",
+    "content": "it2\n[exit 0 | 1 line]",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -275,7 +275,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "it2"
+         "content": "it2\n[exit 0 | 1 line]"
         }
        ],
        "status": "success",
@@ -336,7 +336,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "it3",
+    "content": "it3\n[exit 0 | 1 line]",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -363,7 +363,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "it3"
+         "content": "it3\n[exit 0 | 1 line]"
         }
        ],
        "status": "success",
@@ -424,7 +424,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "it4",
+    "content": "it4\n[exit 0 | 1 line]",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -451,7 +451,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "it4"
+         "content": "it4\n[exit 0 | 1 line]"
         }
        ],
        "status": "success",
@@ -512,7 +512,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "it5",
+    "content": "it5\n[exit 0 | 1 line]",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -539,7 +539,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "it5"
+         "content": "it5\n[exit 0 | 1 line]"
         }
        ],
        "status": "success",

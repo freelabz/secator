@@ -72,7 +72,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "hello",
+    "content": "hello\n[exit 0 | 1 line]",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -99,7 +99,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "hello"
+         "content": "hello\n[exit 0 | 1 line]"
         }
        ],
        "status": "success",
@@ -442,7 +442,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "boom[ERR] command Command failed with return code 3\n   Traceback (from command output):\n   boom\n",
+    "content": "boom[ERR] command Command failed with return code 3\n   Traceback (from command output):\n   boom\n\n[exit 3 | 4 lines]",
     "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_shell",
     "extra_data": {
@@ -469,7 +469,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "boom[ERR] command Command failed with return code 3\n   Traceback (from command output):\n   boom\n"
+         "content": "boom[ERR] command Command failed with return code 3\n   Traceback (from command output):\n   boom\n\n[exit 3 | 4 lines]"
         }
        ],
        "status": "error",
