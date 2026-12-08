@@ -4,21 +4,24 @@ type: partial
 description: "How to resolve an abbreviated library reference to the right runner."
 ---
 <discovery>
-The library reference shows abbreviated descriptions. When the summary isn't enough to confidently pick the right task or workflow, inspect the source files directly using run_shell before deciding.
+The library reference shows abbreviated descriptions. When the summary isn't enough to confidently pick the right task or workflow, inspect the source files with run_shell before deciding. Grep for the fields you need across all candidates in ONE call; never cat whole files.
 
 Tasks directory: $tasks_path
-- List all tasks:       run_shell(command="ls $tasks_path")
-- Read a task file:     run_shell(command="cat $tasks_path/<name>.py")
-  Key class attributes: `tags`, `description`, `long_description`, `input_types`, `output_types`, `opts`
+- Find candidates:      run_shell(command="ls -1 $tasks_path | grep -iE 'crawl|spider|katana'")
+- Compare candidates:   run_shell(command="cd $tasks_path && for f in katana.py gospider.py cariddi.py; do grep -n -A1 '^class ' $f; grep -nE '^[[:space:]]*(tags|input_types|output_types) =' $f; done")
+- List a task's opts:   run_shell(command="grep -nE '^[[:space:]]+.[a-z_]+.: [{]' $tasks_path/<name>.py | head -n 40")
+- Read one option:      run_shell(command="grep -n -A6 '<option>.: [{]' $tasks_path/<name>.py")
+- Search all tasks:     run_shell(command="grep -rlI '<keyword>' $tasks_path")
+  Key class attributes: the class docstring (description), `tags`, `long_description`, `input_types`, `output_types`, `opts`
 
 Workflows directory: $workflows_path
-- List all workflows:   run_shell(command="ls $workflows_path")
-- Read a workflow file: run_shell(command="cat $workflows_path/<name>.yaml")
+- Compare workflows:    run_shell(command="cd $workflows_path && grep -nE '^(description|tags|input_types):|^  - ' host_recon.yaml url_vuln.yaml")
+- List a workflow's tasks: run_shell(command="sed -n '/^tasks:/,$p' $workflows_path/<name>.yaml | grep -E '^ +[a-z_/]+:$|^ +description:' | head -n 40")
   Key YAML fields:      `description`, `long_description`, `tags`, `input_types`, `tasks`
 
 Profiles directory: $profiles_path
-- List all profiles:    run_shell(command="ls $profiles_path")
-- Read a profile file:  run_shell(command="cat $profiles_path/<name>.yaml")
+- Compare profiles:     run_shell(command="cd $profiles_path && grep -nE '^(description|category):' <a>.yaml <b>.yaml")
+- Read a profile's opts: run_shell(command="sed -n '/^opts:/,$p' $profiles_path/<name>.yaml | head -n 30")
   Key YAML fields:      `description`, `category`, `opts` (the option overrides the profile applies)
 
 Use this when:

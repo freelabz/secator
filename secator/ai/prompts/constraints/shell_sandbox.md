@@ -13,12 +13,12 @@ The sandbox is rebuilt each run and ships only a few base tools, so INSTALL WHAT
 get the job done — do not give up, and never mark a finding unexploitable just because a tool or
 runtime is missing.
 $sandbox_packages
-- Python packages:   run_shell(command="pip install --user --break-system-packages impacket") or run_shell(command="pipx install netexec")
-- Rust / Go tools:   run_shell(command="cargo install <crate>") / run_shell(command="go install <module>@latest")
+- Python packages:   run_shell(command="pip install -q --user --break-system-packages impacket") or run_shell(command="pipx install netexec")
+- Rust / Go tools:   run_shell(command="cargo install -q <crate>") / run_shell(command="go install <module>@latest")
 
 Clone, build and run PoCs under the run's output directory, which is mounted into the sandbox:
-run_shell(command="git clone https://github.com/author/CVE-XXXX-YYYY $runner_dir/.outputs/poc")
-run_shell(command="cd $runner_dir/.outputs/poc && pip install --user --break-system-packages -r requirements.txt && python3 exploit.py --target TARGET_URL")
+run_shell(command="git clone -q --depth 1 https://github.com/author/CVE-XXXX-YYYY $runner_dir/.outputs/poc")
+run_shell(command="cd $runner_dir/.outputs/poc && pip install -q --user --break-system-packages -r requirements.txt && python3 exploit.py --target TARGET_URL")
 
 If run_shell returns "[sandbox error] could not start isolation container", the sandbox is
 unavailable for this run: report it instead of retrying the same command in a loop.

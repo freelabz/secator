@@ -58,6 +58,7 @@ ${findings}
 ${arsenal}
 ${guardrails}
 $shell_environment
+${shell_efficiency}
 ${proof}
 ${exploitation_report}
 
