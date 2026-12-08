@@ -135,9 +135,9 @@ def _stored(text):
 	if len(text) <= _STORED_CHARS:
 		return text
 	half = _STORED_CHARS // 2
-	head, tail = text[:half].rsplit("\n", 1)[0], text[-half:].split("\n", 1)[-1]
-	omitted = text.count("\n") - head.count("\n") - tail.count("\n") - 1
-	return f"{head}\n...({omitted:,} lines omitted: only the first and last {half // 1000:,} KB are kept)...\n{tail}"
+	cut = text[half:-half]
+	return (f"{text[:half]}\n...({len(cut):,} characters, {cut.count(chr(10)):,} line breaks omitted: only the "
+	        f"first and last {half:,} characters are kept)...\n{text[-half:]}")
 
 
 def _view(text, end, save=lambda: "", runner_id=""):
@@ -150,6 +150,7 @@ def _view(text, end, save=lambda: "", runner_id=""):
 	"""
 	if not text.strip():
 		return f"(no output, {end})"
+	text = text.rstrip("\n")  # a final line break ends the last line, it starts no other
 	lines = text.split("\n")
 	status = f"{end} | {len(lines):,} line{'' if len(lines) == 1 else 's'}"
 	if len(lines) <= _HEAD_LINES + _TAIL_LINES and len(text) <= _MAX_OUTPUT_CHARS:

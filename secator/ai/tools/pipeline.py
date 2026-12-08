@@ -452,7 +452,7 @@ def _results(calls, out, ctx):
 		tool = lookup(call.name)
 		if tool.ends_turn and not items:
 			continue
-		content = ctx.encryptor.encrypt(content)
+		content = ctx.encryptor.encrypt(content, serialized=True)
 		out.results.append(Result(call, content, runner_id=runner_id if tool.stored else "",
 		                          runner_type=tool.runner_type if tool.stored else "", index=call.index))
 		yield Ai(
