@@ -17,7 +17,7 @@ class TestEncryptAfterEscapes(unittest.TestCase):
 	def _check(self, raw, value, pii_type):
 		"""Serialize ``raw`` like a tool result, encrypt it, and check ``value`` is masked."""
 		text = json.dumps({"content": raw})
-		out = self.enc.encrypt(text)
+		out = self.enc.encrypt(text, serialized=True)
 		self.assertNotIn(value, out)
 		self.assertIn(self.enc._hash_value(value, pii_type), out)
 		self.assertEqual(self.enc.decrypt(out), text)
@@ -92,6 +92,13 @@ class TestEncryptAfterEscapes(unittest.TestCase):
 				self.assertIn("\\n", out)
 		# ``\\n`` is a backslash then the letter n: it stays inside the value.
 		self._check("password=ab\\ncd next", "ab\\\\ncd", "password")
+
+	def test_raw_text_keeps_a_backslash_n_inside_the_value(self):
+		# Text that is not serialized (a user message): a backslash then n is part of the secret.
+		for raw, secret, kind in (("password=\\nS3cur3Value", "\\nS3cur3Value", "password"),
+		                          ("api_key: ab\\ncd", "ab\\ncd", "secret")):
+			with self.subTest(raw=raw):
+				self.assertEqual(self.enc.encrypt(raw), raw.replace(secret, self.enc._hash_value(secret, kind)))
 
 	def test_escaped_quote_inside_escaped_quotes(self):
 		# JSON in JSON: an escaped quote inside the value is ``\\\\\\"`` and does not close it.

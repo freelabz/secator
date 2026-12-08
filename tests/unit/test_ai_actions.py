@@ -439,8 +439,8 @@ class TestRunShell(unittest.TestCase):
 		self.assertNotIn('sk-abcdef123456', task.output)
 		self.assertNotIn('\x1b', task.output)
 		self.assertLessEqual(len(task.output), _STORED_CHARS + 100)
-		self.assertIn('lines omitted: only the first and last 500 KB are kept', task.output)
-		self.assertTrue(content.startswith(f'[exit 0 | {_STORED_CHARS // 2 + 2:,} lines'))  # counted on all of it
+		self.assertIn('line breaks omitted: only the first and last 500,000 characters are kept', task.output)
+		self.assertTrue(content.startswith(f'[exit 0 | {_STORED_CHARS // 2 + 1:,} lines'))  # counted on all of it
 
 	def test_clip_short_text_unchanged(self):
 		self.assertEqual(clip('short', 100), 'short')
@@ -495,13 +495,13 @@ class TestShellView(unittest.TestCase):
 
 	def test_stored_output_keeps_head_and_tail_under_the_cap(self):
 		self.assertEqual(_stored('a\nb'), 'a\nb')
-		text = '\n'.join(f'{i:07d}' for i in range(300_000))  # 2.4 MB
-		kept = _stored(text)
-		self.assertLessEqual(len(kept), _STORED_CHARS + 100)
-		self.assertTrue(kept.startswith('0000000\n') and kept.endswith('\n0299999'))
-		lines = kept.split('\n')
-		marker = next(line for line in lines if line.startswith('...('))
-		self.assertEqual(int(marker[4:].split(' ')[0].replace(',', '')) + len(lines) - 1, 300_000)
+		half = _STORED_CHARS // 2
+		for text in ('\n'.join(f'{i:07d}' for i in range(300_000)), 'z' * (3 * half)):  # many lines, or a single one
+			with self.subTest(lines=text.count('\n')):
+				kept = _stored(text)
+				head, marker, tail = kept.split('\n...(')[0], kept.split('...(')[1].split(')...')[0], kept.split(')...\n')[1]
+				self.assertEqual((head, tail), (text[:half], text[-half:]))
+				self.assertTrue(marker.startswith(f"{len(text) - 2 * half:,} characters, {text[half:-half].count(chr(10)):,} "))
 
 	def test_long_lines_stay_under_the_char_cap(self):
 		out = _view('\n'.join('y' * 500 for _ in range(30)), 'exit 0')
