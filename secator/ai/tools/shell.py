@@ -233,7 +233,7 @@ def _filter_shape(tokens):
 
 def is_probe(command):
 	"""Whether a command may run as a probe: one probe shape, then only filters (``tool -h 2>&1 | grep -i json``)."""
-	segments = _segments(command or "")
+	segments = _segments(command) if isinstance(command, str) else None
 	return bool(segments) and all(segments) and _probe_shape(segments[0]) and all(map(_filter_shape, segments[1:]))
 
 
@@ -246,9 +246,11 @@ def ran_as_probe(args, result=""):
 		except (TypeError, ValueError):
 			return False
 	result = str(result or "")
-	refused = result.startswith('{"error"') or "[denied] " in result or "[sandbox error]" in result
-	return isinstance(args, dict) and true(args.get("probe")) and not true(args.get("background")) and \
-		is_probe(args.get("command")) and not refused
+	# the item run_shell answers with when it refused the call or could not start the sandbox, not the output
+	marks = ('"content":"[denied] ', '"content":"[sandbox error]')
+	refused = result.startswith('{"error"') or any(mark in result for mark in marks)
+	return isinstance(args, dict) and not refused and true(args.get("probe")) and not true(args.get("background")) and \
+		is_probe(args.get("command"))
 
 
 def _capture(command, timeout):

@@ -158,14 +158,19 @@ async def _replay_probe_body():
 			_tc("c5", "run_shell", {"command": "which go", "probe": "true", "background": "false"}),
 			_tc("c6", "run_shell", {"command": "which rg", "probe": True}),
 			_tc("c7", "run_shell", {"command": "which jq", "probe": " true "}),
-			_tc("c8", "run_shell", {"command": "which dig", "probe": True, "background": " true "})]},
+			_tc("c8", "run_shell", {"command": "which dig", "probe": True, "background": " true "}),
+			_tc("c9", "run_shell", {"command": ["which", "go"], "probe": True}),
+			_tc("c10", "run_shell", {"command": "nuclei -h", "probe": True})]},
+			{"role": "tool", "tool_call_id": "c10", "content": format_tool_result(
+				"run_shell", "success", 1, [{"content": "usage: [denied] is a word here\n[exit 0 | 1 line]"}])},
 			{"role": "tool", "tool_call_id": "c6", "content": '{"error":"Action denied by guardrails"}'}]
 		await app._replay_history(msgs)
 		await pilot.pause(0.05)
 		# the probe stays hidden, as it is live; a command that is not a probe shape shows, marked or not
 		shown = [p.command for p in app._convo().query(ToolCallPanel)]
-		# a background call is no probe; a refused probe was shown live
-		assert shown == ["nuclei -u t -jsonl", "nuclei -version", "python3 --version", "which rg", "which dig"]
+		# a background call is no probe; a refused probe was shown live; a malformed command does not break replay
+		assert shown == [
+			"nuclei -u t -jsonl", "nuclei -version", "python3 --version", "which rg", "which dig", "['which', 'go']"]
 
 
 def test_replay_hides_probes():
