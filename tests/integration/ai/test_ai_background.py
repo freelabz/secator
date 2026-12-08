@@ -123,7 +123,7 @@ def test_a_job_read_before_it_is_passed_on_is_queried_once(run_ai):
 
 @pytest.mark.slow
 def test_mixed_jobs_checks_and_queries_over_many_turns_on_the_json_driver(run_ai, model, lab):
-	"""Rounds of background shells, tasks, workflows and subagents, checked and queried while they run."""
+	"""Rounds of background shells, workflows and subagents (and light tasks), checked and queried while they run."""
 	install_workflow('ai_e2e_probe', PROBE)
 	marker, rounds, dirty = uuid.uuid4().hex[:8], 3, []
 
@@ -139,8 +139,7 @@ def test_mixed_jobs_checks_and_queries_over_many_turns_on_the_json_driver(run_ai
 		shells += [f'{marker}-bg-{k}', f'{marker}-fg-{k}']
 		if k % 2:
 			urls.append(f'{lab.url}/slow?s=1&id={marker}-wf-{k}')
-			third = call('run_workflow', id=f'wf{k}', name='ai_e2e_probe', targets=[urls[-1]], description='Probe',
-			             background=True)
+			third = call('run_workflow', id=f'wf{k}', name='ai_e2e_probe', targets=[urls[-1]], description='Probe')
 		else:
 			shells.append(f'{marker}-child-{k}')
 			model.script([tools(call('run_shell', command=f'echo {marker}-child-{k}', description='Child work')),
@@ -150,7 +149,7 @@ def test_mixed_jobs_checks_and_queries_over_many_turns_on_the_json_driver(run_ai
 		query = call('query_workspace', id=f'q{k}a', query={'_type': {'$in': ['url', 'ai']}})
 		turns += [
 			tools(call('run_shell', id=f'sh{k}', command=f'sleep 1; echo {marker}-bg-{k}', description='Bg', background=True),
-			      call('run_task', id=f'task{k}', name='httpx', targets=[url], description='Probe', background=True),
+			      call('run_task', id=f'task{k}', name='httpx', targets=[url], description='Probe'),
 			      third, query),
 			Turn(calls=[call('check_background_jobs', id=f'chk{k}a'), call('query_workspace', id=f'q{k}b', query={}),
 			            call('run_shell', id=f'fg{k}', command=f'echo {marker}-fg-{k}', description='Fg')], delay=1),

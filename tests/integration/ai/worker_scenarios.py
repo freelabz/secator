@@ -17,7 +17,7 @@ def _lab(n=1):
 
 
 def batch(suffix):
-	"""One turn: an in-process task, a shell and a dispatched workflow, run in parallel (all in the foreground)."""
+	"""One turn: an in-process task, a shell and a dispatched workflow (a background job), run in parallel."""
 	return [
 		tools(
 			call('run_task', id='inproc', name='httpx', targets=[f'{_lab()}/slow?s=3&id=inproc{suffix}'],
@@ -25,17 +25,20 @@ def batch(suffix):
 			call('run_shell', id='sh', command=f"curl -s '{_lab()}/slow?s=3&id=sh{suffix}' >/dev/null; echo worker-shell",
 			     description='Shell'),
 			call('run_workflow', id='wf', name=WORKFLOW, targets=[f'{_lab(2)}/slow?s=3&id=wf{suffix}'],
-			     description='Workflow', background=False),
+			     description='Workflow'),
 		),
+		say('Waiting for the workflow.'),
+		tools(call('check_background_jobs', id='chk')),
 		say('done'),
 	]
 
 
 def chunked(suffix):
-	"""A task on 2 targets with input_chunk_size=1: dispatched and split into chunks."""
+	"""A task on 2 targets with input_chunk_size=1: dispatched and split into chunks, as a background job."""
 	return [
-		tools(call('run_task', id='chunked', name='httpx', targets=[_lab(), f'{_lab(2)}/login'], description='Chunks',
-		           background=False)),
+		tools(call('run_task', id='chunked', name='httpx', targets=[_lab(), f'{_lab(2)}/login'], description='Chunks')),
+		say('Waiting for the job.'),
+		tools(call('check_background_jobs', id='chk')),
 		say('done'),
 	]
 
@@ -78,22 +81,6 @@ def cancel_chunked(suffix):
 	]
 
 
-def subagent_fg(suffix):
-	return [
-		tools(call('run_subagent', id='sub', objective=f'[scenario:subagent_fg.child{suffix}] Probe the lab.',
-		           description='Subagent', background=False)),
-		say('done'),
-	]
-
-
-def subagent_fg_child(suffix):
-	return [
-		tools(call('run_shell', id='c_sh', command='echo child-in-worker', description='Child shell'),
-		      call('run_task', id='c_task', name='httpx', targets=[_lab()], description='Child task')),
-		say('Child verdict: lab home answers 200.'),
-	]
-
-
 def subagent_bg(suffix):
 	return [
 		tools(call('run_subagent', id='sub', objective=f'[scenario:subagent_bg.child{suffix}] Probe the lab.',
@@ -120,7 +107,7 @@ def revoke(suffix):
 			call('run_shell', id='sh', command=f'sleep {REVOKE_CHILD_S}', description='Long shell'),
 			call('run_task', id='chunked', name='httpx',
 			     targets=[f'{_lab()}/slow?s={REVOKE_CHILD_S}', f'{_lab(2)}/slow?s={REVOKE_CHILD_S}'],
-			     description='Long chunks', background=False),
+			     description='Long chunks'),  # a background job: the shell keeps the batch waiting
 		),
 		say('never reached'),
 	]
@@ -130,8 +117,8 @@ def revoke_chunked(suffix):
 	"""Only a long chunked task (dispatched chunks): the client revokes the ai task under it."""
 	return [
 		tools(call('run_task', id='chunked', name='httpx', targets=[f'{_lab()}/slow?s=90', f'{_lab(2)}/slow?s=90'],
-		           description='Long chunks', background=False)),
-		say('never reached'),
+		           description='Long chunks')),
+		say('Waiting for the job.'),  # the run waits for the job: the revoke lands there
 	]
 
 
@@ -140,8 +127,6 @@ SCENARIOS = {
 	'chunked': chunked,
 	'background': background,
 	'cancel_chunked': cancel_chunked,
-	'subagent_fg': subagent_fg,
-	'subagent_fg.child': subagent_fg_child,
 	'subagent_bg': subagent_bg,
 	'subagent_bg.child': subagent_bg_child,
 	'revoke': revoke,

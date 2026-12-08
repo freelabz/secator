@@ -56,6 +56,120 @@
    },
    {
     "_type": "ai",
+    "ai_type": "background_job",
+    "content": "Started background job bg-1: subagent. It runs while you go on; read its results with check_background_jobs(job_ids=['bg-1']).",
+    "context": "+tool_call_id +tool_call_name -ai_subagent_count",
+    "context.tool_call_name": "run_subagent",
+    "extra_data": {
+     "description": "Subagent",
+     "job_id": "bg-1",
+     "status": "running",
+     "tool": "run_subagent"
+    },
+    "message": null,
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[run_subagent] 1 result(s)",
+    "context": "-ai_subagent_count",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 1,
+       "results": [
+        {
+         "_type": "ai",
+         "ai_type": "background_job",
+         "content": "Started background job bg-1: subagent. It runs while you go on; read its results with check_background_jobs(job_ids=['bg-1'])."
+        }
+       ],
+       "status": "success",
+       "task": "run_subagent"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "run_subagent",
+     "role": "tool",
+     "tool_call_id": "sub"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "response",
+    "content": "",
+    "context": "",
+    "extra_data": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 0,
+     "completion_tokens": "<int>",
+     "cost": "<float>",
+     "iteration": 2,
+     "max_iterations": 20,
+     "prompt_tokens": "<int>",
+     "provider_cost": null,
+     "tokens": "<int>"
+    },
+    "message": {
+     "role": "assistant",
+     "tool_calls": [
+      "check_background_jobs"
+     ]
+    },
+    "mode": "scan",
+    "model": "gpt-4o-mini",
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
+    "ai_type": "tool_result",
+    "content": "[check_background_jobs] 2 result(s)",
+    "context": "",
+    "extra_data": {
+     "runner_id": "<str>",
+     "runner_type": null
+    },
+    "message": {
+     "content": {
+      "json": {
+       "count": 2,
+       "results": [
+        {
+         "_type": "ai",
+         "ai_type": "background_job",
+         "content": "Background job bg-1 [done, <N>s] subagent - Subagent"
+        },
+        {
+         "_type": "ai",
+         "ai_type": "response",
+         "content": "Lab home checked.\nProduced 1 finding(s): vulnerability http://127.0.0.1:<PORT>/admin -> Child vuln\n[subagent handback] Persisted: add_finding."
+        }
+       ],
+       "status": "success",
+       "task": "check_background_jobs"
+      },
+      "tail": "",
+      "wrapped": true
+     },
+     "name": "check_background_jobs",
+     "role": "tool",
+     "tool_call_id": "chk"
+    },
+    "status": "",
+    "stored": "yes"
+   },
+   {
+    "_type": "ai",
     "ai_type": "task",
     "content": "ai",
     "context": "+ai_inherited_runtime_allow +ai_subagent_granted_allow +tool_call_id +tool_call_name",
@@ -112,34 +226,17 @@
    },
    {
     "_type": "ai",
-    "ai_type": "tool_result",
-    "content": "[run_subagent] 1 result(s)",
-    "context": "",
+    "ai_type": "background_job",
+    "content": "Background job bg-1 [done, <N>s] subagent - Subagent",
+    "context": "+tool_call_id +tool_call_name",
+    "context.tool_call_name": "run_subagent",
     "extra_data": {
-     "runner_id": "<str>",
-     "runner_type": null
+     "description": "Subagent",
+     "job_id": "bg-1",
+     "status": "done",
+     "tool": "run_subagent"
     },
-    "message": {
-     "content": {
-      "json": {
-       "count": 1,
-       "results": [
-        {
-         "_type": "ai",
-         "ai_type": "response",
-         "content": "Lab home checked.\nProduced 1 finding(s): vulnerability http://127.0.0.1:<PORT>/admin -> Child vuln\n[subagent handback] Persisted: add_finding."
-        }
-       ],
-       "status": "success",
-       "task": "run_subagent"
-      },
-      "tail": "",
-      "wrapped": true
-     },
-     "name": "run_subagent",
-     "role": "tool",
-     "tool_call_id": "sub"
-    },
+    "message": null,
     "status": "",
     "stored": "yes"
    },
@@ -153,7 +250,7 @@
      "cached_tokens": 0,
      "completion_tokens": "<int>",
      "cost": "<float>",
-     "iteration": 2,
+     "iteration": 3,
      "max_iterations": 20,
      "prompt_tokens": "<int>",
      "provider_cost": null,
@@ -226,10 +323,46 @@
        "tool_call_id": "sub"
       },
       {
+       "content": "{\"iteration\":1,\"max\":20,\"instruction\":\"<tool_result_analysis>\\nAnalyze the tool results, make a brief summary (one or two sentences max), then think about next steps and summarize them, then STOP or CONTINUE based on whether the initial user request has been fulfilled. There is no need to mention that you stopped or continued or why you did it (user will see it).\\nDo NOT re-run tools that you alre …<cut>… bs>\nbg-1 [running, <N>s] subagent - Subagent\nDo not comment on jobs still running. Read results with check_background_jobs; stop a job you no longer need with cancel_background_job.\n</background_jobs>",
+       "role": "user"
+      }
+     ],
+     "reply": {
+      "calls": [
+       "check_background_jobs"
+      ],
+      "content": ""
+     },
+     "roles": "suatu"
+    },
+    {
+     "new": [
+      {
        "content": {
         "continue": {
          "instruction": "<tool_result_analysis>\nAnalyze the tool ",
          "iteration": 1,
+         "max": 20
+        }
+       },
+       "role": "user"
+      },
+      {
+       "role": "assistant",
+       "tool_calls": [
+        "check_background_jobs"
+       ]
+      },
+      {
+       "content": "= tool_result item",
+       "role": "tool",
+       "tool_call_id": "chk"
+      },
+      {
+       "content": {
+        "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
+         "iteration": 2,
          "max": 20
         }
        },
@@ -240,7 +373,8 @@
       "calls": [],
       "content": "done"
      },
-     "roles": "suatu"
+     "rewritten_from": 4,
+     "roles": "suatuatu"
     }
    ],
    "subagent_handback-finding-child": [
@@ -537,6 +671,8 @@
   "stored_order": [
    "prompt",
    "response",
+   "background_job",
+   "tool_result",
    "task",
    "prompt",
    "token_usage",
@@ -547,17 +683,19 @@
    "token_usage",
    "response",
    "response",
+   "response",
    "tool_result",
+   "background_job",
    "response"
   ],
   "usage": {
-   "ai_completion_tokens": 100,
-   "ai_cost": 0.002,
-   "ai_prompt_tokens": 2000,
-   "ai_tokens": 2100,
-   "model_calls": 4,
+   "ai_completion_tokens": 150,
+   "ai_cost": 0.003,
+   "ai_prompt_tokens": 3000,
+   "ai_tokens": 3150,
+   "model_calls": 5,
    "other_billed_calls": 0,
-   "response_docs": 2,
+   "response_docs": 3,
    "subagent_calls": 2,
    "unbilled_calls": 0,
    "uncosted_calls": 0

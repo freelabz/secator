@@ -190,8 +190,8 @@ def _admit(tool_call, ctx, out):
 	if "uuid" in args and "_uuid" not in args:  # a common misspelling of the identity argument
 		args["_uuid"] = args.pop("uuid")
 	call = Call(name, args, id=call_id)
-	if ctx.jobs is not None and tool.background is not None:
-		call.background = bool(args.get("background", tool.background))
+	if ctx.jobs is not None and tool.background is not None:  # the model picks only where the tool offers it
+		call.background = bool(args.get("background", tool.background) if "background" in types else tool.background)
 	denial = None
 	if not ctx.dangerous:
 		try:

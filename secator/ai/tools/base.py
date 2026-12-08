@@ -26,10 +26,9 @@ _DESCRIPTION_SCHEMA = {
 _BACKGROUND_SCHEMA = {
 	"type": "boolean",
 	"description": "Run this call as a BACKGROUND job: it is approved like any call, started, and your turn goes on "
-	               "WITHOUT waiting for it (the other calls of the batch still run normally). Read its results later "
-	               "with check_background_jobs; stop it with cancel_background_job. Use it ONLY for long or unbounded "
-	               "work (nuclei on many hosts, a long fuzz, a big workflow, a server or `docker compose up`); keep "
-	               "quick calls in the foreground."
+	               "WITHOUT waiting for it. Read its results later with check_background_jobs; stop it with "
+	               "cancel_background_job. Use it ONLY for long or unbounded commands (a server, a listener, "
+	               "`docker compose up`, a long scan); keep quick commands in the foreground."
 }
 
 
@@ -114,7 +113,7 @@ class BaseTool:
 	own_asks: bool = False      # its preflight puts the pending asks to the user in one prompt
 	truncation_hint: str = ""   # how to get the rest of a result cut to the token budget
 	timeout: int = 0            # seconds a call may run before it is answered as timed out; 0: no limit
-	background = None           # whether a call runs as a background job unless it says; None: never
+	background = None           # whether a call runs as a job; the model picks where it offers `background`. None: never
 
 	def permission(self, call):
 		"""What the permission engine checks for this call."""
