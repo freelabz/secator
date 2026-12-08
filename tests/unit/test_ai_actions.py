@@ -17,7 +17,8 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai.tools.runners import (
 		RunTask, _MAX_CHILD_ITERATIONS, _build_hooks_from_context, _sanitize_child_opts, child_context,
 		child_run_opts, resolves_to_ai_task)
-	from secator.ai.tools.shell import _MAX_OUTPUT_CHARS, _sandbox_image, _timeout
+	from secator.ai.tools.shell import (
+		_HEAD_LINES, _MAX_OUTPUT_CHARS, _TAIL_LINES, _plain, _save_output, _sandbox_image, _timeout, _view)
 	from secator.ai.tools.subagent import _MAX_SUBAGENTS_PER_TURN, _evidence, build_subagent_prompt
 	from secator.ai.encryption import SensitiveDataEncryptor, _decrypt_dict
 	from secator.ai.agent import Budget
@@ -247,7 +248,7 @@ class TestStop(unittest.TestCase):
 
 def _command(output=''):
 	"""A stand-in for the built `command` task."""
-	return MagicMock(output=output, timed_out=False)
+	return MagicMock(output=output, timed_out=False, return_code=0)
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -352,7 +353,7 @@ class TestRunShell(unittest.TestCase):
 
 		results = _run("run_shell", {'command': 'true'}, ctx)
 
-		self.assertEqual(results[1].content, '(no output)')
+		self.assertEqual(results[1].content, '(no output, exit 0)')
 
 	@patch('secator.tasks.command.command')
 	def test_shell_exception(self, mock_task_cls):
@@ -376,8 +377,8 @@ class TestRunShell(unittest.TestCase):
 
 		content = results[1].content
 		self.assertLess(len(content), len(big))
-		# body is bounded by the cap (plus the short marker line)
-		self.assertLessEqual(len(content), _MAX_OUTPUT_CHARS + 40)
+		# body is bounded by the cap (plus the marker and status lines)
+		self.assertLessEqual(len(content), _MAX_OUTPUT_CHARS + 120)
 		self.assertIn('truncated', content)
 		# head + tail preserved so the model sees the start AND the final lines
 		self.assertIn('HEAD_LINE', content)
@@ -389,8 +390,34 @@ class TestRunShell(unittest.TestCase):
 
 		results = _run("run_shell", {'command': 'echo root'}, ctx)
 
-		self.assertEqual(results[1].content, 'root')
+		self.assertEqual(results[1].content, 'root\n[exit 0 · 1 line]')
 		self.assertNotIn('truncated', results[1].content)
+
+	def test_shell_output_names_the_failing_exit_code(self):
+		ctx = ActionContext(targets=['t.com'], model='m')
+
+		results = _run("run_shell", {'command': 'echo oops; exit 3'}, ctx)
+
+		self.assertTrue(results[1].content.startswith('oops'))
+		self.assertRegex(results[1].content, r'\n\[exit 3 · \d+ lines?\]$')
+
+	@patch('secator.tasks.command.command')
+	def test_long_output_is_saved_scrubbed_and_named(self, mock_task_cls):
+		"""The full output goes to the run's .outputs/shell/<n>.log, secrets removed first; the result names it."""
+		import os as _os
+		import tempfile
+		big = "\n".join(f"line {i} key=sk-abcdef123456" for i in range(500))
+		mock_task_cls.return_value = _command(big)
+		with tempfile.TemporaryDirectory() as folder, patch.dict(_os.environ, {'ANTHROPIC_API_KEY': 'sk-abcdef123456'}):
+			ctx = ActionContext(targets=['t.com'], model='m')
+			ctx.workspace = folder
+			content = _run("run_shell", {'command': 'dump'}, ctx)[1].content
+			path = f"{folder}/.outputs/shell/1.log"
+			saved = open(path).read()
+		self.assertNotIn('sk-abcdef123456', saved)
+		self.assertEqual(saved.count('[REDACTED]'), 500)
+		self.assertNotIn('sk-abcdef123456', content)
+		self.assertTrue(content.endswith(f"[exit 0 · 500 lines · 12 KB · full output: {path}, grep it]"))
 
 	def test_clip_short_text_unchanged(self):
 		self.assertEqual(clip('short', 100), 'short')
@@ -411,6 +438,47 @@ class TestRunShell(unittest.TestCase):
 		self.assertEqual([r.ai_type for r in results], ['shell', 'shell_output'])
 		self.assertTrue(results[1].content.startswith('[denied] '))
 		self.assertEqual(results[1]._context['tool_call_id'], 'call_1')
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestShellView(unittest.TestCase):
+	"""What the model reads of a shell output: the output, or its head and tail, and a status line."""
+
+	def test_empty_output_names_the_exit_code(self):
+		self.assertEqual(_view('', 'exit 0'), '(no output, exit 0)')
+		self.assertEqual(_view('  \n', 'exit 2'), '(no output, exit 2)')
+
+	def test_short_output_gets_a_short_status_line(self):
+		save = MagicMock(return_value='/x/1.log')
+		self.assertEqual(_view('a\nb', 'exit 1', save), 'a\nb\n[exit 1 · 2 lines]')
+		save.assert_not_called()
+
+	def test_long_output_keeps_head_and_tail_lines(self):
+		lines = [f'l{i}' for i in range(1000)]
+		out = _view('\n'.join(lines), 'exit 0', lambda: '/r/.outputs/shell/7.log')
+		shown = out.split('\n')
+		self.assertEqual(shown[:_HEAD_LINES], lines[:_HEAD_LINES])
+		self.assertEqual(shown[_HEAD_LINES], f'…({1000 - _HEAD_LINES - _TAIL_LINES:,} lines omitted)…')
+		self.assertEqual(shown[_HEAD_LINES + 1:-1], lines[-_TAIL_LINES:])
+		self.assertEqual(shown[-1], '[exit 0 · 1,000 lines · 5 KB · full output: /r/.outputs/shell/7.log, grep it]')
+
+	def test_long_lines_stay_under_the_char_cap(self):
+		out = _view('\n'.join('y' * 500 for _ in range(30)), 'exit 0')
+		self.assertLessEqual(len(out), _MAX_OUTPUT_CHARS + 120)
+		self.assertIn('truncated', out)
+		self.assertTrue(out.endswith('· full output not saved]'))
+
+	def test_plain_drops_ansi_and_progress_redraws(self):
+		self.assertEqual(_plain('\x1b[32mok\x1b[0m\n 10%\r 50%\r100%\r\nend\r\n'), 'ok\n100%\nend\n')
+
+	def test_saved_outputs_are_numbered(self):
+		import tempfile
+		with tempfile.TemporaryDirectory() as folder:
+			ctx = SimpleNamespace(workspace=folder)
+			first, second = _save_output(ctx, 'a'), _save_output(ctx, 'b')
+			self.assertEqual((first, second), (f'{folder}/.outputs/shell/1.log', f'{folder}/.outputs/shell/2.log'))
+			self.assertEqual(open(second).read(), 'b')
+		self.assertEqual(_save_output(SimpleNamespace(), 'a'), '')
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -1515,7 +1583,7 @@ class TestShellTimeout(unittest.TestCase):
 		with _config(CONFIG.security, shell_default_timeout=1):
 			results = _run("run_shell", {'command': 'sleep 5', 'timeout': 1}, ctx)
 		out = [r for r in results if isinstance(r, Ai) and r.ai_type == 'shell_output'][0].content
-		self.assertIn('timed out after 1s', out)
+		self.assertIn('[timed out after 1s · ', out)
 		self.assertIn('higher `timeout`', out)
 
 	def test_run_shell_schema_exposes_timeout(self):

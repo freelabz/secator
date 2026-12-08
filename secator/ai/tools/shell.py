@@ -5,6 +5,7 @@ import re
 import shlex
 import subprocess
 import threading
+from pathlib import Path
 
 from secator.ai.guardrails.shell import secret_read
 from secator.ai.tools.base import BaseTool, ToolError, _BACKGROUND_SCHEMA, _DESCRIPTION_SCHEMA, clip
@@ -14,9 +15,10 @@ from secator.definitions import VERSION
 from secator.output_types import Ai, Info, Warning
 from secator.runners._helpers import disabled_reason, is_disabled
 from secator.rich import console, maybe_status
-from secator.utils import strip_ansi
+from secator.utils import debug, strip_ansi
 
 _MAX_OUTPUT_CHARS = 4000
+_HEAD_LINES, _TAIL_LINES = 60, 20   # lines of a long output the model reads; all of it is saved to a file
 _SHELL_TIMEOUT = 30
 SENSITIVE_ENV_PREFIXES = (
 	"SECATOR_", "ANTHROPIC_", "OPENAI_", "GOOGLE_", "AZURE_", "AWS_", "GCP_", "GITHUB_TOKEN", "GITLAB_TOKEN",
@@ -72,6 +74,57 @@ def _scrub_secrets(text):
 		if len(value) >= 8 and (named or re.search(r"://[^\s:/@]+:[^\s@/]+@", value)):
 			text = text.replace(value, "[REDACTED]")
 	return _CREDS_URL_RE.sub("[REDACTED]", text)
+
+
+def _plain(text):
+	"""Output as a terminal leaves it: no ANSI codes, and a line redrawn with carriage returns at its last state."""
+	return "\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in strip_ansi(text or "").split("\n"))
+
+
+def _save_output(ctx, text):
+	"""Write a command's full output to ``<reports folder>/.outputs/shell/<n>.log``; returns its path, or ''.
+
+	The reports folder is mounted at its own path in the sandbox, so the model can read the file from there too.
+	"""
+	workspace = getattr(ctx, "workspace", "")
+	if not workspace or workspace == "None":
+		return ""
+	folder = Path(workspace) / ".outputs" / "shell"
+	try:
+		folder.mkdir(parents=True, exist_ok=True)
+		index = len(os.listdir(folder))
+		while True:  # the calls of a turn run in parallel: an exclusive creation gives each its own number
+			index += 1
+			try:
+				with open(folder / f"{index}.log", "x", encoding="utf-8") as f:
+					f.write(text)
+				return str(folder / f"{index}.log")
+			except FileExistsError:
+				continue
+	except OSError as e:
+		debug(f"could not save the shell output: {e}", sub="ai.shell")
+		return ""
+
+
+def _view(text, end, save=lambda: ""):
+	"""What the model reads of a command's output: all of it when short, else its head and tail, then a status line.
+
+	``end`` is how the command ended (``exit 0``); ``save`` writes the full output when it is cut and returns where.
+	"""
+	if not text.strip():
+		return f"(no output, {end})"
+	lines = text.split("\n")
+	status = f"{end} · {len(lines):,} line{'' if len(lines) == 1 else 's'}"
+	if len(lines) <= _HEAD_LINES + _TAIL_LINES and len(text) <= _MAX_OUTPUT_CHARS:
+		return f"{text}\n[{status}]"
+	size = len(text.encode())
+	size = f"{size:,} B" if size < 1024 else f"{size / 1024:,.0f} KB" if size < 1024**2 else f"{size / 1024**2:,.1f} MB"
+	path = save()
+	where = f"full output: {path}, grep it" if path else "full output not saved"
+	if len(lines) > _HEAD_LINES + _TAIL_LINES:
+		omitted = f"…({len(lines) - _HEAD_LINES - _TAIL_LINES:,} lines omitted)…"
+		text = "\n".join(lines[:_HEAD_LINES] + [omitted] + lines[-_TAIL_LINES:])
+	return f"{clip(text, _MAX_OUTPUT_CHARS)}\n[{status} · {size} · {where}]"
 
 
 def _docker(*args, timeout=None):
@@ -200,7 +253,9 @@ class RunShell(BaseTool):
 		"name": "run_shell",
 		"description": "Run an arbitrary shell command for exploration, exploitation, or data analysis. "
 		               "Commands default to a 30s timeout; if one times out and just needs longer (a slow "
-		               "install, a long scan), re-run it with a higher `timeout`. "
+		               "install, a long scan), re-run it with a higher `timeout`. The result ends with a status line "
+		               "(exit code, line count). A long output shows only its first and last lines: the status line "
+		               "then names the file holding all of it — grep that file instead of re-running the command. "
 		               "Example (good): run_shell(command='curl -sk https://10.0.0.1/ | head -50', description='Grab the HTTP banner'). "  # noqa: E501
 		               "Bad: run_shell() — no command.",
 		"parameters": {
@@ -279,14 +334,15 @@ class RunShell(BaseTool):
 			runner.run()
 		except Exception as e:
 			raise ToolError(f"Shell command failed: {e}")
-		# Secrets are removed before the cut: one in the dropped middle would otherwise survive.
+		# Secrets are removed before the output is saved or cut.
 		call.failed = runner.return_code != 0 or runner.timed_out
-		output = clip(_scrub_secrets(strip_ansi(runner.output) or "(no output)"), _MAX_OUTPUT_CHARS)
+		text = _scrub_secrets(_plain(runner.output))
+		end = f"timed out after {timeout}s" if runner.timed_out else f"exit {runner.return_code}"
+		output = _view(text, end, lambda: _save_output(ctx, text))
 		if runner.timed_out:
 			ceiling = CONFIG.celery.task_max_timeout
 			cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""
-			output += (f"\n\n[timed out after {timeout}s] If this command just needs longer, "
-			           f"re-run it with a higher `timeout`{cap}. A server or a listener never returns: run it with "
-			           "`background: true`, bound to an address the target can reach (not 127.0.0.1). Otherwise "
-			           "change the approach.")
+			output += (f"\nIf this command just needs longer, re-run it with a higher `timeout`{cap}. A server or a "
+			           "listener never returns: run it with `background: true`, bound to an address the target can reach "
+			           "(not 127.0.0.1). Otherwise change the approach.")
 		yield Ai(content=output, ai_type="shell_output", extra_data={"runner_id": context["task_id"]}, _context=context)
