@@ -547,6 +547,10 @@ class RunShell(BaseTool):
 		# but no chat item is made.
 		if call.get("probe") is True and not call.background and is_probe(command):
 			context = {**result_context(call, ctx), "ai_query_result": True}
+			timeout = timeout if timeout > 0 else _SHELL_TIMEOUT  # a probe is always bounded
+			if ctx.isolated:  # killing the host-side docker exec would leave the probe running in the sandbox
+				exec_command = _wrap_docker_exec(
+					_sandbox_container_name(ctx), f"timeout -s KILL {timeout} sh -c {shlex.quote(command)}")
 			output, code, timed_out = _capture(exec_command, timeout)
 			debug(f"probe {command!r}: exit {code}", sub="ai.probe")
 		else:

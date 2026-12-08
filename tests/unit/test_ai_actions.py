@@ -553,6 +553,22 @@ class TestShellProbes(unittest.TestCase):
 		self.assertEqual(ctx.spawned_runners, {})
 		self.assertIn('Python 3', outcome.results[0].content)
 
+	def test_sandboxed_probe_is_killed_inside_the_sandbox_and_always_bounded(self):
+		import base64
+		tool_call = SimpleNamespace(id="call_1", function=SimpleNamespace(name="run_shell", arguments=json.dumps(
+			{"command": "nuclei -version", "description": "Check the tool", "probe": True})))
+		ctx = ActionContext(targets=['t.com'], model='m', tools={'run_shell'}, dangerous=True)
+		ctx.isolated = True
+		shell = 'secator.ai.tools.shell'
+		with patch(f'{shell}._ensure_sandbox_container', return_value='box'), \
+			patch(f'{shell}._sandbox_container_name', return_value='box'), patch(f'{shell}._timeout', return_value=-1), \
+			patch(f'{shell}._capture', return_value=('v3', 0, False)) as capture:
+			_drain(execute([tool_call], ctx))
+		host_command, timeout = capture.call_args[0]
+		self.assertEqual(timeout, 30)
+		inner = base64.b64decode(host_command.split("echo ")[1].split(" |")[0]).decode()
+		self.assertEqual(inner, "timeout -s KILL 30 sh -c 'nuclei -version'")
+
 	def test_ineligible_probe_runs_as_a_normal_command(self):
 		_, items, _ = self._execute('echo hi; echo there')
 		self.assertEqual([i.ai_type for i in items if isinstance(i, Ai)], ['shell', 'shell_output', 'tool_result'])
