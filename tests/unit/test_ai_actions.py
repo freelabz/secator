@@ -502,6 +502,8 @@ class TestShellProbes(unittest.TestCase):
 		"nuclei -h 2>&1 | grep -iE -- '-(j|json|o)' | head -n 10", "nuclei -h | grep -E 'json$'", 'nuclei -h | tail -5',
 		'nuclei -h | grep -m 3 -e json -e out', 'man -P cat curl', 'command -v rg jq', 'type nmap', 'which go python3',
 		'sh -n x.sh', 'bash -n a.sh b.sh', 'python3 -m py_compile exploit.py', 'python3 --version',
+		'python3.12 --version', 'nuclei -h | head -n 10', 'nuclei -h | head -c200', 'nuclei -h | grep -ie json',
+		'nuclei -h | grep -m 3 json', 'nuclei -h | grep --regexp=json',
 	)
 	NOT_PROBES = (
 		'', 'nuclei -h; id', 'nuclei -h && curl x', 'nuclei -h || id', 'nuclei -h & id', 'nuclei -h > out.txt',
@@ -540,13 +542,12 @@ class TestShellProbes(unittest.TestCase):
 		self.assertIn('probe', log.call_args[0][0])
 
 	@patch('secator.tasks.command.command')
-	def test_probe_runner_is_not_stored(self, mock_task_cls):
-		mock_task_cls.return_value = _command('v1.2.3')
-		self._execute('nuclei -version')
-		opts = mock_task_cls.call_args[1]
-		self.assertEqual(opts['hooks'], {})
-		self.assertFalse(opts['enable_reports'])
-		self.assertFalse(opts['print_item'])
+	def test_probe_builds_no_runner(self, mock_task_cls):
+		"""No runner, so no driver (not even the default store) records the probe."""
+		outcome, _, ctx = self._execute('python3 --version')
+		mock_task_cls.assert_not_called()
+		self.assertEqual(ctx.spawned_runners, {})
+		self.assertIn('Python 3', outcome.results[0].content)
 
 	def test_ineligible_probe_runs_as_a_normal_command(self):
 		_, items, _ = self._execute('echo hi; echo there')
@@ -629,12 +630,17 @@ class TestShellFailureHelp(unittest.TestCase):
 		with patch('secator.ai.tools.shell._side_run') as side:
 			self.assertEqual(_usage_help(self._ctx(), 'curl https://t', 'curl: (6) Could not resolve host'), '')
 			self.assertEqual(_usage_help(self._ctx(), 'python3 x.py --bad', 'unrecognized arguments: --bad'), '')
+			self.assertEqual(_usage_help(self._ctx(), 'python3.12 x.py --bad', 'unrecognized arguments: --bad'), '')
+			# the harness could reach another binary than the one that failed
+			for command in ('cd /opt/t && ./tool --bad', '/opt/t/tool --bad', 'cd /opt/t && tool --bad',
+			                'PATH=/opt/t tool --bad'):
+				self.assertEqual(_usage_help(self._ctx(), command, 'unknown option: --bad'), '')
 		side.assert_not_called()
 
 	def test_side_checks_run_where_the_command_ran(self):
-		done = SimpleNamespace(stdout='usage\n', stderr='')
+		done = SimpleNamespace(stdout=b'usage\n', returncode=0)
 		with patch('secator.ai.tools.shell.subprocess.run', return_value=done) as run:
-			self.assertEqual(_side_run(self._ctx(), 'nuclei --help'), 'usage\n')
+			self.assertEqual(_side_run(self._ctx(), 'nuclei --help'), 'usage')
 			self.assertEqual(run.call_args[0][0], 'nuclei --help')
 			_side_run(ActionContext(targets=['t.com'], model='m', isolated=True), 'nuclei --help')
 			self.assertTrue(run.call_args[0][0].startswith('docker exec'))
@@ -644,7 +650,8 @@ class TestShellFailureHelp(unittest.TestCase):
 			out = _missing_help(self._ctx(), 'sh: 1: httpx: not found')
 		self.assertEqual(out, '\n[httpx is not on PATH; close names that are: httpx-toolkit, http]')
 		with patch('secator.ai.tools.shell._side_run', return_value='ls\ncat\n'):
-			self.assertIn('nor any close name', _missing_help(self._ctx(), 'zsh: command not found: qqqq'))
+			self.assertEqual(_missing_help(self._ctx(), 'zsh: command not found: qqqq'),
+			                 '\n[qqqq is not on PATH, nor any close name: install it or use another tool]')
 		self.assertEqual(_missing_help(self._ctx(), 'something else'), '')
 
 	@patch('secator.ai.tools.shell._side_run', return_value=_NUCLEI_HELP)

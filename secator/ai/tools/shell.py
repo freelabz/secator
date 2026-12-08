@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 from secator.ai.guardrails.shell import secret_read
-from secator.ai.tools.base import BaseTool, ToolError, _BACKGROUND_SCHEMA, _DESCRIPTION_SCHEMA, clip
+from secator.ai.tools.base import BaseTool, ToolError, _BACKGROUND_SCHEMA, _DESCRIPTION_SCHEMA, clip, result_context
 from secator.ai.tools.runners import Task, child_context, child_run_opts
 from secator.config import CONFIG
 from secator.definitions import VERSION
@@ -32,7 +32,7 @@ _CREDS_URL_RE = re.compile(r"[a-zA-Z][\w+.\-]*://[^\s:/@]+:[^\s@/]+@[^\s'\"]*")
 _PROBE_FLAGS = ("-h", "--help", "-help", "--version", "-version", "-V")
 _PROBE_WORDS = ("help", "version")   # `<bin> help`: never for an interpreter, which would run a file of that name
 _NEVER_PROBES = ("shutdown", "halt", "poweroff", "reboot", "init", "telinit", "systemctl", "kill", "killall", "pkill")
-_INTERPRETERS = ("sh", "bash", "zsh", "dash", "python", "python3", "node", "perl", "ruby", "php", "java")
+_INTERPRETER_RE = re.compile(r"(?:sh|bash|zsh|dash|python|node|perl|ruby|php|java)[\d.]*")   # python3.12 too
 _NAME_RE = re.compile(r"[A-Za-z0-9_][\w.+-]*")
 _ASSIGN_RE = re.compile(r"[A-Za-z_]\w*=")
 # Failure help: the usage errors whose option is looked up in the tool's help, and the missing command errors.
@@ -41,7 +41,7 @@ _USAGE_ERROR_RE = re.compile(
 	r"invalid option|no such option|unexpected argument", re.IGNORECASE)
 _FLAG_RE = re.compile(r"(?<![\w-])--?[A-Za-z][\w-]*")
 _GETOPT_RE = re.compile(r"invalid option -- '?(\w)")
-_NOT_FOUND_RE = re.compile(r"([\w.+-]+): (?:command )?not found|command not found: ([\w.+-]+)")
+_NOT_FOUND_RES = (re.compile(r"command not found: ([\w.+-]+)"), re.compile(r"([\w.+-]+): (?:command )?not found"))
 _HELP_LINES = 10
 
 # Sandbox: one container per run. Shells of a run share it, so its creation is serialized.
@@ -184,35 +184,49 @@ def _probe_shape(tokens):
 		args[1:] if name in ("sh", "bash") and args[:1] == ["-n"] else None
 	if files is not None:
 		return bool(files) and not any(arg.startswith("-") for arg in files)
-	flags = _PROBE_FLAGS if name in _INTERPRETERS else _PROBE_FLAGS + _PROBE_WORDS
-	subcommands = [] if name in _INTERPRETERS else args[:-1]
+	interpreter = bool(_INTERPRETER_RE.fullmatch(name))
+	flags = _PROBE_FLAGS if interpreter else _PROBE_FLAGS + _PROBE_WORDS
+	subcommands = [] if interpreter else args[:-1]
 	return 1 <= len(args) <= 3 and args[-1] in flags and len(subcommands) == len(args) - 1 and \
 		all(_NAME_RE.fullmatch(arg) and not arg.startswith("-") for arg in subcommands)
 
 
 def _filter_shape(tokens):
-	"""Whether a pipeline part only filters what it reads: grep with one pattern, head or tail, and no file."""
+	"""Whether a pipeline part only filters what it reads: grep with its patterns, head or tail, and no file."""
 	name, args = tokens[0], tokens[1:]
-	if name in ("head", "tail"):
-		return all(arg.startswith("-") or arg.isdigit() for arg in args)
-	if name not in ("grep", "egrep"):
+	if name not in ("grep", "egrep", "head", "tail"):
 		return False
-	patterns, words = 1, []
-	for index, arg in enumerate(args):
+	grep = name in ("grep", "egrep")
+	# options whose value is the next word (or the rest of their cluster); a value given with `=` is in the word
+	takes = "eABCm" if grep else "nc"
+	long_takes = ("--regexp", "--max-count", "--after-context", "--before-context", "--context") if grep else \
+		("--lines", "--bytes")
+	patterns, operands, index = 0, [], 0
+	while index < len(args):
+		arg = args[index]
+		index += 1
 		if arg == "--":
-			words += args[index + 1:]
+			operands += args[index:]
 			break
-		if arg in ("-e", "--regexp"):
-			patterns += 1
-		elif arg.startswith("--"):
-			if arg.split("=")[0] in ("--recursive", "--dereference-recursive", "--file", "--directories", "--devices"):
+		if arg.startswith("--"):
+			key = arg.split("=")[0]
+			if grep and key in ("--recursive", "--dereference-recursive", "--file", "--directories", "--devices"):
 				return False
+			if key in long_takes and "=" not in arg:
+				index += 1
+			patterns += key == "--regexp"
 		elif arg.startswith("-") and len(arg) > 1:
-			if set(arg[1:]) & set("rRfd"):
+			if grep and set(arg[1:]) & set("rRfd"):
 				return False
-		elif not arg.isdigit():
-			words.append(arg)
-	return len(words) <= patterns
+			taker = next((i for i, char in enumerate(arg[1:], 1) if char in takes), None)
+			if taker is not None:
+				patterns += arg[taker] == "e"
+				index += taker == len(arg) - 1  # its value is the next word
+		else:
+			operands.append(arg)
+	if not grep:  # head/tail: a word that is not an option value is a file
+		return not operands
+	return len(operands) == (0 if patterns else 1)
 
 
 def is_probe(command):
@@ -221,16 +235,25 @@ def is_probe(command):
 	return bool(segments) and all(segments) and _probe_shape(segments[0]) and all(map(_filter_shape, segments[1:]))
 
 
-def _side_run(ctx, command, timeout=5):
-	"""Output of a short check the harness runs where the model's commands run (host or sandbox); '' on failure."""
+def _capture(command, timeout):
+	"""Output, exit code and whether it timed out, of a command run on the host without a runner."""
 	try:
-		if ctx.isolated:
-			command = _wrap_docker_exec(_sandbox_container_name(ctx), command)
-		done = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=timeout,
+		done = subprocess.run(command, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+		                      stderr=subprocess.STDOUT, timeout=timeout if timeout > 0 else None,
 		                      env={**_sanitized_env(), **_disabled_env()})
-	except (OSError, subprocess.SubprocessError):
-		return ""
-	return _scrub_secrets(_plain(done.stdout + done.stderr))
+		return done.stdout.decode(errors="replace").rstrip(), done.returncode, False
+	except subprocess.TimeoutExpired as e:
+		return (e.output or b"").decode(errors="replace").rstrip(), -1, True
+	except OSError as e:
+		return str(e), 126, False
+
+
+def _side_run(ctx, command, timeout=5):
+	"""Output of a short check the harness runs where the model's commands run (host or sandbox)."""
+	if ctx.isolated:
+		command = _wrap_docker_exec(_sandbox_container_name(ctx), command)
+	output, code, timed_out = _capture(command, timeout)
+	return "" if timed_out else _scrub_secrets(_plain(output))
 
 
 def _usage_help(ctx, command, text):
@@ -247,7 +270,10 @@ def _usage_help(ctx, command, text):
 		return ""
 	flag, tokens = found
 	binary = next((token for token in tokens if not _ASSIGN_RE.match(token)), "")
-	if not re.fullmatch(r"[\w./+-]+", binary) or os.path.basename(binary) in _INTERPRETERS:
+	# The check runs from the harness: a binary named by a path, after a `cd`, or under a command-local PATH may be
+	# another one there.
+	moved = any(tokens[0] in ("cd", "pushd") for tokens in commands) or any(t.startswith("PATH=") for t in tokens)
+	if moved or not _NAME_RE.fullmatch(binary) or _INTERPRETER_RE.fullmatch(binary):
 		return ""
 	for option in ("--help", "-h"):
 		help_text = _side_run(ctx, f"{shlex.quote(binary)} {option}")
@@ -277,10 +303,10 @@ def _usage_help(ctx, command, text):
 
 def _missing_help(ctx, text):
 	"""Names close to a command that was not found, among the commands on PATH; '' when it is not that failure."""
-	match = _NOT_FOUND_RE.search(text)
+	match = next(filter(None, (regex.search(text) for regex in _NOT_FOUND_RES)), None)  # zsh's form first
 	if not match:
 		return ""
-	name = match.group(1) or match.group(2)
+	name = match.group(1)
 	listed = _side_run(ctx, 'IFS=:; for d in $PATH; do ls "$d"; done 2>/dev/null').split()
 	close = [found for found in dict.fromkeys(listed) if found.startswith(name) and found != name]
 	close = list(dict.fromkeys(close + difflib.get_close_matches(name, set(listed), n=5, cutoff=0.7)))[:5]
@@ -489,43 +515,45 @@ class RunShell(BaseTool):
 				return
 			if call.background and ctx.jobs.cancelled(call):
 				return  # cancelled while the sandbox started, maybe after the cancel stopped waiting
-		context, hooks = child_context(call, ctx)
 		timeout = _timeout(call.get("timeout"), call.background)
-		# A probe is read by the model and kept in its history, but makes no chat item and is not stored.
-		probe = call.get("probe") is True and not call.background and is_probe(command)
-		quiet = {"print_item": False, "enable_reports": False} if probe else {}
-		try:
-			# The command task is built directly, so its output is kept: its hooks are the ones of a
-			# task. No tty: a command that prompts (sudo) fails at once instead of hanging the run.
-			runner = CommandTask(
-				[exec_command], hooks={} if probe else hooks.get(Task, {}), context=context,
-				**{**child_run_opts(ctx), "print_cmd": False, "dangerous": False, "env": {**_sanitized_env(), **_disabled_env()},
-				   "tty": False, "description": call.description, **quiet})
-			ctx.record_runner(runner, context["task_id"])
-			runner.max_timeout = timeout
-			runner.monitor_poll_interval = min(1.0, timeout) if timeout > 0 else 1.0  # the default would miss a short one
-			if not probe:
+		# A probe runs without a runner, so nothing stores it: the model reads it and it stays in the history,
+		# but no chat item is made.
+		if call.get("probe") is True and not call.background and is_probe(command):
+			context = {**result_context(call, ctx), "ai_query_result": True}
+			output, code, timed_out = _capture(exec_command, timeout)
+			debug(f"probe {command!r}: exit {code}", sub="ai.probe")
+		else:
+			context, hooks = child_context(call, ctx)
+			try:
+				# The command task is built directly, so its output is kept: its hooks are the ones of a
+				# task. No tty: a command that prompts (sudo) fails at once instead of hanging the run.
+				runner = CommandTask(
+					[exec_command], hooks=hooks.get(Task, {}), context=context,
+					**{**child_run_opts(ctx), "print_cmd": False, "dangerous": False,
+					   "env": {**_sanitized_env(), **_disabled_env()}, "tty": False, "description": call.description})
+				ctx.record_runner(runner, context["task_id"])
+				runner.max_timeout = timeout
+				runner.monitor_poll_interval = min(1.0, timeout) if timeout > 0 else 1.0  # the default would miss a short one
 				yield Ai(content=command, ai_type="shell", _context=context, extra_data={
 					"runner_id": context["task_id"], "runner_type": "task", "description": call.description})
-			runner.run()
-		except Exception as e:
-			raise ToolError(f"Shell command failed: {e}")
+				runner.run()
+			except Exception as e:
+				raise ToolError(f"Shell command failed: {e}")
+			output, code, timed_out = runner.output, runner.return_code, runner.timed_out
 		# Secrets are removed before the output is saved or cut.
-		call.failed = runner.return_code != 0 or runner.timed_out
-		text = _scrub_secrets(_plain(runner.output))
-		end = f"timed out after {timeout}s" if runner.timed_out else f"exit {runner.return_code}"
+		call.failed = code != 0 or timed_out
+		text = _scrub_secrets(_plain(output))
+		end = f"timed out after {timeout}s" if timed_out else f"exit {code}"
 		output = _view(text, end, lambda: _save_output(ctx, text))
-		if runner.timed_out:
+		if timed_out:
 			ceiling = CONFIG.celery.task_max_timeout
 			cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""
 			output += (f"\nIf this command just needs longer, re-run it with a higher `timeout`{cap}. A server or a "
 			           "listener never returns: run it with `background: true`, bound to an address the target can reach "
 			           "(not 127.0.0.1). Otherwise change the approach.")
-		elif runner.return_code == 127:
+		elif code == 127:
 			output += _missing_help(ctx, text)
 		elif call.failed:
 			output += _usage_help(ctx, command, text)
-		if probe:
-			debug(f"probe {command!r}: {end}", sub="ai.probe")
-			context = {**context, "ai_query_result": True}  # what the model reads, not what a client shows
-		yield Ai(content=output, ai_type="shell_output", extra_data={"runner_id": context["task_id"]}, _context=context)
+		runner_id = {"runner_id": context["task_id"]} if "task_id" in context else {}  # a probe has no runner
+		yield Ai(content=output, ai_type="shell_output", extra_data=runner_id, _context=context)

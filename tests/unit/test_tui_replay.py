@@ -153,11 +153,13 @@ async def _replay_probe_body():
 		msgs = [{"role": "assistant", "content": "", "tool_calls": [
 			_tc("c1", "run_shell", {"command": "nuclei -h | grep -i json", "probe": True}),
 			_tc("c2", "run_shell", {"command": "nuclei -u t -jsonl", "probe": True}),
-			_tc("c3", "run_shell", {"command": "nuclei -version"})]}]
+			_tc("c3", "run_shell", {"command": "nuclei -version"}),
+			_tc("c4", "run_shell", {"command": "python3 --version", "probe": True, "background": True})]}]
 		await app._replay_history(msgs)
 		await pilot.pause(0.05)
 		# the probe stays hidden, as it is live; a command that is not a probe shape shows, marked or not
-		assert [p.command for p in app._convo().query(ToolCallPanel)] == ["nuclei -u t -jsonl", "nuclei -version"]
+		shown = [p.command for p in app._convo().query(ToolCallPanel)]
+		assert shown == ["nuclei -u t -jsonl", "nuclei -version", "python3 --version"]  # a background call is no probe
 
 
 def test_replay_hides_probes():

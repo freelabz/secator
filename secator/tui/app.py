@@ -1493,7 +1493,8 @@ class TUIApp(App):
 							args = json.loads(show(json.dumps(args)))
 						except ValueError:
 							pass
-					probe = isinstance(args, dict) and args.get("probe") is True and is_probe(args.get("command"))
+					probe = isinstance(args, dict) and args.get("probe") is True and not args.get("background") and \
+						is_probe(args.get("command"))
 					if name == "run_shell" and probe:
 						continue  # a probe is not shown live either
 					result = results.get(tc.get("id")) if isinstance(tc, dict) else None
