@@ -287,10 +287,11 @@ class TestRunShell(unittest.TestCase):
 		ctx = ActionContext(targets=['t.com'], model='m', session_id='sess-123')
 		results = _run("run_shell", {'command': 'echo hello'}, ctx)
 
-		# CommandTask constructed with the raw command line as its sole input (first
-		# positional arg, since the concrete class is instantiated directly).
+		# CommandTask constructed with the raw command line as its `command` option and no
+		# inputs: the shell line is never a target.
 		call_args = mock_task_cls.call_args
-		self.assertEqual(call_args[0][0], ['echo hello'])
+		self.assertEqual(call_args[0][0], [])
+		self.assertEqual(call_args[1]['command'], 'echo hello')
 		captured_context = call_args[1]['context']
 		self.assertEqual(captured_context.get('session_id'), 'sess-123')
 
@@ -463,7 +464,7 @@ class TestShellCommandTasks(unittest.TestCase):
 
 	def test_command_task_builds_outside_the_ai_task(self):
 		from secator.tasks.command import command
-		task = command('echo hello', sync=True)
+		task = command(command='echo hello', sync=True)
 		self.assertEqual(task.cmd, 'echo hello')
 
 
@@ -1532,7 +1533,7 @@ class TestCommandTimedOutFlag(unittest.TestCase):
 
 	def test_timed_out_flag_set(self):
 		from secator.tasks.command import command as CommandTask
-		runner = CommandTask(['sleep 5'])
+		runner = CommandTask(command='sleep 5')
 		runner.max_timeout = 1
 		runner.monitor_poll_interval = 0.5  # check sub-cadence so the 1s timeout actually fires
 		runner.run()
@@ -1551,7 +1552,7 @@ class TestCommandTimedOutFlag(unittest.TestCase):
 			calls['n'] += 1
 			return orig(self, procs)
 
-		runner = CommandTask(['sleep 2'])
+		runner = CommandTask(command='sleep 2')
 		runner.max_timeout = 30                 # won't time out
 		runner.monitor_poll_interval = 0.1      # ~20 wakeups over the run
 		with patch.object(Command, '_collect_stats', counting):

@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from time import time
 
 from secator.decorators import task
+from secator.definitions import OPT_SPACE_SEPARATED
 from secator.output_types import Error
 from secator.runners import Command
 
@@ -12,28 +13,41 @@ class command(Command):
 	cmd = ''
 	shell = True
 	input_flag = None
-	# NOTE: input_types MUST stay empty. A non-empty list makes _validate_inputs()
-	# autodetect each input's type and drop mismatches (e.g. "whoami" autodetects as
-	# 'slug', not 'str', so [STRING] would strip most bare commands -> empty cmd -> FAILURE).
+	# The shell line is the `command` option. Inputs are optional targets the command touches:
+	# they are kept on the runner as its targets but never appended to the command line.
+	default_inputs = ''
+	# NOTE: input_types MUST stay empty: a non-empty list makes _validate_inputs() drop the
+	# targets whose autodetected type is not listed, and any kind of target is accepted here.
 	input_types = []
 	output_types = []
-	# Inputs here are raw shell command lines, not targets — never persist them as
-	# Target findings (they'd pollute the workspace target list).
+	# All targets go to one run of the command: never split them into chunks.
+	file_flag = OPT_SPACE_SEPARATED
+	input_chunk_size = -1
+	# The task does not use its targets, so it does not report them as Target findings.
 	enable_targets = False
+	opts = {
+		'command': {'type': str, 'default': '', 'short': 'c', 'help': 'Shell command line to run verbatim'},
+	}
 
 	def _build_cmd(self):
-		"""Set the command to the raw input verbatim (no flag/opt append, no quoting)."""
-		self.cmd = self.inputs[0] if self.inputs else ''
+		"""Set the command to the `command` option verbatim (no flag/opt/input append, no quoting)."""
+		self.cmd = self.get_opt_value('command') or ''
 		self.cmd_options = {}
 		# Command.__init__ runs _build_cmd_input() BEFORE _build_cmd(), and it clobbers
 		# self.shell to (' | ' in self.cmd) — i.e. False for most commands. Restore the
 		# intended shell mode so &&, ;, redirects, $VAR, globbing are interpreted.
 		self.shell = True
 
+	def yielder(self):
+		if not self.cmd:
+			yield Error(message='No command to run: pass the shell command line with --command / -c')
+			return
+		yield from super().yielder()
+
 	def is_installed(self):
 		"""Arbitrary shell commands have no fixed binary to `which`/auto-install (the base
 		Command.is_installed() derives cmd_name from the class-level `cmd`, which is '' here).
-		Always report installed so the base yielder runs the input verbatim instead of trying
+		Always report installed so the base yielder runs the command line verbatim instead of trying
 		(and failing) to auto-install an empty command name.
 		"""
 		return True
@@ -50,10 +64,9 @@ class command(Command):
 		the forward-looking seam for importing externally-run commands into Secator Cloud.
 
 		Args:
-			command_line (str): The command line that was run, verbatim. It becomes `self.cmd`
-				via the constructor -> `_build_cmd()`, same as the live-execution path (with
-				`input_types = []`, inputs are never type-filtered, so this holds for every
-				command line, including bare single-word ones like "whoami").
+			command_line (str): The command line that was run, verbatim. It is passed as the
+				`command` option and becomes `self.cmd` via the constructor -> `_build_cmd()`,
+				same as the live-execution path.
 			output (str): Captured stdout of the already-run command.
 			return_code (int): Process return code of the already-run command. 0 means
 				success; anything else marks the runner FAILURE (an `Error` result is added
@@ -70,7 +83,7 @@ class command(Command):
 			command: the populated runner, in SUCCESS or FAILURE status. `yielder()` /
 			`run()` are never called, so no subprocess is ever spawned.
 		"""
-		runner = cls(inputs=[command_line], context=context or {}, hooks=hooks or {})
+		runner = cls(inputs=[], command=command_line, context=context or {}, hooks=hooks or {})
 
 		# Seed the caller-supplied start_time BEFORE mark_started() fires on_start, so the
 		# hook persists the imported time rather than the auto-stamped now().
