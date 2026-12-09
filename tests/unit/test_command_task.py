@@ -11,23 +11,19 @@ class TestCommandTask(unittest.TestCase):
 
 	def test_runs_verbatim_and_captures_stdout(self):
 		"""A trivial echo runs through the real Command yielder and reaches SUCCESS with stdout captured."""
-		runner = command(inputs=["echo secator-pr3"], run_opts={"sync": True, "print_line": False, "print_item": False})
+		runner = command(command="echo secator-pr3", sync=True, print_line=False, print_item=False)
 		runner.run()
 		self.assertEqual(runner.status, "SUCCESS")
 		self.assertIn("secator-pr3", runner.output)
 		self.assertEqual(runner.return_code, 0)
 
 	def test_command_inputs_are_not_persisted_as_targets(self):
-		"""The command line is NOT a target: the `command` task must never emit a
-		Target finding for its input (which would pollute the workspace target list).
+		"""The task does not use its targets, so it emits no Target finding for them.
 		Other runners keep emitting targets (enable_targets defaults True)."""
 		from secator.output_types import Target
 		self.assertFalse(command.enable_targets)
 		self.assertTrue(Command.enable_targets)  # base default unchanged
-		runner = command(
-			inputs=["echo not-a-target"],
-			run_opts={"sync": True, "print_line": False, "print_item": False},
-		)
+		runner = command(["example.com"], command="echo not-a-target", sync=True, print_line=False, print_item=False)
 		runner.run()
 		self.assertEqual(runner.status, "SUCCESS")
 		self.assertFalse(
@@ -43,7 +39,7 @@ class TestCommandTask(unittest.TestCase):
 		task actually runs in shell mode end-to-end.
 		"""
 		opts = {"sync": True, "print_line": False, "print_item": False}
-		runner = command(inputs=["echo hello && echo world"], run_opts=opts)
+		runner = command(command="echo hello && echo world", **opts)
 		runner.run()
 		self.assertEqual(runner.status, "SUCCESS")
 		self.assertIn("hello", runner.output)
@@ -53,24 +49,40 @@ class TestCommandTask(unittest.TestCase):
 		self.assertNotIn("&&", runner.output)
 		self.assertTrue(runner.shell)
 
-	def test_bare_single_word_command_is_not_stripped(self):
-		"""A bare single-word command (no space) must run, not get type-filtered away.
-
-		`input_types` must be [] — a non-empty input_types makes the base _validate_inputs()
-		run autodetect_type() and DROP inputs whose detected type isn't listed. "true" is
-		autodetected as 'slug', so [STRING] would strip it -> empty inputs -> empty cmd ->
-		FAILURE. This is the exact shape that broke most ordinary commands.
-		"""
-		runner = command(inputs=["true"], run_opts={"sync": True, "print_line": False, "print_item": False})
+	def test_bare_single_word_command_runs(self):
+		"""A bare single-word command (no space) runs as is."""
+		runner = command(command="true", sync=True, print_line=False, print_item=False)
 		runner.run()
 		self.assertEqual(runner.cmd, "true")
 		self.assertEqual(runner.status, "SUCCESS")
 
-	def test_empty_inputs_does_not_crash(self):
-		"""With no inputs, _build_cmd must not crash (cmd stays empty rather than indexing inputs[0])."""
-		runner = command(inputs=[], run_opts={"sync": True, "print_line": False, "print_item": False})
-		runner._build_cmd()
+	def test_shell_line_is_not_an_input(self):
+		"""The shell line is the `command` option: it never lands in the runner's inputs, and the
+		positional inputs (targets) are never appended to the command line."""
+		runner = command(["example.com", "192.0.2.1"], command="echo hi", sync=True, print_line=False, print_item=False)
+		self.assertEqual(runner.cmd, "echo hi")
+		self.assertEqual(sorted(runner.inputs), ["192.0.2.1", "example.com"])
+		self.assertEqual(runner.toDict()["run_opts"]["command"], "echo hi")
+		runner.run()
+		self.assertEqual(runner.status, "SUCCESS")
+		self.assertEqual(runner.output, "hi")
+
+	def test_no_inputs_runs(self):
+		"""Targets are optional: a command with no inputs runs."""
+		runner = command(command="echo alone", sync=True, print_line=False, print_item=False)
+		self.assertEqual(runner.inputs, [])
+		runner.run()
+		self.assertEqual(runner.status, "SUCCESS")
+		self.assertIn("alone", runner.output)
+
+	def test_no_command_fails(self):
+		"""Without a `command` option there is nothing to run: the run fails, it does not run its target."""
+		runner = command(["echo from-input"], sync=True, print_line=False, print_item=False)
 		self.assertEqual(runner.cmd, "")
+		runner.run()
+		self.assertEqual(runner.status, "FAILURE")
+		self.assertNotIn("from-input", runner.output)
+		self.assertFalse(runner.timed_out)
 
 	def test_is_a_command_subclass(self):
 		"""Sanity check on the inheritance the rest of the PR relies on."""
@@ -86,7 +98,7 @@ class TestCommandTask(unittest.TestCase):
 		"""
 		custom_env = {'FOO': 'bar', 'PATH': os.environ.get('PATH', '')}
 		runner = command(
-			['echo $FOO'],
+			command='echo $FOO',
 			sync=True, print_line=False, print_item=False, env=custom_env,
 		)
 		runner.run()
@@ -98,7 +110,7 @@ class TestCommandTask(unittest.TestCase):
 		(default behavior unchanged)."""
 		with mock.patch.dict(os.environ, {'SECATOR_ENV_PROBE': 'present'}):
 			runner = command(
-				['echo $SECATOR_ENV_PROBE'],
+				command='echo $SECATOR_ENV_PROBE',
 				sync=True, print_line=False, print_item=False,
 			)
 			runner.run()
@@ -113,7 +125,7 @@ class TestCommandTask(unittest.TestCase):
 		"""
 		with mock.patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'sk-leakme'}):
 			runner = command(
-				['echo "[$ANTHROPIC_API_KEY]"'],
+				command='echo "[$ANTHROPIC_API_KEY]"',
 				sync=True, print_line=False, print_item=False, env={},
 			)
 			runner.run()
@@ -133,7 +145,7 @@ class TestCommandTask(unittest.TestCase):
 		`run_opts` (command.py) but it never reaches the persisted doc.
 		"""
 		custom_env = {'FOO': 'bar', 'DATABASE_URL': 'postgres://u:pw@host', 'PATH': os.environ.get('PATH', '')}
-		runner = command(['echo hi'], sync=True, print_line=False, print_item=False, env=custom_env)
+		runner = command(command='echo hi', sync=True, print_line=False, print_item=False, env=custom_env)
 		persisted_opts = runner.toDict()['run_opts']
 		self.assertNotIn('env', persisted_opts)
 		# sanity: the runner still holds env at runtime for the subprocess to use
@@ -157,6 +169,8 @@ class TestCommandFromResult(unittest.TestCase):
 
 		data = runner.toDict()
 		self.assertEqual(data["cmd"], "nmap -p80 x")
+		self.assertEqual(data["run_opts"]["command"], "nmap -p80 x")
+		self.assertEqual(data["targets"], [])
 		self.assertEqual(data["output"], "PORT 80 open")
 		self.assertEqual(data["status"], "SUCCESS")
 		self.assertEqual(data["return_code"], 0)
@@ -165,10 +179,8 @@ class TestCommandFromResult(unittest.TestCase):
 	def test_from_result_bare_command_success(self, mock_popen):
 		"""A bare single-word command imports as SUCCESS with its cmd + output intact.
 
-		Regression for the input-type-stripping bug: before the fix, "whoami" was
-		autodetected as 'slug' and dropped, so cmd came back '' and status FAILURE (the
-		spurious empty-input Error). The passed-in output is a fixed literal so the
-		assertion is deterministic (not machine-dependent).
+		The passed-in output is a fixed literal so the assertion is deterministic (not
+		machine-dependent).
 		"""
 		runner = command.from_result("whoami", "someoutput", 0)
 
