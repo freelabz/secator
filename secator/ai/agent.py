@@ -271,7 +271,7 @@ class Agent:
 			ctx.mode_is_auto = ctx.context["ai_mode_is_auto"] = not pinned
 		ctx.schemas = build_tool_schemas(
 			mode, is_subagent=ctx.subagent, backend=self.frontend, mode_is_auto=ctx.mode_is_auto,
-			extra_tools=ctx.extra_tools)
+			extra_tools=ctx.extra_tools, context=ctx.context)
 		ctx.tools = {schema["function"]["name"] for schema in ctx.schemas}
 		ctx.history.set_system(ctx.encryptor.encrypt(system_prompt(ctx, mode)))
 

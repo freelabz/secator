@@ -107,7 +107,7 @@ class EchoTool(BaseTool):
 
 @pytest.fixture
 def echo_tool(tmp_path, monkeypatch):
-	"""Load a tiny external tool from a temp tools dir, removed again afterwards."""
+	"""Load a tiny external tool from a temp templates dir, removed again afterwards."""
 	import sys
 	from secator import loader
 	from secator.ai.tools import base
@@ -120,8 +120,9 @@ def echo_tool(tmp_path, monkeypatch):
 		for key in [k for k in sys.modules if k.startswith("secator.ai.tools_ext.")]:
 			del sys.modules[key]
 
+	from secator.config import CONFIG
+	monkeypatch.setattr(CONFIG.dirs, "templates", tmp_path)
 	(tmp_path / "echo_tool.py").write_text(_EXTERNAL_TOOL)
-	monkeypatch.setenv("SECATOR_AI_TOOLS_DIRS", str(tmp_path))
 	reset()
 	assert "echo_tool" in loader.discover_ai_tools()
 	yield

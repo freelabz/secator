@@ -22,6 +22,18 @@ else:  # the class below is still defined when the ai addon is absent (its tests
 	Frontend = object
 
 
+def _temp_templates(case):
+	"""Point the templates dir at a temp dir for the test (never the user's); returns it."""
+	import tempfile
+	from pathlib import Path
+	tmp = tempfile.TemporaryDirectory()
+	saved = CONFIG.dirs.templates
+	CONFIG.dirs.templates = Path(tmp.name)
+	case.addCleanup(tmp.cleanup)
+	case.addCleanup(setattr, CONFIG.dirs, "templates", saved)
+	return Path(tmp.name)
+
+
 def _unregister(tool):
 	"""Take a tool out of the registry and of each of its views."""
 	from secator.ai.tools import base
@@ -526,28 +538,19 @@ class TestExtraToolsConfigSetEndToEnd(unittest.TestCase):
 	"""`secator config set addons.ai.extra_tools "foo_*"` turns on every matching tool."""
 
 	def setUp(self):
-		import os
-		import tempfile
-		self.tmp = tempfile.TemporaryDirectory()
-		tools_dir = os.path.join(self.tmp.name, "tools")
-		os.mkdir(tools_dir)
-		with open(os.path.join(tools_dir, "foo_tools.py"), "w") as f:
-			f.write(_HEADER + _tool_cls("FooA", "foo_a") + _tool_cls("FooB", "foo_b"))
+		tools_dir = _temp_templates(self) / "ai" / "tools"
+		tools_dir.mkdir(parents=True)
+		(tools_dir / "foo_tools.py").write_text(_HEADER + _tool_cls("FooA", "foo_a") + _tool_cls("FooB", "foo_b"))
 		self.saved = CONFIG.addons.ai.extra_tools
-		patches = [
-			mock.patch.dict(os.environ, {"SECATOR_AI_TOOLS_DIRS": tools_dir}),
-			# Never write the user's config file from a test.
-			mock.patch.object(type(CONFIG), "save", return_value=True),
-		]
-		for patch in patches:
-			patch.start()
-			self.addCleanup(patch.stop)
+		# Never write the user's config file from a test.
+		patch = mock.patch.object(type(CONFIG), "save", return_value=True)
+		patch.start()
+		self.addCleanup(patch.stop)
 		_reset()
 
 	def tearDown(self):
 		CONFIG.set("addons.ai.extra_tools", list(self.saved or []))
 		_reset()
-		self.tmp.cleanup()
 
 	def _config_set(self, *args):
 		from click.testing import CliRunner
@@ -993,15 +996,7 @@ class TestOldStyleExternalTool(unittest.TestCase):
 	from the `action` dict, yields items without a context, and runs a task with run_task_from_tool."""
 
 	def setUp(self):
-		import os
-		import tempfile
-		tmp = tempfile.TemporaryDirectory()
-		self.addCleanup(tmp.cleanup)
-		with open(os.path.join(tmp.name, "legacy_tools.py"), "w") as f:
-			f.write(_OLD_STYLE_TOOLS)
-		patch = mock.patch.dict(os.environ, {"SECATOR_AI_TOOLS_DIRS": tmp.name})
-		patch.start()
-		self.addCleanup(patch.stop)
+		(_temp_templates(self) / "legacy_tools.py").write_text(_OLD_STYLE_TOOLS)
 		_reset()
 		self.addCleanup(_reset)
 		from secator.loader import discover_ai_tools

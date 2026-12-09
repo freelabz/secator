@@ -115,6 +115,22 @@ class BaseTool:
 	truncation_hint: str = ""   # how to get the rest of a result cut to the token budget
 	timeout: int = 0            # seconds a call may run before it is answered as timed out; 0: no limit
 	background = None           # whether a call runs as a background job unless it says; None: never
+	needs_store: bool = False   # keeps its data in a ToolStore: offered only when the run's query backend has one
+	stores: dict = {}           # query backend -> ToolStore class; each registered tool gets its own
+	# A tool from a tools folder: 1 = `run(action, ctx)` behind ExternalTool, auto-allowed; 2 = the built-in contract.
+	plugin_api: int = 1
+	modes: tuple = ()           # a tool from a tools folder: the modes it may be offered in; empty: all
+
+	def offered(self, context):
+		"""Whether a run with that context can use the tool: one that needs a store needs one for its backend."""
+		return not self.needs_store or _query_backend(context) in self.stores
+
+	def store(self, ctx):
+		"""The tool's store for the run's query backend."""
+		backend = _query_backend(ctx.context)
+		if backend not in self.stores:
+			raise ToolError(f"{self.name} is not available with the {backend!r} query backend.")
+		return self.stores[backend](ctx)
 
 	def permission(self, call):
 		"""What the permission engine checks for this call."""
@@ -152,9 +168,29 @@ class BaseTool:
 		"""Run the tool on an action dict (the entry point external code calls)."""
 		from secator.ai.tools.pipeline import dispatch
 		args = {k: v for k, v in action.items() if k not in ("action", "tool_call_id", "tool_call_name")}
-		builtin = TOOLS_BY_NAME.get(self.name) is self and not self.external
+		builtin = (TOOLS_BY_NAME.get(self.name) is self and not self.external) or self.plugin_api == 2
 		return dispatch(Call(self.name, args, id=action.get("tool_call_id") or ""), ctx,
 		                tool=self if builtin else ExternalTool(self))
+
+
+class ToolStore:
+	"""Where a tool with ``needs_store`` keeps its data, for one query backend.
+
+	A tool defines the methods its store has (a subclass of this class); a store implements them for
+	``backend``, a key of ``QueryEngine.BACKENDS``. Core and tools folders register stores with
+	``register_tool_store``: the last one registered for a (tool, backend) wins.
+	"""
+	tool: str = ""      # name of the tool it serves
+	backend: str = ""   # query backend it serves
+
+	def __init__(self, ctx):
+		self.ctx = ctx
+
+
+def _query_backend(context):
+	"""Name of the query backend a run with that context reads and writes."""
+	from secator.query import QueryEngine
+	return QueryEngine.resolve_backend_from_drivers((context or {}).get("drivers"))
 
 
 class ExternalTool(BaseTool):
@@ -276,6 +312,7 @@ def _add(tool):
 	tool.action = tool.action or tool.name
 	TOOLS.append(tool)
 	TOOLS_BY_NAME[tool.name] = TOOLS_BY_ACTION[tool.action] = tool
+	tool.stores = {}
 	if not tool.injected:
 		TOOL_SCHEMAS[tool.name] = tool.schema
 
@@ -283,7 +320,7 @@ def _add(tool):
 def lookup(name):
 	"""The registered tool of that name; an external one behind the plugin API it was written against."""
 	tool = TOOLS_BY_NAME.get(name)
-	return ExternalTool(tool) if tool is not None and tool.external else tool
+	return ExternalTool(tool) if tool is not None and tool.external and tool.plugin_api == 1 else tool
 
 
 def _spec_error(tool):
@@ -301,6 +338,8 @@ def _spec_error(tool):
 		return f"{name!r}: `schema` must be a non-empty dict"
 	if type(tool).run is BaseTool.run:
 		return f"{name!r}: defines no handler (override run(action, ctx))"
+	if tool.plugin_api not in (1, 2):
+		return f"{name!r}: unknown plugin_api {tool.plugin_api!r} (1 or 2)"
 	return None
 
 
@@ -316,8 +355,21 @@ def register_ai_tool(tool):
 		console.print(Warning(
 			message=f"Skipping external AI tool {tool.name!r}: action {tool.action!r} already registered."))
 		return None
-	# An external tool gets no permission rule of its own: what it runs through run_task_from_tool is checked.
+	# An external tool gets no permission rule of its own: what it runs through run_task_from_tool is checked, and a
+	# plugin_api 2 tool asks the user in its `preflight`.
 	tool.external = tool.auto_allow = True
 	_add(tool)
 	_warned.clear()
 	return tool
+
+
+def register_tool_store(store):
+	"""Register a ToolStore subclass for its tool and backend; returns it, or None with a warning when it is invalid."""
+	tool = TOOLS_BY_NAME.get(store.tool)
+	if tool is None or not tool.needs_store or not store.backend:
+		console.print(Warning(message=(
+			f"Skipping AI tool store {store.__name__}: it needs `tool` (a tool with a store, not {store.tool!r}) "
+			f"and a `backend`.")))
+		return None
+	tool.stores[store.backend] = store
+	return store

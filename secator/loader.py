@@ -30,17 +30,20 @@ def _file_has_exporter(path):
 
 
 def _file_has_ai_tool(path):
-	"""Check if a Python file defines an external AI tool (a BaseTool subclass).
+	"""Check if a Python file defines an external AI tool (a BaseTool subclass) or an AI tool store.
 
-	Cheap text gate first (no ``BaseTool`` reference → not a tool file, no parse), then an
+	Cheap text gate first (no ``BaseTool`` or ``Store`` reference → not a tool file, no parse), then an
 	AST walk over the file's classes: a class is a tool class when any of its bases is
 	``BaseTool`` (bare or dotted, in any position, e.g. ``class X(_Mixin, BaseTool)``) or a
 	class of the same file that is itself a tool class (e.g. ``class X(SharedBase)`` with
-	``class SharedBase(BaseTool)``). Nothing is imported or executed here.
+	``class SharedBase(BaseTool)``). In a file that imports from ``secator.ai.tools``, a class
+	whose base is named ``*Store`` (a ``ToolStore`` or a tool's store interface) counts too.
+	Nothing is imported or executed here.
 	"""
 	try:
 		text = path.read_text()
-		if 'BaseTool' not in text:
+		stores = 'secator.ai.tools' in text and 'Store' in text
+		if 'BaseTool' not in text and not stores:
 			return False
 		classes = [node for node in ast.walk(ast.parse(text)) if isinstance(node, ast.ClassDef)]
 	except Exception:
@@ -58,38 +61,12 @@ def _file_has_ai_tool(path):
 	while changed:  # fixpoint, so class order in the file does not matter
 		changed = False
 		for node in classes:
-			if node.name not in tool_classes and any(_base_name(b) in tool_classes for b in node.bases):
+			if node.name not in tool_classes and any(
+					_base_name(b) in tool_classes or (stores and (_base_name(b) or '').endswith('Store'))
+					for b in node.bases):
 				tool_classes.add(node.name)
 				changed = True
 	return len(tool_classes) > 1
-
-
-def _ai_tool_dirs():
-	"""Directories scanned for external AI tools.
-
-	Always the templates dir (parity with external tasks/drivers/exporters). A
-	colon-separated ``SECATOR_AI_TOOLS_DIRS`` env var adds more — the groundwork for an
-	operator (or an unpacked override bundle) to point secator at a directory of extra
-	tools without dropping them in the templates dir. Non-existent dirs are skipped.
-	"""
-	import os
-	dirs = []
-	if CONFIG.dirs.templates:
-		dirs.append(Path(CONFIG.dirs.templates))
-	for extra in (os.environ.get('SECATOR_AI_TOOLS_DIRS', '') or '').split(os.pathsep):
-		extra = extra.strip()
-		if extra:
-			dirs.append(Path(extra))
-	seen, out = set(), []
-	for d in dirs:
-		try:
-			rd = d.resolve()
-		except Exception:
-			continue
-		if rd not in seen and d.is_dir():
-			seen.add(rd)
-			out.append(d)
-	return out
 
 
 _warned_duplicate_names = set()
@@ -248,8 +225,8 @@ def discover_external_tasks():
 	prev_state = sys.dont_write_bytecode
 	sys.dont_write_bytecode = True
 	for path in CONFIG.dirs.templates.glob('**/*.py'):
-		if _file_has_hooks(path) or _file_has_exporter(path) or _file_has_ai_tool(path):
-			continue  # Skip driver/exporter/ai-tool files
+		if path.name.startswith('_') or _file_has_hooks(path) or _file_has_exporter(path) or _file_has_ai_tool(path):
+			continue  # Skip helper modules and driver/exporter/ai-tool files
 		try:
 			task_name = path.stem
 			module_name = f'secator.tasks.{task_name}'
@@ -414,8 +391,8 @@ def get_driver_hooks(name):
 def discover_ai_tools():
 	"""Find and register external AI tools (a ``*.py`` defining a BaseTool subclass).
 
-	Mirrors :func:`discover_external_tasks`: any file under an AI-tools dir (the templates
-	dir, plus ``SECATOR_AI_TOOLS_DIRS``) that defines a ``secator.ai.tools.BaseTool``
+	Mirrors :func:`discover_external_tasks`: any file under the templates dir (e.g.
+	``<templates>/ai/tools/``) that defines a ``secator.ai.tools.BaseTool``
 	subclass is imported and each subclass registered via ``register_ai_tool``, making the
 	tool callable by the AI agent with no core edit — the same drop-in model as custom
 	tasks. ``@cache`` → runs once. Fail-safe per file: a bad import, bad spec or invalid
@@ -423,7 +400,13 @@ def discover_ai_tools():
 
 	One file may define several tools. A ``BaseTool`` subclass with no ``name`` is treated
 	as an abstract helper (a base class sharing methods between the file's tools) and is
-	skipped silently; only named subclasses are registered.
+	skipped silently; only named subclasses are registered. A ``ToolStore`` subclass with a
+	``backend`` is registered with ``register_tool_store`` (it replaces the store core has
+	for the same tool and backend).
+
+	Files named ``_*.py`` are helper modules: never loaded as tools (nor as tasks), and
+	imported by the tool files with a relative import (``from ._common import x``). Tool
+	files load as modules of the ``secator.ai.tools_ext`` package, whose path is their dirs.
 
 	LOAD ORDER: tasks and external drivers/hooks are discovered FIRST, so a tool file can
 	reference custom tasks (:func:`get_task_class`) and custom hooks
@@ -438,50 +421,59 @@ def discover_ai_tools():
 	# get_driver_hooks). Both are @cache'd, so this is a no-op after the first call.
 	discover_tasks()
 	discover_external_drivers()
-	from secator.ai.tools import register_ai_tool
-	from secator.ai.tools.base import BaseTool
-	registered = []
-	seen_files = set()
+	import types
+	from secator.ai.tools import register_ai_tool, register_tool_store
+	from secator.ai.tools.base import BaseTool, ToolStore
+	registered, stores = [], []
 	prev_state = sys.dont_write_bytecode
 	sys.dont_write_bytecode = True
-	for base_dir in _ai_tool_dirs():
-		for path in base_dir.glob('**/*.py'):
-			rp = path.resolve()
-			if rp in seen_files or not _file_has_ai_tool(path):
+	templates = Path(CONFIG.dirs.templates)
+	package = sys.modules.setdefault('secator.ai.tools_ext', types.ModuleType('secator.ai.tools_ext'))
+	package.__path__ = list(dict.fromkeys(str(path.parent) for path in templates.glob('**/*.py')))
+	for path in templates.glob('**/*.py'):
+		if path.name.startswith('_') or not _file_has_ai_tool(path):
+			continue
+		try:
+			module_name = f'secator.ai.tools_ext.{path.stem}'
+			spec = importlib.util.spec_from_file_location(module_name, path)
+			if not spec:
+				console.print(f'[bold red]Could not load external AI tool {path.name}: invalid import spec.[/] ({path})')
 				continue
-			seen_files.add(rp)
-			try:
-				module_name = f'secator.ai.tools_ext.{path.stem}'
-				spec = importlib.util.spec_from_file_location(module_name, path)
-				if not spec:
-					console.print(f'[bold red]Could not load external AI tool {path.name}: invalid import spec.[/] ({path})')
-					continue
-				module = importlib.util.module_from_spec(spec)
-				sys.modules[module_name] = module
-				spec.loader.exec_module(module)
-				found = False
-				for attr_name in dir(module):
-					attr = getattr(module, attr_name)
-					if inspect.isclass(attr) and issubclass(attr, BaseTool) and attr is not BaseTool:
-						# Only register classes DEFINED in this file (not an imported BaseTool kin).
-						if getattr(attr, '__module__', '') != module_name:
-							continue
-						# A nameless subclass is an abstract helper (a shared base for the
-						# file's tools), not a tool: skip it quietly.
-						name = getattr(attr, 'name', '')
-						if not isinstance(name, str) or not name.strip():
-							debug(f'Skipping nameless BaseTool subclass {attr.__name__} (shared base, not a tool) ({path})', sub='loader')  # noqa: E501
-							continue
-						tool = register_ai_tool(attr)
-						if tool is not None:
-							registered.append(tool.name)
-							found = True
-							debug(f'[bold green]Successfully loaded external AI tool "{tool.name}"[/] ({path})', sub='loader')
-				if not found:
-					console.print(f'[bold orange1]Could not load external AI tool from {path.name}: no valid BaseTool subclass.[/] ({path})')  # noqa: E501
-			except Exception as e:
-				console.print(f'[bold red]Could not load external AI tool from {path.name}. Reason: {str(e)}.[/] ({path})')
+			module = importlib.util.module_from_spec(spec)
+			sys.modules[module_name] = module
+			spec.loader.exec_module(module)
+			found = False
+			for attr_name in dir(module):
+				attr = getattr(module, attr_name)
+				if getattr(attr, '__module__', '') == module_name and inspect.isclass(attr) and issubclass(
+						attr, ToolStore) and attr.backend:
+					stores.append(attr)   # registered once every tool is, whatever the file order
+					found = True
+				elif inspect.isclass(attr) and issubclass(attr, BaseTool) and attr is not BaseTool:
+					# Only register classes DEFINED in this file (not an imported BaseTool kin).
+					if getattr(attr, '__module__', '') != module_name:
+						continue
+					# A nameless subclass is an abstract helper (a shared base for the
+					# file's tools), not a tool: skip it quietly.
+					name = getattr(attr, 'name', '')
+					if not isinstance(name, str) or not name.strip():
+						debug(f'Skipping nameless BaseTool subclass {attr.__name__} (shared base, not a tool) ({path})', sub='loader')  # noqa: E501
+						continue
+					tool = register_ai_tool(attr)
+					if tool is not None:
+						registered.append(tool.name)
+						found = True
+						debug(f'[bold green]Successfully loaded external AI tool "{tool.name}"[/] ({path})', sub='loader')
+			if not found:
+				console.print(f'[bold orange1]Could not load external AI tool from {path.name}: no valid BaseTool or ToolStore subclass.[/] ({path})')  # noqa: E501
+		except Exception as e:
+			console.print(f'[bold red]Could not load external AI tool from {path.name}. Reason: {str(e)}.[/] ({path})')
 	sys.dont_write_bytecode = prev_state
+	for store in stores:
+		try:
+			register_tool_store(store)
+		except Exception as e:
+			console.print(f'[bold red]Could not register AI tool store {store.__name__}. Reason: {str(e)}.[/]')
 	return registered
 
 

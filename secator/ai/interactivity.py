@@ -8,7 +8,7 @@ from typing import Any
 
 from rich.markup import escape
 
-from secator.ai.guardrails.approvals import prompt as permission_menu, rules_for
+from secator.ai.guardrails.approvals import choices as approval_choices, prompt as permission_menu, rules_for
 from secator.ai.history import OUTPUT_TOKEN_RESERVATION, get_context_window
 from secator.ai.prompts import MODES, format_continue, normalize_mode
 from secator.ai.session import (  # noqa: F401
@@ -193,10 +193,11 @@ class Cli(Frontend):
 		              compact=bool(picked.get("compact")))
 
 	def _permission(self, prompt):
-		if prompt.ptype in ("stop_runner", "subagent"):  # one-shot yes / no: no rule to grant
-			from secator.rich import InteractiveMenu
-			labels = (["Stop it", "Deny (keep it running)"] if prompt.ptype == "stop_runner"
-			          else ["Allow for this subagent", "Deny (don't spawn it)"])
+		one_shot = {"stop_runner": ["Stop it", "Deny (keep it running)"],
+		            "subagent": ["Allow for this subagent", "Deny (don't spawn it)"]}
+		if prompt.ptype in one_shot or not approval_choices(self.run.permission_engine, prompt.ptype, prompt.value):
+			from secator.rich import InteractiveMenu   # one-shot yes / no (also a tool's own ask): no rule to grant
+			labels = one_shot.get(prompt.ptype, ["Allow", "Deny"])
 			picked = InteractiveMenu(
 				prompt.question, [{"label": label} for label in labels], description=prompt.command).show()
 			return "allow" if picked is not None and picked[0] == 0 else "deny"

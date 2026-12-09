@@ -189,6 +189,29 @@ register_ai_tool(LabelHost)
 - A tool is offered in a mode when the mode's `tools` patterns match it, or when the run names it
   in `extra_tools`.
 
+### A tools folder
+
+The templates dir (`~/.secator/templates`, e.g. `templates/ai/tools/`) is the tools folder, loaded
+once per process, after tasks and drivers. `addons.ai.extra_tools` (names or globs, e.g.
+`secator config set addons.ai.extra_tools "report_*"`) selects which of its tools are offered:
+
+- **A new tool**: a named `BaseTool` subclass. With the default `plugin_api = 1`, `run(action, ctx)`
+  gets the arguments as a dict and the tool is auto-allowed. With `plugin_api = 2` it has the
+  built-in contract: `preflight(call, ctx)` and `run(call, ctx)`, `urls()`, `display()`. Either
+  way the permission engine has no rule for it: it asks the user itself before any change, with
+  `secator.ai.tools.permissions.ask` (in `preflight` with `plugin_api = 2`, in `run` with 1). It is offered only when named in `extra_tools`, in its
+  `modes` (all when empty), unless a mode excludes it. A name already registered is refused: a
+  folder never replaces a tool.
+- **A store for a core tool**: a tool with `needs_store = True` keeps its data in a `ToolStore`
+  subclass (`tool`, `backend` a query backend name) and is offered only when the run's query
+  backend has one. A folder's store replaces the one core has for the same backend.
+- **Helper modules**: `_*.py` files are not loaded as tools or tasks; tool files import them with
+  `from ._helpers import x` (tool files are modules of the `secator.ai.tools_ext` package, shared by
+  every subdirectory: give helpers unique names).
+
+A folder runs with the rights of the process. Take the workspace and the user from `ctx.context`,
+never from the model's arguments. `tests/unit/test_ai_tools_folder.py` is a complete example.
+
 ## Writing a front end
 
 A front end is a subclass of `interactivity.Frontend`. It says what it is (`interactive`,

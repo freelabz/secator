@@ -50,8 +50,7 @@ class TestNonConfigEnvVars(unittest.TestCase):
 		return ' '.join(str(c.args[0]) for c in console.print.call_args_list if c.args)
 
 	def test_no_notice_for_known_direct_env_vars(self):
-		printed = self._notices({'SECATOR_AI_TOOLS_DIRS': '/tmp', 'SECATOR_AI_SANDBOX_MEMORY': '2g'})
-		self.assertNotIn('SECATOR_AI_TOOLS_DIRS', printed)
+		printed = self._notices({'SECATOR_AI_SANDBOX_MEMORY': '2g'})
 		self.assertNotIn('SECATOR_AI_SANDBOX_MEMORY', printed)
 
 	def test_unknown_key_still_reported(self):

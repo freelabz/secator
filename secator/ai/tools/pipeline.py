@@ -15,7 +15,7 @@ from secator.ai.history import MAX_ACTION_TOKENS, cap_message, truncate_to_token
 from secator.ai.interactivity import Aborted, UserInputTimeout
 from secator.ai.llm import UNNAMED_TOOL
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
-from secator.ai.tools.base import Call, Denial, ToolError, clip, lookup, result_context
+from secator.ai.tools.base import Call, Denial, ExternalTool, ToolError, clip, lookup, result_context
 from secator.ai.tools.permissions import UNANSWERED_ASK, Interjected, authorize
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, OutputType, Progress, Stat, State, Warning, INTERNAL_FIELDS
@@ -176,7 +176,7 @@ def _admit(tool_call, ctx, out):
 		yield incomplete("malformed", "empty arguments")
 		return None
 	debug(f"[tool_call] {name} id={call_id} args={args}", sub="llm")
-	args = _decrypt_dict(_coerce(args or {}, types, scalars=not tool.external), ctx.encryptor)
+	args = _decrypt_dict(_coerce(args or {}, types, scalars=not isinstance(tool, ExternalTool)), ctx.encryptor)
 	unresolved = find_placeholders(args)
 	if unresolved:
 		tokens = ", ".join(unresolved)
@@ -278,7 +278,7 @@ def _items(step, tool, call, ctx):
 		if isinstance(item, Ai) and item.ai_type == "permission":  # a prompt belongs to the conversation
 			return item
 		own = (item.get("_context") if isinstance(item, dict) else item._context) or {}
-		if not own and not tool.external:
+		if not own and not isinstance(tool, ExternalTool):
 			own = context
 		elif call.id and "tool_call_id" not in own:
 			own = {**own, "tool_call_id": call.id, "tool_call_name": call.name}

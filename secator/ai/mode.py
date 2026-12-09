@@ -84,8 +84,8 @@ def resolve_extra_tools(extra_tools=None):
 			if not matched:
 				_warn_once(("glob", entry), (
 					f"extra_tools pattern {entry!r} matches no loaded external AI tool; it adds nothing. "
-					f"Loaded external tools: {sorted(external) or 'none'}. Globs match external tools only (templates "
-					f"dir / SECATOR_AI_TOOLS_DIRS); add a built-in tool by its exact name."))
+					f"Loaded external tools: {sorted(external) or 'none'}. Globs match external tools only (the "
+					f"templates dir); add a built-in tool by its exact name."))
 		else:
 			unknown.append(entry)
 			matched = []
@@ -99,8 +99,10 @@ def resolve_extra_tools(extra_tools=None):
 	return names
 
 
-def build_tool_schemas(mode, is_subagent=False, backend=None, mode_is_auto=True, extra_tools=None):
-	"""Schemas offered to the model in a mode: the mode's tools plus extras, minus what the run withholds."""
+def build_tool_schemas(mode, is_subagent=False, backend=None, mode_is_auto=True, extra_tools=None, context=None):
+	"""Schemas offered to the model in a mode: the mode's tools plus extras, minus what the run withholds.
+
+	``context`` is the run's context: a tool that needs a store is offered only when its query backend has one."""
 	from secator.ai.tools.base import TOOLS
 	try:
 		from secator.loader import discover_ai_tools
@@ -121,7 +123,7 @@ def build_tool_schemas(mode, is_subagent=False, backend=None, mode_is_auto=True,
 		excluded.add("change_mode")
 	schemas = [
 		t.schema for t in TOOLS
-		if not t.injected and t.name not in excluded and (
+		if not t.injected and t.name not in excluded and t.offered(context) and (
 			tool_matches_mode(t.name, patterns, external=t.external)
-			or (t.name in extras and not mode_excludes_tool(t.name, patterns)))]
+			or (t.name in extras and not mode_excludes_tool(t.name, patterns) and lookup in (t.modes or (lookup,))))]
 	return schemas + backend.extra_tools()

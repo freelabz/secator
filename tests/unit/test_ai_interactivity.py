@@ -361,6 +361,7 @@ def test_cli_stopped_prompt_is_the_end_of_turn_menu(picked, answer):
 @pytest.mark.parametrize("ptype, labels", [
 	("stop_runner", ["Stop it", "Deny (keep it running)"]),
 	("subagent", ["Allow for this subagent", "Deny (don't spawn it)"]),
+	("pin_note", ["Allow", "Deny"]),   # a tool's own ask type
 ])
 @pytest.mark.parametrize("pick, answer", [((0, ""), "allow"), ((1, ""), "deny"), (None, "deny")])
 def test_cli_one_shot_permission_is_a_yes_or_no(menu, ptype, labels, pick, answer):

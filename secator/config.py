@@ -32,7 +32,6 @@ DATA_FOLDER = os.environ.get('SECATOR_DIRS_DATA') or str(Path.home() / '.secator
 # SECATOR_* environment variables that secator reads directly (os.environ), not through the config
 # model. apply_env_overrides skips them silently instead of reporting an unknown config key.
 NON_CONFIG_ENV_VARS = frozenset({
-	'SECATOR_AI_TOOLS_DIRS',  # extra AI tool directories (secator.loader)
 	'SECATOR_AI_SANDBOX_IMAGE',  # --isolated sandbox overrides (secator.ai.tools._sandbox)
 	'SECATOR_AI_SANDBOX_MEMORY',
 	'SECATOR_AI_SANDBOX_NETWORK',
@@ -485,7 +484,7 @@ class AiAddon(StrictModel):
 	intent_model: str = 'claude-haiku-4-5'
 	# Extra (non-core) AI tools ALWAYS added on top of a mode's baseline for every AI run,
 	# by tool name or fnmatch glob (e.g. `sysreptor_*`). A custom installation uses this to
-	# make its own tools (loaded from the templates dir / `SECATOR_AI_TOOLS_DIRS` / a bundle)
+	# make its own tools (loaded from the templates dir, e.g. `<templates>/ai/tools/`)
 	# part of the default set. Merged with (and deduplicated against) the run's `extra_tools`
 	# option. An exact name must resolve to a loaded, valid tool or the run errors; a glob
 	# expands to the matching EXTERNAL tools only (`*` = all of them) and only warns when it
