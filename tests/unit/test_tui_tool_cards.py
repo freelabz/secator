@@ -3,7 +3,8 @@
 ``web_search`` and ``fetch_url`` yield their own ``Ai`` display item (``ai_type`` = the tool
 name). The live view had a branch only for runner and finding tools, so these items reached
 the TUI and were dropped: the call left no trace until a resume replayed it. They now render
-as the same finished tool card the replay uses. External tools (loaded from a tools dir) only
+as the same finished tool card the replay uses, titled by the summary of their console card
+(what ran and what came back) and expanding to what the tool returned. External tools (loaded from a tools dir) only
 yield their results, so the pipeline yields that display item for them.
 """
 import asyncio
@@ -63,22 +64,34 @@ def test_web_search_call_renders_a_tool_card():
 	items = _tool_items("web_search", query="example cve poc", mode="exploit")
 	assert any(isinstance(i, Ai) and i.ai_type == "web_search" for i in items)
 	cards = asyncio.run(_render(items))
-	assert len(cards) == 1
-	name, title, done, args, result = cards[0]
-	assert name == "web_search" and done
-	assert title == "example cve poc" and result == "example cve poc"
-	assert args["count"] == 1 and args["results"][0]["url"] == "https://example.com/poc"
+	assert cards == [
+		("web_search", "example cve poc · 1 results via duckduckgo", True, {}, "PoC · https://example.com/poc")]
 
 
 def test_fetch_url_call_renders_a_tool_card():
 	items = _tool_items("fetch_url", url="https://example.com/")
 	cards = asyncio.run(_render(items))
-	assert len(cards) == 1
-	name, title, done, args, result = cards[0]
-	assert name == "fetch_url" and title == "fetch_url" and done
-	assert result == "Example Domain\nThis domain is for use in examples."
-	assert args["url"] == "https://example.com/" and args["title"] == "Example Domain"
-	assert "ai_query_result" not in args
+	assert cards == [("fetch_url", "https://example.com/ · 200 Example Domain", True, {},
+	                  "Example Domain\nThis domain is for use in examples.")]
+
+
+def test_plan_renders_a_tool_card():
+	# update_plan's item is a `plan`, not the tool's name: it used to leave no trace in the live view.
+	steps = [{"text": "Map hosts", "status": "done"}, {"text": "Probe web", "status": "in_progress"}]
+	items = _tool_items("update_plan", items=steps)
+	cards = asyncio.run(_render(items))
+	assert cards == [("plan", "Probe web · 1/2 done", True, {}, "done · Map hosts\nin_progress · Probe web")]
+
+
+def test_list_runners_and_note_render_tool_cards():
+	items = [
+		Ai(content="task history", ai_type="list_runners", extra_data={
+			"runners": [{"name": "nmap", "status": "SUCCESS"}], "count": 1}),
+		Ai(content="Note added to vulnerability XSS", ai_type="add_note", extra_data={"body": "Reflected in q"}),
+	]
+	assert asyncio.run(_render(items)) == [
+		("list_runners", "task history · 1 found", True, {}, "nmap · SUCCESS"),
+		("add_note", "Note added to vulnerability XSS", True, {}, "Reflected in q")]
 
 
 def test_items_tagged_with_another_tool_call_stay_hidden():

@@ -3,6 +3,7 @@ import re
 import shutil
 import time
 
+from collections import defaultdict
 from dataclasses import dataclass, field
 from io import StringIO
 from rich.panel import Panel
@@ -45,7 +46,9 @@ def _card(label, action, **kwargs):
 
 
 # ai_type -> how it renders. `action` makes it a one-line card; `finding` shows the finding's name
-# instead of the content; `style` colors the content. Unknown types render as `TYPE content`.
+# instead of the content, `field` that extra_data value; `style` colors the content; `opts=False` hides
+# the options; `result` is the summary after the card, formatted with extra_data. Unknown types render
+# as `TYPE content`.
 AI_TYPES = {
 	'prompt': {'label': '❯', 'color': 'red'},
 	'response': {'label': '🧠', 'color': 'white'},
@@ -58,18 +61,30 @@ AI_TYPES = {
 	'mark_vuln_exploited': _card('💥', 'Marked exploited', finding=True),
 	'mark_vuln_false_positive': _card('🟡', 'Marked false positive', finding=True),
 	'mark_vuln_exploit_failed': _card('🛡️', 'Marked exploit-failed', finding=True),
+	'mark_vuln_exploit_in_progress': _card('⚔️', 'Exploiting', finding=True),
+	'mark_vuln_fixed': _card('✅', 'Marked fixed', finding=True),
 	'update_finding': _card('✏️', 'Updated finding', finding=True),
+	'add_note': _card('📝', 'Note'),
+	'plan': _card('📋', 'Plan', result='{done}/{total} done'),
+	'list_runners': _card('📋', 'Runners', result='{count} found'),
+	'web_search': _card('🔎', 'Search', result='{count} results via {engine}'),
+	'fetch_url': _card('🌐', 'Fetch', field='url', result='{status} {title}'),
+	'permission': _card('🔐', 'Ask'),
+	'mode_changed': _card('↻', 'Mode'),
+	'model_changed': _card('↻', 'Model', result='from {from} ({reason})'),
+	'note': {'label': 'ℹ', 'color': 'gray42'},
 	'add_vuln_poc': _card('💥', 'Add vuln poc'),  # only in older transcripts
 	'shell_output': {'label': '◀', 'color': 'dim white'},
 	'query': _card('🟢', 'Query'),
 	'stopped': {'label': '🛑', 'color': 'orange3', 'action': 'Done'},
 	'follow_up': {'label': '[FOLLOW UP]', 'color': 'orange3'},  # only in older transcripts
 	'steer': {'label': '[STEER]', 'color': 'cyan'},
-	'background_job': {'label': '⏳', 'color': 'cyan'},
+	'background_job': _card('⏳', 'Background', field='description', result='{job_id} {status}'),
+	'subagent': _card('🤖', 'Subagent', field='subagent', opts=False),  # the card of a task with a `subagent`
 }
 
 # Types with no console rendering.
-HIDDEN_TYPES = ('token_usage', 'tool_result', 'usage')
+HIDDEN_TYPES = ('token_usage', 'tool_result', 'usage', 'pii_map', 'turn_completed')
 
 # extra_data keys shown in the header of a prompt or response, not as extra fields.
 USAGE_KEYS = ('iteration', 'max_iterations', 'tokens', 'cost', 'context_window', 'by_role', 'prompt_tokens',
@@ -110,7 +125,8 @@ class Ai(OutputType):
 	def __repr__(self) -> str:
 		if self.ai_type in HIDDEN_TYPES:
 			return ' '
-		cfg = AI_TYPES.get(self.ai_type, {'label': self.ai_type.upper(), 'color': 'white'})
+		kind = 'subagent' if self.extra_data.get('subagent') else self.ai_type
+		cfg = AI_TYPES.get(kind, {'label': self.ai_type.upper(), 'color': 'white'})
 		is_turn = self.ai_type in ('response', 'prompt')
 		header = self._header(cfg, is_turn)
 		if 'action' in cfg:
@@ -173,15 +189,20 @@ class Ai(OutputType):
 		finding = extra.get('finding')
 		if cfg.get('finding') and isinstance(finding, dict) and finding.get('name'):
 			content = _s(finding['name'])
+		elif extra.get(cfg.get('field')):
+			content = _s(str(extra[cfg['field']]))
 		if 'style' in cfg:
 			content = f'[{cfg["style"]}]{content}[/]'
 		targets = extra.get('targets')
 		if targets:
 			content += f' on [cyan]{targets[0]}[/]' if len(targets) == 1 else f' on {format_object(targets, "cyan")}'
-		if extra.get('opts'):
+		if extra.get('opts') and cfg.get('opts', True):
 			content += f' with opts{format_object(extra["opts"], "yellow")}'
 		line = f'{header}[bold blue]{cfg["action"]}[/]({content})'
-		if extra.get('results') is not None:
+		if 'result' in cfg:
+			summary = cfg['result'].format_map(defaultdict(str, extra)).strip()
+			line += f' -> [yellow]{_s(summary)}[/]' if summary else ''
+		elif extra.get('results') is not None:
 			line += f' -> [yellow]{_s(extra["results"])} results[/]'
 		if extra.get('limit') is not None:
 			line += f' ([dim yellow]limit: {_s(extra["limit"])}[/])'
