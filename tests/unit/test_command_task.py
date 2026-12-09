@@ -82,6 +82,7 @@ class TestCommandTask(unittest.TestCase):
 		runner.run()
 		self.assertEqual(runner.status, "FAILURE")
 		self.assertNotIn("from-input", runner.output)
+		self.assertFalse(runner.timed_out)
 
 	def test_is_a_command_subclass(self):
 		"""Sanity check on the inheritance the rest of the PR relies on."""

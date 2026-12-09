@@ -40,6 +40,7 @@ class command(Command):
 
 	def yielder(self):
 		if not self.cmd:
+			self.timed_out = False  # set by the base yielder, which this path skips
 			yield Error(message='No command to run: pass the shell command line with --command / -c')
 			return
 		yield from super().yielder()
