@@ -145,14 +145,33 @@ class TestReportListSqlite(ReportListAssertions, unittest.TestCase):
 		rows = [
 			# (table, id, workspace_id column, doc)
 			('tasks', 't1', WS_ID, {'name': 'alpha', 'has_parent': False, 'start_time': '2026-01-02T00:00:00',
-				'context': {'workspace_id': WS_ID, 'workspace_name': 'ws1'}}),
+				'context': {'task_id': 't1', 'workspace_id': WS_ID, 'workspace_name': 'ws1'}}),
 			('scans', 's1', 'ws2', {'name': 'beta', 'start_time': '2026-01-01T00:00:00',
-				'context': {'workspace_id': 'ws2', 'workspace_name': 'ws2'}}),
+				'context': {'scan_id': 's1', 'workspace_id': 'ws2', 'workspace_name': 'ws2'}}),
 			('tasks', 't2', WS_ID, {'name': 'child', 'has_parent': True, 'start_time': '2026-01-03T00:00:00',
-				'context': {'workspace_id': WS_ID, 'workspace_name': 'ws1'}}),
+				'context': {'task_id': 't2', 'workspace_id': WS_ID, 'workspace_name': 'ws1'}}),
 		]
 		for table, rid, ws, doc in rows:
 			conn.execute(f'INSERT INTO {table} (id, workspace_id, data) VALUES (?, ?, ?)', (rid, ws, json.dumps(doc)))
+		findings = [
+			('v1', WS_ID, 't1', 'critical', False),
+			('v2', WS_ID, 't1', 'high', False),
+			('v3', WS_ID, 't1', 'info', False),
+			('v4', WS_ID, 't1', 'low', True),
+			('v5', WS_ID, 't2', 'low', False),
+			('v6', 'ws2', 's1', 'medium', False),
+		]
+		for uuid, ws, runner_id, severity, is_false_positive in findings:
+			doc = {
+				'_uuid': uuid, '_type': 'vulnerability', 'severity': severity,
+				'is_false_positive': is_false_positive,
+				'_context': {'workspace_id': ws, 'task_id' if runner_id.startswith('t') else 'scan_id': runner_id},
+			}
+			conn.execute(
+				'INSERT INTO findings (uuid, type, workspace_id, is_false_positive, _tagged, data) '
+				'VALUES (?, ?, ?, ?, 0, ?)',
+				(uuid, 'vulnerability', ws, int(is_false_positive), json.dumps(doc)),
+			)
 		conn.commit()
 
 	def tearDown(self):
@@ -184,6 +203,61 @@ class TestReportListSqlite(ReportListAssertions, unittest.TestCase):
 		self.assertEqual(scans[0]['_workspace'], 'ws2')
 		self.assertEqual(b.list_runners(runner_type='bogus'), [])
 
+	def test_report_list_shows_scoped_vulnerability_counts(self):
+		result, out = _invoke(['--driver', 'sqlite'])
+		self.assertEqual(result.exit_code, 0, result.output)
+		self.assertIn('1C|1H', out)
+		self.assertNotIn('1L', out)
+		self.assertNotIn('1M', out)
+
+	def test_all_workspaces_shows_each_workspace_vulnerability_counts(self):
+		result, out = _invoke(['--driver', 'sqlite', '--all-workspaces'])
+		self.assertEqual(result.exit_code, 0, result.output)
+		self.assertIn('1C|1H', out)
+		self.assertIn('1M', out)
+
+	def test_vuln_counts_group_workflow_and_scan_with_shared_keys(self):
+		from secator.query.sqlite import SqliteBackend
+		conn = self.sqlite_mod.get_sqlite_conn()
+		conn.execute(
+			'INSERT INTO findings (uuid, type, workspace_id, is_false_positive, _tagged, data) '
+			'VALUES (?, ?, ?, 0, 0, ?)',
+			('v_shared', 'vulnerability', WS_ID, json.dumps({
+				'_uuid': 'v_shared', '_type': 'vulnerability', 'severity': 'high',
+				'is_false_positive': False,
+				'_context': {'workspace_id': WS_ID, 'task_id': 't1', 'workflow_id': 'w1'},
+			})),
+		)
+		conn.commit()
+		self.assertEqual(
+			SqliteBackend(WS_ID).vuln_counts_by_runner({'task': ['t1'], 'workflow': ['w1']}),
+			{
+				'task': {'t1': {'critical': 1, 'high': 2}},
+				'workflow': {'w1': {'high': 1}},
+			},
+		)
+		self.assertEqual(
+			SqliteBackend('ws2').vuln_counts_by_runner({'scan': ['s1']}),
+			{'scan': {'s1': {'medium': 1}}},
+		)
+
+	def test_failing_aggregation_renders_dash(self):
+		with mock.patch('secator.query.sqlite.SqliteBackend.vuln_counts_by_runner', return_value={}):
+			result, out = _invoke(['--driver', 'sqlite'])
+		self.assertEqual(result.exit_code, 0, result.output)
+		self.assertIn('alpha', out)
+		self.assertNotIn('1C|1H', out)
+
+	def test_partial_sqlite_failure_returns_empty_counts(self):
+		b = self._backend()
+		fake_conn = mock.Mock()
+		fake_conn.execute.return_value.fetchall.side_effect = [
+			[('t1', 'critical', 1)],
+			RuntimeError('sqlite error'),
+		]
+		with mock.patch.object(b, '_get_conn', return_value=fake_conn):
+			self.assertEqual(b.vuln_counts_by_runner({'task': ['t1'], 'scan': ['s1']}), {})
+
 
 class TestReportListMongoDB(ReportListAssertions, unittest.TestCase):
 	"""Mongo runner docs carry context.workspace_id and context.workspace_name."""
@@ -197,10 +271,19 @@ class TestReportListMongoDB(ReportListAssertions, unittest.TestCase):
 		client = mongomock.MongoClient()
 		client.main.tasks.insert_one({'name': 'alpha', 'has_parent': False, 'status': 'SUCCESS',
 			'start_time': datetime(2026, 1, 2),
-			'context': {'task_id': 't1', 'workspace_id': WS_ID, 'workspace_name': 'ws1'}})
+			'context': {'task_id': '64b000000000000000000001', 'workspace_id': WS_ID, 'workspace_name': 'ws1'}})
 		client.main.scans.insert_one({'name': 'beta', 'has_parent': False, 'status': 'SUCCESS',
 			'start_time': datetime(2026, 1, 1),
-			'context': {'scan_id': 's1', 'workspace_id': OTHER_WS_ID, 'workspace_name': 'ws2'}})
+			'context': {'scan_id': '64b000000000000000000002', 'workspace_id': OTHER_WS_ID, 'workspace_name': 'ws2'}})
+		client.main.findings.insert_many([
+			{'_type': 'vulnerability', 'severity': 'critical',
+				'_context': {'workspace_id': WS_ID, 'task_id': '64b000000000000000000001'}},
+			{'_type': 'vulnerability', 'severity': 'high',
+				'_context': {'workspace_id': WS_ID, 'task_id': '64b000000000000000000001', 'workflow_id': 'w1'}},
+			{'_type': 'vulnerability', 'severity': 'medium',
+				'_context': {'workspace_id': OTHER_WS_ID, 'scan_id': '64b000000000000000000002'}},
+		])
+		self.client = client
 		patcher = mock.patch('secator.query.mongodb.MongoDBBackend._get_client', return_value=client)
 		patcher.start()
 		self.addCleanup(patcher.stop)
@@ -208,6 +291,47 @@ class TestReportListMongoDB(ReportListAssertions, unittest.TestCase):
 	def _backend(self):
 		from secator.query.mongodb import MongoDBBackend
 		return MongoDBBackend('')
+
+	def test_report_list_aggregates_mongodb_vulnerability_counts(self):
+		result, out = _invoke(['--driver', 'mongodb'])
+		self.assertEqual(result.exit_code, 0, result.output)
+		self.assertIn('1C|1H', out)
+
+	def test_all_workspaces_shows_each_mongodb_vulnerability_count(self):
+		result, out = _invoke(['--driver', 'mongodb', '--all-workspaces'])
+		self.assertEqual(result.exit_code, 0, result.output)
+		self.assertIn('1C|1H', out)
+		self.assertIn('1M', out)
+
+	def test_mongodb_workflow_and_scan_grouping(self):
+		from secator.query.mongodb import MongoDBBackend
+		ws1_counts = MongoDBBackend(WS_ID).vuln_counts_by_runner({
+			'task': ['64b000000000000000000001'],
+			'workflow': ['w1'],
+		})
+		self.assertEqual(ws1_counts, {
+			'task': {'64b000000000000000000001': {'critical': 1, 'high': 1}},
+			'workflow': {'w1': {'high': 1}},
+		})
+		ws2_counts = MongoDBBackend(OTHER_WS_ID).vuln_counts_by_runner({
+			'scan': ['64b000000000000000000002'],
+		})
+		self.assertEqual(ws2_counts, {
+			'scan': {'64b000000000000000000002': {'medium': 1}},
+		})
+
+	def test_partial_mongodb_failure_returns_empty_counts(self):
+		b = self._backend()
+		fake_client = mock.Mock()
+		fake_client.main.findings.aggregate.side_effect = [
+			[{'_id': {'runner_id': '64b000000000000000000001', 'severity': 'critical'}, 'count': 1}],
+			RuntimeError('mongo boom'),
+		]
+		with mock.patch.object(b, '_get_client', return_value=fake_client):
+			self.assertEqual(
+				b.vuln_counts_by_runner({'task': ['64b000000000000000000001'], 'scan': ['s2']}),
+				{},
+			)
 
 
 class TestReportListApi(unittest.TestCase):
@@ -218,6 +342,8 @@ class TestReportListApi(unittest.TestCase):
 
 		def fake_request(method, endpoint, *a, **kw):
 			calls.append(endpoint)
+			if 'findings/_search' in endpoint:
+				return []
 			# Newest first, as a remote endpoint may return them.
 			return [
 				{'name': 'alpha', 'status': 'SUCCESS', '_type': 'task', '_id': 'x1',
@@ -237,7 +363,7 @@ class TestReportListApi(unittest.TestCase):
 		result, out, calls, resolve = self._invoke([])
 		self.assertEqual(result.exit_code, 0, result.output)
 		resolve.assert_called_once_with('ws1')
-		self.assertEqual(len(calls), 1)
+		self.assertEqual(len([call for call in calls if 'runners' in call]), 1)
 		self.assertIn(f'workspace_id={WS_ID}', calls[0])
 		self.assertIn('Current workspace: ws1', out)
 
@@ -249,6 +375,35 @@ class TestReportListApi(unittest.TestCase):
 		self.assertNotIn('workspace_name=', calls[0])
 		self.assertIn('Workspace', out)
 		self.assertIn('ws1', out)
+
+	def test_vulnerability_counts_use_resolved_workspace_id(self):
+		from secator.cli import cli
+		calls = []
+
+		def fake_request(method, endpoint, data=None):
+			calls.append((method, endpoint, data))
+			if 'runners' in endpoint:
+				return [{'name': 'alpha', 'status': 'SUCCESS', '_type': 'task', '_id': 't1',
+					'context': {'workspace_name': 'ws1'}}]
+			if 'findings/_search' in endpoint:
+				return [{'_id': 'v1', '_type': 'vulnerability', 'severity': 'high',
+					'_context': {'workspace_id': WS_ID, 'task_id': 't1'}}]
+			return []
+
+		resolve = mock.Mock(return_value=(WS_ID, 'ws1'))
+		with mock.patch.object(CONFIG.workspaces, 'current', 'ws1'):
+			with mock.patch('secator.query.api.ApiBackend._make_request', side_effect=fake_request):
+				with mock.patch('secator.hooks.api.resolve_workspace', resolve):
+					result = CliRunner().invoke(
+						cli, ['r', 'list', '--driver', 'api'], env={'COLUMNS': '400'})
+
+		out = ' '.join(_strip_ansi(result.output).split())
+		self.assertEqual(result.exit_code, 0, result.output)
+		self.assertIn('1H', out)
+		resolve.assert_called_once_with('ws1')
+		finding_queries = [data for _, endpoint, data in calls if 'findings/_search' in endpoint]
+		self.assertTrue(finding_queries)
+		self.assertIn(WS_ID, str(finding_queries[0]))
 
 	def test_most_recent_last_regardless_of_endpoint_order(self):
 		result, out, _, _ = self._invoke([])
@@ -275,6 +430,92 @@ class TestReportListApi(unittest.TestCase):
 		self.assertEqual(calls, [])
 		self.assertIn('not found', out)
 		self.assertIn('--all-workspaces', out)
+
+	def test_vulnerability_counts_use_one_paginated_search_for_all_runner_ids(self):
+		from secator.query.api import ApiBackend
+		findings = [
+			{'_id': 'v1', '_type': 'vulnerability', 'severity': 'critical',
+				'_context': {'workspace_id': WS_ID, 'task_id': 't1'}},
+			{'_id': 'v2', '_type': 'vulnerability', 'severity': 'high',
+				'_context': {'workspace_id': WS_ID, 'task_id': 't1', 'workflow_id': 'w1'}},
+			{'_id': 'v3', '_type': 'vulnerability', 'severity': 'low',
+				'_context': {'workspace_id': WS_ID, 'task_id': 't2'}},
+		]
+		calls = []
+
+		def fake_request(method, endpoint, data=None):
+			calls.append((method, endpoint, data))
+			if len(calls) == 1:
+				return {'items': findings}
+			return {'items': []}
+
+		with mock.patch.object(ApiBackend, '_search_all', side_effect=AssertionError('count path must stream')):
+			with mock.patch.object(ApiBackend, '_make_request', side_effect=fake_request):
+				counts = ApiBackend(WS_ID).vuln_counts_by_runner({
+					'task': ['t1', 't2'], 'workflow': ['w1'],
+				})
+
+		self.assertEqual(counts, {
+			'task': {'t1': {'critical': 1, 'high': 1}, 't2': {'low': 1}},
+			'workflow': {'w1': {'high': 1}},
+		})
+		self.assertEqual(len(calls), 2)  # one result page and one terminal empty page
+		self.assertIn('exclude_fields=', calls[0][1])
+		query = calls[0][2]
+		self.assertEqual(query['_type'], 'vulnerability')
+		self.assertEqual(query['$or'], [
+			{'_context.task_id': {'$in': ['t1', 't2']}},
+			{'_context.workflow_id': {'$in': ['w1']}},
+		])
+
+	def test_partial_api_failure_returns_empty_counts_and_unresolvable_all_workspaces_survives(self):
+		from secator.cli import cli
+		from secator.query.api import ApiBackend
+		calls = 0
+
+		def flaky_request(method, endpoint, data=None):
+			nonlocal calls
+			calls += 1
+			if calls == 1:
+				return {'items': [{'_id': 'v1', '_type': 'vulnerability', 'severity': 'critical',
+					'_context': {'workspace_id': WS_ID, 'task_id': 't1'}}]}
+			raise RuntimeError('api timeout on page 2')
+
+		with mock.patch.object(ApiBackend, '_make_request', side_effect=flaky_request):
+			self.assertEqual(ApiBackend(WS_ID).vuln_counts_by_runner({'task': ['t1']}), {})
+
+		def listing_request(method, endpoint, data=None):
+			if 'runners' in endpoint:
+				return [{'name': 'alpha', 'status': 'FAILURE', '_type': 'task', '_id': 't1',
+					'context': {'workspace_name': 'deleted-ws'}}]
+			raise RuntimeError('unknown workspace')
+
+		resolve = mock.Mock(side_effect=AssertionError('must not resolve_workspace on --all-workspaces'))
+		with mock.patch('secator.query.api.ApiBackend._make_request', side_effect=listing_request):
+			with mock.patch('secator.hooks.api.resolve_workspace', resolve):
+				res_all = CliRunner().invoke(
+					cli, ['r', 'list', '--driver', 'api', '--all-workspaces'], env={'COLUMNS': '400'})
+				res_filtered = CliRunner().invoke(
+					cli, ['r', 'list', '--driver', 'api', '--all-workspaces', '--status', 'SUCCESS'],
+					env={'COLUMNS': '400'})
+		self.assertEqual(res_all.exit_code, 0, res_all.output)
+		self.assertIn('alpha', res_all.output)
+		self.assertEqual(res_filtered.exit_code, 0, res_filtered.output)
+		self.assertNotIn('alpha', res_filtered.output)
+
+	def test_base_default_vuln_counts_on_json_backend(self):
+		from secator.query.json import JsonBackend
+		backend = JsonBackend('ws1')
+		batches = [
+			[
+				{'_type': 'vulnerability', 'severity': 'critical', '_context': {'task_id': 't1'}},
+				{'_type': 'vulnerability', 'severity': 'info', '_context': {'task_id': 't1'}},
+				{'_type': 'vulnerability', 'severity': 'high', '_context': {'task_id': 't1', 'scan_id': 's1'}},
+			],
+		]
+		with mock.patch.object(backend, 'iterate', return_value=iter(batches)):
+			counts = backend.vuln_counts_by_runner({'task': ['t1'], 'scan': ['s1']})
+		self.assertEqual(counts, {'task': {'t1': {'critical': 1, 'high': 1}}, 'scan': {'s1': {'high': 1}}})
 
 
 class TestSortRunnersChronologically(unittest.TestCase):
