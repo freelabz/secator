@@ -276,7 +276,7 @@ class RunShell(BaseTool):
 			# The command task is built directly, so its output is kept: its hooks are the ones of a
 			# task. No tty: a command that prompts (sudo) fails at once instead of hanging the run.
 			runner = CommandTask(
-				[exec_command], hooks=hooks.get(Task, {}), context=context,
+				[], command=exec_command, hooks=hooks.get(Task, {}), context=context,
 				**{**child_run_opts(ctx), "print_cmd": False, "dangerous": False, "env": {**_sanitized_env(), **_disabled_env()},
 				   "tty": False, "description": call.description})
 			ctx.record_runner(runner, context["task_id"])

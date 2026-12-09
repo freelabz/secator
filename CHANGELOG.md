@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.65.0](https://github.com/freelabz/secator/compare/v0.64.0...v0.65.0) (2026-12-08)
+
+
+### Features
+
+* **ai:** stamp when a vulnerability is verified or fixed ([#1893](https://github.com/freelabz/secator/issues/1893)) ([c201216](https://github.com/freelabz/secator/commit/c201216c7f66000e3c6369eec3f700fc3106449e))
+* **ai:** use findings attached to the user message ([#1897](https://github.com/freelabz/secator/issues/1897)) ([36691c9](https://github.com/freelabz/secator/commit/36691c923795cdf9d5dfd03fb0f8d4856bdc2f5b))
+
+
+### Bug Fixes
+
+* **ai:** exploit mode starts from the facts it is given and handles several vulnerabilities ([#1895](https://github.com/freelabz/secator/issues/1895)) ([a373edb](https://github.com/freelabz/secator/commit/a373edbe4b37ae17a4f508dc79824772ebe40f74))
+* **ai:** hide duplicate findings from query_workspace by default ([#1891](https://github.com/freelabz/secator/issues/1891)) ([dccb2a9](https://github.com/freelabz/secator/commit/dccb2a9032e4d0cc97778004d998832a006b56a6))
+
 ## [0.64.0](https://github.com/freelabz/secator/compare/v0.63.0...v0.64.0) (2026-12-07)
 
 
