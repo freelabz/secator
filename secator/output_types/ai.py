@@ -84,7 +84,7 @@ AI_TYPES = {
 }
 
 # Types with no console rendering.
-HIDDEN_TYPES = ('token_usage', 'tool_result', 'usage', 'pii_map', 'turn_completed')
+HIDDEN_TYPES = ('token_usage', 'tool_result', 'usage', 'pii_map', 'turn_completed', 'model_note')
 
 # extra_data keys shown in the header of a prompt or response, not as extra fields.
 USAGE_KEYS = ('iteration', 'max_iterations', 'tokens', 'cost', 'context_window', 'by_role', 'prompt_tokens',

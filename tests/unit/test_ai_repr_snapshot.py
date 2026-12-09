@@ -3,6 +3,7 @@
 Record again with `SECATOR_RECORD_AI_REPR=1` after an intended display change.
 """
 import copy
+import importlib.util
 import json
 import os
 import re
@@ -68,7 +69,7 @@ TOOLS_WITHOUT_OWN_TYPE = {
 # How the TUI handles the types outside its tables: drawn inline, or not drawn (prompts and bookkeeping).
 TUI_OTHER_TYPES = {
 	'prompt', 'steer', 'response', 'background_job', 'task', 'workflow', 'scan', 'query', 'shell', 'shell_output',
-	'tool_result', 'token_usage', 'stopped', 'permission', 'usage', 'pii_map', 'turn_completed'}
+	'tool_result', 'token_usage', 'stopped', 'permission', 'usage', 'pii_map', 'turn_completed', 'model_note'}
 
 
 def forget_rendered_styles():
@@ -106,6 +107,7 @@ def yielded_ai_types():
 
 class TestAiReprSnapshot(unittest.TestCase):
 
+	@unittest.skipUnless(importlib.util.find_spec('textual'), 'the TUI needs the ai extra')
 	def test_every_yielded_ai_type_has_a_renderer(self):
 		"""A new tool or item type fails here until the console and the TUI render it (or hide it on purpose)."""
 		from secator.output_types.ai import AI_TYPES as CONSOLE, HIDDEN_TYPES
