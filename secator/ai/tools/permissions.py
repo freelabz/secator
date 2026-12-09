@@ -2,6 +2,7 @@
 from secator.ai.guardrails.engine import CHECK_FAULTS
 from secator.ai.interactivity import Prompt
 from secator.ai.tools.base import Denial, lookup
+from secator.ai.tools.shell import _scrub_secrets
 
 UNANSWERED_ASK = "needs user approval, but no user can answer in this non-interactive run"
 _MAX_ASK_ROUNDS = 5
@@ -44,8 +45,8 @@ def _denial_text(verdict, after_prompt=False):
 
 def ask(ctx, question, permission_type, value, deny_message, command=""):
 	"""Put one approval to the front end; generator returning a ``Denial`` or None. Only "allow" approves."""
-	answer = yield from ctx.backend.ask(Prompt(
-		"permission", question, ["allow", "allow_all", "deny"], ptype=permission_type, value=value, command=command))
+	answer = yield from ctx.backend.ask(Prompt("permission", question, ["allow", "allow_all", "deny"],
+	                                           ptype=permission_type, value=value, command=_scrub_secrets(command)))
 	if answer is not None and answer.steers:
 		raise Interjected(answer.steers)
 	if not ctx.backend.interactive:
