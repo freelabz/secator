@@ -9,9 +9,9 @@ from unittest import mock
 import pytest
 
 from secator.ai import agent as agent_module, interactivity
-from secator.ai.agent import CEILING, LIMITS, NUDGE, Agent, Budget, Run, State
+from secator.ai.agent import CEILING, LIMITS, MOVED, NUDGE, Agent, Budget, Run, State
 from secator.ai.guardrails import PermissionEngine
-from secator.ai.history import STEER_PREFIX, ChatHistory
+from secator.ai.history import STEER_PREFIX, ChatHistory, classify_user_message
 from secator.ai.interactivity import Aborted, Answer, Frontend, Remote, Steer, UserInputTimeout
 from secator.ai.llm import Reply
 from secator.ai.mode import detect_mode, fast_detect_mode
@@ -529,6 +529,23 @@ class TestStart:
 		assert detect.called is detected
 		assert run.mode == ('scan' if detected else 'chat')
 		assert notices(frontend.said) == ([('Info', 'Detected intent: scan (fast-path)')] if detected else [])
+
+	@pytest.mark.parametrize('host, told', [('other', True), ('here', False), ('', False)])
+	def test_model_is_told_once_when_the_conversation_last_ran_on_another_machine(
+			self, tmp_path, monkeypatch, host, told):
+		monkeypatch.setattr(interactivity, 'load', lambda *args, **kwargs: stored('first', host=host))
+		run = make_run(tmp_path, Script(persistent=True), prompt='go on', context={'host': 'here'})
+		agent = Agent(run)
+		step(agent, State.START)
+		step(agent, State.PREPARE)
+		step(agent, State.PREPARE)
+		notes = [d for d in run.get_query_engine().docs if d['ai_type'] == 'model_note']
+		assert [m['content'] for m in run.history.messages if MOVED in m.get('content', '')] == (
+			[notes[0]['message']['content']] if told else [])
+		assert len(notes) == int(told)
+		if told:
+			assert classify_user_message(notes[0]['message']['content'])[0] == 'internal'
+			assert users(run)[-1] == 'go on'  # the request stays the newest message
 
 
 class TestResume:

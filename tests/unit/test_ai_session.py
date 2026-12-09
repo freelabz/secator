@@ -565,6 +565,18 @@ class TestLoadState(unittest.TestCase):
 		session = _load([_assistant(1, "x", mode="chat", _context={"ai_mode_is_auto": False}), _user(2, "more")])
 		self.assertTrue(session.pinned)
 
+	def test_host_is_the_one_of_the_newest_reply(self):
+		session = _load([_assistant(1, "x", _context={"host": "a"}), _assistant(2, "y", _context={"host": "b"}),
+		                 _user(3, "more", _context={"host": "c"})])  # a run that ended before it got a reply
+		self.assertEqual(session.host, "b")
+		self.assertEqual(_load([_user(1, "hi")]).host, "")
+
+	def test_model_note_is_a_turn_of_the_model_no_query_reads(self):
+		note = _doc("model_note", 3, content="note", message={"role": "user", "content": "note"})
+		self.assertEqual(_contents(_load([_user(1, "hi"), _assistant(2, "ok"), note])), ["hi", "ok", "note"])
+		self.assertTrue(is_internal_doc(note))
+		self.assertEqual(FakeStore([note]).search({}), [])
+
 	def test_approvals_are_the_allowed_permission_prompts(self):
 		def permission(timestamp, value, status="answered", answer=None, permission_type="shell"):
 			return _doc("permission", timestamp, content=f"Allow {value}?", status=status, answer=answer,

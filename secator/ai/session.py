@@ -37,6 +37,7 @@ class Session:
 	approvals: list = field(default_factory=list)   # (permission type, value, answer) the user allowed
 	lost_jobs: list = field(default_factory=list)   # records of background jobs whose end no run recorded
 	answer: str = ''          # answer given to the last prompt after its run ended: the last user turn, not stored yet
+	host: str = ''            # the machine the model last answered on
 
 
 # --- saving -------------------------------------------------------------------------------------------------
@@ -245,6 +246,9 @@ def load(session_id, engine, encryptor=NullEncryptor(), celery_id='', saved=None
 	pin = next((d["_context"]["ai_mode_is_auto"] for d in reversed(docs)
 	            if "ai_mode_is_auto" in (d.get("_context") or {})), True)
 	session.pinned = pin is False
+	# The machine the model last answered on: a run that ended before its first reply has not told it of a move.
+	session.host = next((d["_context"]["host"] for d in reversed(docs)
+	                     if d.get("ai_type") == "response" and (d.get("_context") or {}).get("host")), '')
 	modes = (normalize_mode(d.get("mode") if d.get("ai_type") == "response" else d.get("content"))
 	         for d in reversed(docs) if d.get("ai_type") in ("response", "mode_changed"))
 	session.mode = next((mode for mode in modes if mode in MODES), '')

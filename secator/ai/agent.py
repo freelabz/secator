@@ -39,6 +39,8 @@ RATE_LIMIT_MAX_WAIT = 120
 # Growth of the history after a failed summary before compaction is tried again on its own.
 RECOMPACT_GROWTH = 1.1
 NUDGE = "Continue: make the tool calls you announced now, or call `stop` if you are done or need the user's input."
+MOVED = ("This conversation was restarted on another machine. All previous local data, git clones, files written, "
+         "etc... are lost and should be re-constructed, preferably with as few steps as possible.")
 # Reply.stop of a call that cannot be made again -> the errors that say so
 FAILURES = {
 	"auth": ("{error}", 'Please set a valid API key with `secator config set addons.ai.api_key <KEY>`'),
@@ -116,6 +118,7 @@ class Run(ActionContext):
 	compact: bool = False         # the user asked for a compaction
 	compact_failed: int = 0       # tokens of the history when its summary last failed
 	resumed: bool = False         # the conversation was read back from the store
+	moved: bool = False           # it last ran on another machine: the model is told its local files are gone
 	announced: bool = False
 	progress: int = 0             # tool calls run so far
 	last_answer: tuple = ("", -1)   # the last answer and the progress it was given at
@@ -231,6 +234,7 @@ class Agent:
 			ctx.mode = session.mode
 			ctx.mode_is_auto = ctx.context["ai_mode_is_auto"] = not session.pinned
 		ctx.jobs.lose(session.lost_jobs, ctx)
+		ctx.moved = bool(session.host) and session.host != ctx.context.get("host")
 
 	def _resume(self):
 		"""Start from a saved local session the user picks; the next message is asked for."""
@@ -312,6 +316,12 @@ class Agent:
 			yield Info(message=f"Reached max iterations ({ctx.budget.used}/{ctx.budget.limit})")
 			return State.SETTLE
 		ctx.budget.used += 1
+		if ctx.moved:  # told once, before the request of the run's first model call (it stays the newest message)
+			ctx.moved = False
+			note, messages = {"role": "user", "content": ctx.encryptor.encrypt(
+				format_continue(ctx.budget.used, ctx.budget.limit, MOVED))}, ctx.history.messages
+			messages.insert(len(messages) - (messages[-1]["role"] == "user"), note)
+			ctx.emit(Ai(content=MOVED, ai_type="model_note", message=dict(note)))  # stored for the model only
 		yield from self._compact(force=ctx.compact)
 		ctx.compact = False
 		if ctx.subagent:
