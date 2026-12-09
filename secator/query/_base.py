@@ -12,11 +12,11 @@ from secator.utils import debug
 
 
 # Internal `ai` docs that hold bookkeeping, not results: the sensitive-data placeholder map
-# (placeholder -> real value). They are stored like any result (so a resumed run can restore
-# them) but must never be read back by a normal query — the AI's query tools feed results to
-# the model, and listings/reports would show raw values. Only an explicit
-# ``include_internal=True`` read (the restore itself) reaches them.
-INTERNAL_AI_TYPES = ('pii_map',)
+# (placeholder -> real value) and the notes only the model reads (``model_note``). They are
+# stored like any result (so a resumed run can restore them) but must never be read back by a
+# normal query — the AI's query tools feed results to the model, and listings/reports would
+# show raw values. Only an explicit ``include_internal=True`` read (the restore itself) reaches them.
+INTERNAL_AI_TYPES = ('pii_map', 'model_note')
 
 # Operators whose operand is a field VALUE (so a datetime field's operand is a date).
 _VALUE_OPS = ('$eq', '$ne', '$gt', '$gte', '$lt', '$lte', '$in', '$nin')

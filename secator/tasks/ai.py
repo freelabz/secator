@@ -1,4 +1,5 @@
 """The `ai` task: its options, and the wiring of a run for the agent."""
+import socket
 import sys
 from functools import partial
 from pathlib import Path
@@ -261,7 +262,7 @@ class ai(PythonRunner):
 		session_name = self.run_opts.get("session_name") or ""
 		session_id = ((self.run_opts.get("context") or {}).get("session_id") or context.get("session_id")
 		              or session_name or str(self.id))
-		context.update(ai_model=opt("model"), ai_mode_is_auto=auto, session_id=session_id)
+		context.update(ai_model=opt("model"), ai_mode_is_auto=auto, session_id=session_id, host=socket.gethostname())
 		if includes:
 			context["ai_context_includes"] = includes  # inherited by the subagents of this run
 		frontend = create_frontend(kind, timeout=config.user_response_timeout)
