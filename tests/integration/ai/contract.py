@@ -9,7 +9,6 @@ import json
 import os
 import platform
 import re
-import socket
 import threading
 import time
 from pathlib import Path
@@ -45,7 +44,6 @@ FINDING_FIELDS = (
 )
 
 LONG_TEXT, LONG_HEAD, LONG_TAIL = 1500, 400, 200
-HOSTNAME = socket.gethostname()
 
 _SUBS = [
 	(re.compile(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b'), '<UUID>'),
@@ -92,9 +90,9 @@ class Normalizer:
 		return value
 
 	def deep(self, value):
-		if isinstance(value, dict):  # the machine a run stamps in its context is not part of the contract
+		if isinstance(value, dict):
 			return {self.text(k): '<str>' if k in WORDED_DURATIONS and v else self.deep(v)
-			        for k, v in sorted(value.items(), key=lambda kv: str(kv[0])) if (k, v) != ('host', HOSTNAME)}
+			        for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
 		if isinstance(value, (list, tuple)):
 			return [self.deep(v) for v in value]
 		if isinstance(value, (int, float)) and not isinstance(value, bool) and 1.6e9 < value < 2e9:
