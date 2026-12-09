@@ -49,7 +49,7 @@ class TestToolSchemas(unittest.TestCase):
 		            "run_subagent", "add_finding", "mark_vuln_exploited", "mark_vuln_false_positive",
 		            "mark_vuln_fixed", "mark_vuln_exploit_failed", "update_finding", "add_note", "change_mode",
 		            "get_runner", "stop_runner", "check_background_jobs", "cancel_background_job",
-		            "mark_vuln_exploit_in_progress"}
+		            "mark_vuln_exploit_in_progress", "report"}
 		self.assertEqual(set(TOOL_SCHEMAS.keys()), expected)
 
 	def test_tool_schemas_openai_format(self):
@@ -156,10 +156,12 @@ class TestBuildToolSchemas(unittest.TestCase):
 
 	def test_scan_mode_returns_all_tools(self):
 		from secator.ai.tools import build_tool_schemas, TOOL_SCHEMAS
-		schemas = build_tool_schemas("scan", backend=Frontend())
+		schemas = build_tool_schemas("scan", backend=Frontend(), context={"drivers": ["api"]})
 		self.assertEqual(len(schemas), len(TOOL_SCHEMAS) + 1)
 		names = {s["function"]["name"] for s in schemas}
 		self.assertEqual(names, set(TOOL_SCHEMAS.keys()) | {"stop"})  # `stop` comes from the front end
+		# `report` needs a report store: not offered when the run's backend has none
+		self.assertNotIn("report", {s["function"]["name"] for s in build_tool_schemas("scan", backend=Frontend())})
 
 	def test_chat_mode_excludes_task_and_workflow(self):
 		from secator.ai.tools import build_tool_schemas

@@ -418,7 +418,7 @@ class TestInterjected:
 class TestSegments:
 
 	def test_only_the_tools_that_change_the_run_end_a_segment(self):
-		assert {tool.name for tool in base.TOOLS if tool.ends_segment} == {'change_mode', 'stop'}
+		assert {tool.name for tool in base.TOOLS if tool.ends_segment} == {'change_mode', 'stop', 'report'}
 
 	def test_calls_after_a_segment_end_are_admitted_once_it_ran(self, register):
 		register(Echo)

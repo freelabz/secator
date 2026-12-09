@@ -59,6 +59,7 @@ AI_TYPES = {
 	'mark_vuln_false_positive': _card('🟡', 'Marked false positive', finding=True),
 	'mark_vuln_exploit_failed': _card('🛡️', 'Marked exploit-failed', finding=True),
 	'update_finding': _card('✏️', 'Updated finding', finding=True),
+	'report': _card('📄', 'Report'),
 	'add_vuln_poc': _card('💥', 'Add vuln poc'),  # only in older transcripts
 	'shell_output': {'label': '◀', 'color': 'dim white'},
 	'query': _card('🟢', 'Query'),

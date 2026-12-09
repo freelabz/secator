@@ -14,12 +14,14 @@ from secator.ai.tools.web import FetchUrl
 from secator.ai.tools.search import WebSearch
 from secator.ai.tools.session import UpdatePlan, ChangeMode, Stop, STOP_TOOL_SCHEMA_SIMPLE  # noqa: F401
 from secator.ai.tools.jobs import CheckBackgroundJobs, CancelBackgroundJob
+from secator.ai.tools.reports import ApiReportStore, Report
 
 for _tool in (
 		RunTask, RunSubagent, RunWorkflow, RunShell, QueryWorkspace, AddFinding, MarkVulnExploited,
 		MarkVulnFalsePositive, MarkVulnFixed, MarkVulnExploitFailed, MarkVulnExploitInProgress, UpdateFinding, AddNote,
-		FetchUrl, UpdatePlan, WebSearch, ListRunners, GetRunner, StopRunner, ChangeMode, CheckBackgroundJobs,
+		Report, FetchUrl, UpdatePlan, WebSearch, ListRunners, GetRunner, StopRunner, ChangeMode, CheckBackgroundJobs,
 		CancelBackgroundJob, Stop):
 	_add(_tool())
+register_tool_store(ApiReportStore)
 
 STOP_TOOL_SCHEMA = Stop.schema
