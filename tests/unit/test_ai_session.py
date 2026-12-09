@@ -565,9 +565,9 @@ class TestLoadState(unittest.TestCase):
 		session = _load([_assistant(1, "x", mode="chat", _context={"ai_mode_is_auto": False}), _user(2, "more")])
 		self.assertTrue(session.pinned)
 
-	def test_host_is_read_from_the_newest_doc_that_has_one(self):
+	def test_host_is_the_one_of_the_newest_reply(self):
 		session = _load([_assistant(1, "x", _context={"host": "a"}), _assistant(2, "y", _context={"host": "b"}),
-		                 _user(3, "more")])
+		                 _user(3, "more", _context={"host": "c"})])  # a run that ended before it got a reply
 		self.assertEqual(session.host, "b")
 		self.assertEqual(_load([_user(1, "hi")]).host, "")
 

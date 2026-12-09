@@ -316,10 +316,12 @@ class Agent:
 			yield Info(message=f"Reached max iterations ({ctx.budget.used}/{ctx.budget.limit})")
 			return State.SETTLE
 		ctx.budget.used += 1
-		if ctx.moved:  # told once, before the first model call of this run; stored for the model only
+		if ctx.moved:  # told once, before the request of the run's first model call (it stays the newest message)
 			ctx.moved = False
-			ctx.history.add_user(ctx.encryptor.encrypt(format_continue(ctx.budget.used, ctx.budget.limit, MOVED)))
-			ctx.emit(Ai(content=MOVED, ai_type="model_note", message=dict(ctx.history.messages[-1])))
+			note, messages = {"role": "user", "content": ctx.encryptor.encrypt(
+				format_continue(ctx.budget.used, ctx.budget.limit, MOVED))}, ctx.history.messages
+			messages.insert(len(messages) - (messages[-1]["role"] == "user"), note)
+			ctx.emit(Ai(content=MOVED, ai_type="model_note", message=dict(note)))  # stored for the model only
 		yield from self._compact(force=ctx.compact)
 		ctx.compact = False
 		if ctx.subagent:

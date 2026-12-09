@@ -545,7 +545,7 @@ class TestStart:
 		assert len(notes) == int(told)
 		if told:
 			assert classify_user_message(notes[0]['message']['content'])[0] == 'internal'
-			assert users(run)[-2] == 'go on'
+			assert users(run)[-1] == 'go on'  # the request stays the newest message
 
 
 class TestResume:
