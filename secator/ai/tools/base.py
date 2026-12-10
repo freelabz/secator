@@ -143,6 +143,10 @@ class BaseTool:
 		"""Checks and asks before the batch runs (a function or a generator of items): a ``Denial``, True or None."""
 		return None
 
+	def reserve(self, call, ctx):
+		"""Before a call starts as a background job, on the batch's thread: count it against the run's caps;
+		raises ``ToolError`` past one."""
+
 	def run(self, call, ctx):
 		"""Generator of the call's items; raises ``ToolError`` on failure."""
 		raise NotImplementedError(f"AI tool {self.name!r} defines no handler")
