@@ -92,6 +92,11 @@ class TestEncryptAfterEscapes(unittest.TestCase):
 				self.assertIn("\\n", out)
 		# ``\\n`` is a backslash then the letter n: it stays inside the value.
 		self._check("password=ab\\ncd next", "ab\\\\ncd", "password")
+		# ... also when it opens the value: the leading pair is one escape, not a line break.
+		for raw, kind in (("password=\\nS3cur3Value", "password"), ("password=\\rS3cur3Value", "password"),
+		                  ("api_key: \\nS3cur3Value", "secret")):
+			with self.subTest(raw=raw):
+				self._check(raw, "\\\\" + raw[-12:], kind)
 
 	def test_raw_text_keeps_a_backslash_n_inside_the_value(self):
 		# Text that is not serialized (a user message): a backslash then n is part of the secret.

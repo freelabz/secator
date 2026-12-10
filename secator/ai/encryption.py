@@ -36,18 +36,19 @@ def _kv_pattern(keys: str, eq_only_keys: Optional[str] = None, serialized: bool 
 
 	In ``serialized`` (JSON) text an unquoted value also ends at an escaped line break (``\\n``, not ``\\\\n``):
 	elsewhere a backslash then ``n`` is part of the value."""
-	stop, rest = (r"(?!\\[nr])", r"(?:\\\\|\\(?![nr])|[^\s\"'&;<>\\])") if serialized else ("", r"[^\s\"'&;<>]")
+	# A serialized backslash pair is consumed as one escape, so ``\\n`` never reads as a line break.
+	rest = r"(?:\\\\|\\(?![nr])|[^\s\"'&;<>\\])" if serialized else r"[^\s\"'&;<>]"
 
 	def _eq(a, b, c, d):
 		# key=value (query strings, env files, CLI flags); `==` is a comparison, not a value
 		return (r"[ \t]*=(?!=)[ \t]*(?:" + _KV_QUOTED.format(a, b, d)
-			+ r"|(?P<" + c + r">" + stop + r"[^\s\"'&;,<>=]" + rest + r"*))")
+			+ r"|(?P<" + c + r">" + rest.replace("<>", ",<>=") + rest + r"*))")
 	body = (
 		keys + r"(?:" + _eq("v1", "v2", "v3", "v10")
 		# key: value / "key": "value" (JSON, YAML, headers, tool output like `login: x password: y`).
 		# A bare 12-hex value is a bracket-stripped placeholder hash, never re-encrypted.
 		+ r"|(?:\\?[\"'])?[ \t]*:[ \t]*(?:" + _KV_QUOTED.format("v4", "v5", "v11")
-		+ r"|(?![0-9a-f]{12}(?![0-9A-Za-z]))(?P<v6>" + stop + rest.replace("<>", ",<>") + r"+))"
+		+ r"|(?![0-9a-f]{12}(?![0-9A-Za-z]))(?P<v6>" + rest.replace("<>", ",<>") + r"+))"
 		r")"
 	)
 	if eq_only_keys:
