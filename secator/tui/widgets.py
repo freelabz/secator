@@ -695,12 +695,24 @@ def _tool_result_text(result) -> "tuple[str, bool, int | None]":
 _RESULTS_RE = re.compile(r'"count":(\d+),"results":\[')
 
 
-def query_results(result) -> "Text | None":
+def _restore(value, decrypt):
+	"""``value`` with ``decrypt`` applied to each of its strings, keys and nested containers included."""
+	if isinstance(value, str):
+		return decrypt(value)
+	if isinstance(value, dict):
+		return {_restore(k, decrypt): _restore(v, decrypt) for k, v in value.items()}
+	if isinstance(value, list):
+		return [_restore(v, decrypt) for v in value]
+	return value
+
+
+def query_results(result, decrypt=None) -> "Text | None":
 	"""A query's results as the console prints them (a compact JSON line for an item that is not a finding), then
 	how many the model did not get; None for a result without results.
 
 	A result cut to fit the model's context (or a saved message) is no longer valid JSON: its results are read one
-	at a time, up to the cut.
+	at a time, up to the cut. ``decrypt`` restores the real values of each item once it is decoded: a value can
+	hold a quote or a backslash, which would break the JSON text.
 	"""
 	text = result if isinstance(result, str) else ""
 	m = _RESULTS_RE.search(text)
@@ -710,13 +722,14 @@ def query_results(result) -> "Text | None":
 	try:
 		while text[pos] != "]":
 			item, pos = decoder.raw_decode(text, pos)
+			item = _restore(item, decrypt) if decrypt else item
 			finding = rehydrate(item) if isinstance(item, dict) else None
 			rows.append(finding_text(finding, item) if finding else Text(json.dumps(item, ensure_ascii=False, default=str)))
 			if text[pos] == ",":
 				pos += 1
 	except (ValueError, IndexError):   # the cut
 		pass
-	if not rows:
+	if not rows and not count:
 		return None
 	if count > len(rows):
 		rows.append(Text(f"+{count - len(rows)} more", style="#6b7187"))
@@ -728,7 +741,7 @@ class ToolCallPanel(RunnerPanel):
 	live runner cards, whose box shows the call's arguments and its result (linked by the
 	tool_call id). Built from the history alone, so it works for any saved session."""
 
-	def __init__(self, name: str, args=None, result=None):
+	def __init__(self, name: str, args=None, result=None, decrypt=None):
 		args = args if isinstance(args, dict) else {}
 		kind = _TOOL_KINDS.get(name, "tool")
 		desc = str(args.get("description") or "")
@@ -742,14 +755,14 @@ class ToolCallPanel(RunnerPanel):
 			config_name = str(args.get("name") or "") or None
 		else:
 			config_name = name
-		text, failed, count = _tool_result_text(result)
+		text, failed, count = _tool_result_text(decrypt(result) if decrypt and isinstance(result, str) else result)
 		super().__init__(kind, desc or name, command=command, config_name=config_name,
 		                 result_count=count if kind == "query" else None)
 		self.tool_name = name
 		skip = {"description"} | ({"command"} if kind == "shell" else set()) | ({"query"} if kind == "query" else set())
 		self._args = {k: v for k, v in args.items() if k not in skip}
 		self._result_text = text
-		self._results = query_results(result) if kind == "query" else None
+		self._results = query_results(result, decrypt) if kind == "query" else None
 		self.failed = failed
 
 	def on_mount(self) -> None:

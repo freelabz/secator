@@ -86,7 +86,7 @@ class FakeTui:
 	def tui_set_model_source(self, source):
 		self.model_source = source
 
-	def tui_set_decrypt(self, decrypt):
+	def tui_set_decrypt(self, decrypt, session_id=None):
 		self.decrypt = decrypt
 
 	def tui_set_meta(self, **meta):

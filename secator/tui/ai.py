@@ -154,6 +154,7 @@ class AITUI(TUIApp):
 		self._model_view_on = False
 		self._mv_sigs: list = []       # signature of each history message rendered, for incremental refresh
 		self._decrypt = None           # the run's decrypt: shows placeholders of model-facing text as real values
+		self._decrypts: dict = {}      # session id -> the decrypt of a subagent: its own placeholders
 		self._query_cards: dict = {}   # tool call id -> its query card, filled with the results of its tool_result
 
 	# ---- model view: a read-only display of the history as the model receives it ----
@@ -161,9 +162,13 @@ class AITUI(TUIApp):
 		"""Register the callable that snapshots the model-facing history (any thread)."""
 		self._model_source = source
 
-	def tui_set_decrypt(self, decrypt) -> None:
-		"""Register the run's decrypt, for the model-facing text a card shows (any thread)."""
-		self._decrypt = decrypt
+	def tui_set_decrypt(self, decrypt, session_id=None) -> None:
+		"""Register the run's decrypt, for the model-facing text a card shows (any thread). A subagent registers its
+		own under its session id: the placeholders it mints are only in its map."""
+		if session_id:
+			self._decrypts[session_id] = decrypt
+		else:
+			self._decrypt = decrypt
 
 	def on_mount(self) -> None:
 		# Textual already dispatches on_mount along the MRO: calling super() would start the runner twice.
@@ -450,7 +455,8 @@ class AITUI(TUIApp):
 			message = d.get("message") or {}
 			card = self._query_cards.pop(message.get("tool_call_id"), None)
 			if card is not None:
-				results = query_results((self._decrypt or str)(message.get("content") or ""))
+				decrypt = self._decrypts.get(ctx.get("session_id")) or self._decrypt
+				results = query_results(message.get("content") or "", decrypt)
 				if results is not None:
 					card.add_note(results)
 			# Tool results are yielded once the whole dispatch (one action or a parallel batch)
