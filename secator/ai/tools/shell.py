@@ -65,6 +65,14 @@ def _disabled_env():
 	return env
 
 
+def _error_cause(error):
+	"""An Error's message plus the exception line its traceback ends with, when the message
+	does not already say it (a failed hook's message only names the hook)."""
+	lines = (error.traceback or "").strip().splitlines()
+	cause = lines[-1].strip() if lines else ""
+	return f"{error.message}: {cause}" if cause and cause not in error.message else error.message
+
+
 def _scrub_secrets(text):
 	"""``text`` without the secret values of the environment and without credentials in URLs."""
 	for name, value in os.environ.items():
@@ -281,7 +289,11 @@ class RunShell(BaseTool):
 			raise ToolError(f"Shell command failed: {e}")
 		# Secrets are removed before the cut: one in the dropped middle would otherwise survive.
 		call.failed = runner.return_code != 0 or runner.timed_out
-		output = clip(_scrub_secrets(strip_ansi(runner.output) or "(no output)"), _MAX_OUTPUT_CHARS)
+		raw = runner.output
+		if runner.process is None and runner.errors:
+			# The command never started (an init error, e.g. a driver hook failed): say why.
+			raw = "[not run] " + "\n".join(_error_cause(e) for e in runner.errors)
+		output = clip(_scrub_secrets(strip_ansi(raw) or "(no output)"), _MAX_OUTPUT_CHARS)
 		if runner.timed_out:
 			ceiling = CONFIG.celery.task_max_timeout
 			cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""

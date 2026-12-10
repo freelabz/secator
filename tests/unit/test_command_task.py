@@ -17,6 +17,23 @@ class TestCommandTask(unittest.TestCase):
 		self.assertIn("secator-pr3", runner.output)
 		self.assertEqual(runner.return_code, 0)
 
+	def test_run_state_flags_exist_when_run_ends_before_start(self):
+		"""A run that ends before its process starts (an init error) still exposes the run
+		state flags callers read after `run()`: not timed out, not killed, non-zero code."""
+		def failing_hook(runner):
+			raise RuntimeError('init failed')
+
+		runner = command(
+			inputs=["echo never-runs"],
+			hooks={command: {'on_init': [failing_hook]}},
+			run_opts={"sync": True, "print_line": False, "print_item": False},
+		)
+		runner.run()
+		self.assertEqual(runner.status, "FAILURE")
+		self.assertFalse(runner.timed_out)
+		self.assertFalse(runner.killed)
+		self.assertNotEqual(runner.return_code, 0)
+
 	def test_command_inputs_are_not_persisted_as_targets(self):
 		"""The task does not use its targets, so it emits no Target finding for them.
 		Other runners keep emitting targets (enable_targets defaults True)."""
