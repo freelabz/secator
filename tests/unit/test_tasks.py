@@ -273,24 +273,22 @@ class TestSearchVulnsGrouping(unittest.TestCase):
 		for raw_input in ('apache 2.4.39', '~apache 2.4.39', 'cpe:2.3:a:apache:http_server:2.4.39:*:*:*:*:*:*:*'):
 			with self.subTest(raw_input=raw_input):
 				results = self._lookup(raw_input)
-				self.assertFalse([r for r in results if isinstance(r, Vulnerability)])
+				self.assertFalse([r for r in results if isinstance(r, (Vulnerability, Exploit))])
 				warnings = [r for r in results if isinstance(r, Warning)]
 				self.assertEqual(len(warnings), 1)
-				self.assertIn(f'{count} vulnerabilities were not recorded (no asset): CVE-2022-22720 (critical 9.8), ',
-				              warnings[0].message)
-				self.assertIn('Pass <target1>,<target2>~', warnings[0].message)
-				listed = [r.message for r in results if isinstance(r, Info) and r.message.startswith('CVE-2022-22720 ')]
+				self.assertTrue(warnings[0].message.startswith(f'{count} vulnerabilities were not recorded (no asset). '
+				                                               'Pass <target1>,<target2>~'))
+				self.assertNotIn('CVE-', warnings[0].message)
+				listed = [r.message for r in results if isinstance(r, Info) and r.message.startswith('CVE-2022-22720:')]
 				self.assertEqual(len(listed), 1)
-				self.assertIn('critical 9.8', listed[0])
+				self.assertIn(' (critical 9.8) exploit: https://github.com/', listed[0])
 
 	def test_lookup_list_is_capped(self):
 		with unittest.mock.patch('secator.tasks.search_vulns.MAX_LISTED', 1):
 			results = self._lookup('apache 2.4.39')
 		listed = [r.message for r in results if isinstance(r, Info) and r.message.startswith('CVE-')]
 		self.assertEqual(len(listed), 1)
-		more = f'+{self._certain_count(self._load_fixture()) - 1} more'
-		self.assertIn(Info(message=more), results)
-		self.assertIn(f'), {more}. Pass', next(r for r in results if isinstance(r, Warning)).message)
+		self.assertIn(Info(message=f'+{self._certain_count(self._load_fixture()) - 1} more'), results)
 
 	def test_query_with_asset_records_vulns(self):
 		results = self._lookup('192.0.2.10:80,192.0.2.10:443~apache 2.4.39')
@@ -302,7 +300,7 @@ class TestSearchVulnsGrouping(unittest.TestCase):
 	def test_mixed_inputs_are_handled_per_input(self):
 		"""Each input runs as its own chunk: only the one with an asset records its vulnerabilities."""
 		bare, tied = self._lookup('apache 2.4.39'), self._lookup('192.0.2.10:80~apache 2.4.39')
-		self.assertFalse([r for r in bare if isinstance(r, Vulnerability)])
+		self.assertFalse([r for r in bare if isinstance(r, (Vulnerability, Exploit))])
 		self.assertTrue(all(v.matched_at == '192.0.2.10:80' for v in tied if isinstance(v, Vulnerability)))
 		self.assertTrue([r for r in tied if isinstance(r, Vulnerability)])
 
@@ -311,6 +309,7 @@ class TestSearchVulnsGrouping(unittest.TestCase):
 		with mock_command(search_vulns, ['apache 2.4.39'], {'sync': True}, self._load_fixture(), 'run') as results:
 			types = [r._type for r in results]
 		self.assertNotIn('vulnerability', types)
+		self.assertNotIn('exploit', types)
 		self.assertIn('warning', types)
 		with mock_command(search_vulns, ['192.0.2.10:80~apache 2.4.39'], {'sync': True}, self._load_fixture(),
 		                  'run') as results:

@@ -1,3 +1,4 @@
+from textwrap import shorten
 from urllib.parse import urlparse
 
 from secator.decorators import task
@@ -164,11 +165,11 @@ class search_vulns(Vuln):
 				data['tags'].append('uncertain')
 			if len(exploits) > 0:
 				data['tags'].append('exploitable')
-			if lookup_only:
-				unrecorded.append(Vulnerability(**{**data, 'matched_at': query}))
-			else:
-				for matched_at in matched_ats:
-					yield Vulnerability(**{**data, 'matched_at': matched_at})
+			if lookup_only:  # nor its exploits: they would be recorded on the query too
+				unrecorded.append((Vulnerability(**{**data, 'matched_at': query}), exploits[:3]))
+				continue
+			for matched_at in matched_ats:
+				yield Vulnerability(**{**data, 'matched_at': matched_at})
 
 			# Exploits
 			if len(exploits) > 2:
@@ -208,17 +209,16 @@ class search_vulns(Vuln):
 					)
 
 		if unrecorded:
-			# The ids go in the Warning too: an ai task reads warnings, not info lines.
-			more = f', +{len(unrecorded) - MAX_LISTED} more' if len(unrecorded) > MAX_LISTED else ''
-			ids = ', '.join(f'{v.id} ({v.severity} {v.cvss_score})' for v in unrecorded[:MAX_LISTED]) + more
 			yield Warning(message=(
-				f'{len(unrecorded)} vulnerabilities were not recorded (no asset): {ids}. '
+				f'{len(unrecorded)} vulnerabilities were not recorded (no asset). '
 				f'Pass <target1>,<target2>~{query} to record them.'
 			))
-			for vuln in unrecorded[:MAX_LISTED]:
-				yield Info(message=f'{vuln.id} {vuln.severity} {vuln.cvss_score} {" ".join(vuln.description.split())[:80]}')
-			if more:
-				yield Info(message=more[2:])
+			for vuln, exploits in unrecorded[:MAX_LISTED]:
+				title = vuln.name if vuln.name != vuln.id else shorten(vuln.description, 100, placeholder='...')
+				line = f'{vuln.id}: {title} ({vuln.severity} {vuln.cvss_score})'
+				yield Info(message=line + (f' exploit: {", ".join(exploits)}' if exploits else ''))
+			if len(unrecorded) > MAX_LISTED:
+				yield Info(message=f'+{len(unrecorded) - MAX_LISTED} more')
 
 		if skipped:
 			yield Info(message=(

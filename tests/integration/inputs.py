@@ -24,7 +24,7 @@ INPUTS_TASKS = {
 	'nuclei': 'http://localhost:3000/',
 	'searchsploit': 'apache 2.4.5',
 	'subfinder': 'github.com',
-	'search_vulns': 'apache 2.4.39',
+	'search_vulns': '192.0.2.10:80~apache 2.4.39',
 	'testssl': 'free.fr',
 	'trivy': 'https://github.com/blacklanternsecurity/bbot',
 	'trufflehog': 'https://github.com/dehvCurtis/vulnerable-code-examples',
