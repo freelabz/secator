@@ -22,7 +22,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import OptionList, Static
+from textual.widgets import OptionList, SelectionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from secator.ai.interactivity import DISMISS_ANSWER
@@ -189,6 +189,11 @@ class TUIApp(App):
 		("ctrl+f", "toggle_findings", "Findings panel"),
 		("ctrl+r", "focus_running", "Background jobs"),
 		("ctrl+l", "toggle_usage", "Context usage"),
+		# page through the open view from anywhere, without animation (see check_action)
+		Binding("pageup", "scroll_view('page_up')", show=False, priority=True),
+		Binding("pagedown", "scroll_view('page_down')", show=False, priority=True),
+		Binding("home", "scroll_view('home')", show=False, priority=True),
+		Binding("end", "scroll_view('end')", show=False, priority=True),
 	]
 	# full-screen, integrated: use the terminal's own background/palette, no command
 	# palette, no footer chrome
@@ -220,6 +225,8 @@ class TUIApp(App):
 		("ctrl+r", "background jobs panel (↑/↓ move · enter open · esc close), or click the running count"),
 		("ctrl+l", "context usage: tokens by kind of content (or click the context %)"),
 		("down", "scroll to the latest message"),
+		("pageup / pagedown", "scroll the conversation by a page"),
+		("home / end", "first / latest message (when the input is empty)"),
 		("esc", "back to the choice list"),
 		("ctrl+c", "copy the selection, else quit"),
 	)
@@ -261,6 +268,7 @@ class TUIApp(App):
 		self._status_spinning = False
 		self._status_since = time.monotonic()
 		self._spin_frame = 0
+		self.scroll_sensitivity_y = 3.0   # lines per mouse wheel step
 		self._running_count = 0   # background jobs + subagents running now, shown on the status line
 		self._findings_src = None   # (workspace_id, context, session_id) for lazy querying
 		self._findings_loading = False
@@ -725,6 +733,22 @@ class TUIApp(App):
 
 	def action_scroll_latest(self) -> None:
 		self._active_view().scroll_end(animate=False)
+
+	def check_action(self, action: str, parameters: tuple) -> bool | None:
+		if action == "scroll_view":
+			# a focused list pages its own options, and home/end move the cursor of a typed message
+			focused = self.focused
+			if isinstance(focused, (OptionList, SelectionList)):
+				return False
+			if parameters[0] in ("home", "end") and isinstance(focused, TextArea) and focused.text:
+				return False
+		return True
+
+	def action_scroll_view(self, how: str) -> None:
+		view = self._active_view()
+		scroll = {"page_up": view.scroll_page_up, "page_down": view.scroll_page_down,
+		          "home": view.scroll_home, "end": view.scroll_end}[how]
+		scroll(animate=False)
 
 	def action_expand_all(self) -> None:
 		# ctrl+o: expand every runner panel; if all are already expanded, collapse them

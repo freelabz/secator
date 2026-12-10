@@ -420,6 +420,7 @@ class RunnerPanel(Vertical):
 		self.failed = False          # an error was routed to this runner -> red cross on finish
 		self._spin_frame = 0
 		self._spin_timer = None
+		self._head_stale = False     # a count change skipped while off screen (see _refresh_head)
 		self._collapsed = True
 		self._raw_collapsed = True   # raw command output hidden until the command is clicked
 		self._raw_text = None        # accumulated raw output, rendered by the single _raw_static
@@ -465,6 +466,8 @@ class RunnerPanel(Vertical):
 		_hold_scroll(self)
 		self._raw_collapsed = not self._raw_collapsed
 		self.query_one(".runner-raw", Vertical).display = not self._raw_collapsed
+		if not self._raw_collapsed and self._raw_static is not None:
+			self._raw_static.update(self._raw_text)
 		self._refresh_cmd()
 
 	def _desc(self) -> str:
@@ -517,7 +520,13 @@ class RunnerPanel(Vertical):
 			return
 		self._spin_frame = (self._spin_frame + 1) % len(self._SPIN)
 		try:
-			self._refresh_head(layout=False)   # glyph swap only: same size, no relayout
+			head = self.query_one(".runner-head", Head)
+			# Repaint only a card in view: refreshing one scrolled out of view makes Textual map every
+			# widget of the conversation to find it, which stalls scrolling in a long conversation.
+			if self.screen.can_view_partial(head):
+				# a glyph swap keeps the size (no relayout), unless a count change is pending
+				head.update(self._header(), layout=self._head_stale)
+				self._head_stale = False
 		except Exception:  # noqa: BLE001 - head may be gone during teardown
 			pass
 
@@ -529,8 +538,13 @@ class RunnerPanel(Vertical):
 		except Exception:  # noqa: BLE001
 			pass
 
-	def _refresh_head(self, layout: bool = True) -> None:
-		self.query_one(".runner-head", Head).update(self._header(), layout=layout)
+	def _refresh_head(self, layout: bool = True, defer: bool = False) -> None:
+		head = self.query_one(".runner-head", Head)
+		if defer and self._spin_timer is not None and not self.screen.can_view_partial(head):
+			self._head_stale = True   # off screen while running: the spinner tick repaints it in view
+			return
+		self._head_stale = False
+		head.update(self._header(), layout=layout)
 
 	def toggle(self) -> None:
 		_hold_scroll(self)
@@ -546,13 +560,13 @@ class RunnerPanel(Vertical):
 		self._clear_empty_note()
 		self.count += 1
 		self.query_one(".runner-out", Vertical).mount(Static(renderable, classes="out-line"))
-		self._refresh_head()
+		self._refresh_head(defer=True)
 
 	def bump(self) -> None:
 		# count a finding that landed in a nested sub-panel (container total)
 		self._clear_empty_note()
 		self.count += 1
-		self._refresh_head()
+		self._refresh_head(defer=True)
 
 	def add_note(self, note) -> None:
 		# a workflow/scan-level line (e.g. "Skipped task …") — keeps the box non-empty.
@@ -615,7 +629,8 @@ class RunnerPanel(Vertical):
 			self.query_one(".runner-raw", Vertical).mount(self._raw_static)
 		else:
 			self._raw_text.append("\n" + text)
-			self._raw_static.update(self._raw_text)
+			if not self._raw_collapsed:   # hidden: repainted on reveal (an update off screen remaps the whole view)
+				self._raw_static.update(self._raw_text)
 
 	def _clear_empty_note(self) -> None:
 		# drop the "(no output)" placeholder once ANY real content arrives — it may have been

@@ -291,11 +291,11 @@ class AITUI(TUIApp):
 		self._refresh_usage()
 
 	def _refresh_usage(self) -> None:
-		if not self._usage_view().display:
-			return
 		try:
+			if not self._usage_view().display:
+				return
 			usage = self._usage_source() if self._usage_source else None
-		except Exception:  # noqa: BLE001 - the runner thread writes the history while this one reads it
+		except Exception:  # noqa: BLE001 - the view is gone at teardown; the runner thread writes the history
 			return
 		subagents = {key: sum(u[key] for u in self._subagent_usage.values()) for key in _SUBAGENT_USAGE}
 		self.query_one("#usage-body", Static).update(usage_text(usage, self._last_call, subagents, self.size.width - 4))
