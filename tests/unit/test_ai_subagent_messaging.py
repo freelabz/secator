@@ -148,4 +148,6 @@ class TestWait:
 		jobs.jobs = {'bg-1': running}
 		assert jobs.wait(lambda seconds: pytest.fail('no wait: woken'), wake=lambda: True) is False
 		running.running = False
-		assert jobs.wait(lambda seconds: None) is True and running.announced
+		assert jobs.wait(lambda seconds: None) is True and not running.announced  # announce() tells the model
+		jobs.announce()
+		assert running.announced
