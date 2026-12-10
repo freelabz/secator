@@ -25,6 +25,17 @@ def markdown_text(content: str):
 	return CustomMarkdown(text)
 
 
+def user_markdown(content: str):
+	"""Render a user-side message like the replies (Markdown), behind the bold cyan ``›``
+	marker on its first line. Wrap it in a ``SelectableStatic`` to keep it selectable."""
+	from rich.table import Table
+	grid = Table.grid()
+	grid.add_column(no_wrap=True)
+	grid.add_column(ratio=1)
+	grid.add_row(Text("› ", style="bold cyan"), markdown_text(content))
+	return grid
+
+
 def flatten_renderable(renderable, width: int, console=None) -> "tuple[Text, int]":
 	"""Render any Rich renderable (Markdown, tables, …) at ``width`` into a styled ``Text``.
 

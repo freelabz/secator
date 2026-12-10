@@ -26,7 +26,7 @@ from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
 from secator.ai.interactivity import DISMISS_ANSWER
-from secator.tui.render import finding_text, message_text
+from secator.tui.render import finding_text, message_text, user_markdown
 from secator.tui.widgets import (
 	BackBar, BlockPanel, ChoicePrompt, ConversationScroll, Grip, LevelLine, MetaBar, PermissionPrompt, PromptInput,
 	RunnerPanel, RunningStrip, SelectableStatic, SlashCommand, slash_command_help, slash_help)
@@ -361,8 +361,7 @@ class TUIApp(App):
 		self.set_interval(1.0, self._tick_running)    # animate + refresh the running strip
 		if self._initial_prompt:
 			# the -p prompt isn't typed into the input, so echo it once up front
-			self.call_later(self._append, Static(
-				Text.from_markup(f"[bold cyan]›[/] {escape(self._initial_prompt)}"), classes="user"))
+			self.call_later(self._append, SelectableStatic(user_markdown(self._initial_prompt), classes="user"))
 		if self._runner_builder is not None:
 			# The runner build (LLM/driver/system-prompt setup) blocks for a few seconds before
 			# it produces anything or asks for the first prompt — show a spinner so the input
@@ -1428,7 +1427,7 @@ class TUIApp(App):
 		bottom: once there, the view follows the reply too, even if the user had scrolled up
 		before sending."""
 		convo = self._convo()
-		convo.mount(Static(Text.from_markup(f"[bold cyan]›[/] {escape(text)}"), classes="user"))
+		convo.mount(SelectableStatic(user_markdown(text), classes="user"))
 		convo.scroll_end(animate=False)
 
 	def tui_replay_history(self, messages, decrypt=None) -> None:
@@ -1473,8 +1472,7 @@ class TUIApp(App):
 						"[dim]↻ earlier conversation summarized[/]"), classes="note"))
 					continue
 				if text.strip():
-					await convo.mount(Static(
-						Text.from_markup(f"[bold cyan]›[/] {escape(show(text.strip()))}"), classes="user"))
+					await convo.mount(SelectableStatic(user_markdown(show(text.strip())), classes="user"))
 			elif role == "assistant":
 				if content:
 					await convo.mount(SelectableStatic(markdown_text(show(content)), classes="ai"))

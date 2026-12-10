@@ -20,7 +20,7 @@ from secator.output_types.ai import AI_TYPES
 from secator.tui.app import TUIApp
 from secator.tui.model_view import (
 	MODEL_VIEW_OFF, MODEL_VIEW_ON, message_signature, model_view_entries, model_view_summary)
-from secator.tui.render import finding_text, markdown_text
+from secator.tui.render import finding_text, markdown_text, user_markdown
 from secator.tui.widgets import (
 	ActionPanel, ConversationScroll, HandbackPanel, ModelMessagePanel, RunnerPanel, SelectableStatic, SlashCommand,
 	SubagentRow, ToolCallPanel)
@@ -383,7 +383,7 @@ class AITUI(TUIApp):
 			self._shown_uuids.add(uid)
 		if at == "prompt":
 			# The prompt a subagent was spawned with: the first user message of its own view.
-			await self._append(Static(Text.from_markup(f"[bold cyan]›[/] {escape(content.strip())}"), classes="user"))
+			await self._append(SelectableStatic(user_markdown(content.strip()), classes="user"))
 		elif at == "response":
 			self._finish_current()
 			sid = ed.get("subagent_session_id")

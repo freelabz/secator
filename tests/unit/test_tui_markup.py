@@ -214,3 +214,34 @@ def test_meta_bar_and_session_name_literal():
 	screens = _show(feed)
 	for text, screen in screens.items():
 		assert f"conv {text}"[:30] in screen and f"mode:{text}" in screen
+
+
+async def _user_markdown_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		app._echo_user("hello there")
+		app._echo_user("check **this** first:\n\n- one\n- two")
+		await pilot.pause(0.05)
+		short, rich = app._convo().query(".user")
+		# a plain one-liner keeps one row, marker first
+		assert short.size.height == 1
+		assert short.render().plain.rstrip() == "› hello there"
+		# Markdown renders like the replies: no raw markers, list items as bullets
+		lines = [line.rstrip() for line in rich.render().plain.splitlines()]
+		assert lines[0] == "› check this first:", lines
+		assert "**" not in rich.render().plain and "- one" not in rich.render().plain, lines
+		assert any("•" in line and "one" in line for line in lines), lines
+		bold = [s for s in rich.render().spans if "bold" in str(s.style)]
+		assert any("this" in rich.render().plain[s.start:s.end] for s in bold), bold
+
+
+def test_user_messages_render_markdown():
+	asyncio.run(_user_markdown_body())
+
+
+def test_user_messages_not_parsed_as_markup():
+	# Markdown applies (``__x__`` is bold, as in replies) but Rich markup never does
+	async def feed(app, text):
+		app._echo_user(text)
+	_assert_literal(_show(feed, [t for t in TEXTS if t != CODE]))
