@@ -255,3 +255,18 @@ def test_user_messages_not_parsed_as_markup():
 	async def feed(app, text):
 		app._echo_user(text)
 	_assert_literal(_show(feed, [t for t in TEXTS if t != CODE]))
+
+
+async def _choice_echo_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		app._echo_user("> **scan** example.com  —  2026-01-02 10:00", markdown=False)
+		await pilot.pause(0.05)
+		(row,) = app._convo().query(".user")
+		# a picked choice is a label: shown as it reads, never as a quote or bold Markdown
+		assert row.render().plain.rstrip() == "› > **scan** example.com  —  2026-01-02 10:00"
+
+
+def test_picked_choices_echo_as_plain_text():
+	asyncio.run(_choice_echo_body())

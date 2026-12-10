@@ -1367,7 +1367,7 @@ class TUIApp(App):
 		# as a user message (it would show the literal "__dismiss__"). Normal choices
 		# are still echoed.
 		if value != DISMISS_ANSWER:
-			self._echo_user(value)
+			self._echo_user(value, markdown=False)
 		self._restore_input()
 		self._resolve_pending(value)
 
@@ -1421,13 +1421,14 @@ class TUIApp(App):
 				self.query_one(wid).display = True
 			self._solo_choice = False
 
-	def _echo_user(self, text) -> None:
+	def _echo_user(self, text, markdown=True) -> None:
 		"""Show a message the user just sent. It always goes to the main conversation (never
 		the live write target, which may be a hidden subagent view), and always jumps to the
 		bottom: once there, the view follows the reply too, even if the user had scrolled up
-		before sending."""
+		before sending. A picked choice (``markdown=False``) is a label, shown as it reads."""
 		convo = self._convo()
-		convo.mount(SelectableStatic(user_markdown(text), classes="user"))
+		body = user_markdown(text) if markdown else Text.assemble(("› ", "bold cyan"), str(text))
+		convo.mount(SelectableStatic(body, classes="user"))
 		convo.scroll_end(animate=False)
 
 	def tui_replay_history(self, messages, decrypt=None) -> None:
