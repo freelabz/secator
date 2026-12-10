@@ -145,5 +145,150 @@
                 "evidence": "PING command succeeded without AUTH"
             }
         ]
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "tls": false,
+        "transport": "tcp",
+        "port": 111,
+        "protocol": "rpc",
+        "metadata": {
+            "entries": [
+                {
+                    "program": 100000,
+                    "version": 4,
+                    "protocol": "tcp6\u0000\u0000",
+                    "address": ":::.0.111\u0000\u0000\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100000,
+                    "version": 3,
+                    "protocol": "tcp\u0000",
+                    "address": "0.0.0.0.0.111\u0000\u0000\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100000,
+                    "version": 2,
+                    "protocol": "udp\u0000",
+                    "address": "0.0.0.0.0.111\u0000\u0000\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100005,
+                    "version": 3,
+                    "protocol": "tcp\u0000",
+                    "address": "0.0.0.0.78.80\u0000\u0000\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100003,
+                    "version": 4,
+                    "protocol": "tcp\u0000",
+                    "address": "0.0.0.0.8.1\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100227,
+                    "version": 3,
+                    "protocol": "tcp\u0000",
+                    "address": "0.0.0.0.8.1\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100021,
+                    "version": 4,
+                    "protocol": "tcp\u0000",
+                    "address": "0.0.0.0.165.21\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100024,
+                    "version": 1,
+                    "protocol": "udp\u0000",
+                    "address": "0.0.0.0.141.203\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 395184,
+                    "version": 1,
+                    "protocol": "tcp\u0000",
+                    "address": "0.0.0.0.3.3\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                }
+            ]
+        }
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "tls": false,
+        "transport": "tcp",
+        "port": 8009,
+        "protocol": "ajp",
+        "version": "1.3",
+        "metadata": {
+            "protocol_version": "1.3",
+            "cping_enabled": true,
+            "cpes": [
+                "cpe:2.3:a:apache:tomcat:*:*:*:*:*:*:*:*"
+            ]
+        }
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "tls": false,
+        "transport": "tcp",
+        "port": 3389,
+        "protocol": "rdp",
+        "metadata": {
+            "fingerprint": "Windows Server 2016 or 2019",
+            "os_version": "10.0.17763",
+            "target_name": "FAKE",
+            "netbios_computer_name": "FAKE-HOST",
+            "dns_computer_name": "fake-host.fake.com"
+        }
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "tls": false,
+        "transport": "tcp",
+        "port": 8081,
+        "protocol": "http",
+        "version": "uvicorn",
+        "metadata": {
+            "status": "200 OK",
+            "status_code": 200,
+            "response_headers": {
+                "Server": [
+                    "uvicorn"
+                ]
+            },
+            "technologies": [
+                "Uvicorn",
+                "Python",
+                "openapi:3.1.0"
+            ],
+            "cpes": [
+                "cpe:2.3:a:python:python:*:*:*:*:*:*:*:*",
+                "cpe:2.3:a:openapis:openapi:3.1.0:*:*:*:*:*:*:*"
+            ],
+            "fingerprint_metadata": {
+                "openapi": {
+                    "api_title": "Example API",
+                    "api_version": "0.1.0",
+                    "detection_method": "openapi_spec",
+                    "endpoint": "/openapi.json",
+                    "spec_version": "3.1.0"
+                },
+                "favicon": {
+                    "favicon_hash": "-1538962035"
+                }
+            }
+        }
     }
 ]

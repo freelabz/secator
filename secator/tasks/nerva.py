@@ -1,3 +1,4 @@
+from secator.cpe import cpe_vendor_product
 from secator.decorators import task
 from secator.definitions import (DELAY, HOST_PORT, OPT_NOT_SUPPORTED, PROXY, RATE_LIMIT, RETRIES, THREADS,
 								 TIMEOUT)
@@ -35,6 +36,47 @@ VULN_IDS = frozenset([
 	'git-source-code-exposed', 'svn-source-code-exposed', 'nfs-exports', 'dns-zone-transfer', 'ntp-monlist',
 	'oracle-reports-info-disclosure', 'smtp-open-relay', 'smtp-vrfy-enabled',
 ])
+
+
+# Services whose reported version is the wire protocol's (AJP 1.3, RFB 3.8, X11 11.0, MQTT 5.0, ...), not the product's.
+PROTOCOL_VERSIONED = frozenset(['ajp', 'kafka', 'kerberos', 'mqtt', 'sccp', 'smpp', 'vnc', 'x11'])
+
+# Protocols that name one product: a technology is reported for them even without version or CPE. Other protocols
+# (http, ssh, ftp, ...) have many implementations: there, a bare technology would only repeat the port's service.
+PRODUCT_PROTOCOLS = frozenset([
+	'cassandra', 'elasticsearch', 'influxdb', 'kafka', 'memcached', 'mongodb', 'mssql', 'mysql', 'postgresql', 'rdp',
+	'redis', 'winrm',
+])
+
+# Well-known ONC RPC program numbers, to summarise the rpcbind registrations.
+RPC_PROGRAMS = {
+	100000: 'portmapper', 100001: 'rstatd', 100002: 'rusersd', 100003: 'nfs', 100004: 'ypserv', 100005: 'mountd',
+	100007: 'ypbind', 100008: 'walld', 100009: 'yppasswdd', 100011: 'rquotad', 100021: 'nlockmgr', 100024: 'status',
+	100083: 'ttdbserverd', 100227: 'nfs_acl', 100232: 'sadmind', 150001: 'pcnfsd', 300019: 'amd',
+}
+
+EXTRA_DATA_MAX_LEN = 256
+
+
+def short_value(value):
+	"""Return a metadata value as a short scalar for extra_data, or None to drop it.
+
+	Lists of scalars are joined; nested lists / dicts and long strings are dropped; NUL padding is removed.
+	"""
+	if isinstance(value, list) and all(isinstance(v, (str, int, float)) for v in value):
+		value = ', '.join(str(v).replace('\x00', '').strip() for v in value)
+	if isinstance(value, str):
+		value = value.replace('\x00', '').strip()
+		return value if 0 < len(value) <= EXTRA_DATA_MAX_LEN else None
+	if isinstance(value, (bool, int, float)):
+		return value
+	return None
+
+
+def product_cpes(product, cpes):
+	"""The CPEs naming this product (e.g. 'Nginx' -> cpe:2.3:a:f5:nginx:...), out of all the service's CPEs."""
+	name = product.lower()
+	return [c for c in cpes if (cpe_vendor_product(c) or ('', '~'))[1].replace('_', ' ') in name]
 
 
 @task()
@@ -77,6 +119,7 @@ class nerva(Recon):
 	def on_json_loaded(self, item):
 		ip = item['ip']
 		host = item.get('host') or ip
+		match = f'{host}:{item["port"]}'
 		service = item['protocol']
 		metadata = item.get('metadata') or {}
 		cpes = metadata.pop('cpes', [])
@@ -84,15 +127,27 @@ class nerva(Recon):
 		# Raw dumps: the HTTP probe reports the headers, the SSH key exchange lists are a Go map string
 		for key in ('response_headers', 'algo', 'host_key'):
 			metadata.pop(key, None)
+		# Products found by the HTTP / banner fingerprinters ('Nginx:1.25.5', 'Python'), with their details by name
+		technologies = metadata.pop('technologies', None) or []
+		fingerprints = metadata.pop('fingerprint_metadata', None) or {}
 		# A bare version (mysql: '8.0.46'), or for HTTP the Server header ('nginx/1.25.5', 'Apache/2.4.62 (Debian)').
 		# SSH reports none: read it from the banner ('SSH-2.0-OpenSSH_9.6p1 Ubuntu-3' -> 'OpenSSH_9.6p1 Ubuntu-3').
-		raw_version = item.get('version')
+		raw_version = '' if service in PROTOCOL_VERSIONED else item.get('version')
 		if not raw_version and service == 'ssh':
 			banner = metadata.get('banner', '').strip().split('-', 2)
 			raw_version = banner[2] if len(banner) == 3 else ''  # no software field: no version
 		product, version = split_version(raw_version)
 		product = product or service
-		extra_data = {**metadata, 'name': service, 'product': product, 'version': version}
+		if service == 'rpc':  # one entry per registration: keep the program names
+			entries = metadata.pop('entries', None) or []
+			metadata['rpc_programs'] = list(dict.fromkeys(
+				RPC_PROGRAMS.get(entry.get('program'), str(entry.get('program'))) for entry in entries))
+		for name, details in fingerprints.items():
+			for key, value in (details if isinstance(details, dict) else {}).items():
+				if key not in ('product', 'vendor', 'version'):  # these go to the technology
+					metadata.setdefault(f'fingerprint_{key}', value)
+		extra_data = {k: short_value(v) for k, v in metadata.items()}
+		extra_data.update({'name': service, 'product': product, 'version': version})
 		yield Port(
 			port=item['port'],
 			ip=ip,
@@ -105,13 +160,32 @@ class nerva(Recon):
 			service_confidence=confidence,
 			tags=['tls'] if item.get('tls') else [],
 		)
-		if version:
-			yield Technology(
-				match=f'{host}:{item["port"]}',
-				product=product,
-				version=version,
-				extra_data={'cpe': cpes} if cpes else {},
+		# The service's product, then each fingerprinted one. The service CPEs name the service's product,
+		# unless fingerprinters ran: then each product only gets the CPEs naming it.
+		service_cpes = product_cpes(product, cpes) if technologies else cpes
+		found = []
+		# A technology needs a product: a version, a CPE, a product name, or a protocol that names one
+		if version or service_cpes or product != service or service in PRODUCT_PROTOCOLS:
+			found.append((product, version, '', service_cpes))
+		for tech in technologies:
+			name, _, tech_version = str(tech).partition(':')
+			details = fingerprints.get(name) if isinstance(fingerprints.get(name), dict) else {}
+			tech_version = tech_version or str(details.get('version') or '')
+			if tech_version in (details.get('spec_version'), details.get('protocol_version')):
+				tech_version = ''  # e.g. 'openapi:3.1.0' is the spec version
+			found.append((name, tech_version, str(details.get('vendor') or ''), product_cpes(name, cpes)))
+		seen = set()
+		for name, tech_version, vendor, tech_cpes in found:
+			technology = Technology(
+				match=match,
+				product=name,
+				version=tech_version,
+				vendor=vendor,
+				extra_data={'cpe': tech_cpes} if tech_cpes else {},
 			)
+			if technology.product.lower() not in seen:
+				seen.add(technology.product.lower())
+				yield technology
 		for finding in item.get('security_findings') or []:
 			if finding['id'] not in VULN_IDS:
 				continue
@@ -119,7 +193,7 @@ class nerva(Recon):
 				name=finding.get('title') or finding['id'],
 				id=finding['id'],
 				provider='nerva',
-				matched_at=f'{host}:{item["port"]}',
+				matched_at=match,
 				ip=ip,
 				confidence='high',
 				severity=finding.get('severity', 'unknown'),

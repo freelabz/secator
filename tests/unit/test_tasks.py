@@ -628,13 +628,92 @@ class TestConfidenceByNature(unittest.TestCase):
 		self.assertIsInstance(tech, Technology)
 		self.assertEqual((tech.match, tech.version), ('192.0.2.10:8000', '0.6'))
 
-	def test_nerva_versionless_service_yields_port_only(self):
+	def test_nerva_versionless_generic_protocol_yields_port_only(self):
 		from secator.tasks.nerva import nerva
 		task = nerva.__new__(nerva)
-		item = {'host': 'h', 'ip': '192.0.2.10', 'port': 5432, 'protocol': 'postgresql', 'metadata': {'auth_required': True}}
+		item = {'host': 'h', 'ip': '192.0.2.10', 'port': 22, 'protocol': 'ssh', 'metadata': {'banner': 'SSH-2.0\r\n'}}
 		results = list(nerva.on_json_loaded(task, item))
 		self.assertEqual(len(results), 1)
-		self.assertEqual((results[0].host, results[0].service_name), ('h', 'postgresql'))
+		self.assertEqual((results[0].host, results[0].service_name), ('h', 'ssh'))
+
+	def test_nerva_versionless_product_yields_technology(self):
+		from secator.output_types import Port, Technology
+		from secator.tasks.nerva import nerva
+		task = nerva.__new__(nerva)
+		item = {'host': 'h', 'ip': '192.0.2.10', 'port': 3389, 'protocol': 'rdp', 'metadata': {'os_version': '10.0.17763'}}
+		port, tech = list(nerva.on_json_loaded(task, item))
+		self.assertIsInstance(port, Port)
+		self.assertEqual(port.service_name, 'rdp')
+		self.assertIsInstance(tech, Technology)
+		self.assertEqual((tech.match, tech.product, tech.version), ('h:3389', 'rdp', None))
+		# a CPE names the product, even with no version
+		item = {'ip': '192.0.2.10', 'port': 5432, 'protocol': 'postgresql',
+				'metadata': {'cpes': ['cpe:2.3:a:postgresql:postgresql:*:*:*:*:*:*:*:*']}}
+		_, tech = list(nerva.on_json_loaded(task, item))
+		self.assertEqual((tech.product, tech.vendor, tech.version), ('postgresql', 'postgresql', None))
+
+	def test_nerva_protocol_version_is_not_product_version(self):
+		from secator.tasks.nerva import nerva
+		task = nerva.__new__(nerva)
+		item = {'ip': '192.0.2.10', 'port': 8009, 'protocol': 'ajp', 'version': '1.3', 'metadata': {
+			'protocol_version': '1.3', 'cping_enabled': True, 'cpes': ['cpe:2.3:a:apache:tomcat:*:*:*:*:*:*:*:*'],
+		}}
+		port, tech = list(nerva.on_json_loaded(task, item))
+		self.assertEqual(port.service_name, 'ajp')
+		self.assertEqual(port.extra_data['protocol_version'], '1.3')
+		self.assertEqual((tech.product, tech.version), ('Apache Tomcat', None))
+
+	def test_nerva_rpc_entries_summarised(self):
+		from secator.tasks.nerva import nerva
+		task = nerva.__new__(nerva)
+		entry = {'version': 3, 'protocol': 'tcp\x00', 'address': '0.0.0.0.0.111\x00\x00', 'owner': 'superuser\x00\x00'}
+		entries = [{**entry, 'program': p} for p in (100000, 100000, 100005, 100003, 100227, 395184)]
+		item = {'ip': '192.0.2.10', 'port': 111, 'protocol': 'rpc', 'metadata': {'entries': entries}}
+		results = list(nerva.on_json_loaded(task, item))
+		self.assertEqual(len(results), 1)  # rpc is a generic protocol: no technology
+		self.assertEqual(results[0].extra_data, {
+			'rpc_programs': 'portmapper, mountd, nfs, nfs_acl, 395184', 'name': 'rpc', 'product': 'rpc'})
+
+	def test_nerva_extra_data_size_guard(self):
+		from secator.tasks.nerva import nerva
+		task = nerva.__new__(nerva)
+		item = {'ip': '192.0.2.10', 'port': 4000, 'protocol': 'foo', 'metadata': {
+			'padded': 'abc\x00\x00', 'long': 'x' * 257, 'nested': {'a': 1}, 'records': [{'a': 1}],
+			'methods': ['password', 'publickey'], 'count': 3, 'enabled': False, 'empty': '\x00',
+		}}
+		port = list(nerva.on_json_loaded(task, item))[0]
+		self.assertEqual(port.extra_data, {
+			'padded': 'abc', 'methods': 'password, publickey', 'count': 3, 'enabled': False, 'name': 'foo', 'product': 'foo'})
+
+	def test_nerva_fingerprinted_technologies(self):
+		from secator.output_types import Port, Technology
+		from secator.tasks.nerva import nerva
+		task = nerva.__new__(nerva)
+		item = {'host': 'fake.com', 'ip': '192.0.2.10', 'port': 8081, 'protocol': 'http', 'version': 'uvicorn', 'metadata': {
+			'status_code': 200,
+			'technologies': ['Uvicorn', 'Python', 'openapi:3.1.0', 'Nginx:1.25.5'],
+			'cpes': ['cpe:2.3:a:python:python:*:*:*:*:*:*:*:*', 'cpe:2.3:a:openapis:openapi:3.1.0:*:*:*:*:*:*:*'],
+			'fingerprint_metadata': {
+				'openapi': {'api_title': 'Example API', 'detection_method': 'openapi_spec', 'spec_version': '3.1.0'},
+				'Python': {'vendor': 'python', 'product': 'Python'},
+				'favicon': {'favicon_hash': '-1538962035', 'paths': ['/a', '/b'], 'raw': {'x': 1}},
+			},
+		}}
+		results = list(nerva.on_json_loaded(task, item))
+		port = results[0]
+		self.assertIsInstance(port, Port)
+		for key in ('technologies', 'fingerprint_metadata', 'cpes', 'fingerprint_vendor', 'fingerprint_raw'):
+			self.assertNotIn(key, port.extra_data)
+		self.assertEqual(port.extra_data['fingerprint_api_title'], 'Example API')
+		self.assertEqual(port.extra_data['fingerprint_favicon_hash'], '-1538962035')
+		self.assertEqual(port.extra_data['fingerprint_paths'], '/a, /b')
+		techs = {(t.product, t.version): t for t in results if isinstance(t, Technology)}
+		# 'Uvicorn' is the service's own product: reported once; 3.1.0 is the OpenAPI spec version
+		self.assertEqual(sorted(techs), [('Python', None), ('nginx', '1.25.5'), ('openapi', None), ('uvicorn', None)])
+		self.assertEqual(techs[('uvicorn', None)].extra_data, {})  # the Python CPE is not the server's
+		self.assertEqual(techs[('Python', None)].extra_data, {'cpe': ['cpe:2.3:a:python:python:*:*:*:*:*:*:*:*']})
+		self.assertEqual(techs[('Python', None)].vendor, 'python')
+		self.assertTrue(all(t.match == 'fake.com:8081' for t in techs.values()))
 
 	def test_nerva_ssh_version_from_banner(self):
 		from secator.tasks.nerva import nerva
