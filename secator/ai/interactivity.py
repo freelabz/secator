@@ -1,6 +1,7 @@
 """Front ends of the ai task: how a run asks its user, hears from them, and shows what it does."""
 import random
 import shutil
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -180,6 +181,7 @@ class ParentChannel:
 	inbox: list = field(default_factory=list)   # the parent's messages, oldest first
 	read: int = 0                               # how many of them the subagent read
 	ended: bool = False                         # the subagent's run is over: it reads no more
+	lock: threading.Lock = field(default_factory=threading.Lock, repr=False)   # a message and the end, one at a time
 
 
 class Subagent(Frontend):
@@ -194,7 +196,8 @@ class Subagent(Frontend):
 
 	def consume(self, steer, message=None):
 		self.channel.read += 1
-		self.run.emit(Ai(content=self.run.encryptor.encrypt(steer.text), ai_type="steer", status="consumed",
+		# Shown as read (the model's copy, in ``message``, keeps its placeholders), like a user's own prompt.
+		self.run.emit(Ai(content=self.run.encryptor.decrypt(steer.text), ai_type="steer", status="consumed",
 		                 message=message or {}, extra_data={"from": "parent"}))
 
 

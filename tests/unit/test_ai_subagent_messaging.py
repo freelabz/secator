@@ -77,6 +77,7 @@ class TestSpawnRegisters:
 		[(subagent_id, channel)] = ctx.subagents.items()
 		assert subagent_id == f"sa-{call.state['session'][:8]}" and run_opts['parent_channel'] is channel
 		assert channel.ended  # the child ran to its end
+		assert run_opts['sync'] is True   # in process, whatever the parent's own dispatch: the channel is live
 		card = next(i for i in items if isinstance(i, Ai) and i.ai_type == 'task')
 		assert card.extra_data['subagent_id'] == subagent_id and 'parent_channel' not in card.extra_data['opts']
 		assert subagent.RunSubagent().label(call) == f'subagent {subagent_id}'
@@ -87,6 +88,14 @@ class TestSpawnRegisters:
 		assert handback.content.endswith('2 message(s) from you arrived after it finished and were not read.')
 		*_, handback = subagent.RunSubagent()._handback(iter([]), 's', {}, ParentChannel(inbox=['a'], read=1))
 		assert 'not read' not in handback.content
+
+	def test_the_handback_count_closes_the_channel(self):
+		channel = ParentChannel()
+		ctx = ActionContext(targets=['t'], model='m', subagents={'sa-1': channel})
+		handback = subagent.RunSubagent()._handback(iter([]), 's', {}, channel)
+		next(handback)   # counted: a later message is refused, not delivered unread and uncounted
+		items, _ = _message(ctx, subagent_id='sa-1', text='late')
+		assert isinstance(items[0], Error) and 'finished' in items[0].message and channel.inbox == []
 
 
 class TestSubagentReads:
@@ -103,6 +112,16 @@ class TestSubagentReads:
 		assert channel.read == 1 and ctx.backend.steers() == []
 		[doc] = [d for d in ctx.get_query_engine().docs if d['ai_type'] == 'steer']
 		assert (doc['status'], doc['content'], doc['extra_data']) == ('consumed', 'Skip port 8080', {'from': 'parent'})
+
+	def test_a_message_is_shown_with_its_sensitive_values(self, tmp_path):
+		channel = ParentChannel()
+		ctx = _child(channel, tmp_path)
+		ctx.encryptor = mock.MagicMock(decrypt=lambda text: text.replace('[HOST:ab]', 'db.lan'), encrypt=lambda text: text)
+		agent = started(ctx)
+		channel.inbox.append('Skip [HOST:ab]')
+		step(agent, State.PREPARE)
+		[doc] = [d for d in ctx.get_query_engine().docs if d['ai_type'] == 'steer']
+		assert doc['content'] == 'Skip db.lan' and ctx.history.messages[-1]['content'].endswith('Skip [HOST:ab]')
 
 	def test_a_subagent_waiting_on_its_jobs_wakes_for_a_message(self, tmp_path, slow):  # noqa: F811
 		channel = ParentChannel()

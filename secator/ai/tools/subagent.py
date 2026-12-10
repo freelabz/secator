@@ -246,7 +246,8 @@ class RunSubagent(BaseTool):
 			child = resolve_task("ai", self.name)
 			child.opts = opts = {
 				"prompt": build_subagent_prompt(objective, targets, _evidence(ctx, targets)),
-				"mode": call.state["mode"], "subagent": True, "interactive": False}
+				"mode": call.state["mode"], "subagent": True, "interactive": False,
+				"sync": True}  # in process: it holds a live channel to its parent, whose background job runs it
 			# The child runs on the parent's ACTIVE model and credentials, whatever it was told: while the parent
 			# is on its fallback the child starts there too. On the fallback it has nothing further to fall back
 			# to (the main model already declined this work), so its own fallback is cleared.
@@ -328,7 +329,11 @@ class RunSubagent(BaseTool):
 		note = " Persisted: NOTHING (subagent made no add_finding/mark_vuln_* call)."
 		if persisted:
 			note = " Persisted: " + ", ".join(f"{t} ×{n}" if n > 1 else t for t, n in Counter(persisted).items()) + "."
-		unread = len(channel.inbox) - channel.read if channel else 0
+		unread = 0
+		if channel:  # closed first: a message after this count is refused, not lost
+			with channel.lock:
+				channel.ended = True
+				unread = len(channel.inbox) - channel.read
 		if unread:
 			note += f" {unread} message(s) from you arrived after it finished and were not read."
 		usage = {key: cast(totals.get(total) or 0) for key, total, cast in USAGE_COUNTERS}
@@ -354,12 +359,13 @@ class MessageSubagent(BaseTool):
 		channel = ctx.subagents.get(subagent_id)
 		if channel is None:
 			raise ToolError(f"{subagent_id!r} is not one of your subagents: use an `sa-` id from <background_jobs>.")
-		if channel.ended:
-			raise ToolError(f"{subagent_id} finished: it reads no more messages. Its handback has its result.")
 		if not text:
 			raise ToolError("Empty message: nothing was sent.")
-		channel.inbox.append(text)
-		yield Ai(content=text, ai_type=self.name, extra_data={"subagent_id": subagent_id},
+		with channel.lock:
+			if channel.ended:
+				raise ToolError(f"{subagent_id} finished: it reads no more messages. Its handback has its result.")
+			channel.inbox.append(text)
+		yield Ai(content=ctx.encryptor.decrypt(text), ai_type=self.name, extra_data={"subagent_id": subagent_id},
 		         _context=result_context(call, ctx))
 
 	def empty_result(self, call):
