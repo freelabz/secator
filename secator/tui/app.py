@@ -26,7 +26,7 @@ from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
 from secator.ai.interactivity import DISMISS_ANSWER
-from secator.tui.render import finding_text, message_text
+from secator.tui.render import finding_text, message_text, user_markdown
 from secator.tui.widgets import (
 	BackBar, BlockPanel, ChoicePrompt, ConversationScroll, Grip, LevelLine, MetaBar, PermissionPrompt, PromptInput,
 	RunnerPanel, RunningStrip, SelectableStatic, SlashCommand, slash_command_help, slash_help)
@@ -361,8 +361,7 @@ class TUIApp(App):
 		self.set_interval(1.0, self._tick_running)    # animate + refresh the running strip
 		if self._initial_prompt:
 			# the -p prompt isn't typed into the input, so echo it once up front
-			self.call_later(self._append, Static(
-				Text.from_markup(f"[bold cyan]›[/] {escape(self._initial_prompt)}"), classes="user"))
+			self.call_later(self._append, SelectableStatic(user_markdown(self._initial_prompt), classes="user"))
 		if self._runner_builder is not None:
 			# The runner build (LLM/driver/system-prompt setup) blocks for a few seconds before
 			# it produces anything or asks for the first prompt — show a spinner so the input
@@ -1368,7 +1367,7 @@ class TUIApp(App):
 		# as a user message (it would show the literal "__dismiss__"). Normal choices
 		# are still echoed.
 		if value != DISMISS_ANSWER:
-			self._echo_user(value)
+			self._echo_user(value, markdown=False)
 		self._restore_input()
 		self._resolve_pending(value)
 
@@ -1422,13 +1421,14 @@ class TUIApp(App):
 				self.query_one(wid).display = True
 			self._solo_choice = False
 
-	def _echo_user(self, text) -> None:
+	def _echo_user(self, text, markdown=True) -> None:
 		"""Show a message the user just sent. It always goes to the main conversation (never
 		the live write target, which may be a hidden subagent view), and always jumps to the
 		bottom: once there, the view follows the reply too, even if the user had scrolled up
-		before sending."""
+		before sending. A picked choice (``markdown=False``) is a label, shown as it reads."""
 		convo = self._convo()
-		convo.mount(Static(Text.from_markup(f"[bold cyan]›[/] {escape(text)}"), classes="user"))
+		body = user_markdown(text) if markdown else Text.assemble(("› ", "bold cyan"), str(text))
+		convo.mount(SelectableStatic(body, classes="user"))
 		convo.scroll_end(animate=False)
 
 	def tui_replay_history(self, messages, decrypt=None) -> None:
@@ -1473,8 +1473,7 @@ class TUIApp(App):
 						"[dim]↻ earlier conversation summarized[/]"), classes="note"))
 					continue
 				if text.strip():
-					await convo.mount(Static(
-						Text.from_markup(f"[bold cyan]›[/] {escape(show(text.strip()))}"), classes="user"))
+					await convo.mount(SelectableStatic(user_markdown(show(text.strip())), classes="user"))
 			elif role == "assistant":
 				if content:
 					await convo.mount(SelectableStatic(markdown_text(show(content)), classes="ai"))

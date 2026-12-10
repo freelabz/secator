@@ -1238,7 +1238,9 @@ async def _subagent_prompt_body():
 		assert "Check the login form for SQL injection" in row.render().plain
 		# the subagent's view starts with the prompt it was spawned with, as a user message
 		users = [w.render().plain for w in app._subviews["A"].query(Static) if w.has_class("user")]
-		assert len(users) == 1 and "## Objective" in users[0] and "SQL injection" in users[0], users
+		assert len(users) == 1 and "SQL injection" in users[0], users
+		# rendered as Markdown like the replies: the heading shows without its "##" marker
+		assert "Objective" in users[0] and "##" not in users[0], users
 		# the parent's own prompt is still not echoed a second time
 		await app._render({"_type": "ai", "ai_type": "prompt", "_uuid": "p-main", "content": "hi",
 		                   "_context": {"session_id": "parent"}})
