@@ -769,11 +769,14 @@ class TestConfidenceByNature(unittest.TestCase):
 		self.assertEqual((vuln.name, vuln.matched_at, vuln.severity), ('ssh-password-auth', '192.0.2.10:22', 'low'))
 		self.assertEqual(vuln.extra_data, {})
 
-	def test_nerva_misconfigs_option_is_off_by_default(self):
+	def test_nerva_default_logins_option(self):
 		from secator.tasks.nerva import nerva
-		self.assertIs(nerva.opts['misconfigs']['default'], False)
+		self.assertIs(nerva.opts['default_logins']['default'], False)
+		self.assertNotIn('misconfigs', nerva.opts)  # one option for the flag
 		self.assertNotIn('--misconfigs', nerva('fake.com:22', dry_run=True, print_cmd=False).cmd)
-		self.assertIn('--misconfigs', nerva('fake.com:22', misconfigs=True, dry_run=True, print_cmd=False).cmd)
+		cmd = nerva('fake.com:22', default_logins=True, dry_run=True, print_cmd=False).cmd
+		self.assertIn('--misconfigs', cmd)
+		self.assertNotIn('default', cmd)
 
 	def test_passive_output_maps_pin_low(self):
 		from secator.definitions import CONFIDENCE

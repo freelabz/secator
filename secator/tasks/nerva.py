@@ -93,9 +93,17 @@ class nerva(Recon):
 	opts = {
 		'fast': {'is_flag': True, 'default': False, 'help': 'Only run the plugin of the default service for each port'},
 		'udp': {'is_flag': True, 'short': 'U', 'default': False, 'help': 'Run UDP plugins'},
-		'misconfigs': {'is_flag': True, 'default': False, 'help': 'Run the misconfiguration checks (more active: anonymous logins, default credentials)'},  # noqa: E501
+		'default_logins': {
+			'is_flag': True, 'default': False,
+			'help': (
+				'Also try default and empty logins (MSSQL sa, MySQL root, AMQP guest, SNMP public, FTP anonymous) and '
+				'other misconfiguration checks. Note: the SSH probe always tries one admin/admin login to detect '
+				'password authentication, nerva has no option to turn it off'
+			),
+		},
 	}
 	opt_key_map = {
+		'default_logins': 'misconfigs',
 		DELAY: OPT_NOT_SUPPORTED,
 		PROXY: 'proxy',
 		RATE_LIMIT: 'rate-limit',
