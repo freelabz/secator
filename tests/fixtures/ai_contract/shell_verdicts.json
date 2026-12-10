@@ -149,6 +149,7 @@
     "context": "",
     "extra_data": {
      "blocked": true,
+     "command": "printenv",
      "error": true,
      "reason": "Action denied by guardrails: Denied by rule: shell(printenv)",
      "tool_name": "run_shell"
@@ -196,6 +197,7 @@
     "context": "",
     "extra_data": {
      "blocked": true,
+     "command": "curl -s http://10.255.0.1/",
      "error": true,
      "reason": "Target http://10.255.0.1/ is not in the allowed scope (reason: out_of_scope)",
      "tool_name": "run_shell"
@@ -243,6 +245,7 @@
     "context": "",
     "extra_data": {
      "blocked": true,
+     "command": "python3 -c \"print(1)\"",
      "error": true,
      "reason": "Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)",
      "tool_name": "run_shell"
@@ -290,6 +293,7 @@
     "context": "",
     "extra_data": {
      "blocked": true,
+     "command": "curl -s http://localhost:<PORT>/",
      "error": true,
      "reason": "Action denied: target http://localhost:<PORT>/ not approved (needs user approval, but no user can answer in this non-interactive run)",
      "tool_name": "run_shell"
@@ -337,6 +341,7 @@
     "context": "",
     "extra_data": {
      "blocked": true,
+     "command": "cat /etc/hostname",
      "error": true,
      "reason": "Action denied: read access to /etc/hostname not approved (needs user approval, but no user can answer in this non-interactive run)",
      "tool_name": "run_shell"
@@ -384,6 +389,7 @@
     "context": "",
     "extra_data": {
      "blocked": true,
+     "command": "echo x > /etc/secator-golden",
      "error": true,
      "reason": "Action denied by guardrails: Denied by rule: write(/etc/secator-golden)",
      "tool_name": "run_shell"

@@ -104,6 +104,7 @@
     "context": "",
     "extra_data": {
      "blocked": true,
+     "command": "printenv",
      "error": true,
      "reason": "Action denied by guardrails: Denied by rule: shell(printenv)",
      "tool_name": "run_shell"
