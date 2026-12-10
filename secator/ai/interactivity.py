@@ -176,20 +176,65 @@ class Frontend:
 
 
 @dataclass
+class Request:
+	"""A permission a subagent needs, put to its parent: the prompt its user would have seen, then the answer."""
+	id: str
+	prompt: Prompt
+	answer: Any = None          # the parent's ``Answer``; None when it ended unanswered (a denial)
+	shown: bool = False         # the parent's front end showed it
+	done: threading.Event = field(default_factory=threading.Event, repr=False)
+	lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+	def resolve(self, answer):
+		"""Answer it, once; False when it already had its answer."""
+		with self.lock:
+			if self.done.is_set():
+				return False
+			self.answer = answer
+			self.done.set()
+			return True
+
+
+@dataclass
 class ParentChannel:
 	"""How a subagent hears from the parent that spawned it, in the parent's process. Only the parent writes to it."""
-	inbox: list = field(default_factory=list)   # the parent's messages, oldest first
-	read: int = 0                               # how many of them the subagent read
-	ended: bool = False                         # the subagent's run is over: it reads no more
+	inbox: list = field(default_factory=list)      # the parent's messages, oldest first
+	read: int = 0                                  # how many of them the subagent read
+	ended: bool = False                            # the subagent's run is over: it reads no more
+	requests: list = field(default_factory=list)   # the subagent's permission requests, oldest first
 	lock: threading.Lock = field(default_factory=threading.Lock, repr=False)   # a message and the end, one at a time
+	# The parent's answer when it needs nobody: True (its rules allow it), False (nobody can approve it), None.
+	decide: Any = field(default=None, repr=False)
 
 
 class Subagent(Frontend):
-	"""A subagent: nobody to ask, but its parent's messages are read like a user's."""
+	"""A subagent: its parent's messages are read like a user's, its approvals are asked to its parent."""
 	steer_prefix = "[Message from your parent agent]: "
 
 	def __init__(self, channel):
 		self.channel = channel
+
+	def ask(self, prompt):
+		"""A permission goes to the parent: answered at once when that needs nobody, else the call waits for its
+		answer, and a stop denies it. Nothing else is asked."""
+		if prompt.kind != "permission":
+			yield from ()
+			return None
+		decided = self.channel.decide(prompt) if self.channel.decide else None
+		if decided is not None:  # the parent's rules allow it, or nobody can: as if it had not been asked
+			return self._granted(prompt, Answer("allow")) if decided else None
+		request = Request(f"r-{len(self.channel.requests) + 1}", prompt)
+		self.channel.requests.append(request)
+		shown = {"request_id": request.id, "command": prompt.command or prompt.value}
+		yield Ai(content=f"Asked the parent agent: {prompt.question}", ai_type="note", extra_data=shown)
+		while not request.done.wait(1):
+			if self.run.aborted():
+				request.resolve(None)
+		answer = None if self.run.aborted() else request.answer   # stopped meanwhile: nothing more starts
+		allowed = answer is not None and answer.text == "allow"
+		yield Ai(content=f"Parent {'approved' if allowed else 'denied'}: {prompt.question}", ai_type="note",
+		         extra_data=shown)
+		return None if answer is None else self._granted(prompt, answer)
 
 	def steers(self):
 		return [Steer(text) for text in self.channel.inbox[self.channel.read:]]
