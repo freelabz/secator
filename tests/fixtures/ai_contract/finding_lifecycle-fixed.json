@@ -447,7 +447,8 @@
       "verified": false,
       "verified_at": 0,
       "verified_by": ""
-     }
+     },
+     "previous_status": ""
     },
     "message": null,
     "status": "",
