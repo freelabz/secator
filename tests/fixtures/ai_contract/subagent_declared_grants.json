@@ -58,7 +58,7 @@
     "_type": "ai",
     "ai_type": "background_job",
     "content": "Started background job bg-1: subagent sa-<ID>. It runs while you go on; read its results with check_background_jobs(job_ids=['bg-1']).",
-    "context": "+tool_call_id +tool_call_name -ai_subagent_count",
+    "context": "+tool_call_id +tool_call_name",
     "context.tool_call_name": "run_subagent",
     "extra_data": {
      "description": "Subagent",
@@ -74,7 +74,7 @@
     "_type": "ai",
     "ai_type": "tool_result",
     "content": "[run_subagent] 1 result(s)",
-    "context": "-ai_subagent_count",
+    "context": "",
     "extra_data": {
      "runner_id": "<str>",
      "runner_type": null
