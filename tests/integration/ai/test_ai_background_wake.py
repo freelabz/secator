@@ -1,22 +1,17 @@
 """E'. Background jobs and the end of a turn.
 
-A background job never blocks the turn, the status of the jobs is given at the start of every turn, and new turns
-only come from the user. While jobs run the run is not stopped (the idle timeout is frozen); a run with nobody to
-answer waits for its jobs, then gives the model one turn; an explicit stop cancels the jobs.
-
-Event-driven wake (later, 1.0): a job ending wakes the model too, with its results.
+A background job never blocks the turn, and the status of the jobs is given at the start of every turn. While jobs
+run the run is not stopped (the idle timeout is frozen); a run with nobody to answer waits for its jobs, then gives
+the model one turn; an explicit stop cancels the jobs. A job that ends while the run waits for its user wakes the
+model once (a stored `wake` turn); jobs ending together make one wake.
 
 Remote channel on the mongodb driver where a user is involved (an ended turn is a pending prompt the user can
 answer).
 """
 import time
 
-import pytest
-
 from tests.integration.ai.conftest import Answerer, driver_context, store_for
 from tests.integration.ai.scripted import call, say, stop, tools
-
-EVENT_WAKE = 'event-driven wake, 1.0'
 
 
 def _ctx(tag):
@@ -95,9 +90,8 @@ def test_user_message_while_a_job_runs(run_ai, mongo, remote):
 
 
 def test_idle_timeout_is_frozen_while_jobs_run(run_ai, mongo, remote):
-	"""Nobody answers: the idle timeout does not end the run while a job runs; once none runs, the timeout applies
-	again and the run ends, its prompt left pending (run_ended). No new turn comes from the job ending (turns only
-	come from the user)."""
+	"""Nobody answers: the idle timeout does not end the run while a job runs; the job's end wakes the model once,
+	then the timeout applies again and the run ends, its prompt left pending (run_ended)."""
 	tag = 'end_frozen_idle'
 	ctx = _ctx(tag)
 	remote.set_timeout(2)
@@ -105,13 +99,14 @@ def test_idle_timeout_is_frozen_while_jobs_run(run_ai, mongo, remote):
 	run = run_ai(tag, [
 		tools(_bg('bg', 6, 'idle-out-55')),
 		say('Waiting for the job.'),
+		say('The job is done.'),
 	], interactive='remote', context=ctx)
 	elapsed = time.monotonic() - start
 	assert 6 <= elapsed < 6 + 2 + 15, f'the run ended after {elapsed:.0f}s'
-	assert len(run.requests) == 2
+	assert len(run.requests) == 3
 	assert _records(run, 'done')
 	pending = _pending(ctx)
-	assert [d['content'] for d in pending] == ['Waiting for the job.'], pending
+	assert [d['content'] for d in pending] == ['The job is done.'], pending
 	assert (pending[0].get('extra_data') or {}).get('run_ended') is True
 
 
@@ -135,28 +130,37 @@ def test_jobs_lost_with_their_run_are_reported_once(run_ai, mongo, remote):
 
 
 # ---------------------------------------------------------------------------
-# Event-driven wake (1.0)
+# Wake
 # ---------------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason=EVENT_WAKE)
+def _wakes(ctx):
+	return [d for d in store_for(ctx).search({'_type': 'ai', '_context.session_id': ctx['session_id']})
+	        if d.get('ai_type') == 'wake']
+
+
 def test_ended_turn_is_woken_once_when_the_job_finishes(run_ai, mongo, remote):
-	"""The model ends its turn with a job running: it is woken exactly once, when the job ends, with the job's
-	results; then the run idles out as usual."""
+	"""The model ends its turn with a job running: it is woken exactly once, when the job ends; it reads the results
+	with a check, then the run idles out as usual. The wake is stored, and read back by the next run of the chat."""
 	tag = 'wake_on_finish'
 	ctx = _ctx(tag)
 	remote.set_timeout(2)
 	run = run_ai(tag, [
 		tools(_bg('bg', 5, 'wake-out-11')),
 		say('Waiting for the job.'),
+		tools(call('check_background_jobs', id='chk')),
 		say('The job is done.'),
 	], interactive='remote', context=ctx)
-	assert len(run.requests) == 3, [r.last_user()[:80] for r in run.requests]
+	assert len(run.requests) == 4, [r.last_user()[:80] for r in run.requests]
 	woken = run.requests[2]
-	assert 'wake-out-11' in woken.text(), 'the wake did not carry the job results'
+	assert woken.last_user().startswith('<background_wake>') and 'bg-1 run_shell' in woken.last_user()
 	assert woken.t - run.requests[1].t >= 3, 'woken before the job ended'
+	assert 'wake-out-11' in run.tool_result('chk')
+	wakes = _wakes(ctx)
+	assert [[job['job_id'] for job in d['extra_data']['jobs']] for d in wakes] == [['bg-1']]
+	again = run_ai(tag, [say('Reported above.')], interactive='remote', context=ctx, prompt='what did it find?')
+	assert '<background_wake>' in again.requests[0].text(), 'the wake is not in the rebuilt conversation'
 
 
-@pytest.mark.xfail(strict=True, reason=EVENT_WAKE)
 def test_woken_by_a_message_then_again_when_the_job_finishes(run_ai, mongo, remote):
 	"""Woken by the user's message while the job runs, then woken again by the job ending."""
 	tag = 'wake_message_then_job'
@@ -171,12 +175,11 @@ def test_woken_by_a_message_then_again_when_the_job_finishes(run_ai, mongo, remo
 			say('The job is done.'),
 		], interactive='remote', context=ctx)
 	assert len(run.requests) == 4, [r.last_user()[:80] for r in run.requests]
-	assert 'again-out-23' in run.requests[3].text()
+	assert run.requests[3].last_user().startswith('<background_wake>')
 
 
-@pytest.mark.xfail(strict=True, reason=EVENT_WAKE)
 def test_two_jobs_finishing_together_wake_once(run_ai, mongo, remote):
-	"""Two jobs ending at the same time wake the model once, with both results."""
+	"""Two jobs ending at the same time wake the model once, for both."""
 	tag = 'wake_two_jobs'
 	ctx = _ctx(tag)
 	remote.set_timeout(2)
@@ -186,5 +189,6 @@ def test_two_jobs_finishing_together_wake_once(run_ai, mongo, remote):
 		say('Both done.'),
 	], interactive='remote', context=ctx)
 	assert len(run.requests) == 3, [r.last_user()[:80] for r in run.requests]
-	text = run.requests[2].text()
-	assert 'two-a-33' in text and 'two-b-44' in text
+	text = run.requests[2].last_user()
+	assert 'bg-1 run_shell' in text and 'bg-2 run_shell' in text
+	assert len(_wakes(ctx)) == 1

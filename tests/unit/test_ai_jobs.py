@@ -12,15 +12,18 @@ if not ADDONS_ENABLED['ai']:
 	pytest.skip('ai addon not installed', allow_module_level=True)
 
 from secator.ai.agent import State
+from secator.ai.history import classify_user_message
 from secator.ai.interactivity import Remote, UserInputTimeout, Prompt
 from secator.ai.llm import Reply
 from secator.ai.session import load
 from secator.ai.tools import base
-from secator.ai.tools.base import BaseTool, Call
-from secator.ai.tools.jobs import ENDED, Job, Jobs
+from secator.ai.tools.base import BaseTool, Call, ToolError
+from secator.ai.tools.jobs import Job, Jobs
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, Tag
-from tests.unit.test_ai_agent import MODEL, llm, make_run, pauses, started, step  # noqa: F401
+from tests.unit.test_ai_agent import MODEL, ai_types, llm, make_run, pauses, started, step  # noqa: F401
+from tests.unit.test_ai_interactivity import drive
+from tests.unit.test_ai_pii_map_old_chats import WS, _Store, reports  # noqa: F401
 from tests.unit.test_ai_pipeline import context, register, run, schema, tool_call, tool_results  # noqa: F401
 from tests.unit.test_ai_session import FakeStore
 
@@ -55,10 +58,22 @@ class Always(Slow):
 	schema = schema('always_test', {'text': {'type': 'string'}})
 
 
+class Broken(Slow):
+	"""Fails once its gate opens."""
+	name = 'broken_test'
+	schema = schema('broken_test', {'background': {'type': 'boolean'}})
+
+	def run(self, call, ctx):
+		while not self.gate.wait(0.01):
+			pass
+		raise ToolError('boom')
+		yield
+
+
 @pytest.fixture
 def slow(register):
 	Slow.gate = threading.Event()
-	tools = register(Slow), register(Spawner), register(Always)
+	tools = register(Slow), register(Spawner), register(Always), register(Broken)
 	yield Slow.gate
 	Slow.gate.set()
 	return tools
@@ -397,8 +412,12 @@ class TestAgent:
 		threading.Timer(0.1, slow.set).start()
 		pauses.clear()
 		with mock.patch('secator.ai.interactivity.pause', lambda seconds, aborted: time.sleep(0.05)):
-			assert step(agent, State.WAIT)[1] is State.PREPARE
-		assert ctx.history.messages[-1]['content'] == ENDED
+			items, state = step(agent, State.WAIT)
+		assert state is State.PREPARE
+		assert [i.ai_type for i in items] == ['wake']  # stored: the transcript shows why the turn started
+		assert [job['job_id'] for job in items[0].extra_data['jobs']] == ['bg-1']
+		assert ctx.history.messages[-1] == items[0].message
+		assert ctx.history.messages[-1]['content'].startswith('<background_wake>\n')
 		assert ctx.jobs.jobs['bg-1'].status == 'done' and not ctx.jobs.pending()
 
 	@pytest.mark.parametrize('why', ['stop', 'budget'])
@@ -450,6 +469,133 @@ class TestAgent:
 		with pytest.raises(UserInputTimeout):
 			list(frontend.ask(Prompt('stopped', 'next?')))
 		assert len(ticks) == 5 + 1  # frozen while the job ran; the tick that saw it end counts toward the 2 s
+
+
+# --- the wake -------------------------------------------------------------------------------------------------
+
+def waiting(tmp_path):
+	"""An agent whose run waits for its user on a remote front end (2 s idle timeout, polls not slept)."""
+	ctx = make_run(tmp_path, frontend=Remote(timeout=2))
+	agent = started(ctx)
+	ctx.tools = set(base.TOOLS_BY_NAME)
+	return agent, ctx
+
+
+def end_in_background(ctx, slow, *tools):
+	run([tool_call(f'c{i}', tool, {'background': True}) for i, tool in enumerate(tools or ['slow_test'])], ctx)
+	slow.set()
+	for job in ctx.jobs.jobs.values():
+		ended(job)
+
+
+class TestWake:
+
+	@pytest.mark.parametrize('tool, status', [('slow_test', 'done'), ('broken_test', 'failed')])
+	def test_a_job_that_ends_wakes_a_run_waiting_for_its_user_once(self, tmp_path, slow, tool, status):
+		agent, ctx = waiting(tmp_path)
+		end_in_background(ctx, slow, tool)
+		items, state = step(agent, State.WAIT)
+		assert state is State.PREPARE
+		prompt, wake = items
+		assert (prompt.ai_type, wake.ai_type, wake.extra_data['source']) == ('stopped', 'wake', 'job_end')
+		assert [(job['job_id'], job['status']) for job in wake.extra_data['jobs']] == [('bg-1', status)]
+		assert wake.content.startswith('bg-1 ') and f' {status} (' in wake.content
+		assert ctx.history.messages[-1] == wake.message
+		text = wake.message['content']
+		assert text.startswith('<background_wake>\n') and 'check_background_jobs' in text
+		assert ('last error: boom' in text) is (status == 'failed')
+		assert classify_user_message(text) == ('internal', '')  # a replay shows no user bubble for it
+		# the prompt is withdrawn: an answer to it would never be read
+		uuid = prompt.extra_data['prompt_uuid']
+		assert any(op == 'update' and query.get('extra_data.prompt_uuid') == uuid
+		           for op, query in ctx.get_query_engine().ops)
+		with pytest.raises(UserInputTimeout):  # once: the next prompt waits for the user
+			step(agent, State.WAIT)
+
+	def test_jobs_that_end_close_together_make_one_wake(self, tmp_path, slow):
+		agent, ctx = waiting(tmp_path)
+		end_in_background(ctx, slow, 'slow_test', 'slow_test')
+		items, _ = step(agent, State.WAIT)
+		assert ai_types(items) == ['stopped', 'wake']
+		assert [job['job_id'] for job in items[-1].extra_data['jobs']] == ['bg-1', 'bg-2']
+
+	def test_a_wake_waits_the_debounce_while_jobs_still_run(self, slow):
+		jobs = Jobs()
+		jobs.debounce = 10
+		first = Job('bg-1', Call('slow_test', {}), status='done', ended=time.monotonic())
+		second = Job('bg-2', Call('slow_test', {}))
+		jobs.jobs = {'bg-1': first, 'bg-2': second}
+		assert not jobs.ready()  # bg-2 may end soon: one turn for both
+		first.ended -= 10
+		assert jobs.ready()
+		first.ended += 10
+		second.status, second.ended = 'done', time.monotonic()
+		assert jobs.ready()  # nothing left to wait for
+		assert [end['job_id'] for end in jobs.announce()] == ['bg-1', 'bg-2']
+		assert not jobs.ready()
+
+	def test_a_user_message_takes_the_turn_and_carries_the_ended_jobs(self, tmp_path, slow):
+		agent, ctx = waiting(tmp_path)
+		end_in_background(ctx, slow)
+		ctx.get_query_engine().docs.append({
+			'_type': 'ai', 'ai_type': 'steer', 'status': 'pending', '_uuid': 's1', 'content': 'and the login page?',
+			'_context': {'session_id': 'sess'}})
+		items, state = step(agent, State.WAIT)
+		assert state is State.PREPARE and 'wake' not in ai_types(items)
+		assert ctx.history.messages[-1]['content'] == 'and the login page?'
+		assert 'ENDED since you last read them: bg-1' in ctx.jobs.status()
+		assert not ctx.jobs.ready()  # reported in the message's turn: no wake after it
+
+	def test_a_permission_prompt_is_not_interrupted(self, tmp_path, slow):
+		_, ctx = waiting(tmp_path)
+		end_in_background(ctx, slow)
+		with pytest.raises(UserInputTimeout):
+			drive(ctx.backend.ask(Prompt('permission', 'Allow?', ptype='shell', value='id')))
+		assert ctx.jobs.ready()  # the next turn reports it
+
+	@pytest.mark.parametrize('why', ['cap', 'budget', 'off'])
+	def test_no_wake_past_the_cap_or_the_budget(self, tmp_path, slow, monkeypatch, why):
+		agent, ctx = waiting(tmp_path)
+		end_in_background(ctx, slow)
+		if why == 'cap':
+			ctx.budget.counts['wake'] = CONFIG.addons.ai.background_max_wakes
+		elif why == 'budget':
+			ctx.budget.used = ctx.budget.limit
+		else:
+			monkeypatch.setattr(CONFIG.addons.ai, 'background_wake', False)
+		with pytest.raises(UserInputTimeout):
+			step(agent, State.WAIT)
+
+	def test_wakes_count_from_the_last_user_message(self, tmp_path, slow):
+		agent, ctx = waiting(tmp_path)
+		end_in_background(ctx, slow)
+		step(agent, State.WAIT)
+		assert ctx.budget.counts['wake'] == 1
+		ctx.get_query_engine().docs.append({
+			'_type': 'ai', 'ai_type': 'steer', 'status': 'pending', '_uuid': 's1', 'content': 'next',
+			'_context': {'session_id': 'sess'}})
+		step(agent, State.WAIT)
+		assert 'wake' not in ctx.budget.counts
+
+	@pytest.mark.parametrize('driver', ['json', 'sqlite', 'mongodb', 'api'])
+	def test_the_woken_turn_is_rebuilt_by_load_on_every_driver(self, tmp_path, slow, reports, driver):  # noqa: F811
+		ctx = make_run(tmp_path)  # nobody to answer: the same item
+		agent = started(ctx)
+		ctx.tools = set(base.TOOLS_BY_NAME)
+		end_in_background(ctx, slow)
+		(wake,), _ = step(agent, State.WAIT)
+		store = _Store(driver, reports)
+		turns = [Ai(content='go', ai_type='prompt', message={'role': 'user', 'content': 'go'}),
+		         Ai(content='waiting', ai_type='response', message={'role': 'assistant', 'content': 'waiting'}), wake]
+		try:
+			for i, item in enumerate(turns):
+				store.insert({**item.toDict(), '_uuid': f'u{i}', '_timestamp': i + 1, '_context': {
+					'workspace_id': WS, 'workspace_name': WS, 'session_id': 'sess'}})
+			session = load('sess', store.engine())
+		finally:
+			store.close()
+		assert session.history.messages[-1] == wake.message
+		assert [m['role'] for m in session.history.messages] == ['user', 'assistant', 'user']
 
 
 def test_only_admission_makes_a_call_a_job():
