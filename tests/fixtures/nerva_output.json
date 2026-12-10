@@ -13,7 +13,28 @@
             "host_key": "AAAAC3NzaC1lZDI1NTE5AAAAIHxbIxJhatddCtT1SC0kqrSOJGA8YnMLlyDHiDmwpW+S",
             "host_key_type": "ssh-ed25519",
             "host_key_fingerprint": "SHA256:Y6M1RoKaukRhe8gOdnSMVtR2fl+fdCVou0oX76oydHQ"
-        }
+        },
+        "security_findings": [
+            {
+                "id": "ssh-weak-mac",
+                "severity": "low",
+                "title": "SSH Weak MAC Algorithms",
+                "description": "SSH server offers weak MAC algorithms",
+                "impact": "Weak MAC algorithms such as hmac-md5 and hmac-sha1-96 have reduced collision resistance, potentially allowing message integrity bypass.",
+                "recommendation": "Restrict MAC algorithms to hmac-sha2-256-etm or hmac-sha2-512-etm.",
+                "cvss": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N",
+                "evidence": "hmac-sha1-96"
+            },
+            {
+                "id": "ssh-password-auth",
+                "severity": "low",
+                "title": "SSH Password Authentication Enabled",
+                "description": "SSH server allows password authentication, enabling brute-force attacks",
+                "impact": "Password authentication allows brute-force attacks against user accounts. Combined with weak or reused passwords, this can lead to unauthorized access.",
+                "recommendation": "Disable password authentication and enforce public key or certificate-based authentication in the SSH server configuration.",
+                "cvss": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+            }
+        ]
     },
     {
         "host": "fake.com",
@@ -24,10 +45,25 @@
         "transport": "tcp",
         "version": "6.0.28",
         "metadata": {
-            "cpes": ["cpe:2.3:a:mongodb:mongodb:6.0.28:*:*:*:*:*:*:*"],
+            "cpes": [
+                "cpe:2.3:a:mongodb:mongodb:6.0.28:*:*:*:*:*:*:*"
+            ],
             "max_wire_version": 17,
             "server_type": "mongod"
-        }
+        },
+        "anonymous_access": true,
+        "security_findings": [
+            {
+                "id": "mongodb-no-auth",
+                "severity": "medium",
+                "title": "MongoDB Accessible Without Authentication",
+                "description": "MongoDB accessible without authentication",
+                "impact": "Unauthenticated access to MongoDB allows attackers to read, modify, or delete all databases and collections, potentially exfiltrating sensitive data.",
+                "recommendation": "Enable MongoDB authentication and authorization. Bind to localhost or trusted interfaces and enforce access controls via SCRAM or x.509 authentication.",
+                "cvss": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
+                "evidence": "listDatabases command succeeded without credentials"
+            }
+        ]
     },
     {
         "host": "fake.com",
@@ -38,12 +74,76 @@
         "transport": "tcp",
         "version": "SimpleHTTP/0.6 Python/3.14.9",
         "metadata": {
-            "cpes": ["cpe:2.3:a:python:python:3.14.9:*:*:*:*:*:*:*"],
-            "response_headers": {"Content-Type": ["text/html; charset=utf-8"], "Server": ["SimpleHTTP/0.6 Python/3.14.9"]},
+            "cpes": [
+                "cpe:2.3:a:python:python:3.14.9:*:*:*:*:*:*:*"
+            ],
+            "response_headers": {
+                "Content-Type": [
+                    "text/html; charset=utf-8"
+                ],
+                "Server": [
+                    "SimpleHTTP/0.6 Python/3.14.9"
+                ]
+            },
             "status": "200 OK",
             "status_code": 200,
-            "technologies": ["Python:3.14.9", "SimpleHTTP:0.6"],
+            "technologies": [
+                "Python:3.14.9",
+                "SimpleHTTP:0.6"
+            ],
             "title": "Directory listing for /"
-        }
+        },
+        "security_findings": [
+            {
+                "id": "http-missing-csp",
+                "severity": "low",
+                "title": "Missing Content-Security-Policy",
+                "description": "HTTP response missing Content-Security-Policy header",
+                "cvss": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+                "evidence": "header not present: Content-Security-Policy"
+            },
+            {
+                "id": "http-server-version",
+                "severity": "info",
+                "title": "Server Version Disclosure",
+                "description": "Server header discloses software version information",
+                "cvss": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N",
+                "evidence": "Server: SimpleHTTP/0.6 Python/3.14.9"
+            },
+            {
+                "id": "http-directory-listing",
+                "severity": "low",
+                "title": "Directory Listing Enabled",
+                "description": "Server returns an auto-generated directory listing"
+            }
+        ]
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "port": 6379,
+        "protocol": "redis",
+        "tls": false,
+        "transport": "tcp",
+        "version": "8.10.3",
+        "metadata": {
+            "auth_required": false,
+            "cpes": [
+                "cpe:2.3:a:redis:redis:8.10.3:*:*:*:*:*:*:*"
+            ]
+        },
+        "anonymous_access": true,
+        "security_findings": [
+            {
+                "id": "redis-no-auth",
+                "severity": "medium",
+                "title": "Redis Accessible Without Authentication",
+                "description": "Redis accessible without authentication",
+                "impact": "Unauthenticated access to Redis allows attackers to read, modify, or delete cached data and potentially achieve remote code execution via Lua scripting or module loading.",
+                "recommendation": "Enable Redis authentication with a strong password using the requirepass directive. Bind Redis to localhost or trusted network interfaces only.",
+                "cvss": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
+                "evidence": "PING command succeeded without AUTH"
+            }
+        ]
     }
 ]

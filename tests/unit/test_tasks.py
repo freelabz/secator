@@ -650,6 +650,52 @@ class TestConfidenceByNature(unittest.TestCase):
 		self.assertNotIn('host_key', port.extra_data)
 		self.assertEqual(port.extra_data['host_key_type'], 'ssh-ed25519')
 
+	def test_nerva_security_findings_to_vulnerabilities(self):
+		from secator.output_types import Port, Vulnerability
+		from secator.tasks.nerva import nerva
+		task = nerva.__new__(nerva)
+		item = {'host': 'fake.com', 'ip': '192.0.2.10', 'port': 6379, 'protocol': 'redis', 'security_findings': [
+			{
+				'id': 'redis-no-auth', 'severity': 'medium', 'title': 'Redis Accessible Without Authentication',
+				'description': 'Redis accessible without authentication', 'impact': 'Read, modify or delete data.',
+				'recommendation': 'Enable authentication.', 'cvss': 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N',
+				'evidence': 'PING command succeeded without AUTH',
+			},
+			{'id': 'http-missing-csp', 'severity': 'low', 'title': 'Missing Content-Security-Policy'},  # hygiene: skipped
+			{'id': 'telnet-cleartext', 'severity': 'low', 'title': 'Cleartext Telnet Service'},  # service fact: skipped
+			{'id': 'unknown-new-check', 'severity': 'high', 'title': 'Unknown'},  # not allow-listed: skipped
+		]}
+		results = list(nerva.on_json_loaded(task, item))
+		self.assertIsInstance(results[0], Port)
+		vulns = [r for r in results if isinstance(r, Vulnerability)]
+		self.assertEqual(len(vulns), 1)
+		vuln = vulns[0]
+		self.assertEqual(vuln.name, 'Redis Accessible Without Authentication')
+		self.assertEqual((vuln.id, vuln.provider), ('redis-no-auth', 'nerva'))
+		self.assertEqual((vuln.matched_at, vuln.ip), ('fake.com:6379', '192.0.2.10'))
+		self.assertEqual((vuln.severity, vuln.confidence), ('medium', 'high'))
+		self.assertEqual(vuln.cvss_vec, 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N')
+		self.assertEqual((vuln.impact, vuln.remediation), ('Read, modify or delete data.', 'Enable authentication.'))
+		self.assertEqual(vuln.tags, ['redis', 'misconfiguration'])
+		self.assertEqual(vuln.extra_data, {'evidence': 'PING command succeeded without AUTH'})
+
+	def test_nerva_finding_without_evidence_or_title(self):
+		from secator.output_types import Vulnerability
+		from secator.tasks.nerva import nerva
+		task = nerva.__new__(nerva)
+		item = {'ip': '192.0.2.10', 'port': 22, 'protocol': 'ssh', 'security_findings': [
+			{'id': 'ssh-password-auth', 'severity': 'low', 'description': 'Password authentication allowed'},
+		]}
+		vuln = [r for r in nerva.on_json_loaded(task, item) if isinstance(r, Vulnerability)][0]
+		self.assertEqual((vuln.name, vuln.matched_at, vuln.severity), ('ssh-password-auth', '192.0.2.10:22', 'low'))
+		self.assertEqual(vuln.extra_data, {})
+
+	def test_nerva_misconfigs_option_is_off_by_default(self):
+		from secator.tasks.nerva import nerva
+		self.assertIs(nerva.opts['misconfigs']['default'], False)
+		self.assertNotIn('--misconfigs', nerva('fake.com:22', dry_run=True, print_cmd=False).cmd)
+		self.assertIn('--misconfigs', nerva('fake.com:22', misconfigs=True, dry_run=True, print_cmd=False).cmd)
+
 	def test_passive_output_maps_pin_low(self):
 		from secator.definitions import CONFIDENCE
 		from secator.output_types import Subdomain, Exploit, UserAccount
