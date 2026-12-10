@@ -889,8 +889,9 @@ class _FocusFirstClick:
 	_focusing_click = False
 
 	def focus_on_click(self) -> bool:
-		# called on mouse down, BEFORE the screen moves focus here
-		self._focusing_click = not self.parent.has_focus_within
+		# called on mouse down, BEFORE the screen moves focus here; the prompt may already be
+		# gone (a second click landing after the first one answered it)
+		self._focusing_click = self.parent is not None and not self.parent.has_focus_within
 		return True
 
 	def _on_click(self, event) -> None:
