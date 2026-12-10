@@ -206,7 +206,7 @@ OUTPUTS_TASKS = {
 		Exploit(name='cgi-bin Remote Code Execution', provider='EDB', id='29290', matched_at='apache 2.4.5', confidence='low'),
 	],
 	'search_vulns': [
-		Exploit(name='Apache exploit', provider='apache', id='CVE-2019-10081-exploit', matched_at='apache 2.4.39', confidence='high'),
+		Exploit(name='Apache exploit', provider='apache', id='CVE-2019-10081-exploit', matched_at='192.0.2.10:80', confidence='high'),
 	],
 	# Cert is verified via OUTPUTS_CHECKS (fingerprint/expiry drift as the host renews).
 	'testssl': [],

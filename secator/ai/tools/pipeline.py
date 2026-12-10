@@ -415,9 +415,15 @@ def _context(item):
 	return (item.get("_context") or {}) if isinstance(item, dict) else item._context
 
 
+def _chatter(item):
+	"""Whether an item is runner chatter: stats, progress, states and infos, except an info a task marks as content
+	(`_context.content`)."""
+	return isinstance(item, (Stat, Progress, State)) or (isinstance(item, Info) and not _context(item).get("content"))
+
+
 def _reads(item, ctx):
 	"""Whether the model reads an item as part of the result of its call."""
-	if isinstance(item, (Stat, Progress, State, Info)) or (isinstance(item, Ai) and item.ai_type not in _MODEL_AI_TYPES):
+	if _chatter(item) or (isinstance(item, Ai) and item.ai_type not in _MODEL_AI_TYPES):
 		return False
 	context = _context(item)
 	# A child subagent's own items are not this call's result: the parent reads its handback.
@@ -426,7 +432,7 @@ def _reads(item, ctx):
 
 def _keep(call, item, ctx):
 	"""Record on the call what the model reads of an item; returns whether a client sees the item."""
-	if isinstance(item, (Stat, Progress, State, Info)):
+	if _chatter(item):
 		return False
 	if isinstance(item, Ai) and item.ai_type not in _MODEL_AI_TYPES:
 		return True

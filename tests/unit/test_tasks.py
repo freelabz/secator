@@ -6,7 +6,7 @@ import unittest.mock
 import warnings
 
 from secator.definitions import DEBUG
-from secator.output_types import Exploit, Info, Vulnerability
+from secator.output_types import Exploit, Info, Vulnerability, Warning
 from secator.rich import console
 from secator.tasks.search_vulns import search_vulns
 from secator.utils import setup_logging
@@ -256,6 +256,68 @@ class TestSearchVulnsGrouping(unittest.TestCase):
 		for version in ('*', '-'):
 			cpe = f'cpe:2.3:a:microsoft:internet_information_services:{version}:*:*:*:*:*:*:*'
 			self.assertEqual(self._service(cpe), ('Microsoft IIS', cpe))
+
+	def _lookup(self, raw_input):
+		"""Items of one search_vulns chunk (one input each) parsed from the fixture."""
+		task = search_vulns.__new__(search_vulns)
+		task.inputs = [raw_input]
+		task.run_opts = {}
+		task.get_opt_value = lambda k: False
+		search_vulns.before_init(task)
+		return list(search_vulns.on_json_loaded(task, dict([next(iter(self._load_fixture().items()))])))
+
+	def test_query_without_asset_lists_vulns_without_recording_them(self):
+		"""No asset before `~`: no Vulnerability is yielded, a Warning says how to record them and each one
+		is listed as an Info."""
+		count = self._certain_count(self._load_fixture())
+		for raw_input in ('apache 2.4.39', '~apache 2.4.39', 'cpe:2.3:a:apache:http_server:2.4.39:*:*:*:*:*:*:*'):
+			with self.subTest(raw_input=raw_input):
+				results = self._lookup(raw_input)
+				self.assertFalse([r for r in results if isinstance(r, (Vulnerability, Exploit))])
+				warnings = [r for r in results if isinstance(r, Warning)]
+				self.assertEqual(len(warnings), 1)
+				self.assertTrue(warnings[0].message.startswith(f'{count} vulnerabilities were not recorded (no asset). '
+				                                               'Pass <target1>,<target2>~'))
+				self.assertNotIn('CVE-', warnings[0].message)
+				listed = [r.message for r in results if isinstance(r, Info) and r.message.startswith('CVE-2022-22720:')]
+				self.assertEqual(len(listed), 1)
+				self.assertIn(' (critical 9.8) exploit: https://github.com/', listed[0])
+				# Content an ai task reads, unlike the runner's progress infos.
+				self.assertTrue(all(
+					r._context.get('content') for r in results if isinstance(r, Info) and r.message.startswith('CVE-')))
+				self.assertFalse([r for r in results if isinstance(r, Info) and r.message.startswith('Targets:') and r._context])
+
+	def test_lookup_list_is_capped(self):
+		with unittest.mock.patch('secator.tasks.search_vulns.MAX_LISTED', 1):
+			results = self._lookup('apache 2.4.39')
+		listed = [r.message for r in results if isinstance(r, Info) and r.message.startswith('CVE-')]
+		self.assertEqual(len(listed), 1)
+		self.assertIn(Info(message=f'+{self._certain_count(self._load_fixture()) - 1} more'), results)
+
+	def test_query_with_asset_records_vulns(self):
+		results = self._lookup('192.0.2.10:80,192.0.2.10:443~apache 2.4.39')
+		vulns = [r for r in results if isinstance(r, Vulnerability)]
+		self.assertEqual(len(vulns), 2 * self._certain_count(self._load_fixture()))
+		self.assertEqual({v.matched_at for v in vulns}, {'192.0.2.10:80', '192.0.2.10:443'})
+		self.assertFalse([r for r in results if isinstance(r, Warning)])
+
+	def test_mixed_inputs_are_handled_per_input(self):
+		"""Each input runs as its own chunk: only the one with an asset records its vulnerabilities."""
+		bare, tied = self._lookup('apache 2.4.39'), self._lookup('192.0.2.10:80~apache 2.4.39')
+		self.assertFalse([r for r in bare if isinstance(r, (Vulnerability, Exploit))])
+		self.assertTrue(all(v.matched_at == '192.0.2.10:80' for v in tied if isinstance(v, Vulnerability)))
+		self.assertTrue([r for r in tied if isinstance(r, Vulnerability)])
+
+	def test_run_without_asset_yields_no_vulnerability(self):
+		"""Through the runner, the listed vulnerabilities travel as Warning / Info items only."""
+		with mock_command(search_vulns, ['apache 2.4.39'], {'sync': True}, self._load_fixture(), 'run') as results:
+			types = [r._type for r in results]
+		self.assertNotIn('vulnerability', types)
+		self.assertNotIn('exploit', types)
+		self.assertIn('warning', types)
+		with mock_command(search_vulns, ['192.0.2.10:80~apache 2.4.39'], {'sync': True}, self._load_fixture(),
+		                  'run') as results:
+			self.assertIn('vulnerability', [r._type for r in results])
 
 	def test_before_init_single_host(self):
 		"""before_init parses single host from matched_at~service format."""
