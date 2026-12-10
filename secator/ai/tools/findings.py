@@ -1,7 +1,7 @@
 """Tools on workspace findings: query_workspace, add_finding, update_finding, add_note."""
 import copy
 import json
-from dataclasses import fields
+from dataclasses import MISSING, fields
 from datetime import datetime, timezone
 
 from secator.ai.prompts import AI_MAX_RESULTS
@@ -25,6 +25,20 @@ _MAX_QUERY_REGEX = 2048
 _FINDING_CLASSES = {cls.get_name(): cls for cls in FINDING_TYPES}
 # `ai` is the conversation's own record: editing it would rewrite the transcript.
 _FINDING_TYPE_NAMES = frozenset(_FINDING_CLASSES) - {"ai"}
+# The fields a type has no default for: add_finding names them up front, so a first call carries them.
+_REQUIRED_FIELDS = {
+	name: [f.name for f in fields(cls)
+	       if not f.name.startswith("_") and f.default is MISSING and f.default_factory is MISSING]
+	for name, cls in _FINDING_CLASSES.items()}
+
+
+def _fields_hint(name, optional=3):
+	"""``port*, ip*, host, cpes``: a type's required fields (``*``), then a few of the fields it displays."""
+	shown = [f for f in _FINDING_CLASSES[name]._table_fields if f not in _REQUIRED_FIELDS[name]
+	         and f not in _AGENT_READONLY_FIELDS and f not in ("extra_data", "tags") and not f.endswith("_path")]
+	return ", ".join([f"{f}*" for f in _REQUIRED_FIELDS[name]] + shown[:optional])
+
+
 # The fields that tell two findings of a type apart: a note keyed on them outlives the `_uuid` of one scan.
 _NOTE_IDENTITY_FIELDS = {
 	name: [f.name for f in fields(cls) if f.compare and not f.name.startswith("_")]
@@ -367,7 +381,9 @@ class AddFinding(BaseTool):
 		"'matched_at': 'http://x/login', 'severity': 'high'}). "
 		"Bad: add_finding(_type='vulnerability', name='x') — name/matched_at/... must go inside `fields`."
 	), {
-		"_type": _param("string", "The finding type (e.g. vulnerability, exploit, url, port)."),
+		"_type": _param("string", "The finding type, then its main `fields` (* = required): " + "; ".join(
+			f"{name}: {_fields_hint(name)}" for name in _FINDING_CLASSES
+			if name in _FINDING_TYPE_NAMES - {"exploit_attempt"}) + "."),
 		"fields": _param("object", (
 			"The finding's fields for this `_type` (fields vary by type, so put ALL of them "
 			"here, e.g. {\"name\": \"SQLi in login\", \"matched_at\": \"http://x/login\", "
@@ -407,14 +423,16 @@ class AddFinding(BaseTool):
 		# The scope is set here, never by the model: the finding belongs to this run's workspace.
 		data["_context"] = result_context(call, ctx)
 		data = _coerce_finding_fields(cls, data)
-		errors = cls.validate_fields(data, require_all=True)
+		missing = [f"{f}*" for f in _REQUIRED_FIELDS[finding_type] if f not in data]
+		errors = ([f"missing {', '.join(missing)}"] if missing else []) + cls.validate_fields(data)
+		required = f"Required: {', '.join(f'{f}*' for f in _REQUIRED_FIELDS[finding_type])}."
 		if errors:
-			raise ToolError(f"Invalid {finding_type} fields: {'; '.join(errors)}.\nExpected schema:\n{cls.schema()}")
+			raise ToolError(f"{finding_type}: {'; '.join(errors)}. {required}")
 		try:
 			finding = cls(**data)
 			card = Ai(content=str(finding), ai_type="add_finding", extra_data={"finding": finding.toDict()})
 		except Exception as e:
-			raise ToolError(f"Failed to create {finding_type}: {e}\nExpected schema:\n{cls.schema()}")
+			raise ToolError(f"Failed to create {finding_type}: {e}. {required}")
 		yield card
 		yield finding
 

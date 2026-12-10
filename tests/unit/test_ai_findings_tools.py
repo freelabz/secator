@@ -380,6 +380,26 @@ class TestHandleAddFinding(unittest.TestCase):
 		self.assertEqual(len(results), 1)
 		self.assertIsInstance(results[0], Error)
 
+	def test_add_finding_schema_names_each_type_required_fields(self):
+		from dataclasses import MISSING, fields
+		from secator.ai.tools.findings import AddFinding
+		from secator.output_types import FINDING_TYPES
+		described = AddFinding.schema['function']['parameters']['properties']['_type']['description']
+		self.assertIn('(* = required)', described)
+		self.assertIn('port: port*, ip*, host, cpes;', described)
+		for cls in FINDING_TYPES:
+			if cls.get_name() in ('ai', 'exploit_attempt'):
+				continue
+			required = [f.name for f in fields(cls)
+			            if not f.name.startswith('_') and f.default is MISSING and f.default_factory is MISSING]
+			self.assertIn(f"{cls.get_name()}: {', '.join(f + '*' for f in required)}", described)
+
+	def test_add_finding_missing_field_error_is_one_line(self):
+		[error] = self._add({'_type': 'port', 'fields': {'port': 22, 'host': 'localhost'}})
+
+		self.assertIsInstance(error, Error)
+		self.assertEqual(error.message, "port: missing ip*. Required: port*, ip*.")
+
 	def test_add_finding_decrypts_values(self):
 		ctx = ActionContext(targets=['t.com'], model='m', encryptor=_PrefixEncryptor(), tools={'add_finding'})
 		args = {'_type': 'vulnerability', 'name': 'XSS', 'matched_at': 'ENC_http://t.com/search'}
