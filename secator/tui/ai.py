@@ -10,12 +10,14 @@ import asyncio
 import time
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import timezone
 
 from rich.markup import escape
 from rich.text import Text
 from textual.containers import VerticalScroll
 from textual.widgets import Static
 
+from secator.ai.runner_history import parse_dt
 from secator.output_types.ai import AI_TYPES
 from secator.tui.app import TUIApp
 from secator.tui.model_view import (
@@ -50,7 +52,7 @@ _ACTION_VERBS = {
 # empty), for a list these keys of each entry. Its title is the summary of its console card (see AI_TYPES).
 _TOOL_CARDS = {
 	"plan": ("items", ("status", "text")),
-	"list_runners": ("runners", ("name", "status")),
+	"list_runners": ("runners", ("name", "status", "targets", "start_time", "elapsed_human", "run_id")),
 	"web_search": ("results", ("title", "url")),
 	"fetch_url": ("", ()),
 	"add_note": ("body", ()),
@@ -539,6 +541,17 @@ class AITUI(TUIApp):
 			self._running_upsert(tcid, kind=at, panel=panel)
 
 
+def _entry_field(entry, field):
+	"""One field of a list entry on a tool card: a list joined, a start time as UTC, empty when unset."""
+	value = entry.get(field)
+	if field == "start_time":
+		dt = parse_dt(value)
+		return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if dt else ""
+	if isinstance(value, (list, tuple)):
+		return ", ".join(str(v) for v in value)
+	return str(value or "")
+
+
 def _tool_card(at, content, ed):
 	"""The finished card of a built-in tool's own item, titled like its console card; expanded, what it returned."""
 	cfg, (key, fields) = AI_TYPES[at], _TOOL_CARDS[at]
@@ -548,8 +561,11 @@ def _tool_card(at, content, ed):
 	detail = ed.get(key) if key else content
 	if isinstance(detail, list):
 		detail = "\n".join(
-			" · ".join(str(entry.get(f) or "") for f in fields) for entry in detail if isinstance(entry, dict))
-	return ToolCallPanel(at, {"description": title}, str(detail or ""))
+			" · ".join(v for v in (_entry_field(entry, f) for f in fields) if v)
+			for entry in detail if isinstance(entry, dict))
+	# The item of a call that succeeded: its detail (a note body, a fetched page) is shown as is, never read
+	# as a tool result envelope whose `error` key would mark the card failed.
+	return ToolCallPanel(at, {"description": title}, str(detail or ""), plain=True)
 
 
 def _tui_feed(self, item):
