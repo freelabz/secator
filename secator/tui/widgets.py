@@ -21,7 +21,7 @@ from textual.widgets._toggle_button import ToggleButton
 from textual.widgets.option_list import Option
 
 from secator.ai.interactivity import DISMISS_ANSWER
-from secator.tui.render import command_text, flatten_renderable, markdown_text
+from secator.tui.render import command_text, finding_text, flatten_renderable, markdown_text, rehydrate
 
 # Refine the multi-select checkbox: drop Textual's heavy "▐X▌" bars for a single dot that
 # reads empty/filled purely by colour (styled via the .selection-list--button* classes).
@@ -692,6 +692,37 @@ def _tool_result_text(result) -> "tuple[str, bool, int | None]":
 	return "\n".join(lines), failed, count
 
 
+_RESULTS_RE = re.compile(r'"count":(\d+),"results":\[')
+
+
+def query_results(result) -> "Text | None":
+	"""A query's results as the console prints them (a compact JSON line for an item that is not a finding), then
+	how many the model did not get; None for a result without results.
+
+	A result cut to fit the model's context (or a saved message) is no longer valid JSON: its results are read one
+	at a time, up to the cut.
+	"""
+	text = result if isinstance(result, str) else ""
+	m = _RESULTS_RE.search(text)
+	if m is None:
+		return None
+	count, decoder, pos, rows = int(m.group(1)), json.JSONDecoder(), m.end(), []
+	try:
+		while text[pos] != "]":
+			item, pos = decoder.raw_decode(text, pos)
+			finding = rehydrate(item) if isinstance(item, dict) else None
+			rows.append(finding_text(finding, item) if finding else Text(json.dumps(item, ensure_ascii=False, default=str)))
+			if text[pos] == ",":
+				pos += 1
+	except (ValueError, IndexError):   # the cut
+		pass
+	if not rows:
+		return None
+	if count > len(rows):
+		rows.append(Text(f"+{count - len(rows)} more", style="#6b7187"))
+	return Text("\n").join(rows)
+
+
 class ToolCallPanel(RunnerPanel):
 	"""A tool call replayed from saved history (resume): a finished, collapsible card like the
 	live runner cards, whose box shows the call's arguments and its result (linked by the
@@ -718,6 +749,7 @@ class ToolCallPanel(RunnerPanel):
 		skip = {"description"} | ({"command"} if kind == "shell" else set()) | ({"query"} if kind == "query" else set())
 		self._args = {k: v for k, v in args.items() if k not in skip}
 		self._result_text = text
+		self._results = query_results(result) if kind == "query" else None
 		self.failed = failed
 
 	def on_mount(self) -> None:
@@ -726,7 +758,10 @@ class ToolCallPanel(RunnerPanel):
 			self.lines += 1
 			out.mount(Static(Text("args: " + json.dumps(self._args, ensure_ascii=False, default=str), style="#7b8296"),
 			                 classes="out-line tool-args"))
-		if self._result_text:
+		if self._results is not None:
+			self.lines += 1
+			out.mount(Static(self._results, classes="out-line tool-result"))
+		elif self._result_text:
 			self.lines += 1
 			out.mount(Static(Text(self._result_text), classes="out-raw tool-result"))
 		self.finish()   # replayed: already done — no spinner
