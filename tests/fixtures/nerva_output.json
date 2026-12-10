@@ -1,0 +1,294 @@
+[
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "port": 22,
+        "protocol": "ssh",
+        "tls": false,
+        "transport": "tcp",
+        "metadata": {
+            "banner": "SSH-2.0-OpenSSH_10.6\r\n",
+            "password_auth_enabled": true,
+            "algo": "map[CiphersClientServer:aes128-ctr KexAlgos:curve25519-sha256 ServerHostKeyAlgos:ssh-ed25519]",
+            "host_key": "AAAAC3NzaC1lZDI1NTE5AAAAIHxbIxJhatddCtT1SC0kqrSOJGA8YnMLlyDHiDmwpW+S",
+            "host_key_type": "ssh-ed25519",
+            "host_key_fingerprint": "SHA256:Y6M1RoKaukRhe8gOdnSMVtR2fl+fdCVou0oX76oydHQ"
+        },
+        "security_findings": [
+            {
+                "id": "ssh-weak-mac",
+                "severity": "low",
+                "title": "SSH Weak MAC Algorithms",
+                "description": "SSH server offers weak MAC algorithms",
+                "impact": "Weak MAC algorithms such as hmac-md5 and hmac-sha1-96 have reduced collision resistance, potentially allowing message integrity bypass.",
+                "recommendation": "Restrict MAC algorithms to hmac-sha2-256-etm or hmac-sha2-512-etm.",
+                "cvss": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N",
+                "evidence": "hmac-sha1-96"
+            },
+            {
+                "id": "ssh-password-auth",
+                "severity": "low",
+                "title": "SSH Password Authentication Enabled",
+                "description": "SSH server allows password authentication, enabling brute-force attacks",
+                "impact": "Password authentication allows brute-force attacks against user accounts. Combined with weak or reused passwords, this can lead to unauthorized access.",
+                "recommendation": "Disable password authentication and enforce public key or certificate-based authentication in the SSH server configuration.",
+                "cvss": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+            }
+        ]
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "port": 27017,
+        "protocol": "mongodb",
+        "tls": false,
+        "transport": "tcp",
+        "version": "6.0.28",
+        "metadata": {
+            "cpes": [
+                "cpe:2.3:a:mongodb:mongodb:6.0.28:*:*:*:*:*:*:*"
+            ],
+            "max_wire_version": 17,
+            "server_type": "mongod"
+        },
+        "anonymous_access": true,
+        "security_findings": [
+            {
+                "id": "mongodb-no-auth",
+                "severity": "medium",
+                "title": "MongoDB Accessible Without Authentication",
+                "description": "MongoDB accessible without authentication",
+                "impact": "Unauthenticated access to MongoDB allows attackers to read, modify, or delete all databases and collections, potentially exfiltrating sensitive data.",
+                "recommendation": "Enable MongoDB authentication and authorization. Bind to localhost or trusted interfaces and enforce access controls via SCRAM or x.509 authentication.",
+                "cvss": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
+                "evidence": "listDatabases command succeeded without credentials"
+            }
+        ]
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "port": 8000,
+        "protocol": "http",
+        "tls": false,
+        "transport": "tcp",
+        "version": "SimpleHTTP/0.6 Python/3.14.9",
+        "metadata": {
+            "cpes": [
+                "cpe:2.3:a:python:python:3.14.9:*:*:*:*:*:*:*"
+            ],
+            "response_headers": {
+                "Content-Type": [
+                    "text/html; charset=utf-8"
+                ],
+                "Server": [
+                    "SimpleHTTP/0.6 Python/3.14.9"
+                ]
+            },
+            "status": "200 OK",
+            "status_code": 200,
+            "technologies": [
+                "Python:3.14.9",
+                "SimpleHTTP:0.6"
+            ],
+            "title": "Directory listing for /"
+        },
+        "security_findings": [
+            {
+                "id": "http-missing-csp",
+                "severity": "low",
+                "title": "Missing Content-Security-Policy",
+                "description": "HTTP response missing Content-Security-Policy header",
+                "cvss": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+                "evidence": "header not present: Content-Security-Policy"
+            },
+            {
+                "id": "http-server-version",
+                "severity": "info",
+                "title": "Server Version Disclosure",
+                "description": "Server header discloses software version information",
+                "cvss": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N",
+                "evidence": "Server: SimpleHTTP/0.6 Python/3.14.9"
+            },
+            {
+                "id": "http-directory-listing",
+                "severity": "low",
+                "title": "Directory Listing Enabled",
+                "description": "Server returns an auto-generated directory listing"
+            }
+        ]
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "port": 6379,
+        "protocol": "redis",
+        "tls": false,
+        "transport": "tcp",
+        "version": "8.10.3",
+        "metadata": {
+            "auth_required": false,
+            "cpes": [
+                "cpe:2.3:a:redis:redis:8.10.3:*:*:*:*:*:*:*"
+            ]
+        },
+        "anonymous_access": true,
+        "security_findings": [
+            {
+                "id": "redis-no-auth",
+                "severity": "medium",
+                "title": "Redis Accessible Without Authentication",
+                "description": "Redis accessible without authentication",
+                "impact": "Unauthenticated access to Redis allows attackers to read, modify, or delete cached data and potentially achieve remote code execution via Lua scripting or module loading.",
+                "recommendation": "Enable Redis authentication with a strong password using the requirepass directive. Bind Redis to localhost or trusted network interfaces only.",
+                "cvss": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
+                "evidence": "PING command succeeded without AUTH"
+            }
+        ]
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "tls": false,
+        "transport": "tcp",
+        "port": 111,
+        "protocol": "rpc",
+        "metadata": {
+            "entries": [
+                {
+                    "program": 100000,
+                    "version": 4,
+                    "protocol": "tcp6\u0000\u0000",
+                    "address": ":::.0.111\u0000\u0000\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100000,
+                    "version": 3,
+                    "protocol": "tcp\u0000",
+                    "address": "0.0.0.0.0.111\u0000\u0000\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100000,
+                    "version": 2,
+                    "protocol": "udp\u0000",
+                    "address": "0.0.0.0.0.111\u0000\u0000\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100005,
+                    "version": 3,
+                    "protocol": "tcp\u0000",
+                    "address": "0.0.0.0.78.80\u0000\u0000\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100003,
+                    "version": 4,
+                    "protocol": "tcp\u0000",
+                    "address": "0.0.0.0.8.1\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100227,
+                    "version": 3,
+                    "protocol": "tcp\u0000",
+                    "address": "0.0.0.0.8.1\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100021,
+                    "version": 4,
+                    "protocol": "tcp\u0000",
+                    "address": "0.0.0.0.165.21\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 100024,
+                    "version": 1,
+                    "protocol": "udp\u0000",
+                    "address": "0.0.0.0.141.203\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                },
+                {
+                    "program": 395184,
+                    "version": 1,
+                    "protocol": "tcp\u0000",
+                    "address": "0.0.0.0.3.3\u0000",
+                    "owner": "superuser\u0000\u0000\u0000"
+                }
+            ]
+        }
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "tls": false,
+        "transport": "tcp",
+        "port": 8009,
+        "protocol": "ajp",
+        "version": "1.3",
+        "metadata": {
+            "protocol_version": "1.3",
+            "cping_enabled": true,
+            "cpes": [
+                "cpe:2.3:a:apache:tomcat:*:*:*:*:*:*:*:*"
+            ]
+        }
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "tls": false,
+        "transport": "tcp",
+        "port": 3389,
+        "protocol": "rdp",
+        "metadata": {
+            "fingerprint": "Windows Server 2016 or 2019",
+            "os_version": "10.0.17763",
+            "target_name": "FAKE",
+            "netbios_computer_name": "FAKE-HOST",
+            "dns_computer_name": "fake-host.fake.com"
+        }
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "tls": false,
+        "transport": "tcp",
+        "port": 8081,
+        "protocol": "http",
+        "version": "uvicorn",
+        "metadata": {
+            "status": "200 OK",
+            "status_code": 200,
+            "response_headers": {
+                "Server": [
+                    "uvicorn"
+                ]
+            },
+            "technologies": [
+                "Uvicorn",
+                "Python",
+                "openapi:3.1.0"
+            ],
+            "cpes": [
+                "cpe:2.3:a:python:python:*:*:*:*:*:*:*:*",
+                "cpe:2.3:a:openapis:openapi:3.1.0:*:*:*:*:*:*:*"
+            ],
+            "fingerprint_metadata": {
+                "openapi": {
+                    "api_title": "Example API",
+                    "api_version": "0.1.0",
+                    "detection_method": "openapi_spec",
+                    "endpoint": "/openapi.json",
+                    "spec_version": "3.1.0"
+                },
+                "favicon": {
+                    "favicon_hash": "-1538962035"
+                }
+            }
+        }
+    }
+]

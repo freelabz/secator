@@ -75,6 +75,7 @@ INPUTS_TASKS = {
 	'fingerprintx': 'fake.com:22',
 	'gf': 'http://testphp.vulnweb.com/hpp?pp=1',
 	'maigret': 'Linus__Torvalds',
+	'nerva': 'fake.com:22',
 	'searchsploit': 'apache',
 	'search_vulns': 'apache 2.4.39',
 }

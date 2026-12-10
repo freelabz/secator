@@ -1,7 +1,7 @@
 from secator.decorators import task
 from secator.definitions import (DELAY, HOST_PORT, OPT_NOT_SUPPORTED, PROXY, RATE_LIMIT, RETRIES, THREADS,
 								 TIMEOUT)
-from secator.output_types import Port, Technology
+from secator.output_types import Port, Technology, Warning
 from secator.serializers import JSONSerializer
 from secator.tasks._categories import Recon
 from secator.technology import split_version
@@ -9,7 +9,7 @@ from secator.technology import split_version
 
 @task()
 class fingerprintx(Recon):
-	"""Fingerprint the service running on an open port."""
+	"""Fingerprint the service running on an open port (deprecated: use nerva)."""
 	cmd = 'fingerprintx'
 	input_types = [HOST_PORT]
 	output_types = [Port, Technology]
@@ -41,6 +41,10 @@ class fingerprintx(Recon):
 	proxy_socks5 = False
 	proxy_http = False
 	profile = 'small'
+
+	@staticmethod
+	def on_start(self):
+		self.add_result(Warning(message='deprecated and no longer maintained upstream: use nerva instead'))
 
 	@staticmethod
 	def on_json_loaded(self, item):
