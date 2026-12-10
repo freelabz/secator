@@ -64,6 +64,7 @@ ${runners}
 ${background}
 ${guardrails}
 $shell_environment
+${shell_efficiency}
 
 <contribution_standards>
 - Read before you write: mirror secator's conventions exactly (file naming, class attrs, option maps, item loaders, YAML shape). A task MUST declare `input_types`, `output_types` and `install_cmd` (or `install_github_handle`); prefer JSON output (`JSONSerializer` + `on_json_loaded`) over brittle line parsing.

@@ -341,13 +341,13 @@ def build_sandbox_packages(image: str) -> str:
 	if repo == _DEFAULT_SANDBOX_REPO and tag.endswith("-lite"):
 		return (
 			'- System packages / runtimes (Alpine, unprivileged user: apk via sudo):   '
-			'run_shell(command="sudo apk add --no-cache go rust cargo nmap-scripts")\n'
-			'- Java tools:   run_shell(command="sudo apk add --no-cache openjdk17-jre-headless"), then ' + java_run
+			'run_shell(command="sudo apk add -q --no-cache go rust cargo nmap-scripts")\n'
+			'- Java tools:   run_shell(command="sudo apk add -q --no-cache openjdk17-jre-headless"), then ' + java_run
 		)
 	return (
 		"- System packages / runtimes: this image's package manager is not known in advance: run "
-		"`cat /etc/os-release; id -u` once, then use its manager (`apk add --no-cache`, "
-		"`apt-get install -y`, `dnf install -y`), prefixed with `sudo` when you are not root.\n"
+		"`cat /etc/os-release; id -u` once, then use its manager (`apk add -q --no-cache`, "
+		"`apt-get install -y -qq`, `dnf install -y -q`), prefixed with `sudo` when you are not root.\n"
 		"- Java tools: install a headless JRE with that manager (e.g. openjdk17-jre-headless, "
 		"default-jre-headless or java-17-openjdk-headless), then " + java_run
 	)

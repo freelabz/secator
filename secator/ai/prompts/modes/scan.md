@@ -41,6 +41,7 @@ ${arsenal}
 ${subagents}
 ${guardrails}
 $shell_environment
+${shell_efficiency}
 ${exploitation_report}
 
 <vulnerability_handling>

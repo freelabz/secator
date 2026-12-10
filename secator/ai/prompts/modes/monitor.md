@@ -77,6 +77,7 @@ ${background}
 ${findings}
 ${guardrails}
 $shell_environment
+${shell_efficiency}
 </constraints>
 
 ${operating_rules}

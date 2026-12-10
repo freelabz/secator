@@ -586,6 +586,41 @@ class TestIsolationPrompts(unittest.TestCase):
 		self.assertIn("is scoped like any other target", blk)
 		self.assertIn("java -jar", blk)
 
+	def test_every_shell_mode_renders_shell_efficiency(self):
+		for mode in self.SHELL_MODES:
+			for isolated in (True, False):
+				p = self._prompt(mode, isolated)
+				self.assertEqual(p.count("\n</shell_efficiency>"), 1, f"{mode}/{isolated}")
+				self.assertNotIn("${shell_efficiency}", p)
+				blk = p.split("<shell_efficiency>", 1)[1].split("</shell_efficiency>", 1)[0]
+				self.assertIn("/tmp/ws/.outputs/", blk)  # $runner_dir substituted
+				self.assertIn('rc=$?; echo "exit=$rc"', blk)  # shell vars are not Template vars
+				self.assertNotIn("probe=true", blk)
+				# write-and-run a self-contained script in one call (deps included)
+				self.assertIn("uv run --with", blk)
+				self.assertIn('python3 -m venv "$V"', blk)  # reusable venv, $V not a Template var
+				self.assertIn("/tmp/ws/.venv", blk)  # $runner_dir in the venv path substituted
+				# compute the argument in the command that uses it
+				self.assertIn('cat "$(find . -name pyproject.toml | head -n1)"', blk)
+				self.assertIn("${f##*/}", blk)  # POSIX parameter expansion survives templating
+				self.assertIn("xargs -0", blk)  # busybox fan-out, -0 not -d
+				self.assertLess(p.index("<shell_efficiency>"), p.index("<operating_rules>"))
+		self.assertNotIn("<shell_efficiency>", self._prompt("chat", True))  # chat has no shell
+
+	def test_discovery_greps_instead_of_cat(self):
+		blk = self._prompt("scan", True).split("<discovery>", 1)[1].split("</discovery>", 1)[0]
+		self.assertNotIn('command="cat ', blk)
+		self.assertIn("grep -nE", blk)
+		self.assertIn("grep -rlI", blk)
+		self.assertIn("list every fact you still need", load_prompt("constraints/tool_result_analysis.md"))
+
+	def test_sandbox_install_examples_are_quiet(self):
+		blk = self._block(self._prompt("exploit", True))
+		self.assertIn("pip install -q --user", blk)
+		self.assertIn("git clone -q --depth 1", blk)
+		self.assertIn("cargo install -q", blk)
+		self.assertNotIn("apk add --no-cache", blk)
+
 	def test_isolated_none_follows_config_default(self):
 		from secator.config import CONFIG
 		with patch.object(CONFIG.security, "shell_isolated", True):
@@ -604,13 +639,13 @@ class TestIsolationPrompts(unittest.TestCase):
 		from secator.ai.prompts import build_sandbox_packages
 		for image in ("freelabz/secator:1.0.0-lite", "freelabz/secator:1.0.0-lite@sha256:abc"):
 			out = build_sandbox_packages(image)
-			self.assertIn("sudo apk add --no-cache openjdk17-jre-headless", out, image)
+			self.assertIn("sudo apk add -q --no-cache openjdk17-jre-headless", out, image)
 			self.assertIn("java -jar", out, image)
 		# full flavor drops the apk sudo rule -> detect-once, like any non-default image
 		for image in ("freelabz/secator:1.0.0", "alpine:3.21", "kalilinux/kali-rolling", "myorg/freelabz/secator:1-lite"):
 			out = build_sandbox_packages(image)
 			self.assertIn("cat /etc/os-release; id -u", out, image)
-			self.assertNotIn("sudo apk add --no-cache openjdk17", out, image)
+			self.assertNotIn("sudo apk add -q --no-cache openjdk17", out, image)
 			self.assertIn("java -jar", out, image)
 
 	def test_sandbox_loopback_follows_network_mode(self):
@@ -633,7 +668,7 @@ class TestIsolationPrompts(unittest.TestCase):
 		blk = self._block(self._prompt("research", True, image="registry.local/kali:2"))
 		self.assertIn("image `registry.local/kali:2`", blk)
 		self.assertIn("cat /etc/os-release", blk)
-		self.assertNotIn("sudo apk add --no-cache go", blk)
+		self.assertNotIn("sudo apk add -q --no-cache go", blk)
 
 	def test_contribute_does_not_hardcode_image(self):
 		p = self._prompt("contribute", True, image="registry.local/custom:1")
