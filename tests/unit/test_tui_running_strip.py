@@ -1,9 +1,9 @@
-"""The bottom running strip of the ai TUI: the children running RIGHT NOW (background jobs and
+"""The background jobs panel of the ai TUI: the children running RIGHT NOW (background jobs and
 subagents), fed by the item lifecycle registry — not scraped from the conversation widgets — so a
 background-by-default child that draws no card inline is still listed.
 
 Guards: running items are listed, finished ones are not, only direct children (a subagent's own
-jobs stay off the parent strip), a background job and its later card share one row (correlated by
+jobs stay out of the parent panel), a background job and its later card share one row (correlated by
 tool_call_id), and selecting a subagent row opens its transcript via the existing subview.
 """
 import asyncio
@@ -61,12 +61,10 @@ async def _registry_body():
 	app = AITUI(None, session="ai", mode="auto")
 	async with app.run_test(size=(120, 40)) as pilot:
 		await pilot.pause(0.05)
-		strip = app.query_one("#running-strip", RunningStrip)
-
-		# nothing runs: empty registry, strip hidden
+		# nothing runs: empty registry, no running count on the status line
 		app._tick_running()
 		assert app._running_snapshot() == []
-		assert not strip.display
+		assert app._running_count == 0
 
 		# a background SUBAGENT starts: its job-start record lists it (provisional kind), then its
 		# spawn card (same tool_call_id) enriches the SAME row with kind=subagent + the child session
@@ -84,23 +82,23 @@ async def _registry_body():
 		assert _keys(app) == {"c1", "c2"}
 		assert app._run_registry["c2"].kind == "task" and app._run_registry["c2"].panel is not None
 
-		# the strip shows both rows now, oldest first, and becomes visible
+		# both rows now, oldest first; the status line counts them
 		app._tick_running()
 		await pilot.pause(0.05)
-		assert strip.display
+		assert app._running_count == 2 and "2 running" in app._status_line().plain
 		snap = app._running_snapshot()
 		assert [it.key for it in snap] == ["c1", "c2"]
 
-		# the subagent hands back -> its row leaves the strip (RUNNING ONLY: no finished items)
+		# the subagent hands back -> its row leaves the panel (RUNNING ONLY: no finished items)
 		await app._render(_handback("sub-apache", "c1"))
-		assert _keys(app) == {"c2"}, "a finished subagent must drop off the strip"
+		assert _keys(app) == {"c2"}, "a finished subagent must drop out of the panel"
 
-		# the background task reports done -> it leaves too; strip empties and hides
+		# the background task reports done -> it leaves too; the count is hidden at 0
 		await app._render(_bg("bg-2", "done", "run_task", "Port scan", "c2"))
 		assert _keys(app) == set()
 		app._tick_running()
 		await pilot.pause(0.05)
-		assert not strip.display
+		assert app._running_count == 0 and "running" not in app._status_line().plain
 
 
 def test_running_registry_lifecycle():
@@ -114,14 +112,14 @@ async def _direct_children_body():
 		# a direct background subagent
 		await app._render(_bg("bg-1", "running", "run_subagent", "Exploit apache", "c1"))
 		# the subagent's OWN background job + card (carry its session as `subagent` in context):
-		# these feed the subagent's subview, and must NOT appear on the parent strip
+		# these feed the subagent's subview, and must NOT appear in the parent panel
 		grandchild_bg = _bg("bg-1", "running", "run_task", "subagent's own scan", "c9")
 		grandchild_bg["_context"] = {"tool_call_id": "c9", "session_id": "sub-apache", "subagent": True}
 		await app._render(grandchild_bg)
 		grandchild_card = _task_card("subagent's own scan", "r-x", "c9")
 		grandchild_card["_context"] = {"tool_call_id": "c9", "session_id": "sub-apache", "subagent": True}
 		await app._render(grandchild_card)
-		assert _keys(app) == {"c1"}, "only direct children belong on the strip, not a subagent's own jobs"
+		assert _keys(app) == {"c1"}, "only direct children belong in the panel, not a subagent's own jobs"
 
 
 def test_running_strip_direct_children_only():
@@ -160,16 +158,17 @@ async def _drill_in_body():
 	async with app.run_test(size=(120, 40)) as pilot:
 		await pilot.pause(0.05)
 		strip = app.query_one("#running-strip", RunningStrip)
+		panel = app.query_one("#jobs-panel")
 		await app._render(_bg("bg-1", "running", "run_subagent", "Exploit apache", "c1"))
 		await app._render(_subagent_card("sub-apache", "Exploit apache", "c1"))
 		app._tick_running()
 		await pilot.pause(0.05)
-		assert strip.display
+		assert not panel.display   # the panel opens on demand only
 
-		# ctrl+r focuses the strip for keyboard navigation
+		# ctrl+r opens the panel and focuses its list for keyboard navigation
 		app.action_focus_running()
 		await pilot.pause(0.05)
-		assert strip.has_focus
+		assert panel.display and strip.has_focus
 		assert strip.highlighted == 0
 
 		# selecting the subagent row opens its transcript via the existing subview + back bar
@@ -178,16 +177,13 @@ async def _drill_in_body():
 		assert app._subviews["sub-apache"].display
 		assert app.query_one("#backbar").display
 		assert not app.query_one("#input-box").display   # read-only drill-in
-		# the strip is hidden while drilled into a child view (it belongs to the main conversation)
-		app._tick_running()
-		await pilot.pause(0.05)
-		assert not strip.display
+		assert not panel.display   # opening a row closes the panel
 
-		# back to the conversation restores the input and re-shows the strip (the subagent still runs)
+		# back to the conversation restores the input; the subagent still counts as running
 		app._show_main()
 		app._tick_running()
 		await pilot.pause(0.05)
-		assert strip.display
+		assert app._running_count == 1
 		assert app.query_one("#input-box").display
 
 
@@ -196,7 +192,7 @@ def test_running_strip_subagent_drill_in():
 
 
 async def _focus_back_to_choice_body():
-	"""Leaving the strip hands focus to the active composer control: the choice list when one
+	"""Leaving the panel hands focus to the active composer control: the choice list when one
 	occupies the input slot (not the hidden text input), else the text input."""
 	app = AITUI(None, session="ai", mode="auto")
 	async with app.run_test(size=(120, 40)) as pilot:
@@ -212,7 +208,7 @@ async def _focus_back_to_choice_body():
 		app.action_focus_running()
 		await pilot.pause(0.05)
 		assert app.query_one("#running-strip", RunningStrip).has_focus
-		# Esc from the strip returns focus to the choice list, not the hidden text input
+		# Esc from the panel list returns focus to the choice list, not the hidden text input
 		app._focus_input()
 		await pilot.pause(0.1)
 		assert app._active_choice is not None
@@ -232,13 +228,13 @@ async def _row_text_body():
 		await app._render(_bg("bg-2", "running", "run_task", "Port scan", "c2"))
 		sub = app._run_registry["c1"]
 		task = app._run_registry["c2"]
-		sub_text = app._running_row_text(sub, "⠋").plain
-		task_text = app._running_row_text(task, "⠋").plain
+		sub_text = app._running_row_text(sub).plain
+		task_text = app._running_row_text(task).plain
 		# the type is shown and is visually distinct (subagent glyph ◆ vs job glyph ▸)
-		assert "(subagent)" in sub_text and "◆" in sub_text and "Exploit apache" in sub_text
-		assert "(task)" in task_text and "▸" in task_text and "Port scan" in task_text
-		# both carry the running spinner + a ticking elapsed ("…s")
-		assert "⠋" in sub_text and "s" in sub_text
+		assert "subagent ·" in sub_text and "◆" in sub_text and "Exploit apache" in sub_text
+		assert "task ·" in task_text and "▸" in task_text and "Port scan" in task_text
+		# both carry a ticking elapsed ("…s")
+		assert sub_text.rstrip().endswith("s") and task_text.rstrip().endswith("s")
 
 
 def test_running_row_text():
