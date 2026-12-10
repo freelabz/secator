@@ -224,3 +224,11 @@ async def _replay_envelope_body():
 
 def test_replay_reads_status_from_saved_result_envelope():
 	asyncio.run(_replay_envelope_body())
+
+
+def test_replayed_subagent_call_shows_its_objective():
+	"""On resume, a run_subagent call replays as a card whose args hold the objective it was given."""
+	panel = ToolCallPanel("run_subagent", {"objective": "Check the login form", "targets": ["x.com"],
+	                                       "description": "Check login"}, "done")
+	assert panel.rname == "Check login"
+	assert panel._args.get("objective") == "Check the login form"

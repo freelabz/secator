@@ -1070,18 +1070,30 @@ class PermissionPrompt(Vertical):
 
 class SubagentRow(Static):
 	"""A clickable 'Running/Ran subagent <label>' row that opens the subagent's own
-	conversation view — clickable the moment it appears."""
-	def __init__(self, label: str, sid: str):
+	conversation view — clickable the moment it appears. Under it, the start of the objective
+	the subagent was given (its view opens on the whole prompt)."""
+	OBJECTIVE_LINES = 3
+	OBJECTIVE_CHARS = 300
+
+	def __init__(self, label: str, sid: str, objective: str = ""):
 		super().__init__(classes="subagent-row")
 		self.label = label
 		self.sid = sid
+		self.objective = objective.strip()
 		self.done = False
 		self.update(self._text())
 
 	def _text(self) -> Text:
 		verb = "Ran" if self.done else "Running"
-		return Text.from_markup(
+		text = Text.from_markup(
 			f"[b #9aa3b8]{verb} subagent[/] [#8a8fa3]{escape(self.label)}[/]  [#6b7187]▸ open[/]")
+		if self.objective:
+			lines = self.objective.splitlines()
+			brief = "\n".join(lines[:self.OBJECTIVE_LINES])[:self.OBJECTIVE_CHARS]
+			if len(lines) > self.OBJECTIVE_LINES or len(brief) < len("\n".join(lines)):
+				brief += "…"
+			text.append("\n" + "\n".join(f"  {line}" for line in brief.splitlines()), style="#6b7187")
+		return text
 
 	def mark_done(self) -> None:
 		self.done = True
