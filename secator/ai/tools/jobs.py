@@ -74,6 +74,7 @@ class Jobs:
 				raise ToolError(
 					f"Too many background jobs running ({len(self.running())}/{self.limit}). Cancel one you no longer "
 					"need with cancel_background_job, or start this call once a job has ended.")
+			lookup(call.name).reserve(call, ctx)   # here, not in the job: the job runs out of the batch
 			job_id = f"bg-{len(self.jobs) + 1}"
 			job = Job(job_id, call, recorded=RUNNING)
 			# Quiet, and out of any batch: the job outlives the turn that started it. Set before the job is

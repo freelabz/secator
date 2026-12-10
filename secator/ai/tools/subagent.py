@@ -236,9 +236,14 @@ class RunSubagent(BaseTool):
 			call.state["granted"] = [Rule("shell", name) for name in commands] + [Rule("target", t) for t in targets]
 		return denial
 
+	def reserve(self, call, ctx):
+		_take_slot(ctx)
+		call.state["reserved"] = True
+
 	def run(self, call, ctx):
 		from secator.ai.interactivity import ParentChannel
-		_take_slot(ctx)
+		if not call.state.pop("reserved", False):
+			_take_slot(ctx)
 		held = True
 		try:
 			objective = call.get("objective") or call.get("prompt") or ""
