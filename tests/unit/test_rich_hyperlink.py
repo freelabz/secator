@@ -44,6 +44,13 @@ class TestSupportsHyperlinks(unittest.TestCase):
 		with terminal(False), clean_env(TERM_PROGRAM='WezTerm'):
 			self.assertFalse(supports_hyperlinks())
 
+	def test_stdout_piped(self):
+		# stderr is a hyperlink terminal but stdout is redirected: the URL must stay visible
+		stdout = mock.Mock(is_terminal=False)
+		with terminal(True), mock.patch.object(secator_rich, 'console_stdout', stdout), clean_env(TERM_PROGRAM='WezTerm'):
+			self.assertFalse(supports_hyperlinks())
+			self.assertEqual(hyperlink(URL, label='x'), URL)
+
 	def test_known_terminals(self):
 		for env in (
 			{'WT_SESSION': 'x'},

@@ -38,8 +38,9 @@ def supports_hyperlinks():
 		return forced.strip().lower() not in ('', '0', 'false', 'no')
 	if env.get('SECATOR_NO_HYPERLINKS') or env.get('NO_HYPERLINK'):
 		return False
-	# Not a real terminal (piped, redirected, captured): emit the plain URL.
-	if not console.is_terminal:
+	# Not a real terminal (piped, redirected, captured): emit the plain URL. Both streams
+	# count, since findings go to stdout while logs go to stderr.
+	if not (console.is_terminal and console_stdout.is_terminal):
 		return False
 	if env.get('WT_SESSION') or env.get('KITTY_WINDOW_ID') or env.get('DOMTERM'):
 		return True
