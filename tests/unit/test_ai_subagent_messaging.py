@@ -43,7 +43,7 @@ class TestMessageSubagent:
 		ctx = ActionContext(targets=['t'], model='m', subagents={'sa-1a2b3c4d': channel})
 		items, result = _message(ctx, subagent_id='sa-1a2b3c4d', text='Focus on /admin')
 		assert channel.inbox == ['Focus on /admin']
-		assert [(i.ai_type, i.extra_data) for i in items] == [('message_subagent', {'subagent_id': 'sa-1a2b3c4d'})]
+		assert not items
 		assert result == 'Delivered to sa-1a2b3c4d: it reads it at its next turn.'
 
 	@pytest.mark.parametrize('subagents, args, error', [

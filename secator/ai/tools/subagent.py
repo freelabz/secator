@@ -365,8 +365,7 @@ class MessageSubagent(BaseTool):
 			if channel.ended:
 				raise ToolError(f"{subagent_id} finished: it reads no more messages. Its handback has its result.")
 			channel.inbox.append(text)
-		yield Ai(content=ctx.encryptor.decrypt(text), ai_type=self.name, extra_data={"subagent_id": subagent_id},
-		         _context=result_context(call, ctx))
+		yield from ()   # the subagent records the message when it reads it
 
 	def empty_result(self, call):
 		return f"Delivered to {call.get('subagent_id')}: it reads it at its next turn."
