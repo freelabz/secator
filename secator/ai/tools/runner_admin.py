@@ -1,5 +1,6 @@
 """Tools on runners that already exist: list_runners, get_runner, stop_runner."""
 import re
+import time
 
 from secator.ai.runner_history import (
 	TERMINAL_STATUSES, _own_ids, filter_runners, find_runner_doc, runner_live_view, runner_scope)
@@ -22,6 +23,9 @@ _RUNNER_TYPE_SCHEMA = {
 _SELF_ID_KEYS = ("task_id", "task_chunk_id", "workflow_id", "scan_id")
 _ITSELF = "That runner is this AI run itself (or runs it): end your turn with stop instead."
 _MAX_MATCHES = 50
+_GREP_SECONDS = 5
+# The mark a runner's stored record puts where it dropped the middle of an output over the size cap.
+_CUT_RE = re.compile(r"^\.\.\.\([\d,]+ bytes omitted\)\.\.\.$", re.M)
 
 
 def _query_context(call, ctx):
@@ -41,15 +45,24 @@ def _lookup(call, ctx):
 
 
 def _grep_output(text, grep):
-	"""The lines of a stored output matching the regex ``grep``, numbered like ``grep -n``, after a status line."""
+	"""The lines of a stored output matching the regex ``grep``, numbered like ``grep -n``, after a status line.
+
+	The search is bounded in time: a regex that backtracks without end (``(a|aa)+$``) is stopped, not waited on."""
+	import regex  # unlike `re`, its searches take a timeout
 	try:
-		pattern = re.compile(grep)
-	except re.error as e:
+		pattern = regex.compile(grep)
+	except regex.error as e:
 		raise ToolError(f"output_grep is not a valid regex: {e}")
 	rows = _scrub_secrets(strip_ansi(text)).split("\n")
-	matches = [f"{n}:{row}" for n, row in enumerate(rows, 1) if pattern.search(row)]
+	deadline = time.monotonic() + _GREP_SECONDS
+	try:
+		matches = [f"{n}:{row}" for n, row in enumerate(rows, 1)
+		           if pattern.search(row, timeout=max(deadline - time.monotonic(), 0.001))]
+	except TimeoutError:
+		raise ToolError(f"output_grep took over {_GREP_SECONDS}s: use a simpler regex, without nested repeats.")
 	shown = f", first {_MAX_MATCHES} shown" if len(matches) > _MAX_MATCHES else ""
-	status = f"[{len(matches):,} of {len(rows):,} lines match{shown}]"
+	cut = " | the middle of this output was not stored" if _CUT_RE.search(text) else ""
+	status = f"[{len(matches):,} of {len(rows):,} lines match{shown}{cut}]"
 	return clip("\n".join([status, *matches[:_MAX_MATCHES]]), _MAX_OUTPUT_CHARS)
 
 
@@ -138,7 +151,7 @@ class GetRunner(BaseTool):
 			raise ToolError(f"Runner {runner_id!r} not found in this workspace. Use a runner_id from a run result "
 			                f"or list_runners (`run_id`).")
 		view = runner_live_view(engine, doc, rtype, workspace_id=ctx.context.get("workspace_id") or None)
-		if call.get("output_grep"):
+		if call.get("output_grep") is not None:  # an empty regex matches every line
 			stored = doc.get("output")
 			view["output"] = _grep_output(stored, str(call["output_grep"])) if stored and isinstance(
 				stored, str) else "(this runner has no stored output)"

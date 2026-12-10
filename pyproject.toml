@@ -118,6 +118,8 @@ ai = [
 	'textual >= 6.6.0, < 9',
 	# validates the international phone numbers `--sensitive` encrypts (numbering plan per country)
 	'phonenumberslite >= 9.0.44, < 10',
+	# regex searches with a timeout: get_runner's output_grep runs a regex the model wrote
+	'regex >= 2022.1.18',
 ]
 
 [project.scripts]

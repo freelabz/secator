@@ -215,6 +215,29 @@ class TestGrepOutput(unittest.TestCase):
 		with self.assertRaises(ToolError):
 			_grep_output("a", "(")
 
+	def test_a_regex_that_never_ends_is_stopped(self):
+		from secator.ai.tools.base import ToolError
+		from secator.ai.tools.runner_admin import _grep_output
+		start = time.monotonic()
+		with patch("secator.ai.tools.runner_admin._GREP_SECONDS", 0.2), self.assertRaises(ToolError):
+			_grep_output("a" * 40 + "!", "(a|aa)+$")
+		self.assertLess(time.monotonic() - start, 5)
+
+	def test_says_when_the_middle_of_the_output_was_not_stored(self):
+		from secator.ai.tools.runner_admin import _grep_output
+		self.assertEqual(_grep_output("x 1\n...(5,000 bytes omitted)...\nx 2", "^x"),
+		                 "[2 of 3 lines match | the middle of this output was not stored]\n1:x 1\n3:x 2")
+
+	def test_an_empty_regex_matches_every_line(self):
+		engine = MagicMock()
+		engine.get_runner.side_effect = lambda rid, t: {"_id": "r1", "name": "x", "context": {"task_id": "r1"},
+		                                                "output": "a\nb"} if t == "task" else None
+		engine.search.return_value = []
+		ctx = ActionContext(targets=[], model="m", context={})
+		ctx._query_engine = engine
+		dicts, _ = _results("get_runner", ctx, runner_id="r1", output_grep="")
+		self.assertEqual(dicts[0]["output"], "[2 of 2 lines match]\n1:a\n2:b")
+
 	def test_a_runner_without_output_says_so(self):
 		engine = MagicMock()
 		engine.get_runner.side_effect = lambda rid, t: {"_id": "r1", "name": "x", "context": {"task_id": "r1"}} \

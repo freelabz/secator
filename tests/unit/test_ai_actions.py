@@ -470,6 +470,13 @@ class TestShellView(unittest.TestCase):
 		self.assertEqual(shown[_HEAD_LINES + 1], f'...({1000 - _HEAD_LINES - _TAIL_LINES:,} lines omitted)...')
 		self.assertEqual(shown[_HEAD_LINES + 2:], lines[-_TAIL_LINES:])
 
+	def test_output_over_the_stored_cap_says_only_its_head_and_tail_can_be_grepped(self):
+		with patch('secator.ai.tools.shell.CONFIG') as config:
+			config.runners.max_stored_output_bytes = 100
+			shown = _view('\n'.join(f'l{i}' for i in range(1000)), 'exit 0', 'r1').split('\n')
+		self.assertEqual(
+			shown[0], "[exit 0 | 1,000 lines | stored head and tail: get_runner(runner_id='r1', output_grep='...')]")
+
 	def test_long_lines_stay_under_the_char_cap(self):
 		out = _view('\n'.join('y' * 500 for _ in range(30)), 'exit 0', 'r1')
 		self.assertLessEqual(len(out), _MAX_OUTPUT_CHARS + 120)

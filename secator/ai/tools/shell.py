@@ -88,7 +88,9 @@ def _view(text, end, runner_id):
 	if len(lines) > _HEAD_LINES + _TAIL_LINES:
 		lines = [*lines[:_HEAD_LINES], f"...({len(lines) - _HEAD_LINES - _TAIL_LINES:,} lines omitted)...",
 		         *lines[-_TAIL_LINES:]]
-	return (f"[{status} | full output: get_runner(runner_id='{runner_id}', output_grep='...')]\n"
+	cap = CONFIG.runners.max_stored_output_bytes  # over it, the stored record keeps only the head and the tail
+	stored = "stored head and tail" if 0 < cap < len(text.encode()) else "full output"
+	return (f"[{status} | {stored}: get_runner(runner_id='{runner_id}', output_grep='...')]\n"
 	        + clip("\n".join(lines), _MAX_OUTPUT_CHARS))
 
 
