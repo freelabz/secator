@@ -47,7 +47,7 @@ class TUIApp(App):
 	#backbar { height: 1; padding: 0 1; }
 	#backbar:hover { text-style: bold; }
 	.subview-title { color: #c2a0ff; margin: 0 0 1 0; }
-	.subagent-row { height: 1; margin: 1 0; }
+	.subagent-row { height: auto; margin: 1 0; }
 	.subagent-row:hover { text-style: bold; }
 	/* the subagent's verdict/handback at the end of its view: red-outlined conclusion box */
 	.handback-panel { border: round #c0392b; margin: 1 0; padding: 0 1; height: auto; background: transparent; }

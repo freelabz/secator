@@ -275,7 +275,7 @@ class RunSubagent(BaseTool):
 		if ctx.context.get("parent_session_id"):
 			card_context["parent_session_id"] = ctx.context["parent_session_id"]
 		yield runner_card(child, targets, call, context["task_id"], card_context,
-		                  subagent=call.description, subagent_session_id=session)
+		                  subagent=call.description, subagent_session_id=session, objective=objective)
 		yield from self._handback(follow(runner, ctx), session, {**card_context, "tool_call_id": call.id or None})
 
 	def _handback(self, items, session, context):

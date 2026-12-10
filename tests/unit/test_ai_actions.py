@@ -726,6 +726,8 @@ class TestRunSubagent(unittest.TestCase):
 		self.assertEqual(card._context.get('session_id'), 'parent-sess')
 		self.assertEqual(card.extra_data.get('subagent'), 'Exploit Y')
 		self.assertEqual(card.extra_data.get('subagent_session_id'), runner_ctx.get('session_id'))
+		# The objective it was given, as written, so a front end can show what the subagent was asked.
+		self.assertEqual(card.extra_data.get('objective'), 'obj')
 		# The card is the PARENT's record of the spawn, not an item of the subagent: it must
 		# not carry the `_context.subagent` marker (restore and front ends filter on it).
 		self.assertNotIn('subagent', card._context)

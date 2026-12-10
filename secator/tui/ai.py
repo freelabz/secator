@@ -371,7 +371,7 @@ class AITUI(TUIApp):
 		content = d.get("content", "") or ""
 		ed = d.get("extra_data") or {}
 		ctx = d.get("_context") or {}
-		if at in ("prompt", "steer"):   # the user's own message: already echoed on submit
+		if at == "steer" or (at == "prompt" and not ctx.get("subagent")):   # the user's own: echoed on submit
 			return
 		# Display hooks at several runner levels can feed the same item more than once (a
 		# subagent's steps fire at the subagent and the parent level): render each _uuid once.
@@ -381,7 +381,10 @@ class AITUI(TUIApp):
 			if uid in self._shown_uuids:
 				return
 			self._shown_uuids.add(uid)
-		if at == "response":
+		if at == "prompt":
+			# The prompt a subagent was spawned with: the first user message of its own view.
+			await self._append(Static(Text.from_markup(f"[bold cyan]›[/] {escape(content.strip())}"), classes="user"))
+		elif at == "response":
 			self._finish_current()
 			sid = ed.get("subagent_session_id")
 			if not sid:
@@ -491,7 +494,7 @@ class AITUI(TUIApp):
 				await sv.mount(Static(
 					Text.from_markup(f"[b]Subagent[/] [dim]{escape(label)}[/]"), classes="subview-title"))
 			self._finish_current()
-			self._active_subagents[sid] = SubagentRow(label, sid)
+			self._active_subagents[sid] = SubagentRow(label, sid, ed.get("objective") or "")
 			await self._append(self._active_subagents[sid])
 			# List it on the running strip with its child session so a drill-in opens its transcript.
 			# A background subagent's job start record may have added a provisional entry first (same

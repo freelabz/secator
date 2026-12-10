@@ -1216,3 +1216,41 @@ async def _batch_last_task_done_body():
 
 def test_batch_last_task_done_on_tool_results():
 	_run(_batch_last_task_done_body())
+
+
+async def _subagent_prompt_body():
+	from secator.tui.widgets import SubagentRow
+	from textual.widgets import Static
+	app = AITUI(None, session="ai", mode="scan")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		spawn = _subspawn("A", "probe root")
+		spawn["extra_data"]["objective"] = "Check the login form for SQL injection"
+		await app._render(spawn)
+		prompt = {"_type": "ai", "ai_type": "prompt", "_uuid": "p-A",
+		          "content": "## Objective\nCheck the login form for SQL injection\n\n## Scope\nx.com",
+		          "_context": {"subagent": "probe root", "session_id": "A"}}
+		await app._render(prompt)
+		await app._render(prompt)   # fed again at the parent level: shown once
+		await pilot.pause(0.05)
+		# the row in the main conversation shows the objective under its label
+		row = app.query_one(SubagentRow)
+		assert "Check the login form for SQL injection" in row.render().plain
+		# the subagent's view starts with the prompt it was spawned with, as a user message
+		users = [w.render().plain for w in app._subviews["A"].query(Static) if w.has_class("user")]
+		assert len(users) == 1 and "## Objective" in users[0] and "SQL injection" in users[0], users
+		# the parent's own prompt is still not echoed a second time
+		await app._render({"_type": "ai", "ai_type": "prompt", "_uuid": "p-main", "content": "hi",
+		                   "_context": {"session_id": "parent"}})
+		await pilot.pause(0.05)
+		assert not [w for w in app._convo().query(Static) if w.has_class("user") and "hi" in w.render().plain]
+		# a long objective is shortened on the row (the view holds all of it); none adds no line
+		long_row = SubagentRow("probe", "B", "\n".join(f"line {i}" for i in range(10)))
+		await app._append(long_row)
+		text = long_row._text().plain
+		assert "line 2" in text and "line 3" not in text and text.endswith("…")
+		assert "\n" not in SubagentRow("probe", "C")._text().plain
+
+
+def test_subagent_prompt_shown_on_row_and_in_its_view():
+	_run(_subagent_prompt_body())
