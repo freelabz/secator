@@ -9,10 +9,11 @@ from secator.ai.guardrails import Rule
 from secator.ai.guardrails.targets import normalize_target
 from secator.ai.prompts import normalize_mode
 from secator.ai.tools.base import BaseTool, Denial, ToolError, USAGE_COUNTERS, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA
-from secator.ai.tools.base import result_context
+from secator.ai.tools.base import _function, _param, result_context
 from secator.ai.tools.runners import build_runner, follow, resolve_task, runner_card
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, FINDING_TYPES, Info
+from secator.utils import debug
 
 _MAX_SUBAGENTS_PER_TURN = 5
 _SLOT_LOCK = threading.Lock()   # a batch spawns from several threads
@@ -171,7 +172,10 @@ class RunSubagent(BaseTool):
 			raise ToolError(
 				"A subagent cannot be spawned in a different mode than the current 'chat' mode. "
 				"Ask the user to change the current mode to 'auto' so the subagent can pick its mode.")
-		call.state = {"mode": "chat" if pinned_chat else mode or ctx.mode or "chat", "granted": []}
+		# Its session, and the id the model names it by, are known before it starts: its job's records show it.
+		session = str(uuid.uuid4())
+		call.state = {"mode": "chat" if pinned_chat else mode or ctx.mode or "chat", "granted": [], "session": session,
+		              "id": f"sa-{session[:8]}"}
 		if ctx.dangerous or call.verdict is None:
 			return None
 		engine = ctx.permission_engine
@@ -216,6 +220,9 @@ class RunSubagent(BaseTool):
 			              unanswered=True) if need_targets else None
 		return (yield from self._ask(call, ctx, need_commands, need_targets))
 
+	def label(self, call):
+		return f"subagent {call.state['id']}" if isinstance(call.state, dict) and call.state.get("id") else self.action
+
 	def _ask(self, call, ctx, commands, targets):
 		from secator.ai.tools.permissions import ask
 		label, on = call.description, f" on {', '.join(targets)}" if targets else ""
@@ -257,7 +264,7 @@ class RunSubagent(BaseTool):
 				yield Info(message=f"[DRY RUN] Would run task: ai on {targets}")
 				return
 			context = result_context(call, ctx)
-			parent_session, session = context.get("session_id"), str(uuid.uuid4())
+			parent_session, session = context.get("session_id"), call.state["session"]
 			context.update(
 				parent_session_id=parent_session, session_id=session,
 				# The parent's live approvals (read by the child, never written) and this spawn's own.
@@ -269,16 +276,22 @@ class RunSubagent(BaseTool):
 			if held:
 				_release_slot(ctx)
 		ctx.subagent_sessions.add(session)
+		ctx.subagents[call.state["id"]] = entry = {"session": session, "ended": False}
 		# The card and the handback belong to the parent's conversation.
 		card_context = {**{k: v for k, v in context.items() if k not in ("subagent", "parent_session_id")},
 		                "session_id": parent_session}
 		if ctx.context.get("parent_session_id"):
 			card_context["parent_session_id"] = ctx.context["parent_session_id"]
 		yield runner_card(child, targets, call, context["task_id"], card_context,
-		                  subagent=call.description, subagent_session_id=session, objective=objective)
-		yield from self._handback(follow(runner, ctx), session, {**card_context, "tool_call_id": call.id or None})
+		                  subagent=call.description, subagent_session_id=session, objective=objective,
+		                  subagent_id=call.state["id"])
+		try:
+			yield from self._handback(follow(runner, ctx), session, {**card_context, "tool_call_id": call.id or None},
+			                          unread=lambda: _close(ctx, entry))
+		finally:
+			entry["ended"] = True
 
-	def _handback(self, items, session, context):
+	def _handback(self, items, session, context, unread=lambda: 0):
 		"""The child's findings, then one response: its summary, what it persisted, what it spent."""
 		last_response = turn_text = summary = ""
 		persisted, found, errors, totals, found_count = [], [], [], {}, 0
@@ -314,6 +327,55 @@ class RunSubagent(BaseTool):
 		note = " Persisted: NOTHING (subagent made no add_finding/mark_vuln_* call)."
 		if persisted:
 			note = " Persisted: " + ", ".join(f"{t} ×{n}" if n > 1 else t for t, n in Counter(persisted).items()) + "."
+		unread = unread()
+		if unread:
+			note += f" {unread} message(s) from you arrived after it finished and were not read."
 		usage = {key: cast(totals.get(total) or 0) for key, total, cast in USAGE_COUNTERS}
 		yield Ai(content=summary + "\n[subagent handback]" + note,
 		         ai_type="response", extra_data={"subagent_session_id": session, "usage": usage}, _context=context)
+
+
+def _close(ctx, entry):
+	"""The subagent ended: its parent's messages it never read are marked so (one update per doc: some drivers
+	update one doc per call). Returns how many."""
+	entry["ended"] = True
+	engine, base = ctx.get_query_engine(), {"_type": "ai", "_context.session_id": entry["session"], "ai_type": "steer"}
+	try:
+		docs = engine.search({**base, "status": "pending", "extra_data.from": "parent"})
+		for doc in docs:
+			engine.update({**base, "_uuid": doc["_uuid"]}, {"$set": {"status": "unread"}})
+	except Exception as e:  # noqa: BLE001 - a store that fails: the handback just does not count them
+		debug(f"unread messages of {entry['session']}: {e}", sub="ai.subagent")
+		return 0
+	return len(docs)
+
+
+class MessageSubagent(BaseTool):
+	name = "message_subagent"
+	auto_allow = True   # a message never grants anything: the subagent's guardrails stay as they are
+	schema = _function("message_subagent", (
+		"Send a message to one of your RUNNING subagents (its `sa-` id is in <background_jobs>), e.g. to redirect "
+		"it, narrow its work or give it new context. It reads it at its next turn, as a message from you; its "
+		"answer comes in its handback. It never waits. "
+		"Example: message_subagent(subagent_id='sa-1a2b3c4d', text='Skip port 8080, focus on the /admin panel')."
+	), {
+		"subagent_id": _param("string", "The subagent's id (e.g. 'sa-1a2b3c4d')."),
+		"text": _param("string", "The message."),
+	}, ["subagent_id", "text"])
+
+	def run(self, call, ctx):
+		subagent_id, text = str(call.get("subagent_id") or "").strip(), str(call.get("text") or "").strip()
+		entry = ctx.subagents.get(subagent_id)
+		if entry is None:
+			raise ToolError(f"{subagent_id!r} is not one of your subagents: use an `sa-` id from <background_jobs>.")
+		if entry["ended"]:
+			raise ToolError(f"{subagent_id} finished: it reads no more messages. Its handback has its result.")
+		if not text:
+			raise ToolError("Empty message: nothing was sent.")
+		# A steer of the subagent's session, stored by this run's drivers: the subagent reads it from the store.
+		yield Ai(content=ctx.encryptor.decrypt(text), ai_type="steer", status="pending",
+		         extra_data={"from": "parent", "subagent_id": subagent_id},
+		         _context={**result_context(call, ctx), "session_id": entry["session"], "subagent": True})
+
+	def empty_result(self, call):
+		return f"Delivered to {call.get('subagent_id')}: it reads it at its next turn."

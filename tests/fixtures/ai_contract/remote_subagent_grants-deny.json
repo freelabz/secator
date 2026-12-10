@@ -202,6 +202,7 @@
       "mark_vuln_exploited",
       "mark_vuln_false_positive",
       "mark_vuln_fixed",
+      "message_subagent",
       "query_workspace",
       "run_shell",
       "run_subagent",

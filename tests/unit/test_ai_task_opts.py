@@ -9,7 +9,7 @@ import pytest
 from secator.ai.agent import CEILING, State
 from secator.tasks.ai import is_revoked
 from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor
-from secator.ai.interactivity import Cli, Frontend, Remote, Tui
+from secator.ai.interactivity import Cli, Frontend, Remote, Subagent, Tui
 from secator.ai.llm import Reply
 from secator.ai.prompts import MODES
 from secator.config import CONFIG
@@ -170,12 +170,12 @@ class TestWire:
 		({'interactive': 'auto'}, False, Frontend),
 		({'interactive': 'remote'}, False, Remote),
 		({'interactive': 'unknown'}, False, Frontend),
-		({'interactive': 'local', 'subagent': True}, False, Frontend),
-		({'interactive': 'remote', 'subagent': True}, False, Frontend),
+		({'interactive': 'local', 'subagent': True}, False, Subagent),
+		({'interactive': 'remote', 'subagent': True}, False, Subagent),
 		({'interactive': 'local'}, True, Tui),
 		({'interactive': 'auto'}, True, Tui),
 		({'interactive': 'remote'}, True, Remote),
-		({'interactive': 'local', 'subagent': True}, True, Frontend),
+		({'interactive': 'local', 'subagent': True}, True, Subagent),
 	])
 	def test_front_end(self, make_task, tui, opts, active_tui, frontend):
 		if not active_tui:
