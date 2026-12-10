@@ -10,6 +10,7 @@ Only use run_workflow when the workflow to use truly fit the task, or the user e
 For run_task or run_workflow tools:
 * only use options listed in the task reference above otherwise the tasks will fail.
 * use multi-targets inputs (available to all tasks / workflows)
+* search_vulns targets are "<asset matched_at>~<product> <version>" (or ~<CPE>), never a bare product
 
 <example>
 When the user asks to probe a target example.com without making too much noise:
