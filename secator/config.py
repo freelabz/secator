@@ -318,6 +318,8 @@ class Runners(StrictModel):
 	# (in a shared/CLI process the worker's memory isn't attributable to one task).
 	monitor_worker: bool = False
 	backend_update_frequency: int = 5
+	# Bytes of a runner's output kept in its stored record (first and last halves): a MongoDB document is at most 16MB
+	max_stored_output_bytes: int = 1_000_000
 	poll_frequency: int = 5
 	skip_cve_search: bool = False
 	skip_cve_low_confidence: bool = False

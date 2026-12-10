@@ -248,6 +248,7 @@ Settings that control how tasks, workflows, and scans execute.
 | `runners.progress_update_frequency` | `int` | `20` | Progress update interval (items) |
 | `runners.stat_update_frequency` | `int` | `20` | Stats update interval (items) |
 | `runners.backend_update_frequency` | `int` | `5` | Backend push interval (s) |
+| `runners.max_stored_output_bytes` | `int` | `1000000` | Bytes of a runner's output kept in its stored record (head and tail halves); `0` keeps all of it |
 | `runners.poll_frequency` | `int` | `5` | Distributed status poll interval (s) |
 | `runners.threads` | `int` | `50` | Default thread count |
 | `runners.prompt_timeout` | `int` | `20` | Interactive prompt timeout (s) |

@@ -17,6 +17,7 @@ from secator.rich import console, maybe_status
 from secator.utils import strip_ansi
 
 _MAX_OUTPUT_CHARS = 4000
+_HEAD_LINES, _TAIL_LINES = 60, 20   # lines of a long output the model reads; get_runner greps all of it
 _SHELL_TIMEOUT = 30
 SENSITIVE_ENV_PREFIXES = (
 	"SECATOR_", "ANTHROPIC_", "OPENAI_", "GOOGLE_", "AZURE_", "AWS_", "GCP_", "GITHUB_TOKEN", "GITLAB_TOKEN",
@@ -72,6 +73,25 @@ def _scrub_secrets(text):
 		if len(value) >= 8 and (named or re.search(r"://[^\s:/@]+:[^\s@/]+@", value)):
 			text = text.replace(value, "[REDACTED]")
 	return _CREDS_URL_RE.sub("[REDACTED]", text)
+
+
+def _view(text, end, runner_id):
+	"""What the model reads of a command's output: all of it then a status line when short, else a status line
+	naming how to grep all of it, then its first and last lines. That line comes first: a result cut to the token
+	budget keeps it. ``end`` is how the command ended (``exit 0``)."""
+	if not text.strip():
+		return f"(no output, {end})"
+	lines = text.rstrip("\n").split("\n")
+	status = f"{end} | {len(lines):,} line{'' if len(lines) == 1 else 's'}"
+	if len(lines) <= _HEAD_LINES + _TAIL_LINES and len(text) <= _MAX_OUTPUT_CHARS:
+		return "\n".join([*lines, f"[{status}]"])
+	if len(lines) > _HEAD_LINES + _TAIL_LINES:
+		lines = [*lines[:_HEAD_LINES], f"...({len(lines) - _HEAD_LINES - _TAIL_LINES:,} lines omitted)...",
+		         *lines[-_TAIL_LINES:]]
+	cap = CONFIG.runners.max_stored_output_bytes  # over it, the stored record keeps only the head and the tail
+	stored = "stored head and tail" if 0 < cap < len(text.encode()) else "full output"
+	return (f"[{status} | {stored}: get_runner(runner_id='{runner_id}', output_grep='...')]\n"
+	        + clip("\n".join(lines), _MAX_OUTPUT_CHARS))
 
 
 def _docker(*args, timeout=None):
@@ -194,13 +214,15 @@ class RunShell(BaseTool):
 	runner_type = "task"
 	untrusted = True
 	background = False
-	truncation_hint = ('\nToo much output — re-run with a narrower command (filter/grep, '
-	                   'limit the range, or target a single item).')
+	truncation_hint = ('\nToo much output: grep all of it with the get_runner call that the status line at the start '
+	                   'of this result names, rather than re-running the command.')
 	schema = {"type": "function", "function": {
 		"name": "run_shell",
 		"description": "Run an arbitrary shell command for exploration, exploitation, or data analysis. "
 		               "Commands default to a 30s timeout; if one times out and just needs longer (a slow "
-		               "install, a long scan), re-run it with a higher `timeout`. "
+		               "install, a long scan), re-run it with a higher `timeout`. The result has a status line (exit code, "
+		               "line count). A long output shows only its first and last lines; its status line, first, "
+		               "names the get_runner call that greps all of it — use it instead of re-running the command. "
 		               "Example (good): run_shell(command='curl -sk https://10.0.0.1/ | head -50', description='Grab the HTTP banner'). "  # noqa: E501
 		               "Bad: run_shell() — no command.",
 		"parameters": {
@@ -263,12 +285,19 @@ class RunShell(BaseTool):
 			if call.background and ctx.jobs.cancelled(call):
 				return  # cancelled while the sandbox started, maybe after the cancel stopped waiting
 		context, hooks = child_context(call, ctx)
+		hooks = {**hooks.get(Task, {})}
+
+		def keep_output(runner):
+			# Before the drivers store the runner on its end: they keep this output, never the raw one.
+			runner.output = _scrub_secrets(strip_ansi(runner.output))
+
+		hooks["on_end"] = [keep_output, *hooks.get("on_end", [])]
 		timeout = _timeout(call.get("timeout"), call.background)
 		try:
 			# The command task is built directly, so its output is kept: its hooks are the ones of a
 			# task. No tty: a command that prompts (sudo) fails at once instead of hanging the run.
 			runner = CommandTask(
-				[exec_command], hooks=hooks.get(Task, {}), context=context,
+				[exec_command], hooks=hooks, context=context,
 				**{**child_run_opts(ctx), "print_cmd": False, "dangerous": False, "env": {**_sanitized_env(), **_disabled_env()},
 				   "tty": False, "description": call.description})
 			ctx.record_runner(runner, context["task_id"])
@@ -281,12 +310,12 @@ class RunShell(BaseTool):
 			raise ToolError(f"Shell command failed: {e}")
 		# Secrets are removed before the cut: one in the dropped middle would otherwise survive.
 		call.failed = runner.return_code != 0 or runner.timed_out
-		output = clip(_scrub_secrets(strip_ansi(runner.output) or "(no output)"), _MAX_OUTPUT_CHARS)
+		end = f"timed out after {timeout}s" if runner.timed_out else f"exit {runner.return_code}"
+		output = _view(_scrub_secrets(strip_ansi(runner.output)), end, context["task_id"])
 		if runner.timed_out:
 			ceiling = CONFIG.celery.task_max_timeout
 			cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""
-			output += (f"\n\n[timed out after {timeout}s] If this command just needs longer, "
-			           f"re-run it with a higher `timeout`{cap}. A server or a listener never returns: run it with "
-			           "`background: true`, bound to an address the target can reach (not 127.0.0.1). Otherwise "
-			           "change the approach.")
+			output += (f"\nIf this command just needs longer, re-run it with a higher `timeout`{cap}. A server or a "
+			           "listener never returns: run it with `background: true`, bound to an address the target can reach "
+			           "(not 127.0.0.1). Otherwise change the approach.")
 		yield Ai(content=output, ai_type="shell_output", extra_data={"runner_id": context["task_id"]}, _context=context)

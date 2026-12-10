@@ -631,6 +631,21 @@ def test_remote_respawn_after_permission_answer(remote_run, mongo, lab):
 	           label='run_2_empty_prompt', prompt=None)
 
 
+def test_remote_respawn_re_reads_a_past_output(scenario, remote_run, lab):
+	"""A run resumed in a new process greps a long output of its first run from that command's runner record."""
+	remote_run([_shell('long', 'seq 1 3000'), say('Counted.')], label='run_1')
+
+	def re_read(req):
+		runner_id = req.find(r"get_runner\(runner_id='([^']+)'")
+		return tools(call('get_runner', id='again', runner_id=runner_id, output_grep=r'^29\d9$'))
+
+	run = remote_run([re_read, say('done')], label='run_2_new_message', prompt='which counts past 2900 end in 9?')
+	rows = tool_rows(run, lab, 'again')
+	assert rows['again']['results'][0]['output'] == '[10 of 3,000 lines match]\n' + '\n'.join(
+		f'{n}:{n}' for n in range(2909, 3000, 10))
+	scenario.golden.add('tool_results', rows)
+
+
 def test_remote_respawn_of_completed_turn(scenario, remote_run):
 	"""The same delivery (celery_id) run twice: the second finds the turn completed and does nothing."""
 	context = {**remote_run.context, 'celery_id': 'delivery-1'}

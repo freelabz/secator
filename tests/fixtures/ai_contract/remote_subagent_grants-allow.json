@@ -356,7 +356,7 @@
           {
            "_type": "ai",
            "ai_type": "shell_output",
-           "content": "1"
+           "content": "1\n[exit 0 | 1 line]"
           }
          ],
          "status": "success",
@@ -463,7 +463,7 @@
    {
     "_type": "ai",
     "ai_type": "shell_output",
-    "content": "1",
+    "content": "1\n[exit 0 | 1 line]",
     "context": "+ai_inherited_runtime_allow +ai_subagent_granted_allow +celery_id +parent_session_id +subagent +tool_call_id +tool_call_name -ai_subagent_count",
     "context.subagent": "## Objective\n[scenario:remote_subagent_grants-allow-child] Check the lab home pa...",
     "context.tool_call_name": "run_shell",
@@ -492,7 +492,7 @@
         {
          "_type": "ai",
          "ai_type": "shell_output",
-         "content": "1"
+         "content": "1\n[exit 0 | 1 line]"
         }
        ],
        "status": "success",

@@ -809,3 +809,45 @@ class TestDelayValidatorsDefault(unittest.TestCase):
 			Task.delay('dummy-config', ['example.com'])
 		self.assertIsInstance(captured.get('validators'), dict)
 		self.assertEqual(captured['validators'], {})
+
+
+class TestStoredOutputCap(unittest.TestCase):
+	"""The output in a runner's stored record is capped in bytes: its first and last halves are kept."""
+
+	def test_output_over_the_cap_keeps_head_and_tail(self):
+		from secator.config import CONFIG
+		from secator.runners._base import Runner
+		cap = CONFIG.runners.max_stored_output_bytes
+		self.assertEqual(Runner._stored_output(MagicMock(output='short')), 'short')
+		for char in ('a', 'é', '€', '😀'):  # 1 to 4 bytes each: a cut never leaves a broken character
+			with self.subTest(char=char):
+				text = 'HEAD ' + char * cap + ' TAIL'
+				kept = Runner._stored_output(MagicMock(output=text))
+				self.assertLessEqual(len(kept.encode()), cap + 60)
+				self.assertTrue(kept.startswith('HEAD') and kept.endswith('TAIL'))
+				self.assertRegex(kept, r'\n\.\.\.\([\d,]+ bytes omitted\)\.\.\.\n')
+				self.assertNotIn('�', kept)
+
+	def test_cut_never_splits_a_word(self):
+		# A credential across the cut stays whole or is dropped: a scrub of the kept text still recognizes it.
+		from secator.runners._base import Runner
+		secret = 'https://user:S3cretPassw0rd@host/'
+		for cap in (100, 101):
+			with self.subTest(cap=cap), patch('secator.runners._base.CONFIG') as config:
+				config.runners.max_stored_output_bytes = cap
+				for text in ('w ' * 20 + secret + ' x' * 100, 'x ' * 100 + secret + ' w' * 20):
+					head, _, tail = Runner._stored_output(MagicMock(output=text)).split('\n')
+					self.assertTrue(set(head.split() + tail.split()) <= set(text.split()))
+
+	def test_cap_of_one_byte_keeps_nothing(self):
+		from secator.runners._base import Runner
+		with patch('secator.runners._base.CONFIG') as config:
+			config.runners.max_stored_output_bytes = 1
+			self.assertEqual(Runner._stored_output(MagicMock(output='a b c')), '\n...(5 bytes omitted)...\n')
+
+	def test_cap_applies_to_the_stored_record(self):
+		from secator.config import CONFIG
+		cmd = MyCommand(TARGETS)
+		cmd.output = 'x' * (CONFIG.runners.max_stored_output_bytes * 3)
+		self.assertLessEqual(len(cmd.toDict()['output']), CONFIG.runners.max_stored_output_bytes + 60)
+		self.assertEqual(len(cmd.output), CONFIG.runners.max_stored_output_bytes * 3)  # the runner keeps all of it

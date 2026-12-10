@@ -56,7 +56,8 @@ def _doc(status="RUNNING", **ctx):
 	return {"name": "httpx", "status": status, "done": status != "RUNNING", "progress": 40,
 	        "targets": ["http://a", "http://b", "http://c", "http://d", "http://e", "http://f"],
 	        "start_time": time.time() - 30, "end_time": None, "last_updated_db": time.time() - 2,
-	        "config": {"type": "task", "name": "httpx", "description": "Probe"}, "context": {"workspace_id": "ws", **ctx}}
+	        "config": {"type": "task", "name": "httpx", "description": "Probe"}, "context": {"workspace_id": "ws", **ctx},
+	        "output": "\n".join(f"line {i}" for i in range(1, 301))}
 
 
 def _finding(_type, uuid, **kw):
@@ -88,6 +89,11 @@ class TestGetRunnerPerBackend(unittest.TestCase):
 			self.assertEqual(view["query"], {"_context.task_id": "tid-1"})
 			self.assertTrue(view["_context"]["ai_query_result"])
 			self.assertEqual(view["_context"]["tool_call_id"], "t")
+			self.assertNotIn("output", view)
+			# the stored output, grepped
+			dicts, errors = _results("get_runner", ctx, runner_id=rid, output_grep=r"^line 29[89]$")
+			self.assertEqual(errors, [], rid)
+			self.assertEqual(dicts[0]["output"], "[2 of 300 lines match]\n298:line 298\n299:line 299")
 
 	def test_json(self):
 		from secator.query.json import JsonBackend
@@ -173,6 +179,74 @@ class TestGetRunnerPerBackend(unittest.TestCase):
 		self.assertEqual(dicts[0]["query"], {"_context.workflow_id": "wf-1"})
 		_, errors = _results("get_runner", ctx, runner_id="nope")
 		self.assertIn("not found", errors[0].message)
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestGrepOutput(unittest.TestCase):
+	"""What get_runner returns of a stored output: the matching lines, numbered, bounded."""
+
+	def test_matches_are_numbered_and_capped(self):
+		from secator.ai.tools.runner_admin import _MAX_MATCHES, _grep_output
+		text = "\n".join(f"line {i}" for i in range(1, 1001))
+		self.assertEqual(_grep_output(text, "^line 1.5$"), "[10 of 1,000 lines match]\n" + "\n".join(
+			f"1{i}5:line 1{i}5" for i in range(10)))
+		out = _grep_output(text, "line").split("\n")
+		self.assertEqual(out[0], f"[1,000 of 1,000 lines match, first {_MAX_MATCHES} shown]")
+		self.assertEqual(len(out), _MAX_MATCHES + 1)
+		self.assertEqual(_grep_output(text, "nothing"), "[0 of 1,000 lines match]")
+
+	def test_char_cap(self):
+		from secator.ai.tools.runner_admin import _grep_output
+		from secator.ai.tools.shell import _MAX_OUTPUT_CHARS
+		out = _grep_output("\n".join("x" * 500 for _ in range(100)), "x")
+		self.assertLessEqual(len(out), _MAX_OUTPUT_CHARS + 60)
+		self.assertTrue(out.startswith("[100 of 100 lines match, first 50 shown]"))
+
+	def test_cleans_and_scrubs_what_it_returns(self):
+		from secator.ai.tools.runner_admin import _grep_output
+		with patch.dict("os.environ", {"SOME_API_KEY": "sk-zzzz12345678"}):
+			out = _grep_output("\x1b[31mred\x1b[0m key=sk-zzzz12345678", "red")
+		self.assertNotIn("sk-zzzz12345678", out)
+		self.assertNotIn("\x1b", out)
+
+	def test_bad_regex_is_a_tool_error(self):
+		from secator.ai.tools.base import ToolError
+		from secator.ai.tools.runner_admin import _grep_output
+		with self.assertRaises(ToolError):
+			_grep_output("a", "(")
+
+	def test_a_regex_that_never_ends_is_stopped(self):
+		from secator.ai.tools.base import ToolError
+		from secator.ai.tools.runner_admin import _grep_output
+		start = time.monotonic()
+		with patch("secator.ai.tools.runner_admin._GREP_SECONDS", 0.2), self.assertRaises(ToolError):
+			_grep_output("a" * 40 + "!", "(a|aa)+$")
+		self.assertLess(time.monotonic() - start, 5)
+
+	def test_says_when_the_middle_of_the_output_was_not_stored(self):
+		from secator.ai.tools.runner_admin import _grep_output
+		self.assertEqual(_grep_output("x 1\n...(5,000 bytes omitted)...\nx 2", "^x"),
+		                 "[2 of 3 lines match | the middle of this output was not stored]\n1:x 1\n3:x 2")
+
+	def test_an_empty_regex_matches_every_line(self):
+		engine = MagicMock()
+		engine.get_runner.side_effect = lambda rid, t: {"_id": "r1", "name": "x", "context": {"task_id": "r1"},
+		                                                "output": "a\nb"} if t == "task" else None
+		engine.search.return_value = []
+		ctx = ActionContext(targets=[], model="m", context={})
+		ctx._query_engine = engine
+		dicts, _ = _results("get_runner", ctx, runner_id="r1", output_grep="")
+		self.assertEqual(dicts[0]["output"], "[2 of 2 lines match]\n1:a\n2:b")
+
+	def test_a_runner_without_output_says_so(self):
+		engine = MagicMock()
+		engine.get_runner.side_effect = lambda rid, t: {"_id": "r1", "name": "x", "context": {"task_id": "r1"}} \
+			if t == "task" else None
+		engine.search.return_value = []
+		ctx = ActionContext(targets=[], model="m", context={})
+		ctx._query_engine = engine
+		dicts, _ = _results("get_runner", ctx, runner_id="r1", output_grep="x")
+		self.assertEqual(dicts[0]["output"], "(this runner has no stored output)")
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -396,6 +470,53 @@ class TestRunnerRulesPrompt(unittest.TestCase):
 		for mode in ("scan", "exploit", "research", "contribute"):
 			self.assertTrue(tool_matches_mode("stop_runner", MODES[mode]["tools"]), mode)
 		self.assertFalse(tool_matches_mode("stop_runner", MODES["chat"]["tools"]))
+
+
+class _FakeApi:
+	"""The api driver's store, in memory: runners are created, updated and read back as sent."""
+
+	WS = "a" * 24
+
+	def __init__(self):
+		self.runners = {}
+
+	def __call__(self, method, endpoint, data=None):
+		path = endpoint.split("?")[0].strip("/")
+		if path.startswith("workspace"):
+			return {"_id": self.WS, "id": self.WS, "name": "ws"}
+		if path == "runners" and method == "POST":
+			rid = f"{len(self.runners) + 1:024x}"
+			self.runners[rid] = {**json.loads(json.dumps(data, default=str)), "_id": rid}
+			return {"id": rid}
+		if path.startswith("runner/"):
+			rid = path.split("/")[1]
+			if method == "PUT":
+				self.runners[rid] = {**json.loads(json.dumps(data, default=str)), "_id": rid}
+			return self.runners.get(rid) if method == "GET" else {"id": rid}
+		if path == "runners/any":
+			return list(self.runners.values())
+		if path == "findings/_search":
+			return {"items": [], "total": 0}
+		return {"id": "f" * 24}
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestShellOutputOnApi(unittest.TestCase):
+	"""The api driver keeps a command's output on its runner record too, and get_runner re-reads it."""
+
+	def test_run_shell_then_get_runner(self):
+		api = _FakeApi()
+		with patch("secator.hooks.api._make_request", side_effect=api), \
+			patch("secator.query.api.ApiBackend._make_request", side_effect=lambda method, endpoint, data=None: api(
+				method, endpoint, data), autospec=False):
+			ctx = ActionContext(targets=["t.com"], model="m", dangerous=True,
+			                    context={"drivers": ["api"], "workspace_id": _FakeApi.WS})
+			out = list(dispatch(Call("run_shell", {"command": "seq 1 500", "description": "Count"}, id="sh"), ctx))
+			runner_id = next(o for o in out if getattr(o, "ai_type", "") == "shell_output").extra_data["runner_id"]
+			self.assertIn(runner_id, api.runners)
+			dicts, errors = _results("get_runner", ctx, runner_id=runner_id, output_grep="^49[89]$")
+		self.assertEqual(errors, [])
+		self.assertEqual(dicts[0]["output"], "[2 of 500 lines match]\n498:498\n499:499")
 
 
 if __name__ == '__main__':
