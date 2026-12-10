@@ -318,6 +318,37 @@ class TestFindingMgmtTools(unittest.TestCase):
 			self.assertIn('mark_vuln_fixed', names, mode)
 		self.assertNotIn('mark_vuln_fixed', [s['function']['name'] for s in build_tool_schemas('chat', backend=Frontend())])
 
+	# --- previous_status on the action item ---
+	def _previous_status(self, tool, vuln, **args):
+		e = FakeEngine([{'_type': 'vulnerability', 'name': 'RCE', 'id': '', 'matched_at': '', **vuln}])
+		out = list(dispatch(Call(tool, {'_uuid': vuln['_uuid'], **args}), self._ctx(e)))
+		ai = [o for o in out if isinstance(o, Ai) and o.ai_type == tool]
+		self.assertEqual(len(ai), 1, out)
+		return ai[0].extra_data['previous_status'], ai[0].extra_data['finding']
+
+	def test_previous_status_new_to_exploited(self):
+		previous, finding = self._previous_status('mark_vuln_exploited', {'_uuid': 'u1'}, poc='### Description\nx')
+		self.assertEqual((previous, finding['status']), ('', 'EXPLOITED'))
+
+	def test_previous_status_exploited_to_fixed(self):
+		previous, finding = self._previous_status('mark_vuln_fixed', {'_uuid': 'u1', 'status': 'EXPLOITED'})
+		self.assertEqual((previous, finding['status']), ('EXPLOITED', 'FIXED'))
+
+	def test_previous_status_acknowledged_to_false_positive(self):
+		previous, finding = self._previous_status('mark_vuln_false_positive', {'_uuid': 'u1', 'status': 'ACKNOWLEDGED'})
+		self.assertEqual((previous, finding['status']), ('ACKNOWLEDGED', 'FALSE_POSITIVE'))
+
+	def test_previous_status_false_positive_to_exploit_failed(self):
+		# `is_false_positive` is the source of truth, whatever the stored status says.
+		previous, finding = self._previous_status(
+			'mark_vuln_exploit_failed', {'_uuid': 'u1', 'status': '', 'is_false_positive': True})
+		self.assertEqual((previous, finding['status']), ('FALSE_POSITIVE', 'EXPLOIT FAILED'))
+
+	def test_previous_status_fixed_to_exploited(self):
+		previous, finding = self._previous_status(
+			'mark_vuln_exploited', {'_uuid': 'u1', 'status': 'FIXED'}, poc='### Description\nx')
+		self.assertEqual((previous, finding['status']), ('FIXED', 'EXPLOITED'))
+
 	# --- mark_vuln_exploit_failed ---
 	def test_exploit_failed_sets_status_without_hiding(self):
 		vuln = {'_uuid': 'u3', '_type': 'vulnerability', 'name': 'RCE', 'id': '', 'matched_at': ''}
