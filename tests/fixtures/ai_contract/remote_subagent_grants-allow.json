@@ -204,6 +204,7 @@
     "context.tool_call_name": "run_subagent",
     "extra_data": {
      "description": "Subagent",
+     "objective": "[scenario:remote_subagent_grants-allow-child] Check the lab home page.",
      "opts": {
       "dangerous": false,
       "fallback_model": "",

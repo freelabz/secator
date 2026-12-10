@@ -176,6 +176,7 @@
     "context.tool_call_name": "run_subagent",
     "extra_data": {
      "description": "Subagent",
+     "objective": "[scenario:subagent_blocked_on_approvals-child] Check the lab home page.",
      "opts": {
       "dangerous": false,
       "fallback_model": "",
