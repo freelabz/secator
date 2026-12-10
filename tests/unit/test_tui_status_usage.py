@@ -193,3 +193,70 @@ def test_tokens_by_category_splits_the_history():
 	assert set(out) == {"system prompt", "user messages", "loop instructions", "assistant messages", "tool calls",
 	                    "tool results"}
 	assert out["tool calls"] > 0 and out["system prompt"] > out["user messages"]
+
+
+async def _open_subagent_body(keyboard):
+	"""A background subagent's spawn card is read with its job's items, after its own items stream in: its
+	row must open its view before the card arrives, on a mouse click and on Enter."""
+	app = AITUI(None, session="ai", mode="auto")
+	async with app.run_test(size=(110, 32)) as pilot:
+		await pilot.pause(0.05)
+		await app._render(_bg("bg-1", "run_subagent", "Exploit admin", "c1"))
+		sub = {"subagent": "Exploit admin", "session_id": "sub1", "tool_call_id": "c1"}
+		await app._render(_ai("prompt", "Find a way into the admin panel of example.com", {}, sub))
+		await app._render(_ai("usage", "", {"tokens": 300, "cost": 0.001}, sub))
+		await app._render(_ai("response", "checking", {"tokens": 200, "cost": 0.002}, sub))
+		assert app._subagent_usage["sub1"]["tokens"] == 500
+		await pilot.press("ctrl+r")
+		await pilot.pause(0.1)
+		if keyboard:
+			await pilot.press("enter")
+		else:
+			await pilot.click("#running-strip", offset=(4, 0))
+		await pilot.pause(0.1)
+		assert app._subviews["sub1"].display and not app._convo().display
+		assert not app.query_one("#jobs-panel").display   # opening a row closes the panel
+		await pilot.click("#backbar")
+		await pilot.pause(0.05)
+		assert app._convo().display and not app._subviews["sub1"].display
+
+
+@pytest.mark.parametrize("keyboard", [False, True])
+def test_jobs_panel_row_opens_the_subagent_view(keyboard):
+	_run(_open_subagent_body(keyboard))
+
+
+async def _empty_panel_escape_body():
+	app = AITUI(None, session="ai", mode="auto")
+	async with app.run_test(size=(110, 32)) as pilot:
+		await pilot.pause(0.05)
+		await pilot.press("ctrl+r")
+		await pilot.pause(0.05)
+		assert app.query_one("#jobs-panel").display
+		await pilot.press("escape")
+		await pilot.pause(0.05)
+		assert not app.query_one("#jobs-panel").display
+
+
+def test_escape_closes_the_empty_jobs_panel():
+	_run(_empty_panel_escape_body())
+
+
+def test_permission_prompt_keeps_the_turn_verb(monkeypatch):
+	from secator.ai import interactivity
+	from secator.ai.interactivity import Prompt, Tui
+
+	class App:
+		def tui_set_status(self, text):
+			pass
+
+		def tui_ask_user(self, *args, **kwargs):
+			return {"answer": "deny"}
+
+	monkeypatch.setattr(interactivity, "get_tui", lambda: App())
+	frontend = Tui()
+	with frontend.status("", "Thinking"):
+		pass
+	verb = frontend._verb
+	list(frontend.ask(Prompt(kind="permission", question="run it?")))
+	assert frontend._verb == verb

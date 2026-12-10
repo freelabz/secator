@@ -1515,6 +1515,12 @@ class TUIApp(App):
 		convo.scroll_end(animate=False)
 
 	def on_key(self, event) -> None:
+		# Esc closes the background jobs panel wherever the focus is (the panel may have no row to focus).
+		if event.key == "escape" and self.query_one("#jobs-panel").display:
+			event.stop()
+			event.prevent_default()
+			self._close_running()
+			return
 		# Esc in the input box while a choice ask is active returns to the choice box (the input
 		# row is only visible in that state after the user pressed Tab).
 		if event.key == "escape" and self._active_choice is not None:

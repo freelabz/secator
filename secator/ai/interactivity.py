@@ -250,7 +250,8 @@ class Tui(Frontend):
 
 	def ask(self, prompt):
 		yield from ()
-		self._verb = ""  # a new turn, a new verb
+		if prompt.kind != "permission":  # an approval asked mid-turn keeps the turn's verb
+			self._verb = ""  # a new turn, a new verb
 		picked = get_tui().tui_ask_user(
 			prompt.question, prompt.choices, prompt.kind, multiple=prompt.multiple,
 			command=prompt.command or prompt.value, solo=prompt.solo,

@@ -363,15 +363,18 @@ class AITUI(TUIApp):
 		item = self._run_registry.get(key)
 		if item is None:
 			return
-		self._close_running()
 		if item.sid and item.sid in self._subviews:
+			self._close_running()
 			self._open_subview(item.sid)
 		elif item.panel is not None:
+			self._close_running()
 			try:
 				item.panel.set_collapsed(False)
 				self._convo().scroll_to_widget(item.panel)
 			except Exception:  # noqa: BLE001 - the card may be gone
 				pass
+		else:
+			self.notify("Nothing to show yet: it opens once it reports its first step.", timeout=3)
 
 	def _running_row_text(self, item) -> Text:
 		"""A panel row, with what runs under it: a runner's config and targets; a subagent's objective
@@ -419,6 +422,11 @@ class AITUI(TUIApp):
 		ctx = d.get("_context") or {}
 		if ctx.get("subagent"):
 			self._in_subagent = ctx.get("session_id") or "subagent"
+			# A background subagent's spawn card is only read with its job's items, after its own items
+			# stream in: link its jobs panel row to its view from the first item that names the spawning call.
+			job = self._run_registry.get(ctx.get("tool_call_id"))
+			if job is not None and job.kind == "subagent" and not job.sid:
+				job.sid = self._in_subagent
 			return await self._ensure_subview(self._in_subagent)
 		self._in_subagent = None
 		return self._convo()
@@ -452,9 +460,7 @@ class AITUI(TUIApp):
 			sid = ed.get("subagent_session_id")
 			if not sid:
 				if ctx.get("subagent"):   # a subagent's own call: its usage so far, on its jobs panel row
-					usage = self._subagent_usage.setdefault(self._in_subagent, dict.fromkeys(_SUBAGENT_USAGE, 0))
-					for key in _SUBAGENT_USAGE:
-						usage[key] += ed.get(key) or 0
+					self._add_subagent_usage(ed)
 				else:   # the usage view reports the main conversation's latest call
 					self._last_call = {k: ed.get(k) or 0 for k in ("prompt_tokens", "cached_tokens", "cache_write_tokens")}
 				await self._append(SelectableStatic(markdown_text(content), classes="ai"))
@@ -527,6 +533,10 @@ class AITUI(TUIApp):
 				label = f"{tool}: {reason}" if tool else reason
 				await self._append(Static(
 					Text.from_markup(f"[red]✖ tool call failed — {escape(str(label))}[/]"), classes="err"))
+		elif at == "usage":
+			# A model call no response records (compaction, intent): a subagent's adds to its usage so far.
+			if ctx.get("subagent"):
+				self._add_subagent_usage(ed)
 		elif at == "token_usage":
 			# A subagent reports its token count each turn: feed the read-only meta bar shown
 			# while its view is open with the share of the usable context.
@@ -552,6 +562,11 @@ class AITUI(TUIApp):
 			if content and len(content) <= 80 and "\n" not in content:
 				card = {"description": content, **card}
 			await self._append(ToolCallPanel(at, card, content))
+
+	def _add_subagent_usage(self, ed: dict) -> None:
+		usage = self._subagent_usage.setdefault(self._in_subagent, dict.fromkeys(_SUBAGENT_USAGE, 0))
+		for key in _SUBAGENT_USAGE:
+			usage[key] += ed.get(key) or 0
 
 	async def _render_runner(self, at: str, content: str, ed: dict, ctx: dict = None) -> None:
 		"""Mount a runner card (task, workflow, scan, query, shell) or the row that opens a subagent's view."""
