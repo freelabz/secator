@@ -249,6 +249,8 @@ class AITUI(TUIApp):
 			self._mv_sigs = []
 			if on:
 				await self._render_model_view(full=True)
+				self._usage_view().display = False   # one full view at a time
+				self.query_one("#backbar").display = False
 				self._convo().display = False
 				view.display = True
 			else:
@@ -368,6 +370,7 @@ class AITUI(TUIApp):
 			self._open_subview(item.sid)
 		elif item.panel is not None:
 			self._close_running()
+			self._show_main()   # the card is in the conversation: leave the usage view or a subagent view
 			try:
 				item.panel.set_collapsed(False)
 				self._convo().scroll_to_widget(item.panel)
