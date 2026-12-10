@@ -66,7 +66,7 @@
      "tool_name": "run_task"
     },
     "message": {
-     "content": "{\"error\":\"Tool call 'bad' rejected: empty arguments\",\"required_fields\":[\"name\",\"targets\",\"description\"],\"schema\":{\"name\":\"string\",\"targets\":\"array\",\"description\":\"string\",\"background\":\"boolean\",\"opts\":\"object\"},\"hint\":\"Provide all required fields. Retry with a complete arguments object.\"}",
+     "content": "{\"error\":\"Tool call 'bad' rejected: empty arguments\",\"required_fields\":[\"name\",\"targets\",\"description\"],\"schema\":{\"name\":\"string\",\"targets\":\"array\",\"description\":\"string\",\"opts\":\"object\"},\"hint\":\"Provide all required fields. Retry with a complete arguments object.\"}",
      "name": "run_task",
      "role": "tool",
      "tool_call_id": "bad"

@@ -303,12 +303,6 @@ def _runner_schema(name, description, name_description, opts_description):
 		"name": _param("string", name_description),
 		"targets": _TARGETS_SCHEMA,
 		"description": _DESCRIPTION_SCHEMA,
-		"background": _param("boolean", (
-			"Run this call as a BACKGROUND job: it is approved like any call, started, and your turn goes on WITHOUT "
-			"waiting for it. When omitted, heavy runs default to the background (every workflow, and a task that is "
-			"long-running, chunked or on many targets, e.g. nuclei, or ffuf with a big wordlist) and light ones run "
-			"in the foreground. Read a job's results with check_background_jobs; stop it with cancel_background_job. "
-			"Pass false only for a quick check whose result you need right now.")),
 		"opts": _param("object", opts_description),
 	}, ["name", "targets", "description"])
 
@@ -317,7 +311,7 @@ class RunTask(BaseTool):
 	name = "run_task"
 	action = runner_type = "task"
 	untrusted = stored = True
-	background = False   # set per call in preflight: a call without `background` runs a heavy child as a job
+	background = False   # set per call in preflight: a heavy child always runs as a job
 	schema = _runner_schema("run_task", (
 		"Run a secator security task (e.g. naabu, httpx, nuclei) against targets. To spawn an AI subagent use run_subagent (NOT name='ai'). "  # noqa: E501
 		"Shell and Metasploit console commands go through run_shell (the command and msfconsole tasks are refused here). "  # noqa: E501
@@ -361,10 +355,10 @@ class RunTask(BaseTool):
 	def preflight(self, call, ctx):
 		call.state = self.resolve(call.get("name", ""))
 		call.state.opts = {**_sanitize_child_opts(call.get("opts", {})), "dangerous": False}
-		# Heavy work runs as a background job unless the model says otherwise: a long scan must not block the turn.
+		# Heavy work always runs as a background job: a long scan must not block the turn.
 		# A subagent keeps waiting for its children: it is a job of its parent already. A dynamic profile (e.g. a
 		# fuzzer's wordlist size) is worked out here, at admission.
-		if ctx.jobs is not None and not ctx.subagent and call.get("background") is None:
+		if ctx.jobs is not None and not ctx.subagent:
 			call.background = _is_heavy_runner(
 				call.state.runner_type, call.state.name, call.state.opts, call.get("targets", ctx.targets))
 

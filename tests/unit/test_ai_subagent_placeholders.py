@@ -56,7 +56,9 @@ class ScriptedModel:
 			ph = self.parent_ph
 			return _call(self.calls, "run_subagent", {
 				"objective": f"Log in to http://{ph['HOST']}:8080/admin as admin with {ph['PASSWORD']}",
-				"targets": [ph["HOST"]], "description": "Check admin login", "mode": "exploit", "background": False})
+				"targets": [ph["HOST"]], "description": "Check admin login", "mode": "exploit"})
+		if turn == 1:  # the subagent is a background job: end the turn, the run waits for it
+			return Reply(content="Waiting for the subagent.", usage=dict(_USAGE), model="gpt-4o")
 		return _call(self.calls, "stop", {"reason": "parent done"})
 
 

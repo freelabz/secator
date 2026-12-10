@@ -1,7 +1,7 @@
 """Every way a subagent run ends hands a summary back to the parent.
 
 A real parent ``ai`` task spawns a real subagent (json driver, in-process). ``call_llm`` is a scripted model:
-no network. The parent spawns the subagent, then reads the tool result it got.
+no network. The parent spawns the subagent (a background job), waits for it, then reads the handback.
 """
 import itertools
 from unittest.mock import patch
@@ -17,8 +17,9 @@ if ADDONS_ENABLED['ai']:
 	from tests.unit.test_ai_subagent_placeholders import _call
 
 
-def handback(tmp_path, child, max_iterations=3):
-	"""The tool result the parent reads; ``child(turn)`` plays the subagent's replies."""
+def handback(tmp_path, child, max_iterations=4):
+	"""The handback the parent reads with check_background_jobs; ``child(turn)`` plays the subagent's replies.
+	The subagent inherits the parent's ``max_iterations``."""
 	from secator.config import CONFIG
 	from secator.tasks.ai import ai as AiTask
 	ids, results = itertools.count(), []
@@ -31,7 +32,11 @@ def handback(tmp_path, child, max_iterations=3):
 		if turn == 0:
 			return _call(next(ids), "run_subagent", {
 				"objective": "Check the login page", "targets": ["app.example.com"], "description": "Check login",
-				"mode": "exploit", "background": False})
+				"mode": "exploit"})
+		if turn == 1:  # the subagent is a background job: end the turn, the run waits for it
+			return Reply(content="Waiting for the subagent.", model="gpt-4o")
+		if turn == 2:
+			return _call(next(ids), "check_background_jobs", {})
 		results.append([m for m in messages if m.get("role") == "tool"][-1]["content"])
 		return _call(next(ids), "stop", {"reason": "parent done"})
 
@@ -57,7 +62,7 @@ def test_turn_cap_hands_back_its_findings(tmp_path):
 			return ("add_finding", {"_type": "vulnerability", "name": "Weak login", "severity": "high",
 			                        "matched_at": "http://app.example.com/login"})
 		return ("query_workspace", {"query": {"_type": "vulnerability"}})
-	result = handback(tmp_path, child, max_iterations=2)
+	result = handback(tmp_path, child)
 	assert "(subagent produced no summary)" in result
 	assert "Produced 1 finding(s): vulnerability http://app.example.com/login -> Weak login" in result
 

@@ -42,16 +42,23 @@ class Slow(BaseTool):
 
 
 class Spawner(Slow):
-	"""Background by default, like run_subagent."""
+	"""Background by default; the model may opt out."""
 	name = 'spawner_test'
 	background = True
 	schema = schema('spawner_test', {'background': {'type': 'boolean'}})
 
 
+class Always(Slow):
+	"""Always background, like run_subagent: no `background` param for the model to set."""
+	name = 'always_test'
+	background = True
+	schema = schema('always_test', {'text': {'type': 'string'}})
+
+
 @pytest.fixture
 def slow(register):
 	Slow.gate = threading.Event()
-	tools = register(Slow), register(Spawner)
+	tools = register(Slow), register(Spawner), register(Always)
 	yield Slow.gate
 	Slow.gate.set()
 	return tools
@@ -124,6 +131,11 @@ class TestSubmit:
 		_, outcome = run([tool_call('c2', 'spawner_test', {'background': False})], jobs_context())
 		assert 'Started background job' not in outcome.results[0].content
 
+	def test_a_tool_without_the_param_ignores_the_models_pick(self, slow):
+		_, outcome = run([tool_call('c1', 'always_test', {'background': False})], jobs_context())
+		assert 'Started background job bg-1' in outcome.results[0].content
+		slow.set()
+
 	@pytest.mark.parametrize('jobs', [False, True], ids=['no_registry', 'not_backgroundable'])
 	def test_a_call_runs_in_the_foreground_when_it_cannot_be_a_job(self, slow, jobs):
 		ctx = jobs_context() if jobs else context()
@@ -164,7 +176,7 @@ class TestSubmit:
 
 
 class TestHeavyDefault:
-	"""A child runner call without `background` is a job when its child is heavy (as the ai task dispatches it)."""
+	"""A child runner call is a job when its child is heavy (as the ai task dispatches it): the model cannot pick."""
 
 	@pytest.fixture(autouse=True)
 	def heavy(self):
@@ -180,10 +192,12 @@ class TestHeavyDefault:
 		('run_task', 'nuclei', {}, True),
 		('run_task', 'httpx', {}, False),
 		('run_workflow', 'host_recon', {}, True),
-		('run_task', 'nuclei', {'background': False}, False),
-		('run_task', 'httpx', {'background': True}, True),
-	], ids=['heavy_task', 'light_task', 'workflow', 'heavy_opts_out', 'light_opts_in'])
-	def test_the_default_follows_the_weight_of_the_child(self, tool, name, args, background):
+		('run_task', 'nuclei', {'background': False}, True),
+		('run_task', 'httpx', {'background': True}, False),
+		('run_workflow', 'host_recon', {'background': False}, True),
+	], ids=['heavy_task', 'light_task', 'workflow', 'heavy_cannot_opt_out', 'light_cannot_opt_in',
+	        'workflow_cannot_opt_out'])
+	def test_the_weight_of_the_child_decides(self, tool, name, args, background):
 		ctx = jobs_context(dangerous=True, dry_run=True)
 		content = self.call(ctx, tool, name, **args)
 		assert ('Started background job bg-1' in content) is background

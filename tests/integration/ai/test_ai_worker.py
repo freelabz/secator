@@ -336,7 +336,8 @@ def test_batch_inprocess_and_dispatched(wrun, workers, lab):
 	assert max(s for s, _ in spans) < min(e for _, e in spans), f'the calls did not overlap: {hits}'
 	assert 'Slow 3.0' in r1.tool_result('inproc')
 	assert 'worker-shell' in r1.tool_result('sh')
-	assert 'Slow 3.0' in r1.tool_result('wf')
+	assert 'Started background job bg-1' in r1.tool_result('wf')
+	assert 'Slow 3.0' in run.tool_result('chk')
 	statuses = {c['name']: c['status'] for c in run.children()}
 	assert statuses.get('httpx') in FINAL_STATUSES and statuses.get(WORKFLOW) in FINAL_STATUSES, statuses
 
@@ -344,20 +345,10 @@ def test_batch_inprocess_and_dispatched(wrun, workers, lab):
 def test_chunked_task(wrun, lab):
 	run = wrun('chunked')
 	assert run.status == 'SUCCESS', run.summary
-	urls = sorted(r['url'] for r in run.tool_json('chunked')['results'] if r.get('_type') == 'url')
+	urls = sorted(r['url'] for r in run.tool_json('chk')['results'] if r.get('_type') == 'url')
 	assert urls == sorted([lab.url, f'{lab.url2}/login'])
 	children = run.children('httpx')
 	assert children and all(c['status'] in FINAL_STATUSES for c in children), children
-
-
-def test_foreground_subagent_in_worker(wrun):
-	run = wrun('subagent_fg')
-	assert run.status == 'SUCCESS', run.summary
-	assert 'Child verdict: lab home answers 200.' in run.tool_result('sub')
-	child = run.child_requests('child')
-	assert len(child) == 2
-	assert 'child-in-worker' in child[1].tool_result('c_sh')
-	assert 'Lab home' in child[1].tool_result('c_task')
 
 
 def _revoked_run(wrun, workers, name='revoke', running=('command', 'httpx')):
@@ -371,7 +362,7 @@ def _revoked_run(wrun, workers, name='revoke', running=('command', 'httpx')):
 
 
 def test_revoke_ai_task_mid_run(wrun, workers):
-	"""Stopping the client (Ctrl-C) while the ai task waits on a shell and dispatched chunks
+	"""Stopping the client (Ctrl-C) while the ai task waits on a shell, dispatched chunks running as a job,
 	revokes the ai task: the run ends REVOKED and the model is not called again."""
 	run = _revoked_run(wrun, workers)
 	assert run.summary['wall'] < 120, 'the revoked run kept going'
@@ -407,7 +398,7 @@ CANCELLED_CHUNKED_BUG = (
 # finalizes the parent task first.
 @pytest.mark.xfail(strict=False, reason=CANCELLED_CHUNKED_BUG + ' (racy)')
 def test_cancelled_chunked_task_is_final_in_the_store(wrun, workers):
-	"""Ctrl-C while the ai task waits on a dispatched chunked task: the task's doc must end final."""
+	"""Ctrl-C while the ai task waits on a dispatched chunked task (a job): the task's doc must end final."""
 	run = _revoked_run(wrun, workers, name='revoke_chunked', running=('httpx',))
 	assert run.status == 'REVOKED', run.status
 	time.sleep(5)

@@ -52,6 +52,7 @@ _SUBS = [
 	(re.compile(r'\b1[6-9]\d{8}(\.\d+)?\b'), '<TS>'),
 	(re.compile(r'\b(tasks|workflows|scans)/\d+\b'), r'\1/<N>'),
 	(re.compile(r'\b\d+\.\d+ ?(s|seconds|ms)\b'), r'<DUR>\1'),
+	(re.compile(r'(\bbg-\d+ \[\w+, )\d+s\]'), r'\1<N>s]'),  # a background job's elapsed seconds
 	(re.compile(r'\b\d+ -> \d+( estimated)? tokens'), r'<N> -> <N>\1 tokens'),
 	(re.compile(r'trimmed to \d+ tokens'), 'trimmed to <N> tokens'),
 	(re.compile(r'summary under \d+ words'), 'summary under <N> words'),
