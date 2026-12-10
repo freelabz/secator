@@ -102,7 +102,7 @@ class FakeTui:
 	def tui_set_usage_source(self, source):
 		self.usage_source = source
 
-	def tui_set_decrypt(self, decrypt):
+	def tui_set_decrypt(self, decrypt, session_id=None):
 		self.decrypt = decrypt
 
 	def tui_ask_user(self, question, choices, prompt_type="stopped", multiple=False, command="", poll=None, **context):

@@ -121,3 +121,45 @@ def test_query_card_shows_the_results_before_a_cut():
 	content = content[:content.index('{"url":') + 20] + "\n\n[TRUNCATED]"
 	_, lines = asyncio.run(_card_lines(lambda app: app._replay_history(_saved(content)), ToolCallPanel))
 	assert lines == _expected()[:2] + ["+1 more"]
+
+
+def test_query_card_counts_the_results_when_the_first_one_is_cut():
+	content = format_tool_result("query_workspace", "success", 3, [f.toDict() for f in _findings()])
+	content = content[:content.index('"results":[') + 20] + "\n\n[TRUNCATED]"
+	_, lines = asyncio.run(_card_lines(lambda app: app._replay_history(_saved(content)), ToolCallPanel))
+	assert lines == ["+3 more"]
+
+
+def test_query_card_restores_values_after_decoding_each_result():
+	# A restored value may hold a quote or a backslash: it is put back in the decoded item, not in the JSON text.
+	value = 'ab"cd\\ef'
+	content = format_tool_result("query_workspace", "success", 2, [{"secret": "[SECRET:0123456789ab]"}, {"n": 1}])
+
+	def decrypt(text):
+		return text.replace("[SECRET:0123456789ab]", value)
+	for render, panel in (
+		(lambda app: app._replay_history(_saved(content), decrypt), ToolCallPanel),
+		(lambda app: _live(app, content, decrypt), RunnerPanel),
+	):
+		_, lines = asyncio.run(_card_lines(render, panel))
+		assert lines == [json.dumps({"secret": value}), '{"n": 1}']
+
+
+def test_subagent_query_card_uses_the_subagents_placeholders():
+	# A subagent mints placeholders in its own map: its cards restore them with its decrypt, not the parent's.
+	content = format_tool_result("query_workspace", "success", 1, [{"host": "[HOST:0123456789ab]"}])
+
+	async def render(app):
+		app.tui_set_decrypt(lambda text: text)
+		await _live(app, content, lambda text: text.replace("[HOST:0123456789ab]", "new.example.com"), session="child")
+	_, lines = asyncio.run(_card_lines(render, RunnerPanel))
+	assert lines == ['{"host": "new.example.com"}']
+
+
+async def _live(app, content, decrypt, session=""):
+	"""A query and its result rendered live; ``session`` is the subagent that ran it."""
+	ctx = {"tool_call_id": "c1", **({"session_id": session, "subagent": "sub"} if session else {})}
+	app.tui_set_decrypt(decrypt, session_id=session or None)
+	await app._render(Ai(content="{}", ai_type="query", extra_data={"results": 1}, _context=ctx))
+	await app._render(Ai(content="[query_workspace] result(s)", ai_type="tool_result", message={
+		"role": "tool", "tool_call_id": "c1", "name": "query_workspace", "content": content}, _context=ctx))

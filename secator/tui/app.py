@@ -1558,9 +1558,7 @@ class TUIApp(App):
 							args = json.loads(show(json.dumps(args)))
 						except ValueError:
 							pass
-					if isinstance(result, str):
-						result = show(result)
-					await convo.mount(ToolCallPanel(str(name), args, result))
+					await convo.mount(ToolCallPanel(str(name), args, result, decrypt=show))
 		convo.scroll_end(animate=False)
 
 	def on_key(self, event) -> None:
