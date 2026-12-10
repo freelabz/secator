@@ -9,7 +9,7 @@ from typing import Any
 from rich.markup import escape
 
 from secator.ai.guardrails.approvals import prompt as permission_menu, rules_for
-from secator.ai.history import OUTPUT_TOKEN_RESERVATION, get_context_window
+from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, get_context_window
 from secator.ai.prompts import MODES, format_continue, normalize_mode
 from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, release_turn, save, session_choices,
@@ -86,6 +86,7 @@ class Frontend:
 	persistent = False     # the store is the conversation: read back at start, prompts are docs in it
 	local = False          # on the user's own machine: what the run writes there, the user can open
 	owns_display = False   # draws the items itself: the runner prints nothing
+	steer_prefix = STEER_PREFIX   # how a message it hears is put in the conversation
 	run = None
 
 	def on_session(self, run):
@@ -171,6 +172,30 @@ class Frontend:
 			return Answer("deny")
 		approve(self.run.permission_engine, prompt.ptype, prompt.value, broad=answer.text == "allow_all")
 		return Answer("allow")
+
+
+@dataclass
+class ParentChannel:
+	"""How a subagent hears from the parent that spawned it, in the parent's process. Only the parent writes to it."""
+	inbox: list = field(default_factory=list)   # the parent's messages, oldest first
+	read: int = 0                               # how many of them the subagent read
+	ended: bool = False                         # the subagent's run is over: it reads no more
+
+
+class Subagent(Frontend):
+	"""A subagent: nobody to ask, but its parent's messages are read like a user's."""
+	steer_prefix = "[Message from your parent agent]: "
+
+	def __init__(self, channel):
+		self.channel = channel
+
+	def steers(self):
+		return [Steer(text) for text in self.channel.inbox[self.channel.read:]]
+
+	def consume(self, steer, message=None):
+		self.channel.read += 1
+		self.run.emit(Ai(content=self.run.encryptor.encrypt(steer.text), ai_type="steer", status="consumed",
+		                 message=message or {}, extra_data={"from": "parent"}))
 
 
 class Cli(Frontend):

@@ -74,6 +74,7 @@
       "fetch_url",
       "get_runner",
       "list_runners",
+      "message_subagent",
       "query_workspace",
       "run_subagent",
       "stop",
