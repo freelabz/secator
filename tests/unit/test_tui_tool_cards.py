@@ -96,11 +96,12 @@ def test_list_runners_and_note_render_tool_cards():
 
 def test_runner_history_card_tells_runs_apart():
 	# Two runs of one task with the same status: their targets, start time and run id tell them apart.
+	# A start time with an explicit offset is shown converted to UTC.
 	runs = [
 		{"name": "nmap", "status": "SUCCESS", "targets": ["a.example.com"], "start_time": 1767225600.0,
 		 "elapsed_human": "12s", "run_id": "r1"},
 		{"name": "nmap", "status": "SUCCESS", "targets": ["b.example.com", "c.example.com"],
-		 "start_time": "2026-01-02T08:30:00Z", "run_id": "r2"},
+		 "start_time": "2026-01-02T10:30:00+02:00", "run_id": "r2"},
 	]
 	items = [Ai(content="task history", ai_type="list_runners", extra_data={"runners": runs, "count": 2})]
 	assert asyncio.run(_render(items))[0][4] == (

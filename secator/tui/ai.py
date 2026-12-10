@@ -10,6 +10,7 @@ import asyncio
 import time
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import timezone
 
 from rich.markup import escape
 from rich.text import Text
@@ -539,7 +540,7 @@ def _entry_field(entry, field):
 	value = entry.get(field)
 	if field == "start_time":
 		dt = parse_dt(value)
-		return dt.strftime("%Y-%m-%d %H:%M UTC") if dt else ""
+		return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if dt else ""
 	if isinstance(value, (list, tuple)):
 		return ", ".join(str(v) for v in value)
 	return str(value or "")
