@@ -17,6 +17,7 @@ from secator.ai.llm import UNNAMED_TOOL
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
 from secator.ai.tools.base import Call, Denial, ToolError, clip, lookup, result_context
 from secator.ai.tools.permissions import UNANSWERED_ASK, Interjected, authorize
+from secator.ai.tools.shell import _scrub_secrets
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, OutputType, Progress, Stat, State, Warning, INTERNAL_FIELDS
 from secator.utils import debug, strip_ansi_deep
@@ -244,13 +245,14 @@ def _coerce(args, types, scalars=True):
 	return args
 
 
-def _answer(out, ctx, call, content, reason, kind, blocked=False):
+def _answer(out, ctx, call, content, reason, kind, blocked=False, command=""):
 	"""Record the result of a call that did not run and return its ``tool_result`` item."""
 	content = ctx.encryptor.encrypt(content)
 	out.results.append(Result(call, content, kind))
 	return Ai(
 		content=f"[{call.name}] {reason}", ai_type="tool_result",
-		extra_data={"error": True, "tool_name": call.name, "reason": reason, "blocked": blocked},
+		extra_data={"error": True, "tool_name": call.name, "reason": reason, "blocked": blocked,
+		            **({"command": command} if command else {})},
 		message=cap_message({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": content}),
 		_context=dict(ctx.context))
 
@@ -258,14 +260,15 @@ def _answer(out, ctx, call, content, reason, kind, blocked=False):
 def _deny(out, ctx, tool, call, denial):
 	"""Show a denial, count it toward a subagent's limit, and answer the call with it."""
 	from secator.rich import display_denial
-	shown = tool.display(call)
+	shown = _scrub_secrets(tool.display(call))
 	display_denial(call.description, denial, shown, subagent=ctx.session_id if ctx.subagent else None)
 	if ctx.subagent:
 		if denial.unanswered:
 			ctx.unapproved_streak += 1
 		kind = "unapproved" if denial.unanswered else "denied"
 		ctx.blocked[kind][shown or call.description] = denial.replace(f" ({UNANSWERED_ASK})", "")
-	return _answer(out, ctx, call, json.dumps({"error": denial}, separators=(",", ":")), denial, "denied", blocked=True)
+	return _answer(out, ctx, call, json.dumps({"error": denial}, separators=(",", ":")), denial, "denied", blocked=True,
+	               command=shown)
 
 
 # --- running ----------------------------------------------------------------------------------------------------

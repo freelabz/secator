@@ -2,6 +2,8 @@
 import glob
 import os
 
+from rich.markup import escape
+
 from secator.ai.guardrails.engine import Rule
 from secator.ai.guardrails.targets import UNVERIFIED, authority, host_of, target_forms
 
@@ -73,7 +75,7 @@ def prompt(engine, ptype, value, question='', command=''):
 	from secator.rich import InteractiveMenu
 	options = choices(engine, ptype, value)
 	title = _TITLES[ptype].format(value) if ptype in _TITLES else question or 'Shell command requires approval'
-	description = f'[gray42]{value}[/gray42]' if ptype == 'shell' else command
+	description = f'[gray42]{escape(command or value)}[/gray42]' if ptype == 'shell' else escape(command)
 	labels = [{'label': label} for label, _ in options] + [{'label': DENY_LABEL}]
 	picked = InteractiveMenu(title, labels, description=description).show()
 	if picked is None or picked[0] >= len(options):

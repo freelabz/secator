@@ -538,6 +538,7 @@
     "context.tool_call_name": "run_subagent",
     "extra_data": {
      "blocked": true,
+     "command": "python3 -c \"print(0)\"",
      "error": true,
      "reason": "Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)",
      "tool_name": "run_shell"
@@ -601,6 +602,7 @@
     "context.tool_call_name": "run_subagent",
     "extra_data": {
      "blocked": true,
+     "command": "python3 -c \"print(1)\"",
      "error": true,
      "reason": "Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)",
      "tool_name": "run_shell"
@@ -664,6 +666,7 @@
     "context.tool_call_name": "run_subagent",
     "extra_data": {
      "blocked": true,
+     "command": "python3 -c \"print(2)\"",
      "error": true,
      "reason": "Action denied: shell command not approved (needs user approval, but no user can answer in this non-interactive run)",
      "tool_name": "run_shell"

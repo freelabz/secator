@@ -561,11 +561,13 @@ def test_remote_initial_prompt_is_never_asked():
 
 
 @pytest.mark.parametrize("prompt, extra", [
-	(Prompt("stopped", "Here is my summary."), {"permission_type": "", "value": "", "choices": [], "multiple": False}),
+	(Prompt("stopped", "Here is my summary."),
+	 {"permission_type": "", "value": "", "command": "", "choices": [], "multiple": False}),
 	(Prompt("stopped", "What next?", ["A", "B"], multiple=True),
-	 {"permission_type": "", "value": "", "choices": ["A", "B"], "multiple": True}),
-	(Prompt("permission", "Shell `nmap` requires approval", ANSWERS, ptype="shell", value="nmap"),
-	 {"permission_type": "shell", "value": "nmap", "choices": ANSWERS, "multiple": False}),
+	 {"permission_type": "", "value": "", "command": "", "choices": ["A", "B"], "multiple": True}),
+	(Prompt("permission", "Shell `nmap` requires approval", ANSWERS, ptype="shell", value="nmap",
+	        command="nmap -p 80 a.io"),
+	 {"permission_type": "shell", "value": "nmap", "command": "nmap -p 80 a.io", "choices": ANSWERS, "multiple": False}),
 ])
 def test_remote_ask_yields_a_pending_prompt_and_waits_on_its_id(waits, prompt, extra):
 	frontend, store = remote()

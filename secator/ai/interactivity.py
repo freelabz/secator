@@ -373,8 +373,8 @@ class Remote(Frontend):
 			yield Ai(
 				content=prompt.question, ai_type=prompt.kind, status="pending", choices=list(prompt.choices),
 				multiple=prompt.multiple, _timestamp=time.time(), extra_data={
-					"permission_type": prompt.ptype, "value": prompt.value, "choices": list(prompt.choices),
-					"multiple": prompt.multiple, "prompt_uuid": prompt.uuid})
+					"permission_type": prompt.ptype, "value": prompt.value, "command": prompt.command,
+					"choices": list(prompt.choices), "multiple": prompt.multiple, "prompt_uuid": prompt.uuid})
 		answer = self._wait(prompt, waited)
 		return self._granted(prompt, answer) if prompt.kind == "permission" and not answer.steers else answer
 

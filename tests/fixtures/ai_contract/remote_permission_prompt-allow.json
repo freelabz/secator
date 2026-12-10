@@ -70,6 +70,7 @@
       "allow_all",
       "deny"
      ],
+     "command": "curl -s http://localhost:<PORT>/ >/dev/null && echo reached",
      "multiple": false,
      "permission_type": "target",
      "prompt_uuid": "<str>",
@@ -186,6 +187,7 @@
       "allow_all",
       "deny"
      ],
+     "command": "curl -s http://localhost:<PORT>/login >/dev/null && echo reached-again",
      "multiple": false,
      "permission_type": "target",
      "prompt_uuid": "<str>",
@@ -200,6 +202,7 @@
        "allow_all",
        "deny"
       ],
+      "command": "curl -s http://localhost:<PORT>/login >/dev/null && echo reached-again",
       "multiple": false,
       "permission_type": "target",
       "prompt_uuid": "<str>",

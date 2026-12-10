@@ -225,7 +225,7 @@ class RunSubagent(BaseTool):
 		denial = yield from ask(
 			ctx, f"{question}. Allow?", "subagent", "; ".join(asked),
 			f"Subagent not spawned: the user did not approve its {' and '.join(asked)}. "
-			f"Do the work without them, or ask the user.")
+			f"Do the work without them, or ask the user.", command=self.display(call))
 		if not denial:  # the approval is this child's alone: the run's own engine is unchanged
 			call.state["granted"] = [Rule("shell", name) for name in commands] + [Rule("target", t) for t in targets]
 		return denial

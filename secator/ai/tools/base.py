@@ -128,8 +128,8 @@ class BaseTool:
 		return TOOL_ACK_RESULT
 
 	def display(self, call):
-		"""What a permission prompt or a denial shows for this call."""
-		return ""
+		"""What a permission prompt or a denial shows for this call: the tool and its arguments."""
+		return f"{self.name}({', '.join(f'{k}={v}' for k, v in call.items() if k != 'description')})"
 
 	def reread(self, runner_id, count):
 		"""How the model reads the rest of a result of ``count`` items: (a note added to it, the hint when it is cut)."""

@@ -236,6 +236,7 @@
     "context": "",
     "extra_data": {
      "choices": [],
+     "command": "",
      "multiple": false,
      "permission_type": "",
      "prompt_uuid": "<str>",
@@ -246,6 +247,7 @@
     "stored": {
      "extra_data": {
       "choices": [],
+      "command": "",
       "multiple": false,
       "permission_type": "",
       "prompt_uuid": "<str>",

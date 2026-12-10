@@ -70,6 +70,7 @@
       "allow_all",
       "deny"
      ],
+     "command": "run_subagent(objective=[scenario:remote_subagent_grants-deny-child] Check the lab home page., targets=['127.0.0.1'], background=False, commands=['python3'])",
      "multiple": false,
      "permission_type": "subagent",
      "prompt_uuid": "<str>",
@@ -89,6 +90,7 @@
     "context": "",
     "extra_data": {
      "blocked": true,
+     "command": "run_subagent(objective=[scenario:remote_subagent_grants-deny-child] Check the lab home page., targets=['127.0.0.1'], background=False, commands=['python3'])",
      "error": true,
      "reason": "Subagent not spawned: the user did not approve its command(s) python3. Do the work without them, or ask the user.",
      "tool_name": "run_subagent"
@@ -145,6 +147,7 @@
       "allow_all",
       "deny"
      ],
+     "command": "python3 -c \"print(2)\"",
      "multiple": false,
      "permission_type": "shell",
      "prompt_uuid": "<str>",
@@ -159,6 +162,7 @@
        "allow_all",
        "deny"
       ],
+      "command": "python3 -c \"print(2)\"",
       "multiple": false,
       "permission_type": "shell",
       "prompt_uuid": "<str>",
