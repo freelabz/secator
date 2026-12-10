@@ -19,6 +19,8 @@ from secator.utils import debug, get_workspace_folder_name
 
 # Written next to history.json: the session id the store docs carry. Only the json driver writes a live report.
 SESSION_FILE = 'session.json'
+# Written next to history.json by the TUI: the notices the run showed, never sent to the model.
+EVENTS_FILE = 'events.json'
 # Answer of a prompt the user dismissed: it ends the turn and is never a message.
 DISMISS_ANSWER = "__dismiss__"
 
@@ -57,11 +59,13 @@ def _atomic_write_json(path, obj):
 		raise
 
 
-def save(history, reports_folder, session_id=None):
-	"""Save the history, and the session id its store docs carry, to the reports folder."""
+def save(history, reports_folder, session_id=None, events=None):
+	"""Save the history, the session id its store docs carry, and the ``events`` shown with it, to the reports folder."""
 	history_path = Path(reports_folder) / 'history.json'
 	try:
 		_atomic_write_json(history_path, history.messages)
+		if events is not None:
+			_atomic_write_json(history_path.parent / EVENTS_FILE, events)
 		session_path = history_path.parent / SESSION_FILE
 		if session_id and _as_dict(_read_json(session_path)).get('session_id') != session_id:
 			_atomic_write_json(session_path, {'session_id': session_id})
@@ -273,6 +277,12 @@ def _read_json(path):
 			return json.load(f)
 	except (ValueError, OSError, TypeError):
 		return None
+
+
+def read_events(folder):
+	"""The notices saved with a session: ``{"at": <messages before it>, **item}``, oldest first."""
+	events = _read_json(Path(folder) / EVENTS_FILE)
+	return [e for e in events if isinstance(e, dict)] if isinstance(events, list) else []
 
 
 def _as_dict(value):
