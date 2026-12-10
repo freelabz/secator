@@ -28,8 +28,8 @@ from textual.widgets.option_list import Option
 from secator.ai.interactivity import DISMISS_ANSWER
 from secator.tui.render import finding_text, message_text
 from secator.tui.widgets import (
-	BackBar, BlockPanel, ChoicePrompt, ConversationScroll, Grip, LevelLine, MetaBar, PermissionPrompt, PromptInput,
-	RunnerPanel, RunningStrip, SelectableStatic, SlashCommand, slash_command_help, slash_help)
+	BackBar, BlockPanel, ChoicePrompt, ContextMeter, ConversationScroll, Grip, LevelLine, MetaBar, PermissionPrompt,
+	PromptInput, RunnerPanel, RunningStrip, SelectableStatic, StatusLine, SlashCommand, slash_command_help, slash_help)
 
 
 class TUIApp(App):
@@ -112,21 +112,18 @@ class TUIApp(App):
 	#findings-list { height: 1fr; background: transparent; border: none; padding: 0; }
 	#findings-list > .option-list--option-highlighted { background: #171a24; }
 
-	/* running strip (ctrl+r): the children running right now (background jobs + subagents),
-	   pinned to the bottom of the conversation, above the composer. Hidden when nothing runs;
-	   grows with the list up to a few rows. A top rule sets it off from the transcript, and
-	   lights up in the running colour while the strip has focus. */
-	#running-strip {
-		display: none; height: auto; max-height: 5; background: transparent; padding: 0 1;
-		border: none; border-top: solid #47516b; scrollbar-size-vertical: 1;
-	}
-	#running-strip:focus { border-top: solid #e0882e; }
-	#running-strip > .option-list--option { color: #cdd6e4; padding: 0; }
+	/* background jobs panel (ctrl+r, or a click on the status line's running count): the background
+	   jobs and subagents running right now, docked right like the findings panel. Esc closes it. */
+	#jobs-panel { dock: right; width: 40%; display: none; background: transparent; padding: 0 1;
+		border-left: solid #2b3245; }
+	#jobs-title { height: auto; color: #c2a0ff; margin: 0 0 1 0; }
+	#running-strip { height: 1fr; background: transparent; border: none; padding: 0; scrollbar-size-vertical: 1; }
+	#running-strip > .option-list--option { color: #cdd6e4; padding: 0 0 1 0; }
 	#running-strip > .option-list--option-highlighted { background: transparent; }
-	#running-strip:focus > .option-list--option-highlighted { background: #20262f; text-style: bold; }
+	#running-strip:focus > .option-list--option-highlighted { background: #20262f; }
 
 	Markdown { background: transparent; margin: 0; padding: 0; }
-	#status { height: 1; color: #d7a93b; padding: 0 1; }
+	#status { height: 1; color: #6b7187; padding: 0 1; }
 	/* neutral, no background — just a lighter top rule to set off the chat box. No padding:
 	   the prompt line sits right between the two rules. Grows with the multi-line input
 	   (1 line by default, up to a few). */
@@ -177,6 +174,7 @@ class TUIApp(App):
 		border: none; border-top: solid #47516b; }
 	#meta-left { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
 	#meta-right { width: auto; height: 1; padding: 0 0 0 2; content-align: right top; color: #6b7187; }
+	#meta-right:hover { text-style: bold; }
 	"""
 	BINDINGS = [
 		# Ctrl+C copies when text is selected (never quits/cancels the run then), else quits.
@@ -189,7 +187,8 @@ class TUIApp(App):
 		("down", "scroll_latest", "Scroll to latest"),
 		("ctrl+o", "expand_all", "Expand/collapse all"),
 		("ctrl+f", "toggle_findings", "Findings panel"),
-		("ctrl+r", "focus_running", "Running items"),
+		("ctrl+r", "focus_running", "Background jobs"),
+		("ctrl+l", "toggle_usage", "Context usage"),
 	]
 	# full-screen, integrated: use the terminal's own background/palette, no command
 	# palette, no footer chrome
@@ -218,7 +217,8 @@ class TUIApp(App):
 		("ctrl+t", "cycle the mode (auto / scan / chat / exploit)"),
 		("ctrl+o", "expand / collapse all cards"),
 		("ctrl+f", "findings panel"),
-		("ctrl+r", "focus the running strip (↑/↓ move · enter open · esc back)"),
+		("ctrl+r", "background jobs panel (↑/↓ move · enter open · esc close), or click the running count"),
+		("ctrl+l", "context usage: tokens by kind of content (or click the context %)"),
 		("down", "scroll to the latest message"),
 		("esc", "back to the choice list"),
 		("ctrl+c", "copy the selection, else quit"),
@@ -259,7 +259,9 @@ class TUIApp(App):
 		self._active_permission = None   # the live PermissionPrompt (Approve/Deny), in the input slot
 		self._status_text = ""
 		self._status_spinning = False
+		self._status_since = time.monotonic()
 		self._spin_frame = 0
+		self._running_count = 0   # background jobs + subagents running now, shown on the status line
 		self._findings_src = None   # (workspace_id, context, session_id) for lazy querying
 		self._findings_loading = False
 		self._findings_seen: set = set()   # finding _uuids already shown (incremental refresh)
@@ -302,12 +304,11 @@ class TUIApp(App):
 		# no top header — the bottom meta bar carries the session/mode state now
 		yield BackBar(Text.from_markup("[#7fd1e0]← Back to conversation[/]"), id="backbar")
 		yield Vertical(ConversationScroll(id="convo"), id="views")
-		yield Static("", id="status")
-		# Running strip: the children running right now (background jobs + subagents), pinned to
-		# the bottom of the conversation, above the composer. Fed by the live registry, not scraped
-		# from the conversation widgets, so a background-by-default child still shows. Hidden when
-		# nothing runs; ctrl+r focuses it for keyboard navigation + drill-in.
-		yield RunningStrip(id="running-strip")
+		yield StatusLine("", id="status")
+		# Background jobs panel: the children running right now (background jobs + subagents). Fed by
+		# the live registry, not scraped from the conversation widgets, so a background-by-default
+		# child still shows. ctrl+r (or a click on the running count) opens it.
+		yield Vertical(Static("", id="jobs-title"), RunningStrip(id="running-strip"), id="jobs-panel")
 		yield Horizontal(
 			Grip("│", id="findings-grip"),
 			Vertical(
@@ -341,7 +342,7 @@ class TUIApp(App):
 		# right = main-loop model + % of its context window used.
 		yield MetaBar(
 			Static("", id="meta-left"),
-			Static("", id="meta-right"),
+			ContextMeter("", id="meta-right"),
 			id="meta-bar",
 		)
 
@@ -358,7 +359,7 @@ class TUIApp(App):
 		self._set_session_name(self._session_name)
 		self.set_interval(0.1, self._tick_spinner)    # animate the status spinner
 		self.set_interval(3.0, self._tick_findings)   # auto-update the findings panel
-		self.set_interval(1.0, self._tick_running)    # animate + refresh the running strip
+		self.set_interval(1.0, self._tick_running)    # refresh the running count + the jobs panel
 		if self._initial_prompt:
 			# the -p prompt isn't typed into the input, so echo it once up front
 			self.call_later(self._append, Static(
@@ -734,8 +735,7 @@ class TUIApp(App):
 		for p in panels:
 			p.set_collapsed(not expand)
 
-	# ---- running strip (ctrl+r): the children running right now (jobs + subagents) ----
-	_RUN_SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+	# ---- background jobs (ctrl+r): the children running right now (jobs + subagents) ----
 	# glyph + colour per item type: a subagent is visually distinct from a plain job/runner.
 	_RUN_GLYPH = {"subagent": ("◆", "#c2a0ff")}
 	_RUN_GLYPH_DEFAULT = ("▸", "#7fd1e0")
@@ -748,54 +748,53 @@ class TUIApp(App):
 	def _running_open(self, key: str) -> None:
 		"""Drill into the selected running item (overridden by the AI frontend)."""
 
-	def _running_row_text(self, item, spin: str) -> "Text":
-		"""One compact strip row: a running spinner, the type glyph (subagent vs job), the label,
-		the type, and the ticking elapsed."""
+	def _running_row_text(self, item) -> "Text":
+		"""One panel row: the type glyph (subagent vs job) and the label, then the type and the elapsed."""
 		glyph, gstyle = self._RUN_GLYPH.get(item.kind, self._RUN_GLYPH_DEFAULT)
-		elapsed = max(0, int(time.monotonic() - item.started))
-		shown = f"{elapsed}s" if elapsed < 60 else f"{elapsed // 60}m{elapsed % 60:02d}s"
 		t = Text()
-		t.append(f"{spin} ", style="bold #e0882e")
 		t.append(f"{glyph} ", style=f"bold {gstyle}")
 		t.append(item.label or item.kind, style="#cdd6e4")
-		t.append(f"  ({item.kind})", style="#6b7187")
-		t.append(f"  ·  {shown}", style="#6b7187")
+		t.append(f"\n  {item.kind} · {self._elapsed_text(time.monotonic() - item.started)}", style="#6b7187")
 		return t
 
 	def _tick_running(self) -> None:
-		"""~1s: refresh the running strip. Shown only on the main conversation (a drill-in / the
-		model view hides it) and only while something runs; the spinner + elapsed tick in place."""
+		"""~1s: refresh the running count on the status line, and the jobs panel while it is open."""
 		try:
+			panel = self.query_one("#jobs-panel")
 			strip = self.query_one("#running-strip", RunningStrip)
-			on_main = self._convo().display   # a drill-in / the model view hides the strip
 		except Exception:  # noqa: BLE001 - nodes gone during teardown
 			return
-		items = self._running_snapshot() if on_main else []
-		if not items:
-			if strip.display:
-				if strip.has_focus:
-					self._focus_input()
-				strip.display = False
-			strip.sync([])
+		items = self._running_snapshot()
+		if len(items) != self._running_count:
+			self._running_count = len(items)
+			self.query_one("#status", Static).update(self._status_line())
+		if not panel.display:
 			return
-		self._run_frame = getattr(self, "_run_frame", 0) + 1
-		spin = self._RUN_SPIN[self._run_frame % len(self._RUN_SPIN)]
-		strip.sync([(item.key, self._running_row_text(item, spin)) for item in items])
-		if not strip.display:
-			strip.display = True
+		title = f"Background jobs ({len(items)})" if items else "Background jobs\n[#6b7187]Nothing running.[/]"
+		self.query_one("#jobs-title", Static).update(Text.from_markup(title))
+		strip.sync([(item.key, self._running_row_text(item)) for item in items])
 
 	def action_focus_running(self) -> None:
-		"""ctrl+r: move focus into the running strip for keyboard navigation (if anything runs)."""
-		try:
-			strip = self.query_one("#running-strip", RunningStrip)
-		except Exception:  # noqa: BLE001
+		"""ctrl+r / a click on the running count: open the background jobs panel, or close it."""
+		panel = self.query_one("#jobs-panel")
+		if panel.display:
+			self._close_running()
 			return
-		if strip.display and self._running_snapshot():
+		self.query_one("#findings-panel").display = False   # both dock right: one side panel at a time
+		panel.display = True
+		self._tick_running()
+		strip = self.query_one("#running-strip", RunningStrip)
+		if self._running_count:
 			if strip.highlighted is None:
 				strip.highlighted = 0
 			strip.focus()
-		else:
-			self.notify("Nothing running right now.", timeout=2)
+
+	def _close_running(self) -> None:
+		self.query_one("#jobs-panel").display = False
+		self._focus_input()
+
+	def action_toggle_usage(self) -> None:
+		"""ctrl+l / a click on the context %: the context usage view (provided by the AI frontend)."""
 
 	def _focus_input(self) -> None:
 		"""Return focus to the active composer control: the choice/permission list when one occupies
@@ -882,29 +881,46 @@ class TUIApp(App):
 		finally:
 			self._findings_loading = False
 
-	# ---- status spinner ----
-	_SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+	# ---- status line: what the main conversation is doing right now ----
+	# the pulsing dot: a fade between accent shades, one step per tick
+	_PULSE = ("#7fd1e0", "#6cb3c2", "#5995a3", "#467785", "#3a5f6b", "#467785", "#5995a3", "#6cb3c2")
 
 	def _set_status(self, text: str, spinning: bool = True) -> None:
+		if text and not self._status_text:
+			self._status_since = time.monotonic()   # the elapsed time counts from the start of the activity
 		self._status_text = text or ""
 		self._status_spinning = bool(spinning) and bool(text)
-		s = self.query_one("#status", Static)
-		if not text:
-			s.update("")
-		elif not spinning:
-			s.update(Text.from_markup(f"[green]✓[/] [gold3]{escape(text)}[/]"))
-		else:
-			# the interval timer animates the glyph; render the first frame now
-			s.update(Text.from_markup(f"[gold3]{self._SPIN[self._spin_frame]} {escape(text)}[/]"))
+		self.query_one("#status", Static).update(self._status_line())
+
+	@staticmethod
+	def _elapsed_text(seconds: float) -> str:
+		seconds = max(0, int(seconds))
+		return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m{seconds % 60:02d}s"
+
+	def _status_line(self) -> Text:
+		"""A pulsing dot, a short verb and the elapsed time (red on an error), then the number of
+		background jobs running: what the conversation itself does not show."""
+		text, line = self._status_text, Text()
+		if text.startswith("error"):
+			line.append(f"✖ {text}", style="#ff6b6b")
+		elif text and not self._status_spinning:
+			line.append(f"✓ {text}", style="#6b7187")
+		elif text:
+			line.append("● ", style=f"bold {self._PULSE[self._spin_frame % len(self._PULSE)]}")
+			line.append(text, style="#9aa3b8")
+			line.append(f" · {self._elapsed_text(time.monotonic() - self._status_since)}", style="#6b7187")
+		if self._running_count:
+			line.append("   " if text else "")
+			line.append(f"{self._running_count} running", style="#7fd1e0")
+		return line
 
 	def _tick_spinner(self) -> None:
 		if not self._status_spinning or not self._status_text:
 			return
-		self._spin_frame = (self._spin_frame + 1) % len(self._SPIN)
+		self._spin_frame += 1
 		try:
-			self.query_one("#status", Static).update(
-				Text.from_markup(f"[gold3]{self._SPIN[self._spin_frame]} {escape(self._status_text)}[/]"),
-				layout=False)   # glyph swap only: same size, no relayout
+			# same one-row size every frame: no relayout
+			self.query_one("#status", Static).update(self._status_line(), layout=False)
 		except Exception:  # noqa: BLE001 - the status node may be gone during teardown
 			pass
 

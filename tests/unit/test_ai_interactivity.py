@@ -95,6 +95,9 @@ class FakeTui:
 	def tui_set_model_source(self, source):
 		self.model_source = source
 
+	def tui_set_usage_source(self, source):
+		self.usage_source = source
+
 	def tui_ask_user(self, question, choices, prompt_type="stopped", multiple=False, command="", poll=None, **context):
 		self.calls.append(("ask", question, choices, prompt_type, multiple, command, context))
 		if poll is not None:  # the user takes a while to answer

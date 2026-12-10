@@ -1110,12 +1110,11 @@ class BackBar(Static):
 
 
 class RunningStrip(OptionList):
-	"""Always-on strip pinned to the bottom of the conversation listing the children that are
-	running right now — background jobs and subagents. It is driven by the app's live registry
-	(not scraped from the conversation widgets), so a child that runs in the background without
-	drawing a card still shows here. One compact row per running item (type glyph + spinner +
-	elapsed); hidden when nothing runs. Keyboard-navigable: ↑/↓ to move, Enter to open (a subagent
-	opens its transcript, a runner its card), Esc back to the input."""
+	"""The list of the background jobs panel: the children running right now — background jobs and
+	subagents. It is driven by the app's live registry (not scraped from the conversation widgets),
+	so a child that runs in the background without drawing a card still shows here. One row per
+	running item. Keyboard-navigable: ↑/↓ to move, Enter to open (a subagent opens its transcript,
+	a runner its card), Esc closes the panel."""
 
 	def __init__(self, *args, **kwargs):
 		super().__init__(*args, **kwargs)
@@ -1145,17 +1144,30 @@ class RunningStrip(OptionList):
 			self.app._running_open(event.option.id)
 
 	def on_key(self, event) -> None:
-		# Esc hands focus back to the input box (the strip stays visible while items run).
+		# Esc closes the panel and hands focus back to the input box.
 		if event.key == "escape":
 			event.stop()
 			event.prevent_default()
-			self.app._focus_input()
+			self.app._close_running()
+
+
+class StatusLine(Static):
+	"""The status line under the conversation: a click opens the background jobs panel while any run."""
+	def on_click(self) -> None:
+		if self.app._running_count:
+			self.app.action_focus_running()
 
 
 class MetaBar(Horizontal):
 	"""The bar under the input; its content adapts to the width it gets."""
 	def on_resize(self, _event) -> None:
 		self.app._render_meta()
+
+
+class ContextMeter(Static):
+	"""The model + context % on the right of the meta bar: a click opens the context usage view."""
+	def on_click(self) -> None:
+		self.app.action_toggle_usage()
 
 
 class Grip(Static):

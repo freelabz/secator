@@ -65,7 +65,10 @@ _NOTICES = {
 	"chat_compacted": ("[dim]{}[/]", "note"),
 }
 
-# The tool behind a background job -> the running-strip item kind. run_subagent is a subagent
+# The usage counters a subagent's row and the session totals of the usage view add up.
+_SUBAGENT_USAGE = ("tokens", "cached_tokens", "cache_write_tokens", "cost")
+
+# The tool behind a background job -> the jobs panel item kind. run_subagent is a subagent
 # (distinct glyph + its own transcript); everything else is the kind of runner it starts.
 _JOB_TOOL_KIND = {
 	"run_subagent": "subagent", "run_task": "task", "run_workflow": "workflow",
@@ -75,7 +78,7 @@ _JOB_TOOL_KIND = {
 
 @dataclass
 class _RunItem:
-	"""One child running right now, as the running strip shows it. Keyed by the spawning tool
+	"""One child running right now, as the background jobs panel shows it. Keyed by the spawning tool
 	call id, which every record of that child (the background-job start, the runner card, the
 	handback) shares — so the start record and the later card land on the same entry."""
 	key: str
@@ -84,6 +87,7 @@ class _RunItem:
 	started: float       # time.monotonic() when the child was first seen
 	sid: str = ""        # a subagent's child session id — opens its transcript on drill-in
 	panel: object = None  # a runner's inline card — scrolled into view on drill-in
+	detail: str = ""     # what runs: a runner's config and targets, a subagent's objective
 
 
 class AITUI(TUIApp):
@@ -108,7 +112,7 @@ class AITUI(TUIApp):
 			"Deprecated alias of /fallback.", hidden=True),
 	}
 	CSS = TUIApp.CSS + """
-	#model-view { display: none; }
+	#model-view, #usage-view { display: none; }
 	.model-banner { color: #c2a0ff; margin: 0 0 1 0; }
 	.model-msg { height: auto; margin: 0 0 1 0; }
 	.model-msg-head { height: 1; }
@@ -139,7 +143,7 @@ class AITUI(TUIApp):
 		# the spawning tool call id. Fed by the item lifecycle (the background-job start/status
 		# records, the subagent spawn card, the handback), NOT scraped from the conversation
 		# widgets, so a background-by-default child that draws no card inline is still listed. This
-		# drives the bottom running strip (see TUIApp._running_snapshot).
+		# drives the background jobs panel and the running count (see TUIApp._running_snapshot).
 		self._run_registry: dict = {}
 		# Signatures of findings shown as an add_finding row. _pending holds the finding yielded
 		# right after the row (no _uuid yet) so it is not drawn again as a card; _suppressed
@@ -153,6 +157,9 @@ class AITUI(TUIApp):
 		self._model_source = None      # callable returning {"messages": [...], "encrypted": bool}
 		self._model_view_on = False
 		self._mv_sigs: list = []       # signature of each history message rendered, for incremental refresh
+		self._usage_source = None      # callable returning the context use by kind of content (see Tui._usage)
+		self._last_call: dict = {}     # usage of the main conversation's latest model call (its response item)
+		self._subagent_usage: dict = {}   # subagent session id -> _SUBAGENT_USAGE totals of its model calls
 
 	# ---- model view: a read-only display of the history as the model receives it ----
 	def tui_set_model_source(self, source) -> None:
@@ -163,7 +170,9 @@ class AITUI(TUIApp):
 		# Textual already dispatches on_mount along the MRO: calling super() would start the runner twice.
 		self._mv_lock = asyncio.Lock()   # one refresh / toggle at a time (they await mounts)
 		self.query_one("#views").mount(ConversationScroll(id="model-view", classes="subview"))
+		self.query_one("#views").mount(ConversationScroll(Static(id="usage-body"), id="usage-view", classes="subview"))
 		self.set_interval(1.0, self._refresh_model_view)   # follow the history while the view is on
+		self.set_interval(1.0, self._refresh_usage)
 
 	def _model_view(self) -> VerticalScroll:
 		return self.query_one("#model-view", VerticalScroll)
@@ -260,7 +269,44 @@ class AITUI(TUIApp):
 	def _meta_extra(self) -> str:
 		return "[b #c2a0ff]◉ model view[/] [#5b6070](/model-view)[/]" if self._model_view_on else ""
 
+	# ---- context usage view (ctrl+l / a click on the context %) ----
+	def tui_set_usage_source(self, source) -> None:
+		"""Register the callable that measures the context use by kind of content (any thread)."""
+		self._usage_source = source
+
+	def _usage_view(self) -> VerticalScroll:
+		return self.query_one("#usage-view", VerticalScroll)
+
+	def action_toggle_usage(self) -> None:
+		view = self._usage_view()
+		if view.display:
+			self._show_main()
+			return
+		for node in (self._convo(), self._model_view(), *self._subviews.values()):
+			node.display = False
+		view.display = True
+		self.query_one("#backbar").display = True
+		self._refresh_usage()
+
+	def _refresh_usage(self) -> None:
+		if not self._usage_view().display:
+			return
+		try:
+			usage = self._usage_source() if self._usage_source else None
+		except Exception:  # noqa: BLE001 - the runner thread writes the history while this one reads it
+			return
+		subagents = {key: sum(u[key] for u in self._subagent_usage.values()) for key in _SUBAGENT_USAGE}
+		self.query_one("#usage-body", Static).update(usage_text(usage, self._last_call, subagents, self.size.width - 4))
+
+	def on_key(self, event) -> None:
+		if event.key == "escape" and self._usage_view().display:
+			event.stop()
+			self._show_main()
+			return
+		super().on_key(event)
+
 	def _show_main(self) -> None:
+		self._usage_view().display = False
 		super()._show_main()
 		if self._model_view_on:   # back from a drill-in lands on the model view, not the convo
 			self._convo().display = False
@@ -269,19 +315,21 @@ class AITUI(TUIApp):
 	def _open_subview(self, sid: str) -> None:
 		if sid in self._subviews:
 			self._model_view().display = False
+			self._usage_view().display = False
 		super()._open_subview(sid)
 
 	def _active_view(self) -> VerticalScroll:
-		view = self._model_view()
-		return view if view.display else super()._active_view()
+		view = next((v for v in (self._model_view(), self._usage_view()) if v.display), None)
+		return view or super()._active_view()
 
-	# ---- running registry (jobs + subagents): feeds the bottom running strip ----
+	# ---- running registry (jobs + subagents): feeds the background jobs panel ----
 	def _running_key(self, ctx: dict, fallback: str) -> str:
 		# Every record of one child shares its spawning tool_call_id; fall back to the job/session
 		# id when a call carried none, so an entry is still keyed consistently.
 		return (ctx or {}).get("tool_call_id") or fallback
 
-	def _running_upsert(self, key: str, *, kind: str = "", label: str = "", sid: str = "", panel=None) -> None:
+	def _running_upsert(self, key: str, *, kind: str = "", label: str = "", sid: str = "", panel=None,
+	                    detail: str = "") -> None:
 		"""Add or enrich the running child under ``key`` (start time set once, on first sight)."""
 		if not key:
 			return
@@ -297,6 +345,8 @@ class AITUI(TUIApp):
 			item.sid = sid
 		if panel is not None:
 			item.panel = panel
+		if detail:
+			item.detail = detail
 
 	def _running_remove(self, key: str = "", sid: str = "") -> None:
 		"""Drop a child that ended (by its key, and/or by the subagent session that handed back)."""
@@ -304,15 +354,16 @@ class AITUI(TUIApp):
 			self._run_registry.pop(k, None)
 
 	def _running_snapshot(self) -> list:
-		"""The children running now, oldest first (drives the strip)."""
+		"""The children running now, oldest first (drives the jobs panel)."""
 		return sorted(self._run_registry.values(), key=lambda item: item.started)
 
 	def _running_open(self, key: str) -> None:
-		"""Drill into a strip item: a subagent opens its transcript (the existing subview + back
+		"""Drill into a jobs panel item: a subagent opens its transcript (the existing subview + back
 		bar), a runner scrolls to and expands its inline card."""
 		item = self._run_registry.get(key)
 		if item is None:
 			return
+		self._close_running()
 		if item.sid and item.sid in self._subviews:
 			self._open_subview(item.sid)
 		elif item.panel is not None:
@@ -321,6 +372,18 @@ class AITUI(TUIApp):
 				self._convo().scroll_to_widget(item.panel)
 			except Exception:  # noqa: BLE001 - the card may be gone
 				pass
+
+	def _running_row_text(self, item) -> Text:
+		"""A panel row, with what runs under it: a runner's config and targets; a subagent's objective
+		and the tokens and cost of its model calls so far."""
+		text = super()._running_row_text(item)
+		usage = self._subagent_usage.get(item.sid) if item.sid else None
+		if usage:
+			text.append(f" · {usage['tokens']:,} tokens · ${usage['cost']:.4f}", style="#6b7187")
+		if item.detail:
+			detail = item.detail.splitlines()[0]
+			text.append(f"\n  {detail[:117] + '…' if len(detail) > 118 else detail}", style="#6b7187")
+		return text
 
 	def action_expand_all(self) -> None:
 		# ctrl+o in the model view folds/unfolds its messages instead of the (hidden) runner cards
@@ -388,6 +451,12 @@ class AITUI(TUIApp):
 			self._finish_current()
 			sid = ed.get("subagent_session_id")
 			if not sid:
+				if ctx.get("subagent"):   # a subagent's own call: its usage so far, on its jobs panel row
+					usage = self._subagent_usage.setdefault(self._in_subagent, dict.fromkeys(_SUBAGENT_USAGE, 0))
+					for key in _SUBAGENT_USAGE:
+						usage[key] += ed.get(key) or 0
+				else:   # the usage view reports the main conversation's latest call
+					self._last_call = {k: ed.get(k) or 0 for k in ("prompt_tokens", "cached_tokens", "cache_write_tokens")}
 				await self._append(SelectableStatic(markdown_text(content), classes="ai"))
 				return
 			# A subagent's handback carries its own session id: mark that row "Ran" (parallel
@@ -396,16 +465,19 @@ class AITUI(TUIApp):
 			row = self._active_subagents.pop(sid, None)
 			if row is not None:
 				row.mark_done()
-			self._running_remove(key=ctx.get("tool_call_id"), sid=sid)   # it ended: off the strip
+			self._running_remove(key=ctx.get("tool_call_id"), sid=sid)   # it ended: out of the jobs panel
+			usage = ed.get("usage") or {}
+			if usage:   # its final totals, for the session totals of the usage view
+				self._subagent_usage[sid] = {key: usage.get(key) or 0 for key in _SUBAGENT_USAGE}
 			sv = await self._ensure_subview(sid)
-			await sv.mount(HandbackPanel(content, ed.get("usage") or {}))
+			await sv.mount(HandbackPanel(content, usage))
 			sv.scroll_end(animate=False)
 		elif at == "background_job":
 			# Lifecycle signal for a background job / subagent — emitted when it starts and on each
 			# status change, NOT a visible card (the child's own card/handback render on their own
 			# items). Running -> list it; any terminal status (done/failed/cancelled/lost) -> drop it.
 			# Direct children only: a subagent's OWN background jobs carry its session in the context
-			# (they feed its subview) and must not surface on this conversation's strip.
+			# (they feed its subview) and must not surface in this conversation's jobs panel.
 			if not ctx.get("subagent"):
 				tool = ed.get("tool")
 				# Correlate on the spawning tool_call_id so this start record and the later card land
@@ -496,11 +568,12 @@ class AITUI(TUIApp):
 			self._finish_current()
 			self._active_subagents[sid] = SubagentRow(label, sid, ed.get("objective") or "")
 			await self._append(self._active_subagents[sid])
-			# List it on the running strip with its child session so a drill-in opens its transcript.
+			# List it in the jobs panel with its child session so a drill-in opens its transcript.
 			# A background subagent's job start record may have added a provisional entry first (same
 			# tool_call_id): this enriches it with the kind + session id; a foreground one is new.
 			# (Direct children only — a subagent cannot spawn subagents, so this is always a parent.)
-			self._running_upsert(self._running_key(ctx, sid), kind="subagent", label=label, sid=sid)
+			self._running_upsert(self._running_key(ctx, sid), kind="subagent", label=label, sid=sid,
+			                     detail=ed.get("objective") or "")
 			return
 		rid = ed.get("runner_id", "")
 		# panel.source is the _source of the runner's items: it routes their live and buffered
@@ -526,14 +599,57 @@ class AITUI(TUIApp):
 		# Workflows and scans are containers: their interleaved children route to them by id.
 		self._start_runner(panel, is_container=at in ("workflow", "scan"))
 		self._flush_buffer(panel)
-		self._set_status(f"running {at} {panel.rname or panel.command}".strip())
-		# A background runner is already on the strip from its job start record (same tool_call_id):
+		# A background runner is already in the jobs panel from its job start record (same tool_call_id):
 		# attach this card so a drill-in scrolls to it. A foreground runner is not a tracked job, so
-		# it is left off the strip (its card + the status line already show it). A runner a subagent
-		# dispatched is not a direct child: its tool_call_id is never in this registry, so it is skipped.
+		# it is left out (its card already shows it). A runner a subagent dispatched is not a direct
+		# child: its tool_call_id is never in this registry, so it is skipped.
 		tcid = ctx.get("tool_call_id")
 		if not ctx.get("subagent") and tcid and tcid in self._run_registry:
-			self._running_upsert(tcid, kind=at, panel=panel)
+			targets = ed.get("targets") or []
+			on = f" on {targets[0]}" if len(targets) == 1 else (f" on {len(targets)} targets" if targets else "")
+			self._running_upsert(tcid, kind=at, panel=panel, detail=f"{panel.config_name or panel.command}{on}")
+
+
+def usage_text(usage, last_call, subagents, width) -> Text:
+	"""The context usage view: one bar per kind of content, largest first, with its tokens and its share
+	of the usable context window (the window less the room kept for the reply, as the meta bar's %);
+	then the provider cache use of the latest model call and the session's totals, its subagents' included."""
+	from secator.ai.history import OUTPUT_TOKEN_RESERVATION
+	out = Text()
+	out.append("Context usage\n", style="bold #c2a0ff")
+	if not usage:
+		return out.append("no conversation with the model yet", style="#6b7187")
+	window = usage.get("window") or 0
+	usable = max(window - OUTPUT_TOKEN_RESERVATION, 1)
+	rows = dict(usage.get("categories") or {})
+	used = sum(rows.values())
+	model = str(usage.get("model") or "").rsplit("/", 1)[-1]
+	out.append(
+		f"{model} · {used:,} of {usable:,} usable tokens ({used / usable:.0%}) · window {window:,}, "
+		f"{OUTPUT_TOKEN_RESERVATION:,} kept for the reply\n\n", style="#6b7187")
+	label_w = max((len(k) for k in rows), default=0)
+	bar_w = max(10, min(60, width - label_w - 20))
+	for name, tokens in sorted(rows.items(), key=lambda kv: -kv[1]):
+		share = tokens / usable
+		filled = min(bar_w, round(share * bar_w))
+		out.append(f"{name:<{label_w}}  ", style="#cdd6e4")
+		out.append("━" * filled, style="#7fd1e0")
+		out.append("━" * (bar_w - filled), style="#2b3245")
+		out.append(f"  {tokens:>9,}  {share:>6.1%}\n", style="#9aa3b8")
+	totals = usage.get("totals") or {}
+	prompt, cached = last_call.get("prompt_tokens") or 0, last_call.get("cached_tokens") or 0
+	out.append("\n")
+	if prompt:
+		out.append(
+			f"latest call: {cached / prompt:.0%} of the prompt read from cache · "
+			f"{last_call.get('cache_write_tokens') or 0:,} written\n", style="#9aa3b8")
+	tokens, cached, written, cost = (
+		(totals.get(f"ai_{key}") or 0) + (subagents.get(key) or 0) for key in _SUBAGENT_USAGE)
+	out.append(
+		f"this session, subagents included: {tokens:,} tokens billed · {cached:,} read from cache · "
+		f"{written:,} written to cache · ${cost:.4f}\n", style="#6b7187")
+	out.append("esc / ctrl+l: back to the conversation", style="#5b6070")
+	return out
 
 
 def _tool_card(at, content, ed):
