@@ -577,6 +577,33 @@ def test_tui_keeps_the_runs_notices_out_of_the_history(tui, tmp_path):
 	assert frontend.events == []
 
 
+def test_compaction_clears_the_saved_notices_on_every_frontend(tmp_path):
+	"""A headless run does not keep notices, but a compaction it does still drops the ones saved with the session."""
+	(tmp_path / "events.json").write_text(json.dumps([{"at": 1, "_type": "warning", "message": "old"}]))
+	frontend = Frontend()
+	make_run(frontend, history=history_of(10), workspace=str(tmp_path))
+	frontend.shown(Warning(message="not kept"))
+	frontend.save()
+	assert json.loads((tmp_path / "events.json").read_text())[0]["message"] == "old"
+	frontend.shown(Ai(content="compacted", ai_type="chat_compacted"))
+	frontend.save()
+	assert json.loads((tmp_path / "events.json").read_text()) == []
+
+
+def test_saves_are_serialised(tmp_path):
+	"""The run's thread and a quit save the same files: each save is whole, so the last one holds the latest state."""
+	from secator.ai import session
+	held = []
+	write = session._atomic_write_json
+
+	def spy(path, obj):
+		held.append(session._SAVE_LOCK.locked())
+		write(path, obj)
+	with patch.object(session, "_atomic_write_json", spy):
+		session.save(history_of(10), str(tmp_path), session_id=SESSION, events=[])
+	assert held and all(held)
+
+
 @pytest.mark.parametrize("fields, window, meta, named", [
 	({"mode": "scan", "mode_is_auto": False, "dangerous": True, "session_name": "recon"}, 1000,
 	 {"dangerous": True, "mode": "scan", "mode_is_auto": False, "ctx_pct": 25.0, "model": MODEL}, ["recon"]),

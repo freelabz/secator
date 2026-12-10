@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +22,9 @@ from secator.utils import debug, get_workspace_folder_name
 SESSION_FILE = 'session.json'
 # Written next to history.json by the TUI: the notices the run showed, never sent to the model.
 EVENTS_FILE = 'events.json'
+# Held across a whole save: the run's thread and a quit save the same files, and the last save must hold
+# the latest state, not an older snapshot taken first and written last.
+_SAVE_LOCK = threading.Lock()
 # Answer of a prompt the user dismissed: it ends the turn and is never a message.
 DISMISS_ANSWER = "__dismiss__"
 
@@ -63,14 +67,19 @@ def save(history, reports_folder, session_id=None, events=None):
 	"""Save the history, the session id its store docs carry, and the ``events`` shown with it, to the reports folder."""
 	history_path = Path(reports_folder) / 'history.json'
 	try:
-		_atomic_write_json(history_path, history.messages)
-		if events is not None:
-			_atomic_write_json(history_path.parent / EVENTS_FILE, events)
-		session_path = history_path.parent / SESSION_FILE
-		if session_id and _as_dict(_read_json(session_path)).get('session_id') != session_id:
-			_atomic_write_json(session_path, {'session_id': session_id})
+		with _SAVE_LOCK:
+			_save(history_path, history, session_id, events)
 	except (OSError, TypeError, ValueError) as e:
 		console.print(Warning(message=f'Failed to save history: {e}'))
+
+
+def _save(history_path, history, session_id, events):
+	_atomic_write_json(history_path, history.messages)
+	if events is not None:
+		_atomic_write_json(history_path.parent / EVENTS_FILE, events)
+	session_path = history_path.parent / SESSION_FILE
+	if session_id and _as_dict(_read_json(session_path)).get('session_id') != session_id:
+		_atomic_write_json(session_path, {'session_id': session_id})
 
 
 def pii_map_update(engine, session_id, encryptor):

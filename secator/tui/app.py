@@ -40,6 +40,15 @@ def _level_line(item, d, own):
 	                 classes=("err" if t == "error" else "ai") if own else "out-line")
 
 
+def _rejected(result):
+	"""Whether a tool result is the error of a call rejected before it ran (a bare ``{"error": ...}`` object)."""
+	try:
+		data = json.loads(result) if isinstance(result, str) else None
+	except ValueError:
+		return False
+	return isinstance(data, dict) and bool(data.get("error"))
+
+
 class TUIApp(App):
 	# No window chrome: transparent backgrounds so the user's terminal shows through,
 	# no outer box, and the input has no side borders — just a top rule to separate it.
@@ -1498,7 +1507,9 @@ class TUIApp(App):
 							args = json.loads(args)
 						except ValueError:
 							args = {"arguments": args}
-					if name == "stop" and isinstance(args, dict):  # shown live as the end of the turn, not a card
+					result = results.get(tc.get("id")) if isinstance(tc, dict) else None
+					# shown live as the end of the turn, not a card; a rejected call keeps its card and its error
+					if name == "stop" and isinstance(args, dict) and not _rejected(result):
 						reason = str(args.get("reason") or "").strip()
 						if reason:
 							await convo.mount(SelectableStatic(markdown_text(show(reason)), classes="ai"))
@@ -1508,7 +1519,6 @@ class TUIApp(App):
 							args = json.loads(show(json.dumps(args)))
 						except ValueError:
 							pass
-					result = results.get(tc.get("id")) if isinstance(tc, dict) else None
 					if isinstance(result, str):
 						result = show(result)
 					await convo.mount(ToolCallPanel(str(name), args, result))

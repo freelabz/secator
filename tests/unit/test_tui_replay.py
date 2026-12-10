@@ -278,3 +278,26 @@ async def _replay_events_and_stop_body():
 
 def test_replay_shows_the_runs_notices_and_the_stop_reason_in_place():
 	asyncio.run(_replay_events_and_stop_body())
+
+
+async def _replay_rejected_stop_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		rejection = json.dumps({"error": "Tool call 'c1' rejected: unknown sensitive-data placeholder(s) [HOST:0000]."})
+		msgs = [
+			{"role": "user", "content": "scan it"},
+			{"role": "assistant", "content": "", "tool_calls": [_tc("c1", "stop", {"reason": "Done [HOST:000000000000]"})]},
+			{"role": "tool", "tool_call_id": "c1", "content": rejection},
+		]
+		base = len(app._convo().children)
+		await app._replay_history(msgs)
+		await pilot.pause(0.05)
+		# a rejected `stop` never ended the turn: it stays a card, its error visible, not a reply
+		panels = [w for w in list(app._convo().children)[base:] if isinstance(w, ToolCallPanel)]
+		assert [p.tool_name for p in panels] == ["stop"]
+		assert not [w for w in list(app._convo().children)[base:] if w.has_class("ai")]
+
+
+def test_replay_keeps_a_rejected_stop_as_its_card():
+	asyncio.run(_replay_rejected_stop_body())

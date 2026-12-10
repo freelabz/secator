@@ -87,6 +87,7 @@ class Frontend:
 	local = False          # on the user's own machine: what the run writes there, the user can open
 	owns_display = False   # draws the items itself: the runner prints nothing
 	run = None
+	events = None          # the notices saved with the session; None leaves the saved ones as they are
 
 	def on_session(self, run):
 		"""Bind to the run (again when it takes over the id of a resumed session)."""
@@ -107,7 +108,7 @@ class Frontend:
 
 	def save(self):
 		"""Save the conversation where the next run finds it: its history file."""
-		save(self.run.history, self.run.workspace, session_id=self.run.session_id)
+		save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events)
 
 	def ask(self, prompt):
 		"""Put ``prompt`` to the user. A generator: yields the items to store, returns an ``Answer`` or None."""
@@ -164,6 +165,8 @@ class Frontend:
 
 	def shown(self, item):
 		"""An item of the run itself (not of a runner it started), on its way to the user."""
+		if isinstance(item, Ai) and item.ai_type == "chat_compacted":
+			self.events = []  # the turns they were shown among are summarised: they are not replayed either
 
 	def status(self, text):
 		return maybe_status(text, spinner="dots")
@@ -289,9 +292,8 @@ class Tui(Frontend):
 
 	def shown(self, item):
 		"""Keep the run's notices with the session, at their place in the history: they never reach the model."""
-		if isinstance(item, Ai) and item.ai_type == "chat_compacted":
-			self.events = []  # the turns they were shown among are summarised: they are not replayed either
-		elif isinstance(item, (Info, Warning, Error)):
+		super().shown(item)
+		if isinstance(item, (Info, Warning, Error)):
 			self.events.append({"at": len(self.run.history.messages), **item.toDict()})
 
 	def replay(self, saved):
