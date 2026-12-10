@@ -115,7 +115,7 @@ class Script(Frontend):
 	def say(self, item):
 		self.said.append(item)
 
-	def status(self, text):
+	def status(self, text, short=""):
 		return contextlib.nullcontext()
 
 	def heard(self, what):

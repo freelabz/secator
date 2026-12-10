@@ -94,6 +94,9 @@ class FakeTui:
 	def tui_set_saver(self, save):
 		self.save = save
 
+	def tui_set_usage_source(self, source):
+		self.usage_source = source
+
 	def tui_set_meta(self, **meta):
 		self.meta = meta
 

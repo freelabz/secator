@@ -420,6 +420,7 @@ class RunnerPanel(Vertical):
 		self.failed = False          # an error was routed to this runner -> red cross on finish
 		self._spin_frame = 0
 		self._spin_timer = None
+		self._head_stale = False     # a count change skipped while off screen (see _refresh_head)
 		self._collapsed = True
 		self._raw_collapsed = True   # raw command output hidden until the command is clicked
 		self._raw_text = None        # accumulated raw output, rendered by the single _raw_static
@@ -465,6 +466,8 @@ class RunnerPanel(Vertical):
 		_hold_scroll(self)
 		self._raw_collapsed = not self._raw_collapsed
 		self.query_one(".runner-raw", Vertical).display = not self._raw_collapsed
+		if not self._raw_collapsed and self._raw_static is not None:
+			self._raw_static.update(self._raw_text)
 		self._refresh_cmd()
 
 	def _desc(self) -> str:
@@ -517,7 +520,13 @@ class RunnerPanel(Vertical):
 			return
 		self._spin_frame = (self._spin_frame + 1) % len(self._SPIN)
 		try:
-			self._refresh_head(layout=False)   # glyph swap only: same size, no relayout
+			head = self.query_one(".runner-head", Head)
+			# Repaint only a card in view: refreshing one scrolled out of view makes Textual map every
+			# widget of the conversation to find it, which stalls scrolling in a long conversation.
+			if self.screen.can_view_partial(head):
+				# a glyph swap keeps the size (no relayout), unless a count change is pending
+				head.update(self._header(), layout=self._head_stale)
+				self._head_stale = False
 		except Exception:  # noqa: BLE001 - head may be gone during teardown
 			pass
 
@@ -529,8 +538,13 @@ class RunnerPanel(Vertical):
 		except Exception:  # noqa: BLE001
 			pass
 
-	def _refresh_head(self, layout: bool = True) -> None:
-		self.query_one(".runner-head", Head).update(self._header(), layout=layout)
+	def _refresh_head(self, layout: bool = True, defer: bool = False) -> None:
+		head = self.query_one(".runner-head", Head)
+		if defer and self._spin_timer is not None and not self.screen.can_view_partial(head):
+			self._head_stale = True   # off screen while running: the spinner tick repaints it in view
+			return
+		self._head_stale = False
+		head.update(self._header(), layout=layout)
 
 	def toggle(self) -> None:
 		_hold_scroll(self)
@@ -546,13 +560,13 @@ class RunnerPanel(Vertical):
 		self._clear_empty_note()
 		self.count += 1
 		self.query_one(".runner-out", Vertical).mount(Static(renderable, classes="out-line"))
-		self._refresh_head()
+		self._refresh_head(defer=True)
 
 	def bump(self) -> None:
 		# count a finding that landed in a nested sub-panel (container total)
 		self._clear_empty_note()
 		self.count += 1
-		self._refresh_head()
+		self._refresh_head(defer=True)
 
 	def add_note(self, note) -> None:
 		# a workflow/scan-level line (e.g. "Skipped task …") — keeps the box non-empty.
@@ -615,7 +629,8 @@ class RunnerPanel(Vertical):
 			self.query_one(".runner-raw", Vertical).mount(self._raw_static)
 		else:
 			self._raw_text.append("\n" + text)
-			self._raw_static.update(self._raw_text)
+			if not self._raw_collapsed:   # hidden: repainted on reveal (an update off screen remaps the whole view)
+				self._raw_static.update(self._raw_text)
 
 	def _clear_empty_note(self) -> None:
 		# drop the "(no output)" placeholder once ANY real content arrives — it may have been
@@ -1162,12 +1177,11 @@ class BackBar(Static):
 
 
 class RunningStrip(OptionList):
-	"""Always-on strip pinned to the bottom of the conversation listing the children that are
-	running right now — background jobs and subagents. It is driven by the app's live registry
-	(not scraped from the conversation widgets), so a child that runs in the background without
-	drawing a card still shows here. One compact row per running item (type glyph + spinner +
-	elapsed); hidden when nothing runs. Keyboard-navigable: ↑/↓ to move, Enter to open (a subagent
-	opens its transcript, a runner its card), Esc back to the input."""
+	"""The list of the background jobs panel: the children running right now — background jobs and
+	subagents. It is driven by the app's live registry (not scraped from the conversation widgets),
+	so a child that runs in the background without drawing a card still shows here. One row per
+	running item. Keyboard-navigable: ↑/↓ to move, Enter to open (a subagent opens its transcript,
+	a runner its card), Esc closes the panel."""
 
 	def __init__(self, *args, **kwargs):
 		super().__init__(*args, **kwargs)
@@ -1197,17 +1211,30 @@ class RunningStrip(OptionList):
 			self.app._running_open(event.option.id)
 
 	def on_key(self, event) -> None:
-		# Esc hands focus back to the input box (the strip stays visible while items run).
+		# Esc closes the panel and hands focus back to the input box.
 		if event.key == "escape":
 			event.stop()
 			event.prevent_default()
-			self.app._focus_input()
+			self.app._close_running()
+
+
+class StatusLine(Static):
+	"""The status line under the conversation: a click opens the background jobs panel while any run."""
+	def on_click(self) -> None:
+		if self.app._running_count:
+			self.app.action_focus_running()
 
 
 class MetaBar(Horizontal):
 	"""The bar under the input; its content adapts to the width it gets."""
 	def on_resize(self, _event) -> None:
 		self.app._render_meta()
+
+
+class ContextMeter(Static):
+	"""The model + context % on the right of the meta bar: a click opens the context usage view."""
+	def on_click(self) -> None:
+		self.app.action_toggle_usage()
 
 
 class Grip(Static):

@@ -4,13 +4,14 @@ import shutil
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
 from rich.markup import escape
 
 from secator.ai.guardrails.approvals import prompt as permission_menu, rules_for
-from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, get_context_window
+from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, get_context_window, tokens_by_category
 from secator.ai.prompts import MODES, format_continue, normalize_mode
 from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, read_events, release_turn, save, session_choices,
@@ -170,7 +171,10 @@ class Frontend:
 		if isinstance(item, Ai) and item.ai_type == "chat_compacted":
 			self.events = []  # the turns they were shown among are summarised: they are not replayed either
 
-	def status(self, text):
+	def status(self, text, short=""):
+		"""The spinner line while the run works; ``short`` is the plain message of a status line kept terse."""
+		if self.run is not None and self.run.subagent and get_tui() is not None:
+			return nullcontext()  # the TUI status line is the parent's: a subagent is one of its background jobs
 		return maybe_status(text, spinner="dots")
 
 	def _granted(self, prompt, answer):
@@ -313,14 +317,25 @@ class Tui(Frontend):
 		get_tui().set_findings_source(run.context.get("workspace_id", ""), dict(run.context), run.session_id)
 		get_tui().tui_set_model_source(self._model_view)
 		get_tui().tui_set_decrypt(run.encryptor.decrypt)
+		get_tui().tui_set_usage_source(self._usage)
 		get_tui().tui_set_meta(workspace=run.workspace_name)
 
 	def _model_view(self):
 		"""Copy of the history as the model gets it, for display."""
 		return {"messages": [dict(m) for m in list(self.run.history.messages)], "encrypted": self.run.encryptor.enabled}
 
+	def _usage(self):
+		"""The context use of the history by kind of content, and the run's totals, for display."""
+		run, model = self.run, self.run.active_model
+		keys = ("ai_tokens", "ai_cached_tokens", "ai_cache_write_tokens", "ai_cost")
+		totals = {key: run.context.get(key) or 0 for key in keys}
+		return {"model": model, "window": get_context_window(model), "totals": totals,
+		        "categories": tokens_by_category(list(run.history.messages), model)}
+
 	def ask(self, prompt):
 		yield from ()
+		if prompt.kind != "permission":  # an approval asked mid-turn keeps the turn's verb
+			self._verb = ""  # a new turn, a new verb
 		picked = get_tui().tui_ask_user(
 			prompt.question, prompt.choices, prompt.kind, multiple=prompt.multiple,
 			command=prompt.command or prompt.value, solo=prompt.solo,
@@ -372,6 +387,20 @@ class Tui(Frontend):
 
 	def replay(self, saved):
 		get_tui().tui_replay_history(self.run.history.messages, decrypt=self.run.encryptor.decrypt, events=self.events)
+
+	# The status line's verb while the model works: one per turn, so the line stays calm.
+	VERBS = ("Thinking", "Hacking the mainframe", "Connecting the dots", "Reading between the lines")
+	_verb = ""
+
+	def status(self, text, short=""):
+		# The model and the token counts are in the meta bar: the status line keeps a short message.
+		if short != "Thinking":
+			return maybe_status(short or text)
+		# The model is called again after each tool: the verb stays up for the whole turn, the
+		# end-of-turn prompt clears it.
+		self._verb = self._verb or random.choice(self.VERBS)
+		get_tui().tui_set_status(self._verb)
+		return nullcontext()
 
 	def report(self):
 		run = self.run
