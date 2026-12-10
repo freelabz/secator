@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import defaultdict
 from dataclasses import dataclass
 
 from rich.markup import escape
@@ -15,6 +16,7 @@ from rich.text import Text
 from textual.containers import VerticalScroll
 from textual.widgets import Static
 
+from secator.output_types.ai import AI_TYPES
 from secator.tui.app import TUIApp
 from secator.tui.model_view import (
 	MODEL_VIEW_OFF, MODEL_VIEW_ON, message_signature, model_view_entries, model_view_summary)
@@ -38,9 +40,20 @@ _ACTION_VERBS = {
 	"update_finding": "Updated",
 	"add_vuln_poc": "Added PoC",
 	"mark_vuln_exploited": "Exploited",
+	"mark_vuln_exploit_in_progress": "Exploiting",
 	"mark_vuln_exploit_failed": "Failed to exploit",
 	"mark_vuln_false_positive": "Marked false positive",
 	"mark_vuln_fixed": "Marked fixed",
+}
+
+# A built-in tool's own item -> what its card shows expanded: the extra_data value of that key (the content when
+# empty), for a list these keys of each entry. Its title is the summary of its console card (see AI_TYPES).
+_TOOL_CARDS = {
+	"plan": ("items", ("status", "text")),
+	"list_runners": ("runners", ("name", "status")),
+	"web_search": ("results", ("title", "url")),
+	"fetch_url": ("", ()),
+	"add_note": ("body", ()),
 }
 
 # ai_type -> (markup around the escaped content, CSS class) of the one-line notices.
@@ -454,11 +467,12 @@ class AITUI(TUIApp):
 			if content:
 				await self._append(SelectableStatic(markdown_text(content), classes="ai"))
 			self._set_status("stopped", False)
+		elif at in _TOOL_CARDS:
+			await self._append(_tool_card(at, content, ed))
 		elif at and at == ctx.get("tool_call_name"):
-			# A tool's own display item (its ai_type is the tool name) with no dedicated card
-			# above: show it as a finished tool card, titled by a short content (a search query).
-			# Loop-internal items a subagent emits carry the subagent's call name, never their
-			# own ai_type, so they stay hidden.
+			# An external tool's own display item (its ai_type is the tool name): show it as a
+			# finished tool card, titled by a short content. Loop-internal items a subagent emits
+			# carry the subagent's call name, never their own ai_type, so they stay hidden.
 			card = {k: v for k, v in ed.items() if k != "ai_query_result"}
 			if content and len(content) <= 80 and "\n" not in content:
 				card = {"description": content, **card}
@@ -517,6 +531,19 @@ class AITUI(TUIApp):
 		tcid = ctx.get("tool_call_id")
 		if not ctx.get("subagent") and tcid and tcid in self._run_registry:
 			self._running_upsert(tcid, kind=at, panel=panel)
+
+
+def _tool_card(at, content, ed):
+	"""The finished card of a built-in tool's own item, titled like its console card; expanded, what it returned."""
+	cfg, (key, fields) = AI_TYPES[at], _TOOL_CARDS[at]
+	title = str(ed.get(cfg.get("field")) or content)
+	if "result" in cfg:
+		title += f" · {cfg['result'].format_map(defaultdict(str, ed)).strip()}"
+	detail = ed.get(key) if key else content
+	if isinstance(detail, list):
+		detail = "\n".join(
+			" · ".join(str(entry.get(f) or "") for f in fields) for entry in detail if isinstance(entry, dict))
+	return ToolCallPanel(at, {"description": title}, str(detail or ""))
 
 
 def _tui_feed(self, item):

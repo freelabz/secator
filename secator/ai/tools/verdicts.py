@@ -261,7 +261,7 @@ class MarkVulnExploitInProgress(BaseTool):
 			vuln_name=vuln.get("name") or "", vuln_id=vuln.get("id") or "", matched_at=vuln.get("matched_at") or "",
 			vulnerability_uuid=uuid, session_id=ctx.context.get("session_id") or ctx.session_id, agent=ctx.active_model)
 		yield attempt
-		yield Ai(content=f"Exploiting {attempt.name}.", ai_type=self.name)
+		yield Ai(content=f"Exploiting {attempt.name}.", ai_type=self.name, extra_data={"finding": vuln})
 
 
 class MarkVulnFalsePositive(_MarkVuln):

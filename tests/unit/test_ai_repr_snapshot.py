@@ -3,6 +3,7 @@
 Record again with `SECATOR_RECORD_AI_REPR=1` after an intended display change.
 """
 import copy
+import importlib.util
 import json
 import os
 import re
@@ -20,8 +21,8 @@ AI_TYPES = [
 	'prompt', 'response', 'tool_result', 'token_usage', 'stopped', 'permission', 'task', 'workflow', 'scan',
 	'pii_map', 'turn_completed', 'mode_changed', 'chat_compacted', 'note', 'plan', 'shell', 'shell_output', 'query',
 	'add_finding', 'update_finding', 'mark_vuln_exploited', 'mark_vuln_false_positive', 'mark_vuln_exploit_failed',
-	'mark_vuln_fixed', 'add_note', 'list_runners', 'web_search', 'fetch_url', 'steer', 'title', 'error',
-	'follow_up', 'add_vuln_poc', 'some_plugin_tool',
+	'mark_vuln_fixed', 'mark_vuln_exploit_in_progress', 'add_note', 'list_runners', 'web_search', 'fetch_url', 'steer',
+	'title', 'error', 'follow_up', 'add_vuln_poc', 'model_changed', 'background_job', 'some_plugin_tool',
 ]
 
 USAGE = {'iteration': 2, 'max_iterations': 10, 'tokens': 1234, 'cost': 0.0123, 'context_window': 200000,
@@ -52,7 +53,23 @@ VARIANTS = {
 	'finding_unnamed': dict(content='Updated finding abc.', extra_data={'finding': {'name': ''}, 'attempt': 'x'}),
 	'extra': dict(content='Blocked', extra_data={'error': True, 'tool_name': 'run_shell', 'reason': 'no [rule]'}),
 	'long_output': dict(content=LONG_OUTPUT),
+	'subagent_card': dict(content='ai', extra_data={
+		'targets': ['example.com'], 'opts': {'prompt': 'Exploit it'}, 'subagent': 'Exploit the path traversal'}),
+	'search': dict(content='apache poc', extra_data={'results': [{'url': 'https://x'}], 'count': 1, 'engine': 'ddg'}),
+	'page': dict(content='Page\ntext', extra_data={'url': 'https://example.com/', 'status': 200, 'title': 'Example'}),
 }
+
+# The ai_types the ai task yields that its source does not spell as `ai_type="<type>"`.
+DYNAMIC_AI_TYPES = {'permission', 'stopped', 'task', 'workflow', 'scan'}
+# Built-in tools whose items have another ai_type (spelled in the source, or a subagent's task card) or that
+# yield none of their own.
+TOOLS_WITHOUT_OWN_TYPE = {
+	'run_subagent', 'update_plan', 'change_mode', 'stop', 'get_runner', 'stop_runner', 'check_background_jobs',
+	'cancel_background_job'}
+# How the TUI handles the types outside its tables: drawn inline, or not drawn (prompts and bookkeeping).
+TUI_OTHER_TYPES = {
+	'prompt', 'steer', 'response', 'background_job', 'task', 'workflow', 'scan', 'query', 'shell', 'shell_output',
+	'tool_result', 'token_usage', 'stopped', 'permission', 'usage', 'pii_map', 'turn_completed', 'model_note'}
 
 
 def forget_rendered_styles():
@@ -79,7 +96,27 @@ def render():
 		forget_rendered_styles()
 
 
+def yielded_ai_types():
+	"""Every ai_type the ai task yields: spelled in its source, the dynamic ones, the built-in tools' own."""
+	from secator.ai.tools import TOOLS
+	source = Path(__file__).parents[2] / 'secator' / 'ai'
+	spelled = r'ai_type=["\'](\w+)["\']'
+	types = {t for path in source.rglob('*.py') for t in re.findall(spelled, path.read_text())}
+	return types | DYNAMIC_AI_TYPES | {t.action for t in TOOLS if not t.external and t.name not in TOOLS_WITHOUT_OWN_TYPE}
+
+
 class TestAiReprSnapshot(unittest.TestCase):
+
+	@unittest.skipUnless(importlib.util.find_spec('textual'), 'the TUI needs the ai extra')
+	def test_every_yielded_ai_type_has_a_renderer(self):
+		"""A new tool or item type fails here until the console and the TUI render it (or hide it on purpose)."""
+		from secator.output_types.ai import AI_TYPES as CONSOLE, HIDDEN_TYPES
+		from secator.tui.ai import _ACTION_VERBS, _NOTICES, _TOOL_CARDS
+		types = yielded_ai_types()
+		self.assertLessEqual({'plan', 'fetch_url', 'mark_vuln_exploit_in_progress', 'task'}, types)
+		self.assertEqual(sorted(types - set(CONSOLE) - set(HIDDEN_TYPES)), [], 'no console rendering')
+		tui = set(_ACTION_VERBS) | set(_NOTICES) | set(_TOOL_CARDS) | TUI_OTHER_TYPES
+		self.assertEqual(sorted(types - tui), [], 'no TUI rendering')
 
 	def test_repr_matches_the_snapshot(self):
 		rendered = render()
