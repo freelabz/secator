@@ -291,4 +291,7 @@ class ai(PythonRunner):
 			emit=lambda item: self.add_result(item, print=False),
 			relocate=lambda folder: setattr(self, "_reports_folder", folder))
 		frontend.on_session(ctx)
+		tui = get_tui() if subagent else None
+		if tui is not None and hasattr(tui, "tui_set_decrypt"):  # the placeholders it mints are only in its own map
+			tui.tui_set_decrypt(encryptor.decrypt, session_id=session_id)
 		return ctx, credential_error

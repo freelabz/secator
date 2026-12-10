@@ -1492,9 +1492,7 @@ class TUIApp(App):
 						except ValueError:
 							pass
 					result = results.get(tc.get("id")) if isinstance(tc, dict) else None
-					if isinstance(result, str):
-						result = show(result)
-					await convo.mount(ToolCallPanel(str(name), args, result))
+					await convo.mount(ToolCallPanel(str(name), args, result, decrypt=show))
 		convo.scroll_end(animate=False)
 
 	def on_key(self, event) -> None:
