@@ -361,14 +361,6 @@ class RunTask(BaseTool):
 	def preflight(self, call, ctx):
 		call.state = self.resolve(call.get("name", ""))
 		call.state.opts = {**_sanitize_child_opts(call.get("opts", {})), "dangerous": False}
-		if call.state.runner_type == "task" and call.state.name == "search_vulns":
-			# Its findings are stored on the part before `~`: a bare product would stand for the asset.
-			targets = call.get("targets", ctx.targets)
-			bare = [t for t in ([targets] if isinstance(targets, str) else targets or [])
-			        if "~" not in str(t) or not str(t).split("~")[0].strip()]
-			if bare:
-				raise ToolError(f"search_vulns targets must be '<matched_at>~<product> <version>' (or "
-				                f"'<matched_at>~<CPE>'), matched_at being the asset the product was seen on; got {bare}.")
 		# Heavy work runs as a background job unless the model says otherwise: a long scan must not block the turn.
 		# A subagent keeps waiting for its children: it is a job of its parent already. A dynamic profile (e.g. a
 		# fuzzer's wordlist size) is worked out here, at admission.

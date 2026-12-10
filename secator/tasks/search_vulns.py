@@ -15,6 +15,8 @@ from secator.technology import entry, lookup
 
 # search_vulns match reason for a CVE whose only link to the query is the general product.
 UNCERTAIN_MATCH = 'general_product_uncertain'
+# Most vulnerabilities listed (not recorded) for a query that names no asset.
+MAX_LISTED = 50
 
 
 @task()
@@ -90,7 +92,9 @@ class search_vulns(Vuln):
 	def on_json_loaded(self, item):
 		"""Load vulnerability items from search_vulns JSON output."""
 		query = self.inputs[0] if self.inputs else ''
-		matched_ats = self.matched_at.split(',') if self.matched_at else [query]
+		# A query with no asset before `~` is a lookup: its vulnerabilities are listed, not recorded.
+		lookup_only = not getattr(self, 'matched_at', None)
+		matched_ats = [query] if lookup_only else self.matched_at.split(',')
 		if not getattr(self, '_targets_info_yielded', False):
 			targets_str = ', '.join(matched_ats)
 			yield Info(message=f'Targets: {targets_str}')
@@ -116,7 +120,7 @@ class search_vulns(Vuln):
 		# the vendor or a name fragment: e.g. 'apache httpd' pulls in a Samba auth library CVE because
 		# its description says "as used in Apache::AuthenSmb". Keep them out unless asked for.
 		include_uncertain = self.get_opt_value('include_uncertain')
-		skipped = []
+		skipped, unrecorded = [], []
 
 		# Yield each vulnerability
 		for cve_id, vuln_data in vulns.items():
@@ -160,8 +164,11 @@ class search_vulns(Vuln):
 				data['tags'].append('uncertain')
 			if len(exploits) > 0:
 				data['tags'].append('exploitable')
-			for matched_at in matched_ats:
-				yield Vulnerability(**{**data, 'matched_at': matched_at})
+			if lookup_only:
+				unrecorded.append(Vulnerability(**{**data, 'matched_at': query}))
+			else:
+				for matched_at in matched_ats:
+					yield Vulnerability(**{**data, 'matched_at': matched_at})
 
 			# Exploits
 			if len(exploits) > 2:
@@ -199,6 +206,19 @@ class search_vulns(Vuln):
 						tags=tags,
 						extra_data=extra_data,
 					)
+
+		if unrecorded:
+			# The ids go in the Warning too: an ai task reads warnings, not info lines.
+			more = f', +{len(unrecorded) - MAX_LISTED} more' if len(unrecorded) > MAX_LISTED else ''
+			ids = ', '.join(f'{v.id} ({v.severity} {v.cvss_score})' for v in unrecorded[:MAX_LISTED]) + more
+			yield Warning(message=(
+				f'{len(unrecorded)} vulnerabilities were not recorded (no asset): {ids}. '
+				f'Pass <target1>,<target2>~{query} to record them.'
+			))
+			for vuln in unrecorded[:MAX_LISTED]:
+				yield Info(message=f'{vuln.id} {vuln.severity} {vuln.cvss_score} {" ".join(vuln.description.split())[:80]}')
+			if more:
+				yield Info(message=more[2:])
 
 		if skipped:
 			yield Info(message=(

@@ -365,17 +365,6 @@ class TestAdmission(_AdmissionCase):
 		call = self._call("mark_vuln_exploited", {"_uuid": "right", "uuid": "wrong", "poc": "x"})
 		self.assertEqual(call["_uuid"], "right")
 
-	def test_search_vulns_needs_the_asset_before_the_product(self):
-		"""search_vulns stores its findings on the part before `~`: a bare product is refused, an asset~product is run."""
-		for targets in (["prometheus"], ["nginx 1.25.3"], ["~nginx 1.25.3"], "cpe:2.3:a:nginx:nginx:1.25.3"):
-			with self.subTest(targets=targets):
-				items, out = self._admit("run_task", {"name": "search_vulns", "targets": targets})
-				self.assertIn("search_vulns targets must be '<matched_at>~<product> <version>'", out.results[0].content)
-		for target in ("https://example.com/metrics~prometheus 2.40.0", "192.0.2.10:443~cpe:2.3:a:nginx:nginx:1.25.3"):
-			with self.subTest(target=target):
-				items, out = self._admit("run_task", {"name": "search_vulns", "targets": [target]})
-				self.assertEqual(out.results[0].content, '{"status":"acknowledged"}')
-
 	def test_add_finding_call(self):
 		call = self._call("add_finding", {"_type": "vulnerability", "name": "SQLi", "severity": "high"})
 		self.assertEqual(self._action(call), "add_finding")
