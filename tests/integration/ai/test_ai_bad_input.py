@@ -45,6 +45,9 @@ BAD_CALLS = {
 	                        'query must be a JSON object'),
 	'ai_as_task': (lambda lab: call('run_task', id='bad', name='ai', targets=[lab.url], description='x'),
 	               'use the run_subagent tool'),
+	'finding_missing_required_field': (lambda lab: call('add_finding', id='bad', _type='port',
+	                                                    fields={'port': 22, 'host': 'localhost'}),
+	                                   "port: missing ip*. Required: port*, ip*."),
 }
 
 
