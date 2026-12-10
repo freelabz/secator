@@ -12,7 +12,7 @@ from secator.ai.prompts import MODES, format_continue, get_mode_config, load_pro
 from secator.ai.session import DISMISS_ANSWER, list_sessions, pii_map_update
 from secator.ai.tools import build_tool_schemas
 from secator.ai.tools.base import USAGE_COUNTERS, ActionContext
-from secator.ai.tools.jobs import ENDED, Jobs
+from secator.ai.tools.jobs import Jobs, wake
 from secator.ai.tools.pipeline import execute
 from secator.ai.tools.runners import stop_children
 from secator.ai.tools.subagent import blocked_handback, subagent_requests
@@ -333,9 +333,16 @@ class Agent:
 			message = {"role": "user", "content": ctx.encryptor.encrypt(prefix + steer.text)}
 			ctx.history.messages.append(message)
 			self.frontend.consume(steer, message)
+		if steers:
+			self._heard()
 		if steers and ctx.budget.spent:
 			ctx.budget.extend()  # the message gets a model call
 		return bool(steers)
+
+	def _heard(self):
+		"""A message of the user: wakes count from zero again, and the jobs that ended are its turn's to report."""
+		self.ctx.budget.clear("wake")
+		self.ctx.jobs.announce()
 
 	def _control(self):
 		ctx = self.ctx
@@ -666,15 +673,23 @@ class Agent:
 		ctx = self.ctx
 		if not self.frontend.interactive:  # a job to report, or a message to read: one more turn
 			if ctx.jobs.wait(self.pause, wake=self.frontend.steers):
-				ctx.history.add_user(ctx.encryptor.encrypt(ENDED))
+				yield self._wake()
 			return State.PREPARE
 		stop = ctx.stop
 		prompt = Prompt("stopped", ctx.question or "What's next?") if stop is None else Prompt(
 			"stopped", stop.content, list(stop.choices or []), bool(stop.multiple), doc=stop,
 			uuid=stop.extra_data["prompt_uuid"])
+		# Ended jobs may take the turn: bounded per user message, and never past the budget.
+		ai, wakes = CONFIG.addons.ai, ctx.budget.counts.get("wake", 0)
+		prompt.wake = ai.background_wake and not ctx.budget.spent and wakes < ai.background_max_wakes
 		answer = yield from self.frontend.ask(prompt)
 		if answer is None:
 			return State.DONE
+		if answer.woken:  # the front end withdrew the prompt: the model reports the jobs, then asks again
+			ctx.stop, ctx.question = None, ""
+			ctx.budget.grant("wake", ai.background_max_wakes)
+			yield self._wake()
+			return State.PREPARE
 		if answer.steers:  # a message instead of an answer: the turn is over, it is no interjection
 			ctx.stop, ctx.question = None, ""
 			self._steers(answer.steers, prefix="")
@@ -699,6 +714,7 @@ class Agent:
 			yield Warning(message=f"Stopping: this run was extended {LIMITS['extension']} times. Start it again to go on.")
 			return State.DONE
 		ctx.budget.clear("nudge")
+		self._heard()
 		if ctx.model_override:  # a new user turn ends the fallback: the next call is back on the model they chose
 			yield Ai(content=ctx.model, ai_type="model_changed", extra_data={
 				"from": ctx.model_override, "reason": "cleared", "until": "turn"})
@@ -740,6 +756,14 @@ class Agent:
 		ctx.history.model = fallback  # trim and count against the fallback's window
 		ctx.budget.clear("nudge")
 		return State.MODEL
+
+	def _wake(self):
+		"""Tell the model about the jobs that ended; the ``wake`` item that records it in the conversation."""
+		ctx, ends = self.ctx, self.ctx.jobs.announce()
+		content, text = wake(ends)
+		message = {"role": "user", "content": ctx.encryptor.encrypt(text)}
+		ctx.history.messages.append(message)
+		return Ai(content=content, ai_type="wake", message=dict(message), extra_data={"jobs": ends, "source": "job_end"})
 
 	def _user_turn(self, text, **fields):
 		"""Add a message of the user to the history; its ``prompt`` item."""

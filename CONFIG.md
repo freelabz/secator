@@ -646,6 +646,9 @@ is logged at debug level (`SECATOR_DEBUG=hooks.celery_events`) and never fails t
 | `addons.ai.max_tokens_total` | `int` | `100000` | Max tokens per session |
 | `addons.ai.user_response_timeout` | `int` | `600` | User interaction timeout (s) |
 | `addons.ai.background_max_jobs` | `int` | `3` | Background jobs (background tool calls and subagents) running at once |
+| `addons.ai.background_wake` | `bool` | `true` | Give the model a turn when background jobs end while the run waits for the user |
+| `addons.ai.background_wake_debounce` | `int` | `10` | Seconds after a job ends before the wake, so jobs ending together make one turn (none once no job still runs) |
+| `addons.ai.background_max_wakes` | `int` | `5` | Wakes per user message; past it the run waits for the user |
 | `addons.ai.encrypt_pii` | `bool` | `true` | Encrypt PII before sending |
 | `addons.ai.exec_wrappers` | `list[str]` | `[]` | Extra exec wrappers whose wrapped command the AI shell guardrails re-check |
 | `addons.ai.permissions` | `dict` | See below | AI permission policy |

@@ -140,6 +140,15 @@ context built by hand) runs every call in the foreground.
   freezes its idle timer while a job runs. With nobody to answer, SETTLE goes to WAIT while
   jobs run or ended unreported, unless the model stopped the run or the budget is spent; WAIT
   waits for a job to end, then gives the model one more turn.
+- **Wake.** A job that ends while the run waits at its end-of-turn prompt wakes the model:
+  the remote and TUI front ends withdraw the prompt (the TUI only while its input is empty),
+  and WAIT stores a `wake` item whose message (a `<background_wake>` block, one line per job)
+  starts the turn, so a resumed session has it too. Jobs that end within
+  `background_wake_debounce` seconds of the first make one turn (no wait once none still
+  runs). A user message in the meantime wins: its turn's status block carries the ended jobs.
+  A permission prompt is never interrupted, the plain terminal menu is not either, and there
+  are at most `background_max_wakes` wakes per user message, none once the budget is spent.
+  A run with nobody to answer stores the same item.
 - **Cancel.** `cancel_background_job` stops the children of the job's call; the job thread
   stops at its next item. `finish()` cancels what still runs, gives the threads a few seconds,
   and stores what they produced: a stop, a spent budget, a revoke and an error end the jobs
@@ -166,8 +175,8 @@ context built by hand) runs every call in the foreground.
 - **Lost jobs.** A job whose last stored record is `running` was never seen to end (its
   process died). The next run of the session stores it as `lost` and tells the model once,
   with the call id that finds what it stored.
-- **Not built.** A job that ends does not wake a model waiting for the user: turns come from
-  the user, and the status block tells what ended. Event-driven wake is for later.
+- **Not built.** A job that outlives its run (the process ended first) wakes nothing: the
+  next run of the session reports it as lost.
 
 ## Permissions
 

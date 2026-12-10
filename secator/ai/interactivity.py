@@ -43,6 +43,7 @@ class Prompt:
 	command: str = ""    # permission: the call it is asked for, as shown to the user
 	doc: Any = None      # the `stopped` item the `stop` tool already yielded for this question
 	solo: bool = False   # shown without the conversation (a list to pick from)
+	wake: bool = False   # stopped: background jobs that end may take the turn instead of the user (``Answer.woken``)
 	uuid: str = field(default_factory=lambda: str(uuid.uuid4()))
 
 
@@ -61,6 +62,7 @@ class Answer:
 	steers: tuple = ()     # no answer to the prompt: the messages the user sent instead
 	compact: bool = False  # not an answer: compact the history and ask again
 	fallback: bool = False  # not an answer: re-run the last turn on the fallback model (the whole turn stays on it)
+	woken: bool = False    # not an answer: background jobs ended, the model reports them (the prompt is withdrawn)
 
 
 def pause(seconds, aborted):
@@ -339,13 +341,20 @@ class Tui(Frontend):
 		picked = get_tui().tui_ask_user(
 			prompt.question, prompt.choices, prompt.kind, multiple=prompt.multiple,
 			command=prompt.command or prompt.value, solo=prompt.solo,
-			poll=self._drain_jobs if prompt.kind == "stopped" else None)
+			poll=(lambda: self._poll(prompt)) if prompt.kind == "stopped" else None)
+		if (picked or {}).get("woken"):
+			return Answer("", woken=True)
 		text = (picked or {}).get("answer")
 		if text is None:
 			return None
 		if prompt.kind == "permission":
 			return self._granted(prompt, Answer(text))
 		return Answer("", fallback=True) if text in ("/fallback", "/retry-fallback") else Answer(text)
+
+	def _poll(self, prompt):
+		"""While the user is asked: show what the jobs produce; whether ended jobs may take the turn."""
+		self._drain_jobs()
+		return prompt.wake and self.run.jobs.ready()
 
 	def _drain_jobs(self):
 		"""Show what the background jobs produce while the user is asked, not only at the next turn."""
@@ -508,7 +517,7 @@ class Remote(Frontend):
 		return self._granted(prompt, answer) if prompt.kind == "permission" and not answer.steers else answer
 
 	def _wait(self, prompt, waited):
-		"""The one wait loop: an answer to the prompt, or a message; else a timeout.
+		"""The one wait loop: an answer to the prompt, a message, or background jobs that ended; else a timeout.
 
 		A prompt that is ``waited`` on stays pending past the timeout (``UserInputTimeout``); after a `stop`
 		without choices only a message is waited for, and its absence ends the run (None).
@@ -520,10 +529,11 @@ class Remote(Frontend):
 			if docs and docs[-1].get("answer") is not None:
 				return Answer(docs[-1]["answer"], mode=self._mode_of(docs[-1]))
 			steers = self.steers()
-			if steers:
+			woken = not steers and prompt.wake and self.run.jobs.ready()
+			if steers or woken:
 				if waited:
 					self._expire(prompt.kind, **{"extra_data.prompt_uuid": prompt.uuid})
-				return Answer("", steers=tuple(steers))
+				return Answer("", steers=tuple(steers), woken=woken)
 			if elapsed >= self.timeout:
 				break
 			pause(self.poll_interval, self.run.aborted)
