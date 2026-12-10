@@ -131,8 +131,11 @@ class Jobs:
 		return [item for item in new if _reads(item, ctx)]
 
 	def drain(self, ctx):
-		"""Pass on what the jobs produced since the last drain, then a record of each job whose status changed."""
+		"""Pass on what the jobs produced since the last drain, a record of each job whose status changed, and the
+		new permission requests of its subagents."""
 		from secator.ai.tools.pipeline import _keep, as_dicts
+		from secator.ai.tools.subagent import relay
+		yield from relay(ctx)
 		seen = len(ctx.results)
 		for job in list(self.jobs.values()):
 			new = job.items[job.drained:]
@@ -181,13 +184,20 @@ class Jobs:
 			"query_workspace and {\"_context.tool_call_id\": \"<id>\"}. A job dispatched to a worker may still run: "
 			"check with list_runners or get_runner before you run it again.\n</lost_background_jobs>")
 
-	def status(self):
-		"""The block the model gets at the start of each turn about the jobs it has not read to their end."""
+	def status(self, requests=()):
+		"""The block the model gets at the start of each turn about the jobs it has not read to their end, and the
+		permission ``requests`` (subagent id, doc) of its subagents that wait for an answer."""
 		jobs = [job for job in self.jobs.values() if not job.seen]
 		ended = [job.id for job in jobs if not job.running]
-		if not jobs:
+		if not jobs and not requests:
 			return self.lost
-		block = "<background_jobs>\n" + "\n".join(job.line() for job in jobs) + "\n"
+		block = "<background_jobs>\n" + "".join(job.line() + "\n" for job in jobs)
+		for subagent_id, doc in requests:
+			extra = doc.get("extra_data") or {}
+			block += (f"PERMISSION REQUEST {extra.get('request_id')} from {subagent_id}, waiting: {doc.get('content')}"
+			          f" ({extra.get('command') or extra.get('value')})\n")
+		if requests:
+			block += "Answer each with message_subagent(subagent_id, request_id, decision='allow' or 'deny').\n"
 		if ended:
 			block += (f"ENDED since you last read them: {', '.join(ended)}. Read them with check_background_jobs "
 			          "now, then tell the user in your message what each one found, with your analysis. Never let a "

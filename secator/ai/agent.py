@@ -15,7 +15,7 @@ from secator.ai.tools.base import USAGE_COUNTERS, ActionContext
 from secator.ai.tools.jobs import ENDED, Jobs
 from secator.ai.tools.pipeline import execute
 from secator.ai.tools.runners import stop_children
-from secator.ai.tools.subagent import blocked_handback
+from secator.ai.tools.subagent import blocked_handback, deny_pending, relay, subagent_requests
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, Warning
 from secator.utils import debug, format_token_count
@@ -161,8 +161,9 @@ class Agent:
 		"""End the run whatever ended it. Never yields: it also runs when the generator is closed."""
 		ctx = self.ctx
 		self.state = state if state in TERMINAL else State.ABORTED
-		steps = [lambda: [ctx.emit(item) for item in self._records()], lambda: ctx.jobs.close(ctx), self.frontend.save,
-		         self.frontend.park]
+		# A subagent's request nobody will answer any more is an unanswered denial.
+		steps = [lambda: [ctx.emit(item) for item in self._records()], lambda: ctx.jobs.close(ctx),
+		         lambda: deny_pending(ctx), self.frontend.save, self.frontend.park]
 		if self.state is State.ABORTED:  # what the run started does not outlive it
 			steps.insert(0, lambda: stop_children(ctx))
 		if ctx.isolated:
@@ -434,7 +435,7 @@ class Agent:
 
 	def _with_jobs(self, messages):
 		"""The messages with the status of the background jobs at their end; never stored in the history."""
-		status = self.ctx.jobs.status()
+		status = self.ctx.jobs.status(subagent_requests(self.ctx))
 		if not status:
 			return messages
 		status, last = self.ctx.encryptor.encrypt(status), messages[-1]
@@ -665,7 +666,8 @@ class Agent:
 	def wait(self):
 		ctx = self.ctx
 		if not self.frontend.interactive:  # a job to report, or a message to read: one more turn
-			if ctx.jobs.wait(self.pause, wake=self.frontend.steers):
+			# Its subagents' requests are answered while it waits (it has no user: none is left to the model).
+			if ctx.jobs.wait(self.pause, wake=lambda: bool(list(relay(ctx))) or bool(self.frontend.steers())):
 				ctx.history.add_user(ctx.encryptor.encrypt(ENDED))
 			return State.PREPARE
 		stop = ctx.stop

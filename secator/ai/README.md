@@ -154,6 +154,19 @@ context built by hand) runs every call in the foreground.
   jobs wakes for one. A message to a finished subagent is refused; the ones it never read are marked
   `unread` and counted in its handback. Only the parent's run writes `from: parent`: a store client
   that lets users add steers must not let them set it.
+- **Permission requests of a subagent.** An approval a subagent's guardrails ask for is a pending
+  `permission` doc of its session with `extra_data.to: parent` (`Subagent.ask`); its call waits
+  for the answer in the store, and a stop or the timeout is an unanswered denial (it counts toward
+  `subagent_max_unapproved`). The parent reads them (`relay`, from `Jobs.drain` and while it waits on
+  its jobs) and answers at once what needs nobody: approved when its own engine allows that exact
+  value, denied when it has no user. Otherwise it shows `Permission request from subagent sa-…` and
+  lists it in `<background_jobs>`; the model answers with `message_subagent(subagent_id, request_id,
+  decision)`. **A deny needs nobody; an allow is written only when the parent's engine allows that
+  exact value, or when the parent's user approves it in a normal approval prompt of the parent**
+  (its front end's `ask`; the grant goes to the parent's engine). The value is always the one of the
+  stored request, never a tool argument. When the parent ends, the requests still waiting are
+  unanswered denials. Only the parent's run answers `to: parent` requests: a store client that lets
+  users answer prompts must not let them answer these.
 - **Lost jobs.** A job whose last stored record is `running` was never seen to end (its
   process died). The next run of the session stores it as `lost` and tells the model once,
   with the call id that finds what it stored.
