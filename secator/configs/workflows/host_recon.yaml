@@ -30,7 +30,7 @@ options:
   fingerprinters:
     type: list
     default: [nmap]
-    help: Service fingerprinters to use (fingerprintx, nmap)
+    help: Service fingerprinters to use (nerva, nmap, fingerprintx). fingerprintx is deprecated, use nerva
 
   exploiters:
     type: list
@@ -54,8 +54,15 @@ tasks:
       description: Find open ports (light)
       if: "'nmap' in opts.scanners and not opts.passive"
 
-  fingerprintx:
+  nerva:
     description: Detect services and versions
+    targets_:
+    - type: port
+      field: '{host}:{port}'
+    if: "'nerva' in opts.fingerprinters and not opts.passive"
+
+  fingerprintx:
+    description: Detect services and versions (deprecated, use nerva)
     targets_:
     - type: port
       field: '{host}:{port}'

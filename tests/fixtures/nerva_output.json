@@ -1,0 +1,49 @@
+[
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "port": 22,
+        "protocol": "ssh",
+        "tls": false,
+        "transport": "tcp",
+        "metadata": {
+            "banner": "SSH-2.0-OpenSSH_10.6\r\n",
+            "password_auth_enabled": true,
+            "algo": "map[CiphersClientServer:aes128-ctr KexAlgos:curve25519-sha256 ServerHostKeyAlgos:ssh-ed25519]",
+            "host_key": "AAAAC3NzaC1lZDI1NTE5AAAAIHxbIxJhatddCtT1SC0kqrSOJGA8YnMLlyDHiDmwpW+S",
+            "host_key_type": "ssh-ed25519",
+            "host_key_fingerprint": "SHA256:Y6M1RoKaukRhe8gOdnSMVtR2fl+fdCVou0oX76oydHQ"
+        }
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "port": 27017,
+        "protocol": "mongodb",
+        "tls": false,
+        "transport": "tcp",
+        "version": "6.0.28",
+        "metadata": {
+            "cpes": ["cpe:2.3:a:mongodb:mongodb:6.0.28:*:*:*:*:*:*:*"],
+            "max_wire_version": 17,
+            "server_type": "mongod"
+        }
+    },
+    {
+        "host": "fake.com",
+        "ip": "192.0.2.10",
+        "port": 8000,
+        "protocol": "http",
+        "tls": false,
+        "transport": "tcp",
+        "version": "SimpleHTTP/0.6 Python/3.14.9",
+        "metadata": {
+            "cpes": ["cpe:2.3:a:python:python:3.14.9:*:*:*:*:*:*:*"],
+            "response_headers": {"Content-Type": ["text/html; charset=utf-8"], "Server": ["SimpleHTTP/0.6 Python/3.14.9"]},
+            "status": "200 OK",
+            "status_code": 200,
+            "technologies": ["Python:3.14.9", "SimpleHTTP:0.6"],
+            "title": "Directory listing for /"
+        }
+    }
+]

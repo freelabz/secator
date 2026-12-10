@@ -596,6 +596,60 @@ class TestConfidenceByNature(unittest.TestCase):
 		self.assertEqual(len(results), 1)
 		self.assertEqual(results[0].extra_data['product'], 'nginx')
 
+	def test_fingerprintx_warns_deprecated(self):
+		from secator.output_types import Warning
+		from secator.tasks.fingerprintx import fingerprintx
+		task = fingerprintx.__new__(fingerprintx)
+		results = []
+		task.add_result = results.append
+		fingerprintx.on_start(task)
+		self.assertIsInstance(results[0], Warning)
+		self.assertIn('use nerva', results[0].message)
+
+	def test_nerva_maps_service_to_port_and_technology(self):
+		from secator.output_types import Port, Technology
+		from secator.tasks.nerva import nerva
+		task = nerva.__new__(nerva)
+		item = {
+			'ip': '192.0.2.10', 'port': 8000, 'protocol': 'http', 'tls': False, 'transport': 'tcp',
+			'version': 'SimpleHTTP/0.6 Python/3.14.9',
+			'metadata': {
+				'cpes': ['cpe:2.3:a:python:python:3.14.9:*:*:*:*:*:*:*'], 'status_code': 200,
+				'response_headers': {'Server': ['SimpleHTTP/0.6 Python/3.14.9']},
+			},
+		}
+		port, tech = list(nerva.on_json_loaded(task, item))
+		self.assertIsInstance(port, Port)
+		self.assertEqual(port.host, '192.0.2.10')
+		self.assertEqual(port.service_name, 'SimpleHTTP/0.6')
+		self.assertEqual(port.cpes, ['cpe:2.3:a:python:python:3.14.9:*:*:*:*:*:*:*'])
+		self.assertEqual(port.extra_data, {'name': 'http', 'product': 'SimpleHTTP', 'version': '0.6', 'status_code': 200})
+		self.assertEqual(port.tags, [])
+		self.assertIsInstance(tech, Technology)
+		self.assertEqual((tech.match, tech.version), ('192.0.2.10:8000', '0.6'))
+
+	def test_nerva_versionless_service_yields_port_only(self):
+		from secator.tasks.nerva import nerva
+		task = nerva.__new__(nerva)
+		item = {'host': 'h', 'ip': '192.0.2.10', 'port': 5432, 'protocol': 'postgresql', 'metadata': {'auth_required': True}}
+		results = list(nerva.on_json_loaded(task, item))
+		self.assertEqual(len(results), 1)
+		self.assertEqual((results[0].host, results[0].service_name), ('h', 'postgresql'))
+
+	def test_nerva_ssh_version_from_banner(self):
+		from secator.tasks.nerva import nerva
+		task = nerva.__new__(nerva)
+		item = {'ip': '192.0.2.10', 'port': 22, 'protocol': 'ssh', 'tls': True, 'metadata': {
+			'banner': 'SSH-2.0-OpenSSH_10.6\r\n', 'algo': 'map[KexAlgos:curve25519-sha256]', 'host_key': 'AAAA',
+			'host_key_type': 'ssh-ed25519',
+		}}
+		port, tech = list(nerva.on_json_loaded(task, item))
+		self.assertEqual(port.service_name, 'OpenSSH/10.6')
+		self.assertEqual((tech.version, port.extra_data['name']), ('10.6', 'ssh'))
+		self.assertNotIn('algo', port.extra_data)
+		self.assertNotIn('host_key', port.extra_data)
+		self.assertEqual(port.extra_data['host_key_type'], 'ssh-ed25519')
+
 	def test_passive_output_maps_pin_low(self):
 		from secator.definitions import CONFIDENCE
 		from secator.output_types import Subdomain, Exploit, UserAccount
