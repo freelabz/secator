@@ -94,6 +94,35 @@ def test_list_runners_and_note_render_tool_cards():
 		("add_note", "Note added to vulnerability XSS", True, {}, "Reflected in q")]
 
 
+def test_runner_history_card_tells_runs_apart():
+	# Two runs of one task with the same status: their targets, start time and run id tell them apart.
+	runs = [
+		{"name": "nmap", "status": "SUCCESS", "targets": ["a.example.com"], "start_time": 1767225600.0,
+		 "elapsed_human": "12s", "run_id": "r1"},
+		{"name": "nmap", "status": "SUCCESS", "targets": ["b.example.com", "c.example.com"],
+		 "start_time": "2026-01-02T08:30:00Z", "run_id": "r2"},
+	]
+	items = [Ai(content="task history", ai_type="list_runners", extra_data={"runners": runs, "count": 2})]
+	assert asyncio.run(_render(items))[0][4] == (
+		"nmap · SUCCESS · a.example.com · 2026-01-01 00:00 UTC · 12s · r1\n"
+		"nmap · SUCCESS · b.example.com, c.example.com · 2026-01-02 08:30 UTC · r2")
+
+
+def test_note_body_shaped_like_an_error_result_is_not_a_failure():
+	# A saved note whose body is a JSON object with an `error` key is the note's text, not a failed call.
+	body = '{"error": "observed response"}'
+	items = [Ai(content="Note added to vulnerability XSS", ai_type="add_note", extra_data={"body": body})]
+
+	async def render():
+		app = AITUI(None, session="ai", mode="chat")
+		async with app.run_test(size=(120, 40)) as pilot:
+			await pilot.pause(0.05)
+			await app._render(items[0])
+			await pilot.pause(0.05)
+			return [(p.failed, p._result_text) for p in app.query(ToolCallPanel)]
+	assert asyncio.run(render()) == [(False, body)]
+
+
 def test_items_tagged_with_another_tool_call_stay_hidden():
 	# A subagent's own loop items carry the call that spawned it (run_subagent); their
 	# ai_type is not that tool's name, so they must not become tool cards.
