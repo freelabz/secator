@@ -15,7 +15,7 @@ it yields; the runner stores and prints items like those of any other task.
 | `history.py` | The messages, the copy sent to the model (trim, call / result pairing), compaction |
 | `session.py` | What a run saves, and `load()`: what it starts or resumes from |
 | `compat.py` | Reading sessions stored by earlier versions |
-| `interactivity.py` | The front ends: `Cli`, `Tui`, `Remote`, and `Frontend` itself when nobody answers |
+| `interactivity.py` | The front ends: `Cli`, `Tui`, `Remote`, `Subagent`, and `Frontend` itself when nobody answers |
 | `mode.py` | Which mode a user message asks for, which tools a mode offers |
 | `prompts.py` | Modes, system prompt, tool-result formatting |
 | `encryption.py` | Placeholders for sensitive values |
@@ -144,6 +144,12 @@ context built by hand) runs every call in the foreground.
   stops at its next item. `finish()` cancels what still runs, gives the threads a few seconds,
   and stores what they produced: a stop, a spent budget, a revoke and an error end the jobs
   the same way. A stopped child ends `REVOKED`; an in-process subagent stops at its next step.
+- **Messages to a subagent.** A subagent gets an id `sa-<first 8 hex of its session id>`, shown in
+  its job's records. `message_subagent` appends to the `ParentChannel` the parent handed the child in
+  process (an opt that is never stored; a run option that is not a live channel opens none). The
+  child's `Subagent` front end serves those messages as steers, read at its next PREPARE or SETTLE as
+  `[Message from your parent agent]: ...`; a child waiting on its own jobs wakes for one. A message to
+  a finished subagent is refused; messages that arrived too late are counted in its handback.
 - **Lost jobs.** A job whose last stored record is `running` was never seen to end (its
   process died). The next run of the session stores it as `lost` and tells the model once,
   with the call id that finds what it stored.

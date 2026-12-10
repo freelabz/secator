@@ -371,6 +371,9 @@ class AITUI(TUIApp):
 		content = d.get("content", "") or ""
 		ed = d.get("extra_data") or {}
 		ctx = d.get("_context") or {}
+		if at == "steer" and ed.get("from") == "parent":   # a subagent's view: what its parent told it
+			await self._append(Static(Text.from_markup(f"[dim]✉ Message from parent: {escape(content)}[/]"), classes="note"))
+			return
 		if at == "steer" or (at == "prompt" and not ctx.get("subagent")):   # the user's own: echoed on submit
 			return
 		# Display hooks at several runner levels can feed the same item more than once (a

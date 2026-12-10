@@ -9,7 +9,7 @@ import pytest
 from secator.ai.agent import CEILING, State
 from secator.tasks.ai import is_revoked
 from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor
-from secator.ai.interactivity import Cli, Frontend, Remote, Tui
+from secator.ai.interactivity import Cli, Frontend, ParentChannel, Remote, Subagent, Tui
 from secator.ai.llm import Reply
 from secator.ai.prompts import MODES
 from secator.config import CONFIG
@@ -60,6 +60,8 @@ OPTS = [
 	('pii_map', {'type': dict, **INTERNAL, 'sensitive': True},
 	 "Placeholder map handed down by the parent of a subagent, so it resolves the parent's placeholders"),
 	('subagent', {**FLAG, 'internal': True}, 'Mark as subagent (suppresses interactive prompts and progress display)'),
+	('parent_channel', {'default': None, 'internal': True, 'display': False, 'sensitive': True},
+	 'How the parent of a subagent sends it messages (set in process by the parent, never stored)'),
 	('max_workers', {'type': int, 'default': 3, 'internal': True}, 'Max concurrent tasks for batch execution'),
 	('resume', FLAG, 'Resume a previous AI session'),
 	('show_map', FLAG,
@@ -114,8 +116,8 @@ def wire(task):
 
 class TestOptions:
 
-	def test_the_29_options_in_order(self):
-		assert list(ai.opts) == [name for name, _, _ in OPTS] and len(OPTS) == 29
+	def test_the_30_options_in_order(self):
+		assert list(ai.opts) == [name for name, _, _ in OPTS] and len(OPTS) == 30
 
 	@pytest.mark.parametrize('name, definition, text', OPTS, ids=[name for name, _, _ in OPTS])
 	def test_option(self, name, definition, text):
@@ -190,6 +192,20 @@ class TestWire:
 		assert [getattr(task, flag, None) for flag in notices_printed] == ([False] * 3 if quiet else before)
 		assert (task.print_item, task.print_line) == ((False, False) if frontend is Tui else (True, True))
 		assert [session_id for _, session_id in tui.sources] == ([run.session_id] if frontend is Tui else [])
+
+	@pytest.mark.parametrize('subagent, channel, frontend', [
+		(True, ParentChannel(), Subagent),
+		(True, {'inbox': ['hi']}, Frontend),   # run options from outside: never a live channel
+		(True, 'channel', Frontend),
+		(False, ParentChannel(), Cli),
+	])
+	def test_only_a_live_channel_opens_a_subagent_front_end(self, make_task, subagent, channel, frontend):
+		set_tui(None)
+		task = make_task(subagent=subagent, parent_channel=channel)
+		run = wire(task)
+		assert type(run.backend) is frontend
+		assert task.resolved_opts['parent_channel'] == '[REDACTED]'   # never in the runner's stored opts
+		assert frontend is not Subagent or run.backend.channel is channel
 
 	def test_front_end_waits_as_long_as_configured(self, make_task):
 		with mock.patch.dict(CONFIG.addons.ai, {'user_response_timeout': 42}):
