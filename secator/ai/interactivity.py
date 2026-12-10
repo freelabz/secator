@@ -244,6 +244,7 @@ class Tui(Frontend):
 		get_tui().set_findings_source(run.context.get("workspace_id", ""), dict(run.context), run.session_id)
 		get_tui().tui_set_model_source(self._model_view)
 		get_tui().tui_set_usage_source(self._usage)
+		get_tui().tui_set_decrypt(run.encryptor.decrypt)
 		get_tui().tui_set_meta(workspace=run.workspace_name)
 
 	def _model_view(self):

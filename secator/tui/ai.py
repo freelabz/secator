@@ -25,7 +25,7 @@ from secator.tui.model_view import (
 from secator.tui.render import finding_text, markdown_text, user_markdown
 from secator.tui.widgets import (
 	ActionPanel, ConversationScroll, HandbackPanel, ModelMessagePanel, RunnerPanel, SelectableStatic, SlashCommand,
-	SubagentRow, ToolCallPanel)
+	SubagentRow, ToolCallPanel, query_results)
 
 
 def _finding_sig(d: dict) -> tuple:
@@ -163,6 +163,8 @@ class AITUI(TUIApp):
 		self._usage_source = None      # callable returning the context use by kind of content (see Tui._usage)
 		self._last_call: dict = {}     # usage of the main conversation's latest model call (its response item)
 		self._subagent_usage: dict = {}   # subagent session id -> _SUBAGENT_USAGE totals of its model calls
+		self._decrypt = None           # the run's decrypt: shows placeholders of model-facing text as real values
+		self._query_cards: dict = {}   # tool call id -> its query card, filled with the results of its tool_result
 
 	def tui_set_saver(self, save) -> None:
 		"""Register the callable that saves the session (any thread)."""
@@ -172,6 +174,10 @@ class AITUI(TUIApp):
 	def tui_set_model_source(self, source) -> None:
 		"""Register the callable that snapshots the model-facing history (any thread)."""
 		self._model_source = source
+
+	def tui_set_decrypt(self, decrypt) -> None:
+		"""Register the run's decrypt, for the model-facing text a card shows (any thread)."""
+		self._decrypt = decrypt
 
 	def on_mount(self) -> None:
 		# Textual already dispatches on_mount along the MRO: calling super() would start the runner twice.
@@ -528,6 +534,13 @@ class AITUI(TUIApp):
 			markup, css = _NOTICES[at]
 			await self._append(Static(Text.from_markup(markup.format(escape(content))), classes=css))
 		elif at == "tool_result":
+			# A query's results go to the model only: show them on its card, as the console prints findings.
+			message = d.get("message") or {}
+			card = self._query_cards.pop(message.get("tool_call_id"), None)
+			if card is not None:
+				results = query_results((self._decrypt or str)(message.get("content") or ""))
+				if results is not None:
+					card.add_note(results)
 			# Tool results are yielded once the whole dispatch (one action or a parallel batch)
 			# has ended: finish the runner cards now, so the last card of a batch stops spinning
 			# before the next response. A subagent's own tool results arrive while its siblings
@@ -621,6 +634,8 @@ class AITUI(TUIApp):
 			panel = RunnerPanel(at, desc or name, runner_id=rid, config_name=name)
 			panel.source = content
 		await self._append(panel)
+		if at == "query" and ctx.get("tool_call_id"):
+			self._query_cards[ctx["tool_call_id"]] = panel
 		# Workflows and scans are containers: their interleaved children route to them by id.
 		self._start_runner(panel, is_container=at in ("workflow", "scan"))
 		self._flush_buffer(panel)
