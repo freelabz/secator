@@ -240,6 +240,16 @@ def test_user_messages_render_markdown():
 	asyncio.run(_user_markdown_body())
 
 
+def test_user_markdown_wraps_long_tokens():
+	# a long URL folds onto the next row instead of losing its tail to an ellipsis
+	from secator.tui.render import flatten_renderable, user_markdown
+	url = "https://example.com/ABCDEFGHIJ"
+	text, rows = flatten_renderable(user_markdown(url), 20)
+	assert rows == 2
+	assert "…" not in text.plain
+	assert "".join(line[2:].rstrip() for line in text.plain.splitlines()) == url
+
+
 def test_user_messages_not_parsed_as_markup():
 	# Markdown applies (``__x__`` is bold, as in replies) but Rich markup never does
 	async def feed(app, text):

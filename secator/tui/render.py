@@ -31,7 +31,7 @@ def user_markdown(content: str):
 	from rich.table import Table
 	grid = Table.grid()
 	grid.add_column(no_wrap=True)
-	grid.add_column(ratio=1)
+	grid.add_column(ratio=1, overflow="fold")
 	grid.add_row(Text("› ", style="bold cyan"), markdown_text(content))
 	return grid
 
