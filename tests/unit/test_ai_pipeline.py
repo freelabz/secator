@@ -96,6 +96,16 @@ class Quiet(BaseTool):
 		yield Ai(content='card', ai_type='quiet_test')
 
 
+class Lookup(BaseTool):
+	name = 'lookup_test'
+	auto_allow = True
+	schema = schema('lookup_test')
+
+	def run(self, call, ctx):
+		yield Info(message='Loaded 1 target for lookup_test')
+		yield Info(message='CVE-0000-0001: a listed vulnerability (high 7.5)', _context={'content': True})
+
+
 class Failing(BaseTool):
 	name = 'failing_test'
 	auto_allow = True
@@ -586,6 +596,13 @@ class TestRunning:
 		assert [type(i).__name__ for i in items] == ['Ai', 'Ai']  # the card, the acknowledgement; no Info
 		assert outcome.results[0].content == '{"status":"acknowledged"}'
 		assert (tool_results(items)[0].content, tool_results(items)[0].extra_data) == ('[quiet_test] done', {})
+
+	def test_a_content_info_is_read_and_a_lifecycle_info_is_not(self, register):
+		register(Lookup)
+		items, outcome = run([tool_call('c1', 'lookup_test', '{}')], context())
+		body = json.loads(outcome.results[0].content)
+		assert [r['message'] for r in body['results']] == ['CVE-0000-0001: a listed vulnerability (high 7.5)']
+		assert [i.message for i in items if isinstance(i, Info)] == ['CVE-0000-0001: a listed vulnerability (high 7.5)']
 
 	@pytest.mark.parametrize('how, item_type, text', [
 		('', Error, 'it failed'),

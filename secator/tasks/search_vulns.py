@@ -213,12 +213,13 @@ class search_vulns(Vuln):
 				f'{len(unrecorded)} vulnerabilities were not recorded (no asset). '
 				f'Pass <target1>,<target2>~{query} to record them.'
 			))
+			# Content, not progress: `_context.content` lets an ai task read these lines.
 			for vuln, exploits in unrecorded[:MAX_LISTED]:
 				title = vuln.name if vuln.name != vuln.id else shorten(vuln.description, 100, placeholder='...')
 				line = f'{vuln.id}: {title} ({vuln.severity} {vuln.cvss_score})'
-				yield Info(message=line + (f' exploit: {", ".join(exploits)}' if exploits else ''))
+				yield Info(message=line + (f' exploit: {", ".join(exploits)}' if exploits else ''), _context={'content': True})
 			if len(unrecorded) > MAX_LISTED:
-				yield Info(message=f'+{len(unrecorded) - MAX_LISTED} more')
+				yield Info(message=f'+{len(unrecorded) - MAX_LISTED} more', _context={'content': True})
 
 		if skipped:
 			yield Info(message=(

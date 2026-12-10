@@ -282,6 +282,10 @@ class TestSearchVulnsGrouping(unittest.TestCase):
 				listed = [r.message for r in results if isinstance(r, Info) and r.message.startswith('CVE-2022-22720:')]
 				self.assertEqual(len(listed), 1)
 				self.assertIn(' (critical 9.8) exploit: https://github.com/', listed[0])
+				# Content an ai task reads, unlike the runner's progress infos.
+				self.assertTrue(all(
+					r._context.get('content') for r in results if isinstance(r, Info) and r.message.startswith('CVE-')))
+				self.assertFalse([r for r in results if isinstance(r, Info) and r.message.startswith('Targets:') and r._context])
 
 	def test_lookup_list_is_capped(self):
 		with unittest.mock.patch('secator.tasks.search_vulns.MAX_LISTED', 1):
