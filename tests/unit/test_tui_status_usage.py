@@ -260,3 +260,26 @@ def test_permission_prompt_keeps_the_turn_verb(monkeypatch):
 	verb = frontend._verb
 	list(frontend.ask(Prompt(kind="permission", question="run it?")))
 	assert frontend._verb == verb
+
+
+async def _one_full_view_body():
+	app = AITUI(None, session="ai", mode="auto")
+	async with app.run_test(size=(110, 32)) as pilot:
+		await pilot.pause(0.05)
+		await app._render(_bg("bg-2", "run_task", "Port scan", "c2"))
+		await app._render(_ai("task", "naabu", {"description": "Port scan", "runner_id": "r2"}, {"tool_call_id": "c2"}))
+		app.action_toggle_usage()
+		await pilot.pause(0.05)
+		# a runner row opens its card in the conversation, leaving the usage view
+		app._running_open("c2")
+		await pilot.pause(0.05)
+		assert app._convo().display and not app._usage_view().display
+		# the model view never shows on top of the usage view
+		app.action_toggle_usage()
+		await app._slash_model_view("/model-view")
+		await pilot.pause(0.05)
+		assert app._model_view().display and not app._usage_view().display
+
+
+def test_one_full_view_at_a_time():
+	_run(_one_full_view_body())
