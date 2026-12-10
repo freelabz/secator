@@ -164,6 +164,29 @@ class TestAiTuiRunnerLifecycle(unittest.TestCase):
 		self.assertEqual(len(ended), 1)
 		self.assertNotEqual(ended[0], 'REVOKED')
 
+	def test_quit_saves_the_session_once_more_before_finalizing(self):
+		# The run saves at every step: what it showed since is saved when the user quits. A
+		# save that fails never stops the quit, nor the runner's finalization.
+		for error in (None, RuntimeError('dictionary changed size during iteration')):
+			started, release = threading.Event(), threading.Event()
+			runner_cls = _make_runner_cls(started, release)
+			calls = []
+			hooks = {runner_cls: {'on_end': [lambda self: calls.append(('end', self.status))]}}
+
+			def save():
+				calls.append(('save',))
+				if error:
+					raise error
+
+			driver = _AppDriver(wait_for=started)
+			with mock.patch.object(driver, 'run', lambda app: (app.tui_set_saver(save), _AppDriver.run(driver, app))):
+				try:
+					_run_tui(runner_cls, hooks, driver)
+				finally:
+					release.set()
+					driver.thread.join(5)
+			self.assertEqual(calls, [('save',), ('end', 'REVOKED')])
+
 	def test_start_hook_failure_is_shown_in_the_tui(self):
 		started, release = threading.Event(), threading.Event()
 		release.set()

@@ -1,7 +1,10 @@
 """I. Lifecycle: start-hook errors, every store driver (json / mongodb / sqlite), session resume."""
 
+import json
+from pathlib import Path
+
 from tests.integration.ai.conftest import FINAL_STATUSES, WORKSPACE, driver_context, store_for
-from tests.integration.ai.scripted import call, say, tools
+from tests.integration.ai.scripted import call, say, stop, tools
 
 
 def test_start_hook_error_is_surfaced(run_ai, model):
@@ -110,3 +113,95 @@ def test_json_child_reports_are_final(run_ai, lab):
 			statuses[Path(path).name] = info['status']
 	assert len(statuses) >= 1
 	assert set(statuses.values()) <= set(FINAL_STATUSES), statuses
+
+
+class FakeTui:
+	"""The application a TUI run draws on: scripted answers, recorded renders and replays."""
+
+	def __init__(self, answers):
+		self.answers, self.rendered, self.replayed, self._parent_source = list(answers), [], None, ""
+		self.save = None
+
+	def tui_ask_user(self, question, choices, prompt_type="stopped", **kwargs):
+		answer = self.answers.pop(0) if self.answers else None
+		return answer(choices) if callable(answer) else answer
+
+	def tui_render(self, item):
+		self.rendered.append(item)
+
+	def tui_set_saver(self, save):
+		self.save = save
+
+	def tui_replay_history(self, messages, decrypt=None, events=()):
+		self.replayed = (list(messages), list(events))
+
+	def tui_poll_steers(self):
+		return []
+
+	def tui_poll_control(self):
+		return None
+
+	def __getattr__(self, name):  # the rest of the display: nothing to record
+		if name.startswith(("tui_", "set_")):
+			return lambda *args, **kwargs: None
+		raise AttributeError(name)
+
+
+def _in_tui(app, run, *args, **kwargs):
+	from secator.rich import set_tui
+	set_tui(app)
+	try:
+		return run(*args, interactive=True, check_log=False, **kwargs)
+	finally:
+		set_tui(None)
+
+
+def test_resume_shows_the_runs_notices_where_they_were_shown(run_ai, driver, monkeypatch):
+	"""A model call that failed once is retried with a notice. The model never gets it, and a resume shows it again
+	before the reply it led to, with the reason the turn ended on, on every store driver."""
+	import litellm
+	monkeypatch.setattr('secator.ai.interactivity.pause', lambda seconds, aborted: None)
+	tag = f'life_notices_{driver}'
+
+	def unavailable(request):
+		raise litellm.InternalServerError('upstream 503', llm_provider='openai', model='x')
+
+	app = FakeTui([None])  # the user quits at the end of the turn
+	run = _in_tui(app, run_ai, tag, [
+		unavailable, tools(call('run_shell', id='sh', command='echo hi', description='Echo')), stop('All done.'),
+	], context=driver_context(driver, session_id=f'sess-{tag}'))
+	notice = 'LLM call failed (attempt 1/3)'
+	assert any(notice in getattr(item, 'message', '') for item in app.rendered)
+	assert not any(notice in json.dumps(r.messages) for r in run.requests)
+	history = json.loads((run.folder / 'history.json').read_text())
+	assert notice not in json.dumps(history)
+
+	resumed = FakeTui([lambda choices: {'answer': choices[0]}, None])
+	_in_tui(resumed, run_ai, tag, [], prompt=None, resume=True, context=driver_context(driver))
+	messages, events = resumed.replayed
+	turns = [(m['role'], m.get('content'), m.get('tool_calls')) for m in messages[1:]]  # the system prompt is rebuilt
+	assert turns == [(m['role'], m.get('content'), m.get('tool_calls')) for m in history[1:]]
+	[event] = [e for e in events if notice in e['message']]
+	# shown after the user's message (system prompt, user), before the reply
+	assert (event['at'], event['_type']) == (2, 'warning')
+	assert messages[-1]['tool_calls'][0]['function']['name'] == 'stop'
+
+
+def test_quit_saves_the_message_being_answered(run_ai, model):
+	"""The run saves at every step; a message sent while the run is detecting its intent is not in that save yet.
+	Quitting saves once more: the message is there on resume."""
+	tag = 'life_quit_save'
+	app = FakeTui([{'answer': 'and the next question'}, None])
+	saved = []
+	side_reply = model.side_reply
+
+	def quit_while_detecting(request):  # the user quits the application here
+		if 'and the next question' in request.text():
+			app.save()
+			saved.append(json.loads((Path(app.save.__self__.run.workspace) / 'history.json').read_text()))
+		return side_reply(request)
+
+	model.side_reply = quit_while_detecting
+	_in_tui(app, run_ai, tag, [say('First reply.'), say('Second reply.')], mode='auto',
+	        context=driver_context('json', session_id=f'sess-{tag}'))
+	assert saved and saved[0][-1] == {'role': 'user', 'content': 'and the next question'}

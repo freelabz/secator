@@ -13,11 +13,11 @@ from secator.ai.guardrails.approvals import prompt as permission_menu, rules_for
 from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, get_context_window
 from secator.ai.prompts import MODES, format_continue, normalize_mode
 from secator.ai.session import (  # noqa: F401
-	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, release_turn, save, session_choices,
+	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, read_events, release_turn, save, session_choices,
 	show_session_picker)
 from secator.ai.tools import STOP_TOOL_SCHEMA, STOP_TOOL_SCHEMA_SIMPLE
 from secator.definitions import IN_WORKER, LLM_SPINNER_MESSAGES
-from secator.output_types import Ai, Warning
+from secator.output_types import Ai, Error, Info, Warning
 from secator.rich import console, get_tui, maybe_status
 from secator.utils import debug, format_token_count
 
@@ -89,6 +89,7 @@ class Frontend:
 	owns_display = False   # draws the items itself: the runner prints nothing
 	steer_prefix = STEER_PREFIX   # how a message it hears is put in the conversation
 	run = None
+	events = None          # the notices saved with the session; None leaves the saved ones as they are
 
 	def on_session(self, run):
 		"""Bind to the run (again when it takes over the id of a resumed session)."""
@@ -109,7 +110,7 @@ class Frontend:
 
 	def save(self):
 		"""Save the conversation where the next run finds it: its history file."""
-		save(self.run.history, self.run.workspace, session_id=self.run.session_id)
+		save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events)
 
 	def ask(self, prompt):
 		"""Put ``prompt`` to the user. A generator: yields the items to store, returns an ``Answer`` or None."""
@@ -163,6 +164,11 @@ class Frontend:
 	def say(self, item):
 		"""A notice for whoever watches the run; not part of the conversation."""
 		console.print(item)
+
+	def shown(self, item):
+		"""An item of the run itself (not of a runner it started), on its way to the user."""
+		if isinstance(item, Ai) and item.ai_type == "chat_compacted":
+			self.events = []  # the turns they were shown among are summarised: they are not replayed either
 
 	def status(self, text):
 		return maybe_status(text, spinner="dots")
@@ -298,8 +304,12 @@ class Tui(Frontend):
 	"""The full-screen terminal application: it draws the items, takes the input and holds the controls."""
 	interactive = local = owns_display = True
 
+	def __init__(self):
+		self.events = []   # the notices the run showed, replayed with the conversation on resume
+
 	def on_session(self, run):
 		self.run = run
+		get_tui().tui_set_saver(self.save)
 		get_tui().set_findings_source(run.context.get("workspace_id", ""), dict(run.context), run.session_id)
 		get_tui().tui_set_model_source(self._model_view)
 		get_tui().tui_set_decrypt(run.encryptor.decrypt)
@@ -345,8 +355,23 @@ class Tui(Frontend):
 		picked = get_tui().tui_ask_user("Resume which session?", list(by_choice), "stopped", solo=True)
 		return by_choice.get((picked or {}).get("answer"))
 
+	def load(self, saved=None):
+		if saved is not None:  # before its history: no save can drop them
+			self.events = read_events(saved["folder"])
+		return super().load(saved)
+
+	def save(self):
+		if self.run.history.messages:  # none while a resumed session loads: a quit then leaves it as it was
+			save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events)
+
+	def shown(self, item):
+		"""Keep the run's notices with the session, at their place in the history: they never reach the model."""
+		super().shown(item)
+		if isinstance(item, (Info, Warning, Error)):
+			self.events.append({"at": len(self.run.history.messages), **item.toDict()})
+
 	def replay(self, saved):
-		get_tui().tui_replay_history(self.run.history.messages, decrypt=self.run.encryptor.decrypt)
+		get_tui().tui_replay_history(self.run.history.messages, decrypt=self.run.encryptor.decrypt, events=self.events)
 
 	def report(self):
 		run = self.run
@@ -360,6 +385,7 @@ class Tui(Frontend):
 	def say(self, item):
 		# Notices already have an item of their own in the conversation; warnings (a retried model call) do not.
 		if isinstance(item, Warning):
+			self.shown(item)
 			item._source = get_tui()._parent_source or "ai"  # a retry before the first item: shown as a line of the run
 			get_tui().tui_render(item)
 
