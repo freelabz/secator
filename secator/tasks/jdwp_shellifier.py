@@ -3,7 +3,6 @@ from secator.decorators import task
 from secator.definitions import HOST, IP, OPT_NOT_SUPPORTED, HOST_PORT
 from secator.output_types import Info, Vulnerability, Warning
 from secator.tasks._categories import Vuln
-from secator.utils import autodetect_type
 
 
 # Detection-only default. Open JDWP = unauthenticated RCE, and the
@@ -65,15 +64,7 @@ class jdwp_shellifier(Vuln):
 
 	@staticmethod
 	def on_cmd_opts(self, opts):
-		if len(self.inputs) > 1:  # parent
-			return opts
-		if self.inputs and autodetect_type(self.inputs[0]) == HOST_PORT:
-			host, port = tuple(self.inputs[0].split(':'))
-			self.cmd = self.cmd.replace(self.inputs[0], host)
-			self.full_target = self.inputs[0]
-			self.inputs[0] = host
-			opts['jdwp_port']['value'] = int(port)
-		return opts
+		return self.split_port_input(opts, 'jdwp_port')
 
 	@staticmethod
 	def on_line(self, line):
