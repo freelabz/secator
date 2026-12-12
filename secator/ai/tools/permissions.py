@@ -49,7 +49,7 @@ def ask(ctx, question, permission_type, value, deny_message, command=""):
 	                                           ptype=permission_type, value=value, command=_scrub_secrets(command)))
 	if answer is not None and answer.steers:
 		raise Interjected(answer.steers)
-	if not ctx.backend.interactive:
+	if answer is None and not ctx.backend.interactive:
 		return Denial(f"{deny_message} ({UNANSWERED_ASK})", unanswered=True)
 	return None if answer is not None and answer.text == "allow" else Denial(deny_message)
 

@@ -9,7 +9,7 @@ from secator.ai.guardrails import Rule
 from secator.ai.guardrails.targets import normalize_target
 from secator.ai.prompts import normalize_mode
 from secator.ai.tools.base import BaseTool, Denial, ToolError, USAGE_COUNTERS, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA
-from secator.ai.tools.base import result_context
+from secator.ai.tools.base import _function, _param, result_context
 from secator.ai.tools.runners import build_runner, follow, resolve_task, runner_card
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, FINDING_TYPES, Info
@@ -171,7 +171,10 @@ class RunSubagent(BaseTool):
 			raise ToolError(
 				"A subagent cannot be spawned in a different mode than the current 'chat' mode. "
 				"Ask the user to change the current mode to 'auto' so the subagent can pick its mode.")
-		call.state = {"mode": "chat" if pinned_chat else mode or ctx.mode or "chat", "granted": []}
+		# Its session, and the id the model names it by, are known before it starts: its job's records show it.
+		session = str(uuid.uuid4())
+		call.state = {"mode": "chat" if pinned_chat else mode or ctx.mode or "chat", "granted": [], "session": session,
+		              "id": f"sa-{session[:8]}"}
 		if ctx.dangerous or call.verdict is None:
 			return None
 		engine = ctx.permission_engine
@@ -216,6 +219,9 @@ class RunSubagent(BaseTool):
 			              unanswered=True) if need_targets else None
 		return (yield from self._ask(call, ctx, need_commands, need_targets))
 
+	def label(self, call):
+		return f"subagent {call.state['id']}" if isinstance(call.state, dict) and call.state.get("id") else self.action
+
 	def _ask(self, call, ctx, commands, targets):
 		from secator.ai.tools.permissions import ask
 		label, on = call.description, f" on {', '.join(targets)}" if targets else ""
@@ -230,8 +236,14 @@ class RunSubagent(BaseTool):
 			call.state["granted"] = [Rule("shell", name) for name in commands] + [Rule("target", t) for t in targets]
 		return denial
 
-	def run(self, call, ctx):
+	def reserve(self, call, ctx):
 		_take_slot(ctx)
+		call.state["reserved"] = True
+
+	def run(self, call, ctx):
+		from secator.ai.interactivity import ParentChannel
+		if not call.state.pop("reserved", False):
+			_take_slot(ctx)
 		held = True
 		try:
 			objective = call.get("objective") or call.get("prompt") or ""
@@ -239,7 +251,8 @@ class RunSubagent(BaseTool):
 			child = resolve_task("ai", self.name)
 			child.opts = opts = {
 				"prompt": build_subagent_prompt(objective, targets, _evidence(ctx, targets)),
-				"mode": call.state["mode"], "subagent": True, "interactive": False}
+				"mode": call.state["mode"], "subagent": True, "interactive": False,
+				"sync": True}  # in process: it holds a live channel to its parent, whose background job runs it
 			# The child runs on the parent's ACTIVE model and credentials, whatever it was told: while the parent
 			# is on its fallback the child starts there too. On the fallback it has nothing further to fall back
 			# to (the main model already declined this work), so its own fallback is cleared.
@@ -257,7 +270,9 @@ class RunSubagent(BaseTool):
 				yield Info(message=f"[DRY RUN] Would run task: ai on {targets}")
 				return
 			context = result_context(call, ctx)
-			parent_session, session = context.get("session_id"), str(uuid.uuid4())
+			parent_session, session = context.get("session_id"), call.state["session"]
+			# In process only: never stored. Its requests that need nobody are answered at once.
+			opts["parent_channel"] = channel = ParentChannel(decide=lambda prompt: parent_decision(ctx, prompt))
 			context.update(
 				parent_session_id=parent_session, session_id=session,
 				# The parent's live approvals (read by the child, never written) and this spawn's own.
@@ -269,16 +284,22 @@ class RunSubagent(BaseTool):
 			if held:
 				_release_slot(ctx)
 		ctx.subagent_sessions.add(session)
+		ctx.subagents[call.state["id"]] = channel
 		# The card and the handback belong to the parent's conversation.
 		card_context = {**{k: v for k, v in context.items() if k not in ("subagent", "parent_session_id")},
 		                "session_id": parent_session}
 		if ctx.context.get("parent_session_id"):
 			card_context["parent_session_id"] = ctx.context["parent_session_id"]
 		yield runner_card(child, targets, call, context["task_id"], card_context,
-		                  subagent=call.description, subagent_session_id=session, objective=objective)
-		yield from self._handback(follow(runner, ctx), session, {**card_context, "tool_call_id": call.id or None})
+		                  subagent=call.description, subagent_session_id=session, objective=objective,
+		                  subagent_id=call.state["id"])
+		try:
+			yield from self._handback(
+				follow(runner, ctx), session, {**card_context, "tool_call_id": call.id or None}, channel)
+		finally:
+			channel.ended = True
 
-	def _handback(self, items, session, context):
+	def _handback(self, items, session, context, channel=None):
 		"""The child's findings, then one response: its summary, what it persisted, what it spent."""
 		last_response = turn_text = summary = ""
 		persisted, found, errors, totals, found_count = [], [], [], {}, 0
@@ -314,6 +335,123 @@ class RunSubagent(BaseTool):
 		note = " Persisted: NOTHING (subagent made no add_finding/mark_vuln_* call)."
 		if persisted:
 			note = " Persisted: " + ", ".join(f"{t} ×{n}" if n > 1 else t for t, n in Counter(persisted).items()) + "."
+		unread = 0
+		if channel:  # closed first: a message after this count is refused, not lost
+			with channel.lock:
+				channel.ended = True
+				unread = len(channel.inbox) - channel.read
+		if unread:
+			note += f" {unread} message(s) from you arrived after it finished and were not read."
 		usage = {key: cast(totals.get(total) or 0) for key, total, cast in USAGE_COUNTERS}
 		yield Ai(content=summary + "\n[subagent handback]" + note,
 		         ai_type="response", extra_data={"subagent_session_id": session, "usage": usage}, _context=context)
+
+
+def subagent_requests(ctx):
+	"""The permission requests of the run's subagents that wait for an answer, as (subagent id, request)."""
+	return [(subagent_id, request) for subagent_id, channel in list(ctx.subagents.items())
+	        for request in list(channel.requests) if not request.done.is_set()]
+
+
+def _allows(engine, ptype, value):
+	"""Whether the run's own engine allows what a subagent asks for: the exact value (a shell command: approved as a
+	whole; its parts are the child's own rules, the same). Reads only: it runs on the subagent's thread too."""
+	if ptype == "shell":
+		return value.strip() in engine.approved_shell_commands
+	return engine.check_value(ptype, value).decision == "allow"
+
+
+def parent_decision(ctx, prompt):
+	"""A subagent's request that needs nobody: True when this run's rules allow it, False when this run has no user
+	to approve it (the model of the run alone can never approve), None when its model and its user decide."""
+	if _allows(ctx.permission_engine, prompt.ptype, prompt.value):
+		return True
+	return None if ctx.backend.interactive else False
+
+
+# outcome of an answer to a permission request -> what the model is told
+_RELAYED = {
+	"allow": "Approved: {s} runs the call.",
+	"deny": "Denied: {s} is told its call was not approved.",
+	"user_deny": "Denied: the user did not approve it; {s} is told its call was not approved.",
+	"unanswered": "Denied: you do not have this permission yourself and no user can approve it in this run; {s} is "
+	              "told its call was not approved.",
+}
+
+
+class MessageSubagent(BaseTool):
+	name = "message_subagent"
+	auto_allow = True   # an allow is never the model's alone: see preflight
+	schema = _function("message_subagent", (
+		"Send a message to one of your RUNNING subagents (its `sa-` id is in <background_jobs>), e.g. to redirect "
+		"it, narrow its work or give it new context. It reads it at its next turn, as a message from you; its "
+		"answer comes in its handback. It never waits. Also answers a subagent's permission request (`request_id` "
+		"and `decision`): an allow counts only for what you are allowed yourself, otherwise the user is asked. "
+		"Example: message_subagent(subagent_id='sa-1a2b3c4d', text='Skip port 8080, focus on the /admin panel')."
+	), {
+		"subagent_id": _param("string", "The subagent's id (e.g. 'sa-1a2b3c4d')."),
+		"text": _param("string", "The message (optional when answering a request)."),
+		"request_id": _param("string", "A pending permission request of that subagent (e.g. 'r-1')."),
+		"decision": _param("string", "The answer to `request_id`.", enum=["allow", "deny"]),
+	}, ["subagent_id"])
+
+	def _channel(self, call, ctx):
+		subagent_id = str(call.get("subagent_id") or "").strip()
+		channel = ctx.subagents.get(subagent_id)
+		if channel is None:
+			raise ToolError(f"{subagent_id!r} is not one of your subagents: use an `sa-` id from <background_jobs>.")
+		if channel.ended:
+			raise ToolError(f"{subagent_id} finished: it reads no more messages. Its handback has its result.")
+		return subagent_id, channel
+
+	def preflight(self, call, ctx):
+		"""The answer to a permission request. The model alone can only deny: an allow is relayed when this run's
+		own engine already allows that exact action, or when its user approves the request when asked now."""
+		request_id = str(call.get("request_id") or "").strip()
+		if not request_id:
+			return None
+		subagent_id, channel = self._channel(call, ctx)
+		request = next((r for r in channel.requests if r.id == request_id and not r.done.is_set()), None)
+		if request is None:
+			raise ToolError(f"{subagent_id} has no pending permission request {request_id!r}.")
+		if call.get("decision") not in ("allow", "deny"):
+			raise ToolError("Answer a permission request with decision 'allow' or 'deny'.")
+		prompt, outcome = request.prompt, "deny"
+		if call["decision"] == "allow":
+			outcome = "allow" if _allows(ctx.permission_engine, prompt.ptype, prompt.value) else "unanswered"
+		if outcome == "unanswered" and ctx.backend.interactive:  # the user decides, in this run's own prompt
+			from secator.ai.tools.permissions import ask
+			# The terminal menu titles a target / path ask by its value: the subagent is named under it too.
+			command = prompt.command if prompt.ptype == "shell" else f"subagent {subagent_id}: {prompt.command}"
+			denial = yield from ask(
+				ctx, f"Permission request from subagent {subagent_id}: {prompt.question}", prompt.ptype, prompt.value,
+				f"Action denied: the request of subagent {subagent_id} was not approved", command=command)
+			outcome = "user_deny" if denial else "allow"
+			if not denial and prompt.ptype == "shell":  # as for this run's own commands: approved as a whole
+				ctx.permission_engine.approved_shell_commands.add(prompt.value.strip())
+		call.state = (request, outcome)
+		return None
+
+	def run(self, call, ctx):
+		from secator.ai.interactivity import Answer
+		subagent_id, channel = self._channel(call, ctx)
+		text = str(call.get("text") or "").strip()
+		if not text and not call.state:
+			raise ToolError("Empty message: nothing was sent.")
+		with channel.lock:  # the message and the answer go together, or neither
+			if channel.ended:
+				raise ToolError(f"{subagent_id} finished: it reads no more messages. Its handback has its result.")
+			if call.state and call.state[0].done.is_set():
+				raise ToolError(f"{subagent_id} no longer waits for {call.state[0].id}: it was stopped or answered.")
+			if text:  # before the answer: the subagent reads it at the turn the answer resumes
+				channel.inbox.append(text)
+			if call.state:
+				request, outcome = call.state
+				request.resolve(Answer("allow" if outcome == "allow" else "deny"))
+		yield from ()   # the subagent records the message when it reads it, and shows the answer
+
+	def empty_result(self, call):
+		subagent_id = call.get("subagent_id")
+		if call.state:
+			return _RELAYED[call.state[1]].format(s=subagent_id)
+		return f"Delivered to {subagent_id}: it reads it at its next turn."

@@ -116,7 +116,7 @@ def build_tool_schemas(mode, is_subagent=False, backend=None, mode_is_auto=True,
 	extras = set(resolve_extra_tools(extra_tools))
 	excluded = set()
 	if is_subagent:  # runs at the mode it was given and spawns nothing
-		excluded |= {"change_mode", "run_subagent"}
+		excluded |= {"change_mode", "run_subagent", "message_subagent"}
 	if not mode_is_auto and mode == "chat":  # a chat the user pinned stays read-only
 		excluded.add("change_mode")
 	schemas = [

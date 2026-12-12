@@ -74,6 +74,7 @@ class Jobs:
 				raise ToolError(
 					f"Too many background jobs running ({len(self.running())}/{self.limit}). Cancel one you no longer "
 					"need with cancel_background_job, or start this call once a job has ended.")
+			lookup(call.name).reserve(call, ctx)   # here, not in the job: the job runs out of the batch
 			job_id = f"bg-{len(self.jobs) + 1}"
 			job = Job(job_id, call, recorded=RUNNING)
 			# Quiet, and out of any batch: the job outlives the turn that started it. Set before the job is
@@ -131,8 +132,10 @@ class Jobs:
 		return [item for item in new if _reads(item, ctx)]
 
 	def drain(self, ctx):
-		"""Pass on what the jobs produced since the last drain, then a record of each job whose status changed."""
+		"""Pass on what the jobs produced since the last drain, a record of each job whose status changed, and the
+		new permission requests of subagents."""
 		from secator.ai.tools.pipeline import _keep, as_dicts
+		from secator.ai.tools.subagent import subagent_requests
 		seen = len(ctx.results)
 		for job in list(self.jobs.values()):
 			new = job.items[job.drained:]
@@ -143,14 +146,26 @@ class Jobs:
 			if job.recorded != job.status:
 				job.recorded = job.status
 				yield job.record(result_context(job.call, ctx))
+		for subagent_id, request in subagent_requests(ctx):
+			if not request.shown:
+				request.shown = True
+				yield Ai(content=f"Permission request from subagent {subagent_id}: {request.prompt.question}",
+				         ai_type="note", _context=dict(ctx.context), extra_data={
+					         "subagent_id": subagent_id, "request_id": request.id,
+					         "command": request.prompt.command or request.prompt.value})
 		as_dicts(ctx.results, seen)
 
-	def wait(self, pause):
-		"""Wait until a job ends, unless one already ended that the model was not told about."""
-		while self.running() and not self._unannounced():
+	def wait(self, pause, wake=lambda: False):
+		"""Wait until a job ends, unless one already ended that the model was not told about, or ``wake()`` says so.
+
+		Returns whether a job ended.
+		"""
+		while self.running() and not self._unannounced() and not wake():
 			pause(1)
-		for job in self._unannounced():
+		ended = self._unannounced()
+		for job in ended:
 			job.announced = True
+		return bool(ended)
 
 	def close(self, ctx):
 		"""The run ends: its running jobs are cancelled, and what they produced is stored."""
@@ -176,13 +191,21 @@ class Jobs:
 			"query_workspace and {\"_context.tool_call_id\": \"<id>\"}. A job dispatched to a worker may still run: "
 			"check with list_runners or get_runner before you run it again.\n</lost_background_jobs>")
 
-	def status(self):
-		"""The block the model gets at the start of each turn about the jobs it has not read to their end."""
+	def status(self, requests=()):
+		"""The block the model gets at the start of each turn about the jobs it has not read to their end, and the
+		permission ``requests`` of its subagents that wait for an answer."""
 		jobs = [job for job in self.jobs.values() if not job.seen]
 		ended = [job.id for job in jobs if not job.running]
 		if not jobs:
 			return self.lost
 		block = "<background_jobs>\n" + "\n".join(job.line() for job in jobs) + "\n"
+		for subagent_id, request in requests:
+			prompt = request.prompt
+			shown = f" ({prompt.command})" if prompt.command and prompt.command != prompt.question else ""
+			block += f"PERMISSION REQUEST {request.id} from {subagent_id}, waiting: {prompt.question}{shown}\n"
+		if requests:
+			block += ("Answer each with message_subagent(subagent_id, request_id, decision='allow' or 'deny'): an allow "
+			          "asks the user.\n")
 		if ended:
 			block += (f"ENDED since you last read them: {', '.join(ended)}. Read them with check_background_jobs "
 			          "now, then tell the user in your message what each one found, with your analysis. Never let a "

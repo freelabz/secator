@@ -1,6 +1,7 @@
 """Front ends of the ai task: how a run asks its user, hears from them, and shows what it does."""
 import random
 import shutil
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -9,7 +10,7 @@ from typing import Any
 from rich.markup import escape
 
 from secator.ai.guardrails.approvals import prompt as permission_menu, rules_for
-from secator.ai.history import OUTPUT_TOKEN_RESERVATION, get_context_window
+from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, get_context_window
 from secator.ai.prompts import MODES, format_continue, normalize_mode
 from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, release_turn, save, session_choices,
@@ -86,6 +87,7 @@ class Frontend:
 	persistent = False     # the store is the conversation: read back at start, prompts are docs in it
 	local = False          # on the user's own machine: what the run writes there, the user can open
 	owns_display = False   # draws the items itself: the runner prints nothing
+	steer_prefix = STEER_PREFIX   # how a message it hears is put in the conversation
 	run = None
 
 	def on_session(self, run):
@@ -171,6 +173,77 @@ class Frontend:
 			return Answer("deny")
 		approve(self.run.permission_engine, prompt.ptype, prompt.value, broad=answer.text == "allow_all")
 		return Answer("allow")
+
+
+@dataclass
+class Request:
+	"""A permission a subagent needs, put to its parent: the prompt its user would have seen, then the answer."""
+	id: str
+	prompt: Prompt
+	answer: Any = None          # the parent's ``Answer``; None when it ended unanswered (a denial)
+	shown: bool = False         # the parent's front end showed it
+	done: threading.Event = field(default_factory=threading.Event, repr=False)
+	lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+	def resolve(self, answer):
+		"""Answer it, once; False when it already had its answer."""
+		with self.lock:
+			if self.done.is_set():
+				return False
+			self.answer = answer
+			self.done.set()
+			return True
+
+
+@dataclass
+class ParentChannel:
+	"""How a subagent hears from the parent that spawned it, in the parent's process. Only the parent writes to it."""
+	inbox: list = field(default_factory=list)      # the parent's messages, oldest first
+	read: int = 0                                  # how many of them the subagent read
+	ended: bool = False                            # the subagent's run is over: it reads no more
+	requests: list = field(default_factory=list)   # the subagent's permission requests, oldest first
+	lock: threading.Lock = field(default_factory=threading.Lock, repr=False)   # a message and the end, one at a time
+	# The parent's answer when it needs nobody: True (its rules allow it), False (nobody can approve it), None.
+	decide: Any = field(default=None, repr=False)
+
+
+class Subagent(Frontend):
+	"""A subagent: its parent's messages are read like a user's, its approvals are asked to its parent."""
+	steer_prefix = "[Message from your parent agent]: "
+
+	def __init__(self, channel):
+		self.channel = channel
+
+	def ask(self, prompt):
+		"""A permission goes to the parent: answered at once when that needs nobody, else the call waits for its
+		answer, and a stop denies it. Nothing else is asked."""
+		if prompt.kind != "permission":
+			yield from ()
+			return None
+		decided = self.channel.decide(prompt) if self.channel.decide else None
+		if decided is not None:  # the parent's rules allow it, or nobody can: as if it had not been asked
+			return self._granted(prompt, Answer("allow")) if decided else None
+		request = Request(f"r-{len(self.channel.requests) + 1}", prompt)
+		self.channel.requests.append(request)
+		shown = {"request_id": request.id, "command": prompt.command or prompt.value}
+		yield Ai(content=f"Asked the parent agent: {prompt.question}", ai_type="note", extra_data=shown)
+		while not request.done.wait(1):
+			if self.run.aborted():
+				request.resolve(None)
+		answer = None if self.run.aborted() else request.answer   # stopped meanwhile: nothing more starts
+		allowed = answer is not None and answer.text == "allow"
+		yield Ai(content=f"Parent {'approved' if allowed else 'denied'}: {prompt.question}", ai_type="note",
+		         extra_data=shown)
+		return None if answer is None else self._granted(prompt, answer)
+
+	def steers(self):
+		return [Steer(text) for text in self.channel.inbox[self.channel.read:]]
+
+	def consume(self, steer, message=None):
+		self.channel.read += 1
+		# Shown as read (the model's copy, in ``message``, keeps its placeholders), like a user's own prompt.
+		self.run.emit(Ai(content=self.run.encryptor.decrypt(steer.text), ai_type="steer", status="consumed",
+		                 message=message or {}, extra_data={"from": "parent"}))
 
 
 class Cli(Frontend):

@@ -391,14 +391,14 @@ class TestPrompts(unittest.TestCase):
 		actions = mode_actions("chat")
 		# Chat is strictly read-only: read (query), gather read-only context (fetch_url,
 		# web_search, list_runners), plan (update_plan), delegate a same-mode helper
-		# (subagent), stop. `change_mode` lets an AUTO-resolved chat turn self-escalate — it
+		# (subagent) and message it, stop. `change_mode` lets an AUTO-resolved chat turn self-escalate — it
 		# is withheld from a user-PINNED chat in build_tool_schemas (see
 		# test_ai_tools.test_change_mode_gated_by_pin), so read-only stays read-only. Nothing
 		# else here acts on the world or the data.
 		self.assertEqual(
 			set(actions),
 			{"query", "fetch_url", "web_search", "list_runners", "get_runner", "update_plan",
-			 "subagent", "check_background_jobs", "cancel_background_job", "change_mode", "stop"},
+			 "subagent", "message_subagent", "check_background_jobs", "cancel_background_job", "change_mode", "stop"},
 		)
 		for a in ["shell", "task", "workflow", "add_finding", "update_finding", "stop_runner",
 		          "mark_vuln_exploited", "mark_vuln_false_positive", "mark_vuln_exploit_failed"]:
