@@ -81,10 +81,10 @@ class TestIsHeavyRunner(unittest.TestCase):
 		with self._cfg(max_targets=3):
 			self.assertFalse(_is_heavy_runner('task', 'httpx', {}, 'http://127.0.0.1:8080'))
 
-	def test_subagent_runs_inline(self):
+	def test_subagent_is_dispatched(self):
 		with self._cfg(max_targets=1):
-			self.assertFalse(_is_heavy_runner('task', 'ai', {}, ['a', 'b', 'c']))
-			self.assertFalse(_is_heavy_runner('task', 'ai/example', {}, ['a', 'b', 'c']))
+			self.assertTrue(_is_heavy_runner('task', 'ai', {}, ['a']))
+			self.assertTrue(_is_heavy_runner('task', 'ai/example', {}, ['a']))
 
 	def test_duplicate_targets_counted_once(self):
 		with self._cfg(max_targets=1):

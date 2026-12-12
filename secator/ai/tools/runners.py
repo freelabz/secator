@@ -64,8 +64,8 @@ def _is_heavy_runner(runner_type, name, opts=None, targets=None):
 	from secator.runners._helpers import resolve_task_queue
 	if runner_type != "task":
 		return True
-	if resolves_to_ai_task(name):
-		return False
+	if resolves_to_ai_task(name):  # a subagent runs on its own worker: it hears from its parent through the store
+		return True
 	try:
 		cls = Task.get_task_class(name)
 	except Exception:

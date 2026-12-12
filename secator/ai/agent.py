@@ -4,7 +4,7 @@ from enum import Enum
 from typing import Any, Callable
 
 from secator.ai import interactivity
-from secator.ai.history import STEER_PREFIX, ChatHistory, cap_message, get_context_window
+from secator.ai.history import ChatHistory, cap_message, get_context_window
 from secator.ai.interactivity import Aborted, Prompt, UserInputTimeout, approve, format_llm_status
 from secator.ai.llm import call_llm
 from secator.ai.mode import detect_mode
@@ -15,7 +15,7 @@ from secator.ai.tools.base import USAGE_COUNTERS, ActionContext
 from secator.ai.tools.jobs import ENDED, Jobs
 from secator.ai.tools.pipeline import execute
 from secator.ai.tools.runners import stop_children
-from secator.ai.tools.subagent import blocked_handback
+from secator.ai.tools.subagent import blocked_handback, deny_pending, relay, subagent_requests
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, Warning
 from secator.utils import debug, format_token_count
@@ -161,8 +161,9 @@ class Agent:
 		"""End the run whatever ended it. Never yields: it also runs when the generator is closed."""
 		ctx = self.ctx
 		self.state = state if state in TERMINAL else State.ABORTED
-		steps = [lambda: [ctx.emit(item) for item in self._records()], lambda: ctx.jobs.close(ctx), self.frontend.save,
-		         self.frontend.park]
+		# A subagent's request nobody will answer any more is an unanswered denial.
+		steps = [lambda: [ctx.emit(item) for item in self._records()], lambda: ctx.jobs.close(ctx),
+		         lambda: deny_pending(ctx), self.frontend.save, self.frontend.park]
 		if self.state is State.ABORTED:  # what the run started does not outlive it
 			steps.insert(0, lambda: stop_children(ctx))
 		if ctx.isolated:
@@ -322,12 +323,13 @@ class Agent:
 		self.frontend.report()
 		return State.MODEL
 
-	def _steers(self, steers, prefix=STEER_PREFIX):
-		"""Add messages the user sent while the agent worked; whether there were any.
+	def _steers(self, steers, prefix=None):
+		"""Add messages the user (a subagent: its parent) sent while the agent worked; whether there were any.
 
 		The message is recorded on the steer itself: no other item carries it.
 		"""
 		ctx = self.ctx
+		prefix = self.frontend.steer_prefix if prefix is None else prefix
 		for steer in steers:
 			message = {"role": "user", "content": ctx.encryptor.encrypt(prefix + steer.text)}
 			ctx.history.messages.append(message)
@@ -433,7 +435,7 @@ class Agent:
 
 	def _with_jobs(self, messages):
 		"""The messages with the status of the background jobs at their end; never stored in the history."""
-		status = self.ctx.jobs.status()
+		status = self.ctx.jobs.status(subagent_requests(self.ctx))
 		if not status:
 			return messages
 		status, last = self.ctx.encryptor.encrypt(status), messages[-1]
@@ -663,9 +665,10 @@ class Agent:
 
 	def wait(self):
 		ctx = self.ctx
-		if not self.frontend.interactive:  # a job to report: one more turn
-			ctx.jobs.wait(self.pause)
-			ctx.history.add_user(ctx.encryptor.encrypt(ENDED))
+		if not self.frontend.interactive:  # a job to report, or a message to read: one more turn
+			# Its subagents' requests are answered while it waits (it has no user: none is left to the model).
+			if ctx.jobs.wait(self.pause, wake=lambda: bool(list(relay(ctx))) or bool(self.frontend.steers())):
+				ctx.history.add_user(ctx.encryptor.encrypt(ENDED))
 			return State.PREPARE
 		stop = ctx.stop
 		prompt = Prompt("stopped", ctx.question or "What's next?") if stop is None else Prompt(

@@ -9,7 +9,7 @@ from typing import Any
 from rich.markup import escape
 
 from secator.ai.guardrails.approvals import prompt as permission_menu, rules_for
-from secator.ai.history import OUTPUT_TOKEN_RESERVATION, get_context_window
+from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, get_context_window
 from secator.ai.prompts import MODES, format_continue, normalize_mode
 from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, release_turn, save, session_choices,
@@ -86,6 +86,7 @@ class Frontend:
 	persistent = False     # the store is the conversation: read back at start, prompts are docs in it
 	local = False          # on the user's own machine: what the run writes there, the user can open
 	owns_display = False   # draws the items itself: the runner prints nothing
+	steer_prefix = STEER_PREFIX   # how a message it hears is put in the conversation
 	run = None
 
 	def on_session(self, run):
@@ -426,6 +427,56 @@ class Remote(Frontend):
 		"""Stamp this run's prompts that are still pending: answerable, but no run is waiting."""
 		for prompt_uuid in sorted(self._raised):  # one update per prompt: some drivers update one doc per call
 			self._update({"status": "pending", "extra_data.prompt_uuid": prompt_uuid}, {"extra_data.run_ended": True})
+
+
+class Subagent(Frontend):
+	"""A subagent, wherever it runs: its parent's messages are ``steer`` docs of its session in the store, read
+	like a remote client's (``extra_data.from: parent``); its approvals are ``permission`` docs its parent answers."""
+	steer_prefix = "[Message from your parent agent]: "
+	poll_interval = 5   # seconds between two reads of the store
+	# The store reads and writes of a remote client, on this run's session.
+	_query, _search, _update, consume = Remote._query, Remote._search, Remote._update, Remote.consume
+
+	def __init__(self, timeout=600):
+		self.timeout = timeout
+		self._read, self._polled, self._pending = set(), None, []
+
+	def ask(self, prompt):
+		"""A permission goes to a parent that has a user: a pending doc of this session (``extra_data.to: parent``)
+		the parent answers in the store. The call waits for it; a stop or the timeout is an unanswered denial. A
+		parent without a user could only deny: nothing is asked, as nothing else is."""
+		if prompt.kind != "permission" or not self.run.context.get("ai_parent_interactive"):
+			yield from ()
+			return None
+		request = f"r-{prompt.uuid[:8]}"
+		yield Ai(content=prompt.question, ai_type="permission", status="pending", _timestamp=time.time(), extra_data={
+			"permission_type": prompt.ptype, "value": prompt.value, "command": prompt.command,
+			"prompt_uuid": prompt.uuid, "request_id": request, "to": "parent"})
+		match, docs = {"ai_type": "permission", "extra_data.prompt_uuid": prompt.uuid}, []
+		deadline = time.monotonic() + self.timeout
+		try:
+			while not docs and time.monotonic() < deadline:
+				docs = self._search(status="answered", **match)
+				if not docs:
+					pause(max(self.poll_interval, 0.05), self.run.aborted)
+		finally:  # stopped or timed out: nobody waits on it any more
+			if not docs:
+				self._update({"status": "pending", **match}, {"status": "timed_out"})
+		answer = docs[-1].get("answer") if docs else None
+		yield Ai(content=f"Parent {'approved' if answer == 'allow' else 'denied'}: {prompt.question}", ai_type="note",
+		         extra_data={"request_id": request})
+		return self._granted(prompt, Answer(answer)) if answer else None
+
+	def on_session(self, run):
+		self.run, self.engine = run, run.get_query_engine()
+
+	def steers(self):
+		now = time.monotonic()
+		if self._polled is None or now - self._polled >= self.poll_interval:
+			self._polled = now
+			docs = self._search(ai_type="steer", status="pending", **{"extra_data.from": "parent"})
+			self._pending = [Steer(d["content"], d["_uuid"]) for d in docs if d.get("_uuid") and d.get("content")]
+		return [steer for steer in self._pending if steer.uuid not in self._read]
 
 
 def _format_token_breakdown(token_count, ctx_window, by_role):

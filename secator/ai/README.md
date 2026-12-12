@@ -15,7 +15,7 @@ it yields; the runner stores and prints items like those of any other task.
 | `history.py` | The messages, the copy sent to the model (trim, call / result pairing), compaction |
 | `session.py` | What a run saves, and `load()`: what it starts or resumes from |
 | `compat.py` | Reading sessions stored by earlier versions |
-| `interactivity.py` | The front ends: `Cli`, `Tui`, `Remote`, and `Frontend` itself when nobody answers |
+| `interactivity.py` | The front ends: `Cli`, `Tui`, `Remote`, `Subagent`, and `Frontend` itself when nobody answers |
 | `mode.py` | Which mode a user message asks for, which tools a mode offers |
 | `prompts.py` | Modes, system prompt, tool-result formatting |
 | `encryption.py` | Placeholders for sensitive values |
@@ -144,6 +144,29 @@ context built by hand) runs every call in the foreground.
   stops at its next item. `finish()` cancels what still runs, gives the threads a few seconds,
   and stores what they produced: a stop, a spent budget, a revoke and an error end the jobs
   the same way. A stopped child ends `REVOKED`; an in-process subagent stops at its next step.
+- **Messages to a subagent.** A subagent runs on its own worker like any heavy child (in process
+  only when there is no worker), so its parent reaches it through the store, on every driver. It has
+  an id `sa-<first 8 hex of its session id>`, shown in its job's records. `message_subagent` yields a
+  pending `steer` doc of the subagent's session with `extra_data.from: parent`, stored by the
+  parent's drivers. The child's `Subagent` front end reads those docs like a remote client reads a
+  user's steers (every `poll_interval` seconds), adds them at its next PREPARE or SETTLE as
+  `[Message from your parent agent]: ...`, and marks them `consumed`; a child waiting on its own
+  jobs wakes for one. A message to a finished subagent is refused; the ones it never read are marked
+  `unread` and counted in its handback. Only the parent's run writes `from: parent`: a store client
+  that lets users add steers must not let them set it.
+- **Permission requests of a subagent.** An approval a subagent's guardrails ask for is a pending
+  `permission` doc of its session with `extra_data.to: parent` (`Subagent.ask`); its call waits
+  for the answer in the store, and a stop or the timeout is an unanswered denial (it counts toward
+  `subagent_max_unapproved`). The parent reads them (`relay`, from `Jobs.drain` and while it waits on
+  its jobs) and answers at once what needs nobody: approved when its own engine allows that exact
+  value, denied when it has no user. Otherwise it shows `Permission request from subagent sa-…` and
+  lists it in `<background_jobs>`; the model answers with `message_subagent(subagent_id, request_id,
+  decision)`. **A deny needs nobody; an allow is written only when the parent's engine allows that
+  exact value, or when the parent's user approves it in a normal approval prompt of the parent**
+  (its front end's `ask`; the grant goes to the parent's engine). The value is always the one of the
+  stored request, never a tool argument. When the parent ends, the requests still waiting are
+  unanswered denials. Only the parent's run answers `to: parent` requests: a store client that lets
+  users answer prompts must not let them answer these.
 - **Lost jobs.** A job whose last stored record is `running` was never seen to end (its
   process died). The next run of the session stores it as `lost` and tells the model once,
   with the call id that finds what it stored.
