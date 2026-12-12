@@ -112,6 +112,8 @@ class _MarkVuln(BaseTool):
 		vuln = _lookup_finding(ctx, uuid)
 		if not vuln or vuln.get("_type") != "vulnerability":
 			raise ToolError(_NO_VULN.format(uuid))
+		# The status before the call, so readers of the action can show the change; `finding` is the doc after it.
+		previous_status = "FALSE_POSITIVE" if vuln.get("is_false_positive") else vuln.get("status") or ""
 		reason = str(call.get("reason") or "").strip() if self.reason_key else ""
 		verdict = "partial" if self.verdict == "failed" and str(call.get("verdict")).strip().lower() == "partial" \
 			else self.verdict
@@ -161,7 +163,8 @@ class _MarkVuln(BaseTool):
 		content = self.message.format(label=(updated or vuln).get("name") or uuid, verdict=verdict,
 		                              reason=f" ({reason})." if reason else ".")
 		yield Ai(content=content, ai_type=self.name, extra_data={
-			**({"finding": updated} if updated else {}), **({"attempt": attempt.toDict()} if attempt else {})})
+			**({"finding": updated} if updated else {}), **({"attempt": attempt.toDict()} if attempt else {}),
+			"previous_status": previous_status})
 
 
 class MarkVulnExploited(_MarkVuln):
