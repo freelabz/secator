@@ -22,12 +22,6 @@
     "stored": "yes"
    },
    {
-    "_type": "info",
-    "context": "",
-    "message": "Using model: gpt-4o-mini, mode: scan",
-    "stored": "no"
-   },
-   {
     "_type": "ai",
     "ai_type": "response",
     "content": "",
@@ -171,7 +165,7 @@
    {
     "_type": "info",
     "context": "",
-    "message": "Resumed session from DB (3 messages), model: gpt-4o-mini, mode: scan",
+    "message": "Resumed session (3 messages)",
     "stored": "no"
    },
    {

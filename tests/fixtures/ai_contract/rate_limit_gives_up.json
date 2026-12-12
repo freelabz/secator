@@ -22,12 +22,6 @@
     "stored": "yes"
    },
    {
-    "_type": "info",
-    "context": "",
-    "message": "Using model: gpt-4o-mini, mode: scan",
-    "stored": "no"
-   },
-   {
     "_type": "warning",
     "context": "",
     "message": "Rate limit exceeded (attempt 1/4) - retrying in 15s",

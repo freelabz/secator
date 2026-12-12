@@ -609,8 +609,8 @@ class TestResume:
 class TestPrepare:
 
 	@pytest.mark.parametrize('resumed, banner', [
-		(False, f'Using model: {MODEL}, mode: chat'),
-		(True, f'Resumed session from DB (2 messages), model: {MODEL}, mode: chat'),
+		(False, None),
+		(True, 'Resumed session (2 messages)'),
 	])
 	def test_banner_once_then_one_iteration_towards_the_model(self, tmp_path, resumed, banner):
 		frontend = Script()
@@ -618,7 +618,7 @@ class TestPrepare:
 		agent = started(run)
 		run.history.add_user('hi')
 		items, state = step(agent, State.PREPARE)
-		assert (state, notices(items), run.budget.used) == (State.MODEL, [('Info', banner)], 1)
+		assert (state, notices(items), run.budget.used) == (State.MODEL, [('Info', banner)] if banner else [], 1)
 		assert frontend.heard('report') == [('report',)]
 		items, state = step(agent, State.PREPARE)
 		assert (state, items, run.budget.used) == (State.MODEL, [], 2)
@@ -1528,7 +1528,7 @@ class TestDriver:
 		items = list(agent.run())
 		assert agent.state is State.DONE
 		assert [type(i).__name__ if not isinstance(i, Ai) else i.ai_type for i in items] == [
-			'prompt', 'Info', 'response', 'response', 'stopped']
+			'prompt', 'response', 'response', 'stopped']
 		assert [i.extra_data['iteration'] for i in items if isinstance(i, Ai) and i.ai_type == 'response'] == [1, 2]
 		assert [m['role'] for m in llm.calls[1].messages] == ['system', 'user', 'assistant', 'tool', 'user']
 		assert run.context['ai_tokens'] == 2 * USAGE['tokens']
@@ -1592,7 +1592,7 @@ class TestDriver:
 		agent = Agent(run)
 		items = list(agent.run())
 		assert agent.state is State[state]
-		assert notices(items)[1:] == yielded and notices(frontend.said) == said
+		assert notices(items) == yielded and notices(frontend.said) == said
 		assert frontend.heard('park') == [('park',)]
 		assert markers(run) == [('completed' if marked else 'aborted', 'd1')]
 
@@ -1624,7 +1624,6 @@ class TestDriver:
 		agent = Agent(run)
 		gen = agent.run()
 		assert next(gen).ai_type == 'prompt'
-		assert isinstance(next(gen), Info)
 		gen.close()
 		assert (agent.state, frontend.heard('park'), markers(run)) == (State.ABORTED, [('park',)], [('aborted', 'd1')])
 
