@@ -145,12 +145,17 @@ class Jobs:
 				yield job.record(result_context(job.call, ctx))
 		as_dicts(ctx.results, seen)
 
-	def wait(self, pause):
-		"""Wait until a job ends, unless one already ended that the model was not told about."""
-		while self.running() and not self._unannounced():
+	def wait(self, pause, wake=lambda: False):
+		"""Wait until a job ends, unless one already ended that the model was not told about, or ``wake()`` says so.
+
+		Returns whether a job ended.
+		"""
+		while self.running() and not self._unannounced() and not wake():
 			pause(1)
-		for job in self._unannounced():
+		ended = self._unannounced()
+		for job in ended:
 			job.announced = True
+		return bool(ended)
 
 	def close(self, ctx):
 		"""The run ends: its running jobs are cancelled, and what they produced is stored."""

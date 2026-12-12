@@ -46,7 +46,7 @@ class TestToolSchemas(unittest.TestCase):
 		# `stop` is NOT in TOOL_SCHEMAS — it is injected per-backend via get_extra_tools.
 		expected = {"run_task", "run_workflow", "run_shell", "query_workspace",
 		            "fetch_url", "update_plan", "web_search", "list_runners",
-		            "run_subagent", "add_finding", "mark_vuln_exploited", "mark_vuln_false_positive",
+		            "run_subagent", "message_subagent", "add_finding", "mark_vuln_exploited", "mark_vuln_false_positive",
 		            "mark_vuln_fixed", "mark_vuln_exploit_failed", "update_finding", "add_note", "change_mode",
 		            "get_runner", "stop_runner", "check_background_jobs", "cancel_background_job",
 		            "mark_vuln_exploit_in_progress"}

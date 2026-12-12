@@ -234,7 +234,8 @@ def runner_card(child, targets, call, runner_id, context, **extra):
 	"""The item that shows a child runner starting."""
 	return Ai(content=child.name, ai_type=child.runner_type, _context=context, extra_data={
 		"targets": targets,
-		"opts": {k: v for k, v in child.opts.items() if k not in ("api_key", "api_base", "pii_map")},
+		"opts": {k: v for k, v in child.opts.items()
+		         if k not in ("api_key", "api_base", "pii_map", "parent_channel", "sync")},
 		"runner_id": runner_id,
 		"runner_type": child.runner_type,
 		"description": call.description,
