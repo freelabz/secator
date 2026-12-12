@@ -285,7 +285,7 @@ class Agent:
 			selection = load_prompt("modes/_selection.md")
 
 			def classify(text):
-				with self.frontend.status("[bold orange3]Detecting intent...[/]"):
+				with self.frontend.status("[bold orange3]Detecting intent...[/]", "Detecting intent"):
 					return self._side(f"{selection}\n{ctx.encryptor.encrypt(text)}", ctx.intent_model, "intent detection")
 
 			ctx.mode, notice = detect_mode(text, ctx.mode, classify)
@@ -362,7 +362,7 @@ class Agent:
 		if not force and old < ctx.compact_failed * RECOMPACT_GROWTH:  # each attempt is a billed model call
 			return
 		status = f"[bold orange3]Compacting chat history...[/] [gray42] • {format_token_count(old, icon='arrow_up')}[/]"
-		with self.frontend.status(status):
+		with self.frontend.status(status, "Compacting the conversation"):
 			summary, kept, error = history.compact(
 				model, lambda prompt: self._side(prompt, model, "compaction"), force=force, window=ctx.window)
 		ctx.compact_failed = old if error else 0
@@ -424,7 +424,7 @@ class Agent:
 		by_role = ctx.history.count_tokens_by_role(model)
 		status = format_llm_status(
 			by_role["total"], get_context_window(model), by_role, model=model, fallback=bool(ctx.model_override))
-		with self.frontend.status(status):
+		with self.frontend.status(status, "Thinking"):
 			reply = call_llm(
 				messages, model, ctx.temperature, ctx.api_base, ctx.api_key, tools=ctx.schemas, wait=self.pause,
 				notify=self.frontend.say)
