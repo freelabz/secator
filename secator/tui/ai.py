@@ -62,6 +62,7 @@ _NOTICES = {
 	"mode_changed": ("[dim]↻ Switched to [b]{}[/] mode[/]", "note"),
 	"model_changed": ("[dim]↻ Model → [b]{}[/] for this turn[/]", "note"),
 	"note": ("[dim]{}[/]", "note"),
+	"wake": ("[dim]⏰ Woken: {}[/]", "note"),
 	"chat_compacted": ("[dim]{}[/]", "note"),
 }
 

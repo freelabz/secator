@@ -519,6 +519,12 @@ class AiAddon(StrictModel):
 	request_timeout: int = Field(default=300, ge=1)
 	# Background jobs (background tool calls and subagents) running at once. Jobs have no timeout of their own.
 	background_max_jobs: int = Field(default=3, ge=1)
+	# A run waiting for its user gives the model a turn when background jobs end ("wake"). Jobs that end within
+	# `background_wake_debounce` seconds of the first make one turn; at most `background_max_wakes` wakes per user
+	# message. A run with nobody to answer always gets a turn once its jobs end.
+	background_wake: bool = True
+	background_wake_debounce: int = Field(default=10, ge=0)
+	background_max_wakes: int = Field(default=5, ge=0)
 	# Times a reply with text but no tool call is sent back once to the model ("make the tool
 	# calls you announced, or call `stop`") before it ends the turn. Some models announce work
 	# in text and stop there. Each nudge is one more LLM call, also after a real final answer.
