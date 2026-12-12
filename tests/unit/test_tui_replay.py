@@ -232,3 +232,72 @@ def test_replayed_subagent_call_shows_its_objective():
 	                                       "description": "Check login"}, "done")
 	assert panel.rname == "Check login"
 	assert panel._args.get("objective") == "Check the login form"
+
+
+async def _replay_events_and_stop_body():
+	from secator.output_types import Error, Warning
+	from secator.tui.widgets import LevelLine
+
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		msgs = [
+			{"role": "system", "content": "sys"},
+			{"role": "user", "content": "scan [HOST:0123456789ab]"},
+			{"role": "assistant", "content": "", "tool_calls": [
+				_tc("c1", "fetch_url", {"url": "http://example.com"})]},
+			{"role": "tool", "tool_call_id": "c1", "content": "page"},
+			{"role": "user", "content": format_continue(1, 101, CONTINUE)},
+			{"role": "assistant", "content": "", "tool_calls": [
+				_tc("c2", "stop", {"reason": "Done with **[HOST:0123456789ab]**.", "choices": ["Go on"]})]},
+		]
+		events = [  # as saved: the number of messages before each one, the item's own fields
+			{"at": 2, **Warning(message="LLM call failed (attempt 1/3): boom. Retrying in 2s...").toDict()},
+			{"at": 3, **Error(message="Action failed", traceback="Traceback ...").toDict()},
+			{"at": 9, **Warning(message="after a history that got shorter").toDict()},
+		]
+		base = len(app._convo().children)
+		await app._replay_history(msgs, decrypt=lambda t: t.replace("[HOST:0123456789ab]", "real.example.com"),
+		                          events=events)
+		await pilot.pause(0.05)
+		rendered = []
+		for w in list(app._convo().children)[base:]:
+			if isinstance(w, ToolCallPanel):
+				rendered.append(("tool", w.tool_name))
+			elif isinstance(w, LevelLine):
+				rendered.append(("level", w.has_class("err"), str(w.render())))
+			else:
+				rendered.append((sorted(w.classes)[0], str(w.render())))
+		assert [r[0] for r in rendered] == ["user", "level", "tool", "level", "ai", "level"], rendered
+		assert "LLM call failed (attempt 1/3)" in rendered[1][2] and not rendered[1][1]
+		assert "Action failed" in rendered[3][2] and rendered[3][1]
+		# the reason a `stop` call ended the turn is the turn's last message, as live; never a card
+		assert rendered[4][1].startswith("Done with real.example.com")
+		assert "after a history" in rendered[5][2]
+
+
+def test_replay_shows_the_runs_notices_and_the_stop_reason_in_place():
+	asyncio.run(_replay_events_and_stop_body())
+
+
+async def _replay_rejected_stop_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		rejection = json.dumps({"error": "Tool call 'c1' rejected: unknown sensitive-data placeholder(s) [HOST:0000]."})
+		msgs = [
+			{"role": "user", "content": "scan it"},
+			{"role": "assistant", "content": "", "tool_calls": [_tc("c1", "stop", {"reason": "Done [HOST:000000000000]"})]},
+			{"role": "tool", "tool_call_id": "c1", "content": rejection},
+		]
+		base = len(app._convo().children)
+		await app._replay_history(msgs)
+		await pilot.pause(0.05)
+		# a rejected `stop` never ended the turn: it stays a card, its error visible, not a reply
+		panels = [w for w in list(app._convo().children)[base:] if isinstance(w, ToolCallPanel)]
+		assert [p.tool_name for p in panels] == ["stop"]
+		assert not [w for w in list(app._convo().children)[base:] if w.has_class("ai")]
+
+
+def test_replay_keeps_a_rejected_stop_as_its_card():
+	asyncio.run(_replay_rejected_stop_body())

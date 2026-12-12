@@ -32,6 +32,23 @@ from secator.tui.widgets import (
 	RunnerPanel, RunningStrip, SelectableStatic, SlashCommand, slash_command_help, slash_help)
 
 
+def _level_line(item, d, own):
+	"""An info/warning/error as one compact line; an error's traceback folds under it (click / Enter)."""
+	t = d.get("_type")
+	tb, tb_title = (str(d.get("traceback") or ""), str(d.get("traceback_title") or "")) if t == "error" else ("", "")
+	return LevelLine(message_text(item, d, show_source=not own), tb, tb_title,
+	                 classes=("err" if t == "error" else "ai") if own else "out-line")
+
+
+def _rejected(result):
+	"""Whether a tool result is the error of a call rejected before it ran (a bare ``{"error": ...}`` object)."""
+	try:
+		data = json.loads(result) if isinstance(result, str) else None
+	except ValueError:
+		return False
+	return isinstance(data, dict) and bool(data.get("error"))
+
+
 class TUIApp(App):
 	# No window chrome: transparent backgrounds so the user's terminal shows through,
 	# no outer box, and the input has no side borders — just a top rule to separate it.
@@ -1084,10 +1101,7 @@ class TUIApp(App):
 		if t in ("info", "warning", "error"):
 			src = d.get("_source") or ""
 			own = bool(src) and src == self._parent_source
-			# one compact level line; an error's traceback folds under it (click / Enter)
-			tb, tb_title = (str(d.get("traceback") or ""), str(d.get("traceback_title") or "")) if t == "error" else ("", "")
-			renderable = LevelLine(message_text(item, d, show_source=not own), tb, tb_title,
-			                       classes=("err" if t == "error" else "ai") if own else "out-line")
+			renderable = _level_line(item, d, own)
 			# The parent (ai) task's OWN note/error must show in the conversation — checked
 			# FIRST, before any container/sink route. No card ever renders with the parent's
 			# source, so routing it to a sink (e.g. a query panel, which _sink_for_source
@@ -1431,17 +1445,20 @@ class TUIApp(App):
 		convo.mount(Static(Text.from_markup(f"[bold cyan]›[/] {escape(text)}"), classes="user"))
 		convo.scroll_end(animate=False)
 
-	def tui_replay_history(self, messages, decrypt=None) -> None:
+	def tui_replay_history(self, messages, decrypt=None, events=()) -> None:
 		"""Render a restored conversation into the convo view on resume (thread-safe).
-		``decrypt`` (optional) maps sensitive-data placeholders back for display, as live."""
-		self.call_from_thread(self._replay_history, messages or [], decrypt)
+		``decrypt`` (optional) maps sensitive-data placeholders back for display, as live.
+		``events`` are the notices the run showed, each at its place in ``messages``."""
+		self.call_from_thread(self._replay_history, messages or [], decrypt, events)
 
-	async def _replay_history(self, messages, decrypt=None) -> None:
+	async def _replay_history(self, messages, decrypt=None, events=()) -> None:
 		"""Replay prior turns so the user sees where they left off, rendered like the live
 		view: user prompts as bubbles, assistant text as Markdown, each tool call as a
-		collapsible card holding its arguments and its result (linked by tool_call id).
-		Messages the loop injects under the ``user`` role (per-iteration instructions) are
-		hidden, as they are live; the model-facing history itself is left untouched."""
+		collapsible card holding its arguments and its result (linked by tool_call id), the
+		reason a `stop` call ended the turn as Markdown, and the run's notices (retries,
+		warnings, errors) where they were shown. Messages the loop injects under the ``user``
+		role (per-iteration instructions) are hidden, as they are live; the model-facing
+		history itself is left untouched."""
 		from secator.ai.history import classify_user_message
 		from secator.tui.render import markdown_text
 		from secator.tui.widgets import ToolCallPanel
@@ -1459,7 +1476,10 @@ class TUIApp(App):
 			if isinstance(m, dict) and m.get("role") == "tool" and m.get("tool_call_id"):
 				results[m["tool_call_id"]] = m.get("content")
 		convo = self._convo()
-		for m in messages:
+		events = sorted(events, key=lambda e: e.get("at") or 0)
+		for i, m in enumerate([*messages, None]):
+			while events and (m is None or (events[0].get("at") or 0) <= i):
+				await convo.mount(_level_line(events[0], events.pop(0), own=True))
 			if not isinstance(m, dict):
 				continue
 			role, content = m.get("role"), (m.get("content") or "")
@@ -1487,12 +1507,18 @@ class TUIApp(App):
 							args = json.loads(args)
 						except ValueError:
 							args = {"arguments": args}
+					result = results.get(tc.get("id")) if isinstance(tc, dict) else None
+					# shown live as the end of the turn, not a card; a rejected call keeps its card and its error
+					if name == "stop" and isinstance(args, dict) and not _rejected(result):
+						reason = str(args.get("reason") or "").strip()
+						if reason:
+							await convo.mount(SelectableStatic(markdown_text(show(reason)), classes="ai"))
+						continue
 					if decrypt and isinstance(args, dict):
 						try:
 							args = json.loads(show(json.dumps(args)))
 						except ValueError:
 							pass
-					result = results.get(tc.get("id")) if isinstance(tc, dict) else None
 					if isinstance(result, str):
 						result = show(result)
 					await convo.mount(ToolCallPanel(str(name), args, result))

@@ -150,9 +150,14 @@ class AITUI(TUIApp):
 		# never reaches the feed: after the run, its errors missing from this set are rendered.
 		self._fed_uuids: set = set()
 		self._started_runners: list = []   # runners this app drives: quitting finalizes the unfinished ones
+		self._save_session = None      # saves the conversation where a resume reads it: once more on quit
 		self._model_source = None      # callable returning {"messages": [...], "encrypted": bool}
 		self._model_view_on = False
 		self._mv_sigs: list = []       # signature of each history message rendered, for incremental refresh
+
+	def tui_set_saver(self, save) -> None:
+		"""Register the callable that saves the session (any thread)."""
+		self._save_session = save
 
 	# ---- model view: a read-only display of the history as the model receives it ----
 	def tui_set_model_source(self, source) -> None:
@@ -655,6 +660,12 @@ def run_ai_tui(runner_cls, config, inputs, opts, hooks, context):
 		app.run()
 	finally:
 		set_tui(None)
+		# The run saves at every step; what it showed since (a message being answered, a retry notice) is saved now.
+		if app._save_session is not None:
+			try:
+				app._save_session()
+			except Exception:  # noqa: BLE001 - quitting must never crash; the last step's save stays
+				pass
 		# Quitting while the runner is still going abandons its thread: finalize every unfinished
 		# runner (latest first, the outer wrapper last) so the drivers record a final status.
 		runners = list(reversed(app._started_runners))
