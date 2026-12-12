@@ -123,7 +123,8 @@ class RunSubagent(BaseTool):
 		"description": (
 			"Spawn an autonomous AI subagent with a fresh context window that works the objective "
 			"non-interactively, on the same model as you, and hands back a summary — the ONLY way to spawn a subagent (do NOT "
-			"use run_task with name='ai'). Use it to parallelize or offload a focused sub-task.\n"
+			"use run_task with name='ai'). Use it ONLY to offload a big multi-step piece of work; a single query, "
+			"lookup, check or short command you do yourself.\n"
 			"Mode: in an AUTO or scan session you MAY set `mode` to pick the subagent's mode "
 			"(e.g. hand a confirmed vuln to an `exploit` subagent). In a user-PINNED read-only `chat` "
 			"session the subagent is forced to `chat`; do NOT set a different `mode` there.\n"
@@ -156,7 +157,7 @@ class RunSubagent(BaseTool):
 					"enum": ["chat", "scan", "exploit"],
 					"description": "Optional mode for the subagent (chat/scan/exploit). Honored only in an "
 					               "auto or scan session; ignored/forced to chat in a pinned chat session. "
-					               "Omit to inherit the current mode."
+					               "Omit to inherit the current mode (scan in an auto session now in chat)."
 				}
 			},
 			"required": ["objective", "targets", "description"]
@@ -171,9 +172,11 @@ class RunSubagent(BaseTool):
 			raise ToolError(
 				"A subagent cannot be spawned in a different mode than the current 'chat' mode. "
 				"Ask the user to change the current mode to 'auto' so the subagent can pick its mode.")
+		# Unpinned, a read-only chat is only where the parent is now: a child sent to do work can act.
+		inherited = ctx.mode if ctx.mode and (ctx.mode != "chat" or not ctx.mode_is_auto) else "scan"
 		# Its session, and the id the model names it by, are known before it starts: its job's records show it.
 		session = str(uuid.uuid4())
-		call.state = {"mode": "chat" if pinned_chat else mode or ctx.mode or "chat", "granted": [], "session": session,
+		call.state = {"mode": "chat" if pinned_chat else mode or inherited, "granted": [], "session": session,
 		              "id": f"sa-{session[:8]}"}
 		if ctx.dangerous or call.verdict is None:
 			return None

@@ -178,6 +178,7 @@ class TestSubagentPolicy:
 		('chat', False, None, 'chat'),      # a chat the user pinned stays read-only
 		('chat', True, 'exploit', 'exploit'),
 		('scan', False, None, 'scan'),      # inherited when not given
+		('chat', True, None, 'scan'),       # unpinned, a chat is not passed on: the child is sent to work
 	])
 	def test_mode_of_a_subagent(self, mode, auto, asked, settled):
 		ctx = ActionContext(targets=['x'], model='m', mode=mode, mode_is_auto=auto, budget=Budget())
