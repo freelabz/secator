@@ -118,6 +118,30 @@ def classify_user_message(content) -> Tuple[str, str]:
 	return "user", text.removeprefix(STEER_PREFIX)
 
 
+def tokens_by_category(messages, model: str) -> Dict[str, int]:
+	"""Tokens of ``messages`` per kind of content: the per-message counts of ``count_tokens`` (counted again
+	with the same tokenizer when missing), the assistant turns split into their text and their tool calls."""
+	import litellm
+	out = {}
+	for msg in messages:
+		count = msg.get("_token_count")
+		if count is None or msg.get("_token_model") != model:
+			count = litellm.token_counter(model=model, messages=[msg])
+		role = msg.get("role")
+		if role == "user":
+			kind = {"internal": "loop instructions", "summary": "summary"}.get(
+				classify_user_message(msg.get("content"))[0], "user messages")
+		elif role == "assistant" and msg.get("tool_calls"):
+			calls = min(count, litellm.token_counter(model=model, text=json.dumps(msg["tool_calls"])))
+			out["tool calls"] = out.get("tool calls", 0) + calls
+			count, kind = count - calls, "assistant messages"
+		else:
+			kind = {"system": "system prompt", "assistant": "assistant messages", "tool": "tool results"}.get(
+				role, role or "other")
+		out[kind] = out.get(kind, 0) + count
+	return out
+
+
 def get_context_window(model: str) -> int:
 	"""The model's context window in tokens, from litellm, else ``addons.ai.context_window``."""
 	import litellm
