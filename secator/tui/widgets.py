@@ -695,9 +695,10 @@ def _tool_result_text(result) -> "tuple[str, bool, int | None]":
 class ToolCallPanel(RunnerPanel):
 	"""A tool call replayed from saved history (resume): a finished, collapsible card like the
 	live runner cards, whose box shows the call's arguments and its result (linked by the
-	tool_call id). Built from the history alone, so it works for any saved session."""
+	tool_call id). Built from the history alone, so it works for any saved session. A ``plain``
+	result is shown as is: a tool's own display text, never read as a result envelope."""
 
-	def __init__(self, name: str, args=None, result=None):
+	def __init__(self, name: str, args=None, result=None, plain=False):
 		args = args if isinstance(args, dict) else {}
 		kind = _TOOL_KINDS.get(name, "tool")
 		desc = str(args.get("description") or "")
@@ -711,7 +712,7 @@ class ToolCallPanel(RunnerPanel):
 			config_name = str(args.get("name") or "") or None
 		else:
 			config_name = name
-		text, failed, count = _tool_result_text(result)
+		text, failed, count = (str(result or ""), False, None) if plain else _tool_result_text(result)
 		super().__init__(kind, desc or name, command=command, config_name=config_name,
 		                 result_count=count if kind == "query" else None)
 		self.tool_name = name
