@@ -8,7 +8,8 @@ from secator.ai.history import STEER_PREFIX, ChatHistory, cap_message, get_conte
 from secator.ai.interactivity import Aborted, Prompt, UserInputTimeout, approve, format_llm_status
 from secator.ai.llm import call_llm
 from secator.ai.mode import detect_mode
-from secator.ai.prompts import MODES, format_continue, get_mode_config, load_prompt, normalize_mode, system_prompt
+from secator.ai.prompts import (
+	MODES, first_message, format_continue, get_mode_config, load_prompt, normalize_mode, system_prompt)
 from secator.ai.session import DISMISS_ANSWER, list_sessions, pii_map_update
 from secator.ai.tools import build_tool_schemas
 from secator.ai.tools.base import USAGE_COUNTERS, ActionContext
@@ -97,6 +98,7 @@ class Run(ActionContext):
 	budget: Budget = field(default_factory=Budget)
 	jobs: Jobs = field(default_factory=Jobs)
 	prompt: str = ""              # the last message of the user
+	extra_context: Any = ""       # added to the first message: text, or a dict written as JSON
 	session_name: str = ""
 	resume: bool = False          # start from a saved local session the user picks
 	intent_model: str = ""
@@ -210,7 +212,11 @@ class Agent:
 			ctx.context["subagent"] = ctx.session_name
 		self._follow(ctx.prompt if new else "")
 		if new:
-			yield self._user_turn(ctx.prompt, content=ctx.encryptor.decrypt(ctx.prompt))
+			# The targets (and any extra context) are added to the OPENING message of a
+			# conversation only, so the model has them from the start; later turns in a
+			# resumed session already carry them and are left as the user wrote them.
+			text = first_message(ctx.prompt, ctx.targets, ctx.extra_context) if not session.found else ctx.prompt
+			yield self._user_turn(text, content=ctx.encryptor.decrypt(text))
 		last = ctx.history.messages[-1]
 		# A run started without a message after a turn that ended has nothing to answer: the user is waited for.
 		idle = not new and not session.answer and last["role"] == "assistant" and not last.get("tool_calls")

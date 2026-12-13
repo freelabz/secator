@@ -590,6 +590,21 @@ def system_prompt(ctx, mode):
 		subagent_permissions=permissions)
 
 
+def first_message(prompt, targets=None, extra_context=None) -> str:
+	"""The first user message of a run: its prompt, then its targets unless the prompt names them all, then the
+	extra context (a dict is written as JSON). The targets are otherwise only defaults of the tool calls."""
+	parts = [prompt] if prompt else []
+	missing = [str(t) for t in targets or [] if t and str(t) not in (prompt or "")]
+	if missing:
+		parts.append("Targets:\n" + "\n".join(f"- {t}" for t in missing))
+	if isinstance(extra_context, (dict, list)):
+		extra_context = json.dumps(extra_context, default=str) if extra_context else ""
+	extra_context = str(extra_context or "").strip()
+	if extra_context:
+		parts.append(f"Additional context:\n{extra_context}")
+	return "\n\n".join(parts)
+
+
 def format_continue(iteration: int, max_iterations: int, instruction="continue") -> str:
 	"""The control message added after each tool round, as compact JSON."""
 	return json.dumps({"iteration": iteration, "max": max_iterations, "instruction": instruction}, separators=(',', ':'))

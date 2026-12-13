@@ -372,7 +372,9 @@ class TestStart:
 		items, state = step(agent, State.START)
 		assert state is State.PREPARE and agent.live
 		assert ai_types(items) == ['prompt']
-		assert (items[0].content, items[0].message) == ('hello there', {'role': 'user', 'content': 'hello there'})
+		# The opening message carries the run targets so the model has them from the start.
+		opening = 'hello there\n\nTargets:\n- example.com'
+		assert (items[0].content, items[0].message) == (opening, {'role': 'user', 'content': opening})
 		assert [m['role'] for m in run.history.messages] == ['system', 'user']
 		assert run.history.model == MODEL
 		assert (run.session_name, run.context['session_name']) == ('hello there', 'hello there')
@@ -388,7 +390,8 @@ class TestStart:
 		items, next_state = step(agent, State.START)
 		assert (next_state, notices(items)) == (state, expected)
 		assert agent.live is (state is State.PREPARE)
-		assert users(run) == ([first] if first else [])
+		# A non-empty opening message carries the run targets.
+		assert users(run) == ([f'{first}\n\nTargets:\n- example.com'] if first else [])
 
 	@pytest.mark.parametrize('prompt, name', [('x' * 81, 'x' * 80 + '...'), ('x' * 80, 'x' * 80)])
 	def test_session_is_named_after_the_prompt(self, tmp_path, prompt, name):

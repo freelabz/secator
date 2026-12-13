@@ -59,7 +59,8 @@ class ai(PythonRunner):
 	opts = {
 		"name": {"type": str, "default": "", "short": "n", "internal_name": "session_name", "help": "Name for the AI session or subagent"},  # noqa: E501
 		"prompt": {"type": str, "default": "", "short": "p", "help": "Prompt"},
-		"mode": {"type": str, "default": "", "help": f"Mode: {', '.join(MODES)}"},  # derive from MODES, don't drift
+		# Derived from MODES, so it does not drift.
+		"mode": {"type": str, "default": "", "choices": list(MODES), "help": f"Mode: {', '.join(MODES)}"},
 		"model": {"type": str, "default": CONFIG.addons.ai.default_model, "help": "LLM model"},
 		# Never defaults to the configured key: option defaults are served to clients. Read from the config at run time.
 		"api_key": {"type": str, "default": "", "sensitive": True, "help": "API key for LLM provider (defaults to configured key)"},  # noqa: E501
@@ -79,8 +80,10 @@ class ai(PythonRunner):
 			"help": "Hard token limit - truncate oldest messages beyond this"},
 		"interactive": {"type": str, "default": "local", "help": "Interactivity mode: local, remote, or auto"},
 		"headless": {"is_flag": True, "default": False, "help": "Run in the plain console instead of the Textual TUI (local interactive runs use the TUI by default; needs `pip install textual`)"},  # noqa: E501
-		"context": {
-			"type": dict, "default": None, "internal": True, "help": "Context to pass to AI (findings, scope, objective)"},
+		# Not `context`: that run option is the runner context of every runner.
+		"extra_context": {
+			"type": str, "default": "",
+			"help": "Extra context added to the prompt (findings, scope, objective); a dict is added as JSON"},
 		"in_scope": {
 			# "list" as a string is the comma-split CLI type; the builtin `list` would split a value into characters.
 			"type": "list", "default": None, "internal": True,
@@ -262,8 +265,7 @@ class ai(PythonRunner):
 			includes += [names] if isinstance(names, str) else list(names)
 		includes = list(dict.fromkeys(includes))
 		session_name = self.run_opts.get("session_name") or ""
-		session_id = ((self.run_opts.get("context") or {}).get("session_id") or context.get("session_id")
-		              or session_name or str(self.id))
+		session_id = context.get("session_id") or session_name or str(self.id)
 		context.update(ai_model=opt("model"), ai_mode_is_auto=auto, session_id=session_id)
 		if includes:
 			context["ai_context_includes"] = includes  # inherited by the subagents of this run
@@ -281,7 +283,7 @@ class ai(PythonRunner):
 			isolated=opt("isolated"), in_scope=in_scope, out_of_scope=out_of_scope, dangerous=opt("dangerous"),
 			permission_engine=engine, run_item_update_hooks=partial(self.run_hooks, 'on_item_update', sub='item'),
 			aborted=lambda: is_revoked(context.get("celery_id")), budget=Budget(opt("max_iterations")),
-			prompt=prompt, session_name=session_name, resume=opt("resume") and not subagent,
+			prompt=prompt, extra_context=opt("extra_context"), session_name=session_name, resume=opt("resume") and not subagent,
 			intent_model=opt("intent_model"), temperature=opt("temperature"), window=opt("max_tokens_total"),
 			extra_tools=opt("extra_tools"), workspace=str(self.reports_folder), workspace_name=self.workspace_name,
 			context_includes=includes, context_warnings=opt("context_warnings"),
