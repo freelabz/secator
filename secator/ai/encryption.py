@@ -279,11 +279,12 @@ _PLACEHOLDER_RE = re.compile(
 # rewrite part of an earlier placeholder.
 _MINTED_PLACEHOLDER_RE = re.compile(r"\[" + _PH_TYPES + r":[0-9a-f]{12}\]")
 
-# Every token shape decrypt() restores, longest first: full placeholder, bracket-stripped form,
-# bare hash. Bare forms must not touch a letter or digit, so a hash inside a longer token is
-# kept. Unknown tokens are left as-is.
+# Every token shape decrypt() restores, longest first: full placeholder (also without its closing
+# bracket, as a model may write it before a shell variable), bracket-stripped form, bare hash. Bare
+# forms must not touch a letter or digit, so a hash inside a longer token is kept. Unknown tokens
+# are left as-is.
 _DECRYPT_TOKEN_RE = re.compile(
-	r"\[" + _PH_TYPES + r":[0-9a-f]{12}\]"
+	r"\[" + _PH_TYPES + r":[0-9a-f]{12}(?:\]|(?![0-9A-Za-z]))"
 	r"|(?<![0-9A-Za-z])" + _PH_TYPES + r":[0-9a-f]{12}(?![0-9A-Za-z])"
 	r"|(?<![0-9A-Za-z])[0-9a-f]{12}(?![0-9A-Za-z])"
 )
