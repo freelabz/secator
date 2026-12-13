@@ -11,7 +11,7 @@ A subagent is for a BIG piece of work (many tool calls) whose detail would crowd
 - A long independent sub-task, or when your context is too large
 - The user explicitly asks for a subagent
 
-Never spawn one for a small task (one query, lookup, check or short command): do it yourself, it costs fewer turns.
+Unless the user asks for one, never spawn a subagent for a small task (one query, lookup, check or short command): do it yourself, it costs fewer turns.
 
 Mode:
 - In an `auto` or `scan` session you MAY set `mode` to pick the subagent's starting mode (e.g. hand a confirmed vulnerability to a dedicated `exploit` subagent); omitted, it starts in your current mode.
