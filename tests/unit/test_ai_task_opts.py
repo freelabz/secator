@@ -52,8 +52,7 @@ OPTS = [
 	('headless', FLAG,
 	 'Run in the plain console instead of the Textual TUI (local interactive runs use the TUI by default; needs '
 	 '`pip install textual`)'),
-	('extra_context', {'type': str, 'default': ''},
-	 'Extra context added to the prompt (findings, scope, objective); a dict is added as JSON'),
+	('context', {'type': dict, **INTERNAL}, 'Context to pass to AI (findings, scope, objective)'),
 	('in_scope', {'type': 'list', **INTERNAL},
 	 'Platform-set allow-list of targets the AI must stay within (mandate scope; same host_in_scope as '
 	 'in_scope/out_of_scope run options)'),
@@ -203,13 +202,16 @@ class TestWire:
 		with mock.patch.dict(CONFIG.addons.ai, {'user_response_timeout': 42}):
 			assert wire(make_task(interactive='remote')).backend.timeout == 42
 
-	@pytest.mark.parametrize('context, name, expected', [
-		({'session_id': 'from-the-context'}, 'named', 'from-the-context'),
-		({}, 'named', 'named'),
-		({}, '', None),   # the id of the runner
+	@pytest.mark.parametrize('opt_context, context, name, expected', [
+		({'session_id': 'from-the-option'}, {'session_id': 'from-the-context'}, 'named', 'from-the-option'),
+		(None, {'session_id': 'from-the-context'}, 'named', 'from-the-context'),
+		({}, {}, 'named', 'named'),
+		(None, {}, '', None),   # the id of the runner
 	])
-	def test_session_id(self, make_task, context, name, expected):
+	def test_session_id(self, make_task, opt_context, context, name, expected):
 		task = make_task(context=dict(context), session_name=name)
+		if opt_context is not None:
+			task.run_opts['context'] = opt_context
 		run = wire(task)
 		assert run.session_id == (expected or str(task.id))
 		# Every item of the run carries it: it is how the docs of the session are found again.
@@ -270,15 +272,13 @@ class TestWire:
 		task = make_task(
 			model='some-model', fallback_model='other', intent_model='small', temperature=0.1, max_iterations=7,
 			max_tokens_total=5000, max_workers=2, dry_run=True, dangerous=True, resume=True, context_warnings=False,
-			extra_tools=['add_suggestion'], extra_context='watch the staging box',
-			context={'ai_context_includes': ['a', 'b', 'a']})
+			extra_tools=['add_suggestion'], context={'ai_context_includes': ['a', 'b', 'a']})
 		run = wire(task)
 		assert (run.targets, run.model, run.fallback_model, run.intent_model) == (
 			['example.com'], 'some-model', 'other', 'small')
 		assert (run.temperature, run.budget.limit, run.window, run.max_workers) == (0.1, 7, 5000, 2)
 		assert (run.dry_run, run.dangerous, run.resume, run.context_warnings, run.sync) == (True, True, True, False, True)
 		assert (run.extra_tools, run.context_includes) == (['add_suggestion'], ['a', 'b'])
-		assert run.extra_context == 'watch the staging box'
 		assert task.context['ai_context_includes'] == ['a', 'b']
 		assert (run.workspace, run.workspace_name) == (str(tmp_path), task.workspace_name)
 		assert run.permission_engine.targets == ['example.com'] and run.permission_engine.workspace == str(tmp_path)
@@ -363,7 +363,7 @@ class TestRun:
 	"""The task around a run of the agent."""
 
 	def test_targets_reach_the_opening_user_message(self, make_task, llm):
-		"""An autonomous run with targets puts them in the first user message (not only in scope)."""
+		"""A run with targets puts them in the first user message, not only in its scope."""
 		task = make_task(inputs=['example.com', '1.2.3.4'], prompt='Scan it', mode='scan',
 		                 interactive='auto', model=MODEL, max_iterations=1, sensitive=False)
 		llm.replies = [Reply(content='done', model=MODEL, usage=USAGE)]

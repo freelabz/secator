@@ -590,19 +590,14 @@ def system_prompt(ctx, mode):
 		subagent_permissions=permissions)
 
 
-def first_message(prompt, targets=None, extra_context=None) -> str:
-	"""The first user message of a run: its prompt, then its targets unless the prompt names them all, then the
-	extra context (a dict is written as JSON). The targets are otherwise only defaults of the tool calls."""
-	parts = [prompt] if prompt else []
+def first_message(prompt, targets=None) -> str:
+	"""The first user message of a run: its prompt, then the targets it does not name yet. The targets are
+	otherwise only defaults of the tool calls, so the model would not know what to work on."""
 	missing = [str(t) for t in targets or [] if t and str(t) not in (prompt or "")]
-	if missing:
-		parts.append("Targets:\n" + "\n".join(f"- {t}" for t in missing))
-	if isinstance(extra_context, (dict, list)):
-		extra_context = json.dumps(extra_context, default=str) if extra_context else ""
-	extra_context = str(extra_context or "").strip()
-	if extra_context:
-		parts.append(f"Additional context:\n{extra_context}")
-	return "\n\n".join(parts)
+	if not missing:
+		return prompt
+	block = "Targets:\n" + "\n".join(f"- {t}" for t in missing)
+	return f"{prompt}\n\n{block}" if prompt else block
 
 
 def format_continue(iteration: int, max_iterations: int, instruction="continue") -> str:

@@ -98,7 +98,6 @@ class Run(ActionContext):
 	budget: Budget = field(default_factory=Budget)
 	jobs: Jobs = field(default_factory=Jobs)
 	prompt: str = ""              # the last message of the user
-	extra_context: Any = ""       # added to the first message: text, or a dict written as JSON
 	session_name: str = ""
 	resume: bool = False          # start from a saved local session the user picks
 	intent_model: str = ""
@@ -212,10 +211,9 @@ class Agent:
 			ctx.context["subagent"] = ctx.session_name
 		self._follow(ctx.prompt if new else "")
 		if new:
-			# The targets (and any extra context) are added to the OPENING message of a
-			# conversation only, so the model has them from the start; later turns in a
-			# resumed session already carry them and are left as the user wrote them.
-			text = first_message(ctx.prompt, ctx.targets, ctx.extra_context) if not session.found else ctx.prompt
+			# The targets are added to the OPENING message of a conversation only, so the model has them from the
+			# start; later turns of a resumed session already carry them and are left as the user wrote them.
+			text = first_message(ctx.prompt, ctx.targets) if not session.found else ctx.prompt
 			yield self._user_turn(text, content=ctx.encryptor.decrypt(text))
 		last = ctx.history.messages[-1]
 		# A run started without a message after a turn that ended has nothing to answer: the user is waited for.
