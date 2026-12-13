@@ -305,7 +305,8 @@ class TestMode:
 		 {'run_shell', 'run_task', 'run_workflow', 'add_finding', 'update_finding', 'mark_vuln_exploited'}),
 		('chat', False, False, {'query_workspace', 'stop'}, {'change_mode', 'run_shell'}),
 		('scan', True, False, {'run_shell', 'run_task', 'stop'}, set()),
-		('scan', True, True, {'run_shell', 'stop'}, {'change_mode', 'run_subagent'}),
+		('scan', True, True, {'run_shell', 'change_mode', 'stop'}, {'run_subagent'}),   # child of an auto run
+		('scan', False, True, {'run_shell', 'stop'}, {'change_mode', 'run_subagent'}),
 		('exploit', False, False, {'run_shell', 'stop'}, set()),
 	])
 	def test_set_mode_offers_the_tools_and_the_system_prompt_of_the_mode(

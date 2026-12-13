@@ -281,7 +281,7 @@ class Agent:
 		ctx = self.ctx
 		if requested and requested != "auto":
 			return self.set_mode(normalize_mode(requested), pinned=True)
-		if requested or (ctx.mode_is_auto and text):
+		if requested or (ctx.mode_is_auto and text and not ctx.subagent):  # a subagent starts in its given mode
 			selection = load_prompt("modes/_selection.md")
 
 			def classify(text):

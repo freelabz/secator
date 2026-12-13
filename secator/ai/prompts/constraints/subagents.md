@@ -13,6 +13,7 @@ Use a subagent when:
 
 Mode:
 - In an `auto` or `scan` session you MAY set `mode` to pick the subagent's mode (e.g. hand a confirmed vulnerability to a dedicated `exploit` subagent).
+- In an `auto` session the subagent is `auto` too: it starts in `mode` (default: your current mode) and switches its own mode when its work needs it.
 - In a user-pinned read-only `chat` session the subagent is forced to `chat`; do not set a different mode (if the user wants an acting subagent, they switch the mode to `auto`).
 
 Background: a subagent ALWAYS runs as a background job. You keep working meanwhile; its handback (summary and what it persisted) comes back through check_background_jobs once it ends.
