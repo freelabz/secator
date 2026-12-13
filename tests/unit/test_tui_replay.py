@@ -72,7 +72,9 @@ def _texts(app):
 		if isinstance(w, ToolCallPanel):
 			out.append(("tool", w.tool_name))
 		elif isinstance(w, Static):
-			out.append((sorted(w.classes)[0] if w.classes else "", str(w.render())))
+			# Markdown (replies, user messages) pads each line to the width: compare the text
+			text = "\n".join(line.rstrip() for line in str(w.render()).splitlines())
+			out.append((sorted(w.classes)[0] if w.classes else "", text))
 	return out
 
 
@@ -148,7 +150,6 @@ def test_replay_decrypts_for_display():
 
 async def _replay_selectable_body():
 	from unittest import mock
-	from secator.tui.widgets import SelectableStatic
 
 	app = AITUI(None, session="ai", mode="chat")
 	async with app.run_test(size=(120, 40)) as pilot:
@@ -162,7 +163,7 @@ async def _replay_selectable_body():
 		await app._replay_history(msgs)
 		await pilot.pause(0.05)
 		convo = app._convo()
-		reply = convo.query_one(SelectableStatic)            # replayed Markdown reply
+		reply = convo.query_one("SelectableStatic.ai")       # replayed Markdown reply
 		bubble = convo.query_one(".user")
 		panel = convo.query_one(ToolCallPanel)
 		panel.toggle()
