@@ -354,8 +354,8 @@ class TestRun:
 		task = make_task(prompt='hi', mode='chat', interactive='auto', model=MODEL)
 		llm.replies = [Reply(content='hello', model=MODEL, usage=USAGE)]
 		items = list(task.yielder())
-		assert [type(i).__name__ for i in items] == ['Ai', 'Info', 'Ai']
-		assert (items[2].ai_type, items[2].content) == ('response', 'hello')
+		assert [type(i).__name__ for i in items] == ['Ai', 'Ai']
+		assert (items[1].ai_type, items[1].content) == ('response', 'hello')
 		assert task.context['ai_tokens'] == USAGE['tokens'] and not task.revoked
 
 	def test_front_end_that_reads_a_store_it_cannot_reach_is_a_warning(self, make_task, llm):

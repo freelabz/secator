@@ -22,12 +22,6 @@
     "stored": "yes"
    },
    {
-    "_type": "info",
-    "context": "",
-    "message": "Using model: gpt-4o-mini, mode: scan",
-    "stored": "no"
-   },
-   {
     "_type": "ai",
     "ai_type": "response",
     "content": "",

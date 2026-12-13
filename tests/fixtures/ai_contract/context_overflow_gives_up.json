@@ -22,12 +22,6 @@
     "stored": "yes"
    },
    {
-    "_type": "info",
-    "context": "",
-    "message": "Using model: gpt-4o-mini, mode: scan",
-    "stored": "no"
-   },
-   {
     "_type": "warning",
     "context": "",
     "message": "Prompt over the context window of 'gpt-4o-mini': retrying with history compacted or trimmed to <N> tokens.",

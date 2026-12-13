@@ -116,7 +116,7 @@ class Run(ActionContext):
 	compact: bool = False         # the user asked for a compaction
 	compact_failed: int = 0       # tokens of the history when its summary last failed
 	resumed: bool = False         # the conversation was read back from the store
-	announced: bool = False
+	announced: bool = False       # the resumed session was shown to the user
 	progress: int = 0             # tool calls run so far
 	last_answer: tuple = ("", -1)   # the last answer and the progress it was given at
 	map_size: int = 0             # size of the placeholder map when it was last stored
@@ -300,11 +300,9 @@ class Agent:
 
 	def prepare(self):
 		ctx = self.ctx
-		if not ctx.announced:
+		if ctx.resumed and not ctx.announced:
 			ctx.announced = True
-			yield Info(message=(
-				f"Resumed session from DB ({len(ctx.history.messages)} messages), model: {ctx.model}, mode: {ctx.mode}"
-				if ctx.resumed else f"Using model: {ctx.model}, mode: {ctx.mode}"))
+			yield Info(message=f"Resumed session ({len(ctx.history.messages)} messages)")
 		yield from ctx.jobs.drain(ctx)
 		self._steers(self.frontend.steers())
 		yield from self._control()
