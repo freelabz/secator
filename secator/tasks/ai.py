@@ -210,6 +210,8 @@ class ai(PythonRunner):
 			for item in agent.run():
 				if isinstance(item, OutputType) and item._context.get("subagent"):
 					self.add_result(item, print=False, queue=False)  # a subagent's items are stored, not printed
+				elif isinstance(item, OutputType) and not item._source:  # a runner it started gives its items its source
+					ctx.backend.shown(item)
 				yield item
 		finally:
 			self.revoked = self.revoked or agent.state is State.ABORTED
