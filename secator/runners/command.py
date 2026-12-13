@@ -9,7 +9,6 @@ import signal
 import subprocess
 import sys
 import threading
-from contextlib import nullcontext
 
 from time import time
 
@@ -1119,8 +1118,7 @@ class Command(Runner):
 		self.return_code = 0 if self.exit_ok else self.process.returncode
 		self.process.stdout.close()
 		self.return_code = 0 if self.ignore_return_code else self.return_code
-		pipeline = getattr(self, '_pipeline', None)
-		with pipeline.lock if pipeline else nullcontext():  # the pipeline thread appends to the output too
+		with self._output_lock():  # the pipeline thread appends to the output too
 			self.output = self.output.rstrip()
 		self.killed = self.return_code == -2 or self.killed
 		self.debug(f'return code: {self.return_code}', sub='end')

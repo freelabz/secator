@@ -122,6 +122,15 @@ class TestItemPipeline(unittest.TestCase):
 		urls = [item for item in runner.results if isinstance(item, Url)]
 		self.assertEqual(len(urls), N_ITEMS // 2)
 
+	def test_pre_hook_replacement_is_kept_when_added_inline(self):
+		"""Outside a run, add_result keeps the object a pre hook returns, as the pipeline does."""
+		def replace(self, item):
+			return Info(message='replaced') if isinstance(item, Info) else item
+		runner = pipeline_probe(['example.test'], hooks={'on_item': [replace]}, **RUN_OPTS)
+		list(runner)
+		runner.add_result(Info(message='original'), print=False)
+		self.assertEqual(runner.results_buffer[-1].message, 'replaced')
+
 	def test_ask_runs_on_the_consuming_thread(self):
 		"""A prompt from the scan thread runs on the thread iterating the runner."""
 		runner = pipeline_asker(['example.test'], **RUN_OPTS)

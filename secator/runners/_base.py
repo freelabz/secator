@@ -5,6 +5,7 @@ import os
 import sys
 import textwrap
 import uuid
+from contextlib import nullcontext
 
 from datetime import datetime, timezone
 from pathlib import Path
@@ -114,6 +115,9 @@ class Runner:
 	# (a command whose process is killed, a Celery poll), so its last items are still read.
 	stops_at_next_item = False
 
+	# The run's threads, while __iter__ runs it (a class default also covers older pickles)
+	_pipeline = None
+
 	# Run duplicate check
 	enable_duplicate_check = True
 
@@ -170,7 +174,6 @@ class Runner:
 		self.revoked = False
 		self.skipped = False
 		self.results_buffer = []
-		self._pipeline = None  # the threads of the run, while __iter__ runs it
 		self._hooks = hooks
 
 		# Runner process options
@@ -793,12 +796,12 @@ class Runner:
 			self.results_buffer = []
 			self._finalize()
 
-	def _emit(self, entries):
+	def _emit(self, entries, yield_items=True):
 		"""Print and yield the entries the pipeline processed: ``(item, print, yield)``."""
 		for item, print_item, yield_item in entries:
 			if print_item:
 				self._print_item(item)
-			if yield_item:
+			if yield_item and yield_items:
 				yield item
 
 	def _wind_down(self, pipeline, emit=True):
@@ -811,16 +814,12 @@ class Runner:
 			if force:
 				self.stop(force=True)
 			deadline = time() + STOP_GRACE
-			for item in self._emit(pipeline.results(timeout=STOP_GRACE)):
-				if emit:
-					yield item
+			yield from self._emit(pipeline.results(timeout=STOP_GRACE), emit)
 			pipeline.wait_scanner(max(0, deadline - time()))  # the pipeline thread may have ended first
 			if pipeline.finished:
 				return
 		pipeline.close()
-		for item in self._emit(pipeline.results(timeout=CONFIG.runners.drain_timeout)):
-			if emit:
-				yield item
+		yield from self._emit(pipeline.results(timeout=CONFIG.runners.drain_timeout), emit)
 
 	def stop(self, force=False):
 		"""Stop the run, from any thread: on an interrupt, a revoke, or when a caller cancels it.
@@ -828,7 +827,7 @@ class Runner:
 		The runners it started stop too. ``force`` kills what does not stop on its own.
 		"""
 		self.revoked = True
-		pipeline = getattr(self, '_pipeline', None)
+		pipeline = self._pipeline
 		if pipeline is not None:
 			for child in pipeline.stopping_children():
 				child.stop(force)
@@ -953,32 +952,26 @@ class Runner:
 			queue (bool): Whether to queue the item for later processing.
 		"""
 		# While the run's pipeline is open the item goes through it: stored, then printed and yielded.
-		pipeline = getattr(self, '_pipeline', None)
+		pipeline = self._pipeline
 		if pipeline is not None and pipeline.put(('add', item, print, output, hooks, queue)):
 			return
-		hooked = self._admit(item, hooks)
-		if hooked is None:
-			return
-		if hooked and not self._item_hooks('pre', [item]):
-			return
-		if hooked:
-			self._item_hooks('persist', [item])
-		self._record(item, output)
-		if print:
+		self._process_batch([('add', item, print, output, hooks, queue)], self._emit_inline)
+
+	def _emit_inline(self, entry):
+		"""Hand over an item added while no pipeline runs: print it and queue it for the iterator."""
+		item, print_item, queue_item = entry
+		if print_item:
 			self._print_item(item)
-		if queue:
+		if queue_item:
 			self.results_buffer.append(item)
-		if hooked:
-			self._item_hooks('post', [item])
 
 	def _process_batch(self, entries, emit):
-		"""Process entries of the pipeline's queue (on its thread), then hand each over with ``emit``.
+		"""Process entries (on the pipeline thread, or inline from add_result), handing each over with ``emit``.
 
 		Entries are ``('raw', item)`` from the scan, ``('add', item, print, output, hooks, queue)`` from
-		``add_result``, and ``('flush', event)``. The batch is stored at once: ``pre`` hooks per item,
-		then the ``persist`` drivers, then the items are handed over, then the ``post`` hooks run.
-		Like before, a scanned item is yielded even when it is not recorded (a duplicate, a state
-		update); an added item is handed over only once recorded.
+		``add_result``, and ``('flush', event)``. Order: ``pre`` hooks per item, ``persist`` drivers on
+		the batch, hand-over, ``post`` hooks. A scanned item is yielded even when it is not recorded (a
+		duplicate, a state update); an added item is handed over only once recorded.
 		"""
 		rows, seen, flushes = [], set(), []  # a row: item, admitted, print, output, yield, scanned
 		for kind, item, *flags in entries:
@@ -1000,7 +993,7 @@ class Runner:
 			if hooked is not None:
 				seen.add(item._uuid)
 			rows.append([item, hooked, print_item, output, yield_item, kind == 'raw'])
-		for row in rows:  # pre hooks may replace an item, or drop it (a scanned one is still yielded, as before)
+		for row in rows:  # pre hooks may replace an item, or drop it (a scanned one is still yielded)
 			if row[1]:
 				kept = self._item_hooks('pre', [row[0]])
 				row[0], row[1] = (kept[0], True) if kept else (row[0], None)
@@ -1138,12 +1131,12 @@ class Runner:
 
 	def _add_output(self, line):
 		"""Append a line to the output; the scan and pipeline threads both write it."""
-		pipeline = getattr(self, '_pipeline', None)
-		if pipeline is None:
+		with self._output_lock():
 			self.output += line + '\n'
-			return
-		with pipeline.lock:
-			self.output += line + '\n'
+
+	def _output_lock(self):
+		pipeline = self._pipeline
+		return pipeline.lock if pipeline else nullcontext()
 
 	def add_subtask(self, task_id, task_name, task_description):
 		"""Add a Celery subtask to the current runner for tracking purposes.
@@ -1552,7 +1545,7 @@ class Runner:
 		"""
 		if self.done:
 			return
-		pipeline = getattr(self, '_pipeline', None)
+		pipeline = self._pipeline
 		if pipeline is not None:  # completed while it runs (e.g. its caller quit): store what it queued first
 			pipeline.flush(CONFIG.runners.drain_timeout)
 		self.started = True

@@ -1,21 +1,13 @@
 """Run a runner's scan, its item hooks and its output on separate threads.
 
-``Runner.__iter__`` starts a ``Pipeline`` of two threads and reads its output:
-
-The scanner thread iterates ``runner.yielder()`` and queues each raw item. Queues are unbounded, so
-the scan never waits on a driver.
-
-The pipeline thread takes what is queued in batches: it admits each item and runs its ``pre`` hooks,
-stores the batch through the ``persist`` drivers, hands the items over, then runs their ``post``
-hooks. The item hooks and ``on_interval`` run on this thread.
-
-The calling thread prints and yields each item once it is stored. It also answers the scan's prompts
-(``ask``) and receives signals, which reach the scan through ``Runner.stop``.
-
-While the pipeline runs, ``Runner.add_result`` called from any thread queues the item too.
+The scanner thread queues the raw items of ``runner.yielder()`` (unbounded: the scan never waits on a
+driver). The pipeline thread processes them in batches, item hooks and drivers included. The calling
+thread prints and yields each item once it is stored, answers the scan's prompts (``ask``) and
+receives signals, which reach the scan through ``Runner.stop``.
 """
 import threading
 import weakref
+from concurrent.futures import Future
 from queue import Empty, Queue
 from time import time
 
@@ -42,38 +34,10 @@ def ask(fn):
 	pipeline = owner()
 	if pipeline is None:
 		return fn()
-	request = _Ask(fn)
+	request = Future()
+	request.fn = fn
 	pipeline.outbox.put(request)
-	return request.wait()
-
-
-class _Ask:
-	"""A call the scanner thread waits on while the calling thread runs it."""
-
-	def __init__(self, fn):
-		self.fn = fn
-		self._answered = threading.Event()
-		self._result = None
-		self._error = None
-
-	def answer(self):
-		try:
-			self._result = ask(self.fn)
-		except BaseException as e:
-			self._error = e
-			raise
-		finally:
-			self._answered.set()
-
-	def cancel(self):
-		self._error = InterruptedError('The run stopped before the prompt was answered.')
-		self._answered.set()
-
-	def wait(self):
-		self._answered.wait()
-		if self._error is not None:
-			raise self._error
-		return self._result
+	return request.result()
 
 
 class Pipeline:
@@ -160,8 +124,15 @@ class Pipeline:
 				continue
 			if entry is DONE:
 				self._finished = True
-			elif isinstance(entry, _Ask):
-				entry.answer() if deadline is None else entry.cancel()
+			elif isinstance(entry, Future):  # a prompt from the scan
+				if deadline is not None:
+					entry.set_exception(InterruptedError('The run stopped before the prompt was answered.'))
+					continue
+				try:
+					entry.set_result(ask(entry.fn))
+				except BaseException as e:
+					entry.set_exception(e)
+					raise
 			else:
 				yield entry
 
@@ -180,7 +151,8 @@ class Pipeline:
 					if runner.revoked and runner.stops_at_next_item:
 						break
 			finally:
-				scan.close()  # a scan left early ends here, on its own thread (GeneratorExit at its yield)
+				if hasattr(scan, 'close'):  # a generator left early ends here, on its own thread (GeneratorExit)
+					scan.close()
 		except BaseException as e:
 			self.error = e
 		finally:
@@ -215,14 +187,10 @@ class Pipeline:
 	def _take(self, wait):
 		"""The entries queued now, at most ``BATCH``; with ``wait``, the first one waited for up to ``POLL``."""
 		entries = []
-		if wait:
-			try:
-				entries.append(self.inbox.get(timeout=POLL))
-			except Empty:
-				return entries
-		while len(entries) < BATCH:
-			try:
+		try:
+			entries.append(self.inbox.get(timeout=POLL) if wait else self.inbox.get_nowait())
+			while len(entries) < BATCH:
 				entries.append(self.inbox.get_nowait())
-			except Empty:
-				break
+		except Empty:
+			pass
 		return entries
