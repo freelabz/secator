@@ -14,7 +14,8 @@ A subagent is for a BIG piece of work (many tool calls) whose detail would crowd
 Never spawn one for a small task (one query, lookup, check or short command): do it yourself, it costs fewer turns.
 
 Mode:
-- In an `auto` or `scan` session you MAY set `mode` to pick the subagent's mode (e.g. hand a confirmed vulnerability to a dedicated `exploit` subagent).
+- In an `auto` or `scan` session you MAY set `mode` to pick the subagent's starting mode (e.g. hand a confirmed vulnerability to a dedicated `exploit` subagent); omitted, it starts in your current mode.
+- In an `auto` session the subagent is `auto` too: it switches its own mode when its work needs it.
 - In a user-pinned read-only `chat` session the subagent is forced to `chat`; do not set a different mode (if the user wants an acting subagent, they switch the mode to `auto`).
 
 Background: a subagent ALWAYS runs as a background job. You keep working meanwhile; its handback (summary and what it persisted) comes back through check_background_jobs once it ends.

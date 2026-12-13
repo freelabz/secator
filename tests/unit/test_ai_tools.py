@@ -233,7 +233,7 @@ class TestBuildToolSchemas(unittest.TestCase):
 	def test_change_mode_gated_by_pin(self):
 		"""change_mode lets the model self-escalate in an AUTO session or from a pinned
 		action mode, but a user-PINNED read-only chat must stay read-only (tool withheld),
-		and a subagent never self-escalates."""
+		and a subagent self-escalates only as the child of an auto run."""
 		from secator.ai.tools import build_tool_schemas
 
 		def names(**kw):
@@ -242,7 +242,8 @@ class TestBuildToolSchemas(unittest.TestCase):
 		self.assertNotIn("change_mode", names(mode="chat", mode_is_auto=False))   # pinned read-only chat
 		self.assertIn("change_mode", names(mode="scan", mode_is_auto=False))    # pinned scan
 		self.assertIn("change_mode", names(mode="exploit", mode_is_auto=False))   # pinned exploit
-		self.assertNotIn("change_mode", names(mode="scan", is_subagent=True))   # subagent
+		self.assertNotIn("change_mode", names(mode="scan", is_subagent=True, mode_is_auto=False))  # pinned subagent
+		self.assertIn("change_mode", names(mode="chat", is_subagent=True, mode_is_auto=True))    # child of an auto run
 
 	def test_subagent_excludes_run_subagent(self):
 		"""A subagent has no run_subagent tool (no nested subagents); a non-subagent keeps it."""

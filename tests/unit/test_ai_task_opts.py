@@ -246,6 +246,11 @@ class TestWire:
 		assert (run.mode, run.mode_is_auto) == expected
 		assert (task.context['ai_model'], task.context['ai_mode_is_auto']) == ('some-model', expected[1])
 
+	@pytest.mark.parametrize('parent_auto, expected', [(True, ('chat', True)), (False, ('chat', False))])
+	def test_subagent_of_an_auto_run_starts_in_its_mode_and_stays_auto(self, make_task, parent_auto, expected):
+		task = make_task(mode='chat', model='some-model', subagent=True, context={'ai_mode_is_auto': parent_auto})
+		assert (lambda run: (run.mode, run.mode_is_auto))(wire(task)) == expected
+
 	@pytest.mark.parametrize('subagent, before, after', [
 		(False, {}, (0, 0, 0, 0.0)),
 		(False, {'ai_tokens': 7, 'ai_cost': 0.5}, (7, 0, 0, 0.5)),   # a run started again keeps its totals

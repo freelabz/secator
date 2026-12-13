@@ -115,8 +115,8 @@ def build_tool_schemas(mode, is_subagent=False, backend=None, mode_is_auto=True,
 			_warn_once((lookup, pattern), f"AI mode {lookup!r}: tools pattern {pattern!r} matches no known tool.")
 	extras = set(resolve_extra_tools(extra_tools))
 	excluded = set()
-	if is_subagent:  # runs at the mode it was given and spawns nothing
-		excluded |= {"change_mode", "run_subagent", "message_subagent"}
+	if is_subagent:  # spawns nothing, and keeps the mode it was given unless its parent's follows the work
+		excluded |= {"run_subagent", "message_subagent"} | (set() if mode_is_auto else {"change_mode"})
 	if not mode_is_auto and mode == "chat":  # a chat the user pinned stays read-only
 		excluded.add("change_mode")
 	schemas = [
