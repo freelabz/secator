@@ -1,4 +1,5 @@
 """Front ends of the ai task: what each one yields and returns for a prompt, and what it hears from its user."""
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -13,7 +14,7 @@ from secator.ai import interactivity  # noqa: E402
 from secator.ai.interactivity import (  # noqa: E402
 	DISMISS_ANSWER, Aborted, Answer, Cli, Frontend, Prompt, Remote, Steer, Tui, UserInputTimeout, approve,
 	create_frontend, pause)
-from secator.output_types import Ai, Info, Warning  # noqa: E402
+from secator.output_types import Ai, Error, Info, Warning  # noqa: E402
 from secator.rich import set_tui  # noqa: E402
 
 MODEL = "gpt-4o-mini"
@@ -95,6 +96,9 @@ class FakeTui:
 	def tui_set_model_source(self, source):
 		self.model_source = source
 
+	def tui_set_saver(self, save):
+		self.save = save
+
 	def tui_ask_user(self, question, choices, prompt_type="stopped", multiple=False, command="", poll=None, **context):
 		self.calls.append(("ask", question, choices, prompt_type, multiple, command, context))
 		if poll is not None:  # the user takes a while to answer
@@ -112,8 +116,8 @@ class FakeTui:
 		control, self.control = self.control, None
 		return control
 
-	def tui_replay_history(self, messages, decrypt=None):
-		self.calls.append(("replay", messages, decrypt))
+	def tui_replay_history(self, messages, decrypt=None, events=()):
+		self.calls.append(("replay", messages, decrypt, events))
 
 	def tui_set_meta(self, **meta):
 		self.calls.append(("meta", meta))
@@ -260,9 +264,11 @@ def test_initial_prompt_is_asked_on_the_terminal_only(in_worker, expected):
 
 def test_say_prints_a_notice_except_where_the_front_end_draws(tui):
 	notice, info = Warning(message="heads up"), Info(message="switched mode")
+	frontend = Tui()
+	make_run(frontend)
 	with patch.object(interactivity.console, "print") as printed:
-		Tui().say(notice)
-		Tui().say(info)  # notices that have an item of their own in the conversation are not drawn twice
+		frontend.say(notice)
+		frontend.say(info)  # notices that have an item of their own in the conversation are not drawn twice
 		assert printed.call_count == 0
 		Cli().say(notice)
 	printed.assert_called_once_with(notice)
@@ -532,11 +538,70 @@ def test_tui_pick_session_is_a_list_shown_without_the_conversation(tui):
 	assert frontend.pick_session(sessions) is sessions[1]
 
 
-def test_tui_replay_shows_the_history_of_the_run(tui):
+def test_tui_replay_shows_the_history_of_the_run_with_its_notices(tui, tmp_path):
 	frontend = Tui()
-	run = make_run(frontend, history=history_of(10))
-	frontend.replay({"name": "saved"})
-	assert tui.calls[-1] == ("replay", run.history.messages, run.encryptor.decrypt)
+	run = make_run(frontend, history=history_of(10), workspace=str(tmp_path))
+	frontend.shown(Warning(message="LLM call failed (attempt 1/3)"))
+	frontend.save()
+	resumed = Tui()  # the run that resumes it: the notices are read with the session, before its history
+	make_run(resumed, history=ChatHistory(), workspace=str(tmp_path / "new"))
+	saved = {"name": "saved", "folder": str(tmp_path)}
+	with patch.object(interactivity, "load", return_value=interactivity.Session()):
+		resumed.load(saved)
+	resumed.save()  # quitting while it loads: nothing to save, the saved session stays
+	assert not (tmp_path / "new").exists()
+	resumed.run.history = run.history
+	resumed.replay(saved)
+	assert tui.calls[-1] == ("replay", run.history.messages, resumed.run.encryptor.decrypt, resumed.events)
+	assert [(e["at"], e["_type"], e["message"]) for e in resumed.events] == [
+		(1, "warning", "LLM call failed (attempt 1/3)")]
+
+
+def test_tui_keeps_the_runs_notices_out_of_the_history(tui, tmp_path):
+	"""Notices are saved next to the history, at the number of messages before them; the model never gets them.
+	A compaction summarises the turns they were shown among: they go with them."""
+	frontend = Tui()
+	run = make_run(frontend, history=history_of(10), workspace=str(tmp_path))
+	messages = list(run.history.messages)
+	frontend.say(Warning(message="retrying"))
+	run.history.messages.append({"role": "assistant", "content": "done"})
+	frontend.shown(Error(message="boom"))
+	frontend.shown(Info(message="Using model: x"))
+	frontend.shown(Ai(content="reply", ai_type="response"))  # in the history already
+	assert [(e["at"], e["_type"]) for e in frontend.events] == [(1, "warning"), (2, "error"), (2, "info")]
+	assert tui.rendered[-1].message == "retrying"
+	tui.save()  # the application saves once more when the user quits
+	assert json.loads((tmp_path / "events.json").read_text()) == frontend.events
+	assert json.loads((tmp_path / "history.json").read_text()) == [*messages, {"role": "assistant", "content": "done"}]
+	frontend.shown(Ai(content="compacted", ai_type="chat_compacted"))
+	assert frontend.events == []
+
+
+def test_compaction_clears_the_saved_notices_on_every_frontend(tmp_path):
+	"""A headless run does not keep notices, but a compaction it does still drops the ones saved with the session."""
+	(tmp_path / "events.json").write_text(json.dumps([{"at": 1, "_type": "warning", "message": "old"}]))
+	frontend = Frontend()
+	make_run(frontend, history=history_of(10), workspace=str(tmp_path))
+	frontend.shown(Warning(message="not kept"))
+	frontend.save()
+	assert json.loads((tmp_path / "events.json").read_text())[0]["message"] == "old"
+	frontend.shown(Ai(content="compacted", ai_type="chat_compacted"))
+	frontend.save()
+	assert json.loads((tmp_path / "events.json").read_text()) == []
+
+
+def test_saves_are_serialised(tmp_path):
+	"""The run's thread and a quit save the same files: each save is whole, so the last one holds the latest state."""
+	from secator.ai import session
+	held = []
+	write = session._atomic_write_json
+
+	def spy(path, obj):
+		held.append(session._SAVE_LOCK.locked())
+		write(path, obj)
+	with patch.object(session, "_atomic_write_json", spy):
+		session.save(history_of(10), str(tmp_path), session_id=SESSION, events=[])
+	assert held and all(held)
 
 
 @pytest.mark.parametrize("fields, window, meta, named", [
