@@ -29,9 +29,8 @@ add or update a finding) — chat mode is read-only and cannot execute it. How y
 depends on whether you have the `change_mode` tool:
 - If `change_mode` IS available (this is an auto session): call change_mode(mode="scan")
   — or "exploit" for focused exploitation of a known vulnerability — and then carry out
-  the request yourself. Do NOT ask the user to switch, and do NOT try to delegate to a
-  subagent to get around the restriction (a subagent inherits this read-only chat mode and
-  cannot act/write either). Change your OWN mode and proceed.
+  the request yourself. Do NOT ask the user to switch, and do NOT delegate it to a
+  subagent. Change your OWN mode and proceed.
 - If `change_mode` is NOT available (the session is pinned to read-only chat): briefly
   say the request needs scan mode, suggest the user switch the 'mode' to 'scan' (or
   'exploit'), then call `stop` (without that as a `choices` entry — switching a

@@ -224,7 +224,8 @@ class ai(PythonRunner):
 			opt("api_base"), opt("api_key"), config.api_base, config.api_key, config.custom_disallow_config_token)
 		# No mode, or `auto`: the mode follows the conversation. A mode given by the user stays.
 		mode = normalize_mode(opt("mode") or "")
-		auto = mode in ("", "auto")
+		# A subagent of such a run starts in the mode it is given and still switches when its work needs it.
+		auto = mode in ("", "auto") or bool(subagent and context.get("ai_mode_is_auto"))
 		# Hostnames of the scope are resolved once, so a host in scope can be reached by its address too.
 		from secator.scope import resolve_scope_hostnames
 		in_scope, out_of_scope = (resolve_scope_hostnames(v) if v else [] for v in (opt("in_scope"), opt("out_of_scope")))
@@ -275,7 +276,7 @@ class ai(PythonRunner):
 			targets=self.inputs, model=opt("model"), api_key=api_key, api_base=api_base,
 			fallback_model=opt("fallback_model"), encryptor=encryptor, dry_run=self.run_opts.get("dry_run", False),
 			verbose=self.run_opts.get("verbose", False), context=context, results=[], max_workers=opt("max_workers"),
-			subagent=subagent, mode="" if auto else mode, mode_is_auto=auto,
+			subagent=subagent, mode="" if mode == "auto" else mode, mode_is_auto=auto,
 			sync=False if opt("async_tasks") else self.sync, backend=frontend, session_id=session_id,
 			isolated=opt("isolated"), in_scope=in_scope, out_of_scope=out_of_scope, dangerous=opt("dangerous"),
 			permission_engine=engine, run_item_update_hooks=partial(self.run_hooks, 'on_item_update', sub='item'),
