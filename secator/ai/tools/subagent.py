@@ -123,7 +123,8 @@ class RunSubagent(BaseTool):
 		"description": (
 			"Spawn an autonomous AI subagent with a fresh context window that works the objective "
 			"non-interactively, on the same model as you, and hands back a summary — the ONLY way to spawn a subagent (do NOT "
-			"use run_task with name='ai'). Use it to parallelize or offload a focused sub-task.\n"
+			"use run_task with name='ai'). Use it ONLY to offload a big multi-step piece of work, or when the user asks "
+			"for a subagent; a single query, lookup, check or short command you do yourself.\n"
 			"Mode: in an AUTO or scan session you MAY set `mode` to pick the subagent's mode "
 			"(e.g. hand a confirmed vuln to an `exploit` subagent). In a user-PINNED read-only `chat` "
 			"session the subagent is forced to `chat`; do NOT set a different `mode` there.\n"
