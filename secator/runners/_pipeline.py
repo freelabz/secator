@@ -171,10 +171,16 @@ class Pipeline:
 		try:
 			if runner.revoked:
 				return
-			for item in runner.yielder():
-				if isinstance(item, str):  # the scan reads its output (e.g. to parse errors): write it now
-					runner._add_output(item)
-				self.put(('raw', item))
+			scan = runner.yielder()
+			try:
+				for item in scan:
+					if isinstance(item, str):  # the scan reads its output (e.g. to parse errors): write it now
+						runner._add_output(item)
+					self.put(('raw', item))
+					if runner.revoked and runner.stops_at_next_item:
+						break
+			finally:
+				scan.close()  # a scan left early ends here, on its own thread (GeneratorExit at its yield)
 		except BaseException as e:
 			self.error = e
 		finally:

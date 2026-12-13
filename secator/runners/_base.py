@@ -110,6 +110,10 @@ class Runner:
 	# Run validators
 	enable_validators = True
 
+	# On stop, end the yielder at its next item. Off when the yielder ends on its own once stopped
+	# (a command whose process is killed, a Celery poll), so its last items are still read.
+	stops_at_next_item = False
+
 	# Run duplicate check
 	enable_duplicate_check = True
 

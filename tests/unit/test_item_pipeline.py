@@ -45,6 +45,24 @@ class pipeline_until_stopped(PythonRunner):
 
 
 @task()
+class pipeline_never_checks(PythonRunner):
+	"""Yields forever without checking `revoked`, like a scan driven by an outside loop."""
+	input_types = [HOST]
+	output_types = [Url]
+	closed = threading.Event()
+
+	def yielder(self):
+		i = 0
+		try:
+			while True:
+				i += 1
+				yield Url(url=f'http://n{i}.example.test/', status_code=200)
+				time.sleep(0.01)
+		finally:
+			self.closed.set()
+
+
+@task()
 class pipeline_asker(PythonRunner):
 	"""Asks a question from its scan thread."""
 	input_types = [HOST]
@@ -120,6 +138,17 @@ class TestItemPipeline(unittest.TestCase):
 		self.assertTrue(runner.done)
 		stored = _stored_uuids(runner)
 		self.assertTrue(all(item._uuid in stored for item in items))
+
+	def test_stop_ends_a_python_yielder_at_its_next_item(self):
+		"""A Python scan has no process to kill: a stop closes its yielder at the next item."""
+		pipeline_never_checks.closed.clear()
+		runner = pipeline_never_checks(['example.test'], **RUN_OPTS)
+		threading.Timer(0.3, runner.stop).start()
+		started = time.time()
+		list(runner)
+		self.assertLess(time.time() - started, 5)
+		self.assertTrue(pipeline_never_checks.closed.is_set())
+		self.assertTrue(runner.revoked)
 
 	def test_runner_pickles_while_running(self):
 		"""A runner pickled mid-run (e.g. into a task signature) carries no live pipeline."""
