@@ -1248,6 +1248,13 @@ class TestFirstMessage(unittest.TestCase):
 		self.assertIn("- 1.2.3.4", msg)
 		self.assertNotIn("- example.com", msg)
 
+	def test_a_longer_name_does_not_count_as_a_mention(self):
+		self.assertIn("- 10.0.0.1", first_message("Scan 10.0.0.15", ["10.0.0.1"]))
+		self.assertIn("- example.com", first_message("Scan notexample.com", ["example.com"]))
+
+	def test_a_mention_at_the_end_of_a_sentence_counts(self):
+		self.assertEqual(first_message("Scan example.com.", ["example.com"]), "Scan example.com.")
+
 	def test_no_targets_returns_the_prompt_unchanged(self):
 		self.assertEqual(first_message("Just chat", []), "Just chat")
 

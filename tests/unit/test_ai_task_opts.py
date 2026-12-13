@@ -198,6 +198,11 @@ class TestWire:
 		assert (task.print_item, task.print_line) == ((False, False) if frontend is Tui else (True, True))
 		assert [session_id for _, session_id in tui.sources] == ([run.session_id] if frontend is Tui else [])
 
+	@pytest.mark.parametrize('interactive, frontend', [('auto', Frontend), ('local', Tui)])
+	def test_run_started_by_a_workflow_in_the_tui(self, make_task, tui, interactive, frontend):
+		"""An `auto` run a workflow started stays unattended under the TUI: it never waits on a prompt."""
+		assert type(wire(make_task(interactive=interactive, has_parent=True)).backend) is frontend
+
 	def test_front_end_waits_as_long_as_configured(self, make_task):
 		with mock.patch.dict(CONFIG.addons.ai, {'user_response_timeout': 42}):
 			assert wire(make_task(interactive='remote')).backend.timeout == 42

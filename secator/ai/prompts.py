@@ -593,7 +593,9 @@ def system_prompt(ctx, mode):
 def first_message(prompt, targets=None) -> str:
 	"""The first user message of a run: its prompt, then the targets it does not name yet. The targets are
 	otherwise only defaults of the tool calls, so the model would not know what to work on."""
-	missing = [str(t) for t in targets or [] if t and str(t) not in (prompt or "")]
+	# A whole mention only: target 10.0.0.1 is not named by "10.0.0.15", nor example.com by "notexample.com".
+	missing = [str(t) for t in targets or [] if t and not re.search(
+		rf'(?<![\w.-]){re.escape(str(t))}(?![\w/-]|\.\w)', prompt or "")]
 	if not missing:
 		return prompt
 	block = "Targets:\n" + "\n".join(f"- {t}" for t in missing)

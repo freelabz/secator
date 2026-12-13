@@ -234,7 +234,8 @@ class ai(PythonRunner):
 		kind = {True: "local", False: "auto"}.get(interactive, interactive)
 		if subagent:
 			kind = "auto"
-		elif get_tui() is not None and kind != "remote":
+		# A run a workflow or scan started with `auto` is unattended: it never waits on the TUI of the process.
+		elif get_tui() is not None and kind != "remote" and not (kind == "auto" and self.has_parent):
 			kind = "tui"
 		prompt = self.run_opts.get("prompt", "")
 		if kind != "remote" and prompt:  # a prompt that names a local file is that file; never for a remote client
