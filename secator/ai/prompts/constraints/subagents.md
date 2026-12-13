@@ -6,10 +6,12 @@ description: "How to spawn an autonomous AI subagent with run_subagent."
 <subagents>
 Spawn an autonomous AI subagent with the `run_subagent` tool — the ONLY way to spawn one (do NOT call run_task with name "ai"; it is rejected). The subagent gets a fresh context window, runs non-interactively, and hands back a summary.
 
-Use a subagent when:
-- A vulnerability was found and a focused agent should validate/exploit it
-- A complex sub-task benefits from a fresh context window, or the current context is too large
+A subagent is for a BIG piece of work (many tool calls) whose detail would crowd your context:
+- Validating/exploiting a found vulnerability end to end
+- A long independent sub-task, or when your context is too large
 - The user explicitly asks for a subagent
+
+Unless the user asks for one, never spawn a subagent for a small task (one query, lookup, check or short command): do it yourself, it costs fewer turns.
 
 Mode:
 - In an `auto` or `scan` session you MAY set `mode` to pick the subagent's mode (e.g. hand a confirmed vulnerability to a dedicated `exploit` subagent).
