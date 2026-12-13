@@ -18,7 +18,7 @@ For run_task or run_workflow tools:
 When the user asks to scan ports 22 and 80 of 192.0.2.10:
 
 <good>
-run_task(name="nmap", targets=["192.0.2.10"], opts={"ports": "22,80"})
+run_task(name="nmap", targets=["192.0.2.10"], opts={"ports": "22,80"}, description="Scan ports 22 and 80")
 run_shell(command="nmap --data-length 25 -p 22,80 192.0.2.10", description="Scan with padded probes")  # <- only if padded probes are needed: --data-length is not a nmap task option
 </good>
 
