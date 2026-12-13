@@ -11,11 +11,11 @@
    {
     "_type": "ai",
     "ai_type": "prompt",
-    "content": "[scenario:refusal_declined_by_fallback_too] run the scenario",
+    "content": "[scenario:refusal_declined_by_fallback_too] run the scenario\n\nTargets:\n- 127.0.0.1",
     "context": "",
     "extra_data": {},
     "message": {
-     "content": "[scenario:refusal_declined_by_fallback_too] run the scenario",
+     "content": "[scenario:refusal_declined_by_fallback_too] run the scenario\n\nTargets:\n- 127.0.0.1",
      "role": "user"
     },
     "status": "",
@@ -97,7 +97,7 @@
     {
      "new": [
       {
-       "content": "[scenario:refusal_declined_by_fallback_too] run the scenario",
+       "content": "[scenario:refusal_declined_by_fallback_too] run the scenario\n\nTargets:\n- 127.0.0.1",
        "role": "user"
       }
      ],

@@ -11,11 +11,11 @@
    {
     "_type": "ai",
     "ai_type": "prompt",
-    "content": "[scenario:subagent_blocked_on_approvals] run the scenario",
+    "content": "[scenario:subagent_blocked_on_approvals] run the scenario\n\nTargets:\n- 127.0.0.1",
     "context": "-ai_subagent_count",
     "extra_data": {},
     "message": {
-     "content": "[scenario:subagent_blocked_on_approvals] run the scenario",
+     "content": "[scenario:subagent_blocked_on_approvals] run the scenario\n\nTargets:\n- 127.0.0.1",
      "role": "user"
     },
     "status": "",
@@ -256,7 +256,7 @@
     {
      "new": [
       {
-       "content": "[scenario:subagent_blocked_on_approvals] run the scenario",
+       "content": "[scenario:subagent_blocked_on_approvals] run the scenario\n\nTargets:\n- 127.0.0.1",
        "role": "user"
       }
      ],

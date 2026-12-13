@@ -51,8 +51,9 @@ def test_message_sent_again_is_a_turn(respawn):
 	respawn(name, [say('Scanned.')], prompt='scan more', mode='chat')
 	third = respawn(name, [say('Status again.')], prompt='status?', mode='chat')
 	assert turns(third.requests[0])[-1] == ('user', 'status?')
+	# Only the opening message of the conversation carries the run targets; later turns stay as written.
 	assert [d['content'].split('] ', 1)[-1] for d in respawn.docs(name, ai_type='prompt')] == [
-		'status?', 'scan more', 'status?']
+		'status?\n\nTargets:\n- 127.0.0.1', 'scan more', 'status?']
 
 
 def test_run_without_a_message_and_nothing_to_answer_calls_no_model(respawn, model):

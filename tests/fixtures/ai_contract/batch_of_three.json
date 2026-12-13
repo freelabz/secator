@@ -11,11 +11,11 @@
    {
     "_type": "ai",
     "ai_type": "prompt",
-    "content": "[scenario:batch_of_three] run the scenario",
+    "content": "[scenario:batch_of_three] run the scenario\n\nTargets:\n- 127.0.0.1",
     "context": "-ai_subagent_turn_count",
     "extra_data": {},
     "message": {
-     "content": "[scenario:batch_of_three] run the scenario",
+     "content": "[scenario:batch_of_three] run the scenario\n\nTargets:\n- 127.0.0.1",
      "role": "user"
     },
     "status": "",
@@ -265,7 +265,7 @@
     {
      "new": [
       {
-       "content": "[scenario:batch_of_three] run the scenario",
+       "content": "[scenario:batch_of_three] run the scenario\n\nTargets:\n- 127.0.0.1",
        "role": "user"
       }
      ],

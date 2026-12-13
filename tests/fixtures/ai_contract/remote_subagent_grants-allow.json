@@ -11,11 +11,11 @@
    {
     "_type": "ai",
     "ai_type": "prompt",
-    "content": "[scenario:remote_subagent_grants-allow] run the scenario",
+    "content": "[scenario:remote_subagent_grants-allow] run the scenario\n\nTargets:\n- 127.0.0.1",
     "context": "-ai_subagent_count",
     "extra_data": {},
     "message": {
-     "content": "[scenario:remote_subagent_grants-allow] run the scenario",
+     "content": "[scenario:remote_subagent_grants-allow] run the scenario\n\nTargets:\n- 127.0.0.1",
      "role": "user"
     },
     "status": "",
@@ -261,7 +261,7 @@
     {
      "new": [
       {
-       "content": "[scenario:remote_subagent_grants-allow] run the scenario",
+       "content": "[scenario:remote_subagent_grants-allow] run the scenario\n\nTargets:\n- 127.0.0.1",
        "role": "user"
       }
      ],
