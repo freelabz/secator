@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.66.0](https://github.com/freelabz/secator/compare/v0.65.0...v0.66.0) (2026-12-14)
+
+
+### Features
+
+* **ai:** point the model to nerva to name a service on a non-HTTP port ([#1916](https://github.com/freelabz/secator/issues/1916)) ([93e66f8](https://github.com/freelabz/secator/commit/93e66f831d14145044ff8af21458f803edaca439))
+* **ai:** record a finding's previous status on status changes ([#1922](https://github.com/freelabz/secator/issues/1922)) ([1339637](https://github.com/freelabz/secator/commit/1339637e481200df446632a8b69b48db3e931d2d))
+* **ai:** steer run_shell toward few, quiet, capped commands ([#1889](https://github.com/freelabz/secator/issues/1889)) ([1b5e46b](https://github.com/freelabz/secator/commit/1b5e46baa9bacb1b56a5f769279ca135cab37291))
+* **ai:** tell the model when a resumed conversation last ran on another machine ([#1904](https://github.com/freelabz/secator/issues/1904)) ([11d0781](https://github.com/freelabz/secator/commit/11d0781d3f30b3d861a8a035c09aea586b746d14))
+* **tasks:** add nerva and deprecate fingerprintx ([#1909](https://github.com/freelabz/secator/issues/1909)) ([fda5eea](https://github.com/freelabz/secator/commit/fda5eead43531ce94b5171f4b7d6b5649d6479ba))
+* **tui:** calmer status line, background jobs panel and context usage view ([#1924](https://github.com/freelabz/secator/issues/1924)) ([3eba3af](https://github.com/freelabz/secator/commit/3eba3afbae5008870eefd403acf8df28bcff4fc2))
+
+
+### Bug Fixes
+
+* **ai:** drop the redundant "Using model" line at the start of a run ([#1923](https://github.com/freelabz/secator/issues/1923)) ([ed88343](https://github.com/freelabz/secator/commit/ed88343353e546d47bfd3cb6a7099c621683924d))
+* **ai:** keep subagents for big work ([#1928](https://github.com/freelabz/secator/issues/1928)) ([0322191](https://github.com/freelabz/secator/commit/0322191ace719d1c65b97b6cc69790c2058e9efc))
+* **ai:** permission prompts and denials show the action they are about ([#1903](https://github.com/freelabz/secator/issues/1903)) ([e21beec](https://github.com/freelabz/secator/commit/e21beec099df04742d61793ef77f72887b443bea))
+* **ai:** render every ai tool item in the console and the TUI ([#1905](https://github.com/freelabz/secator/issues/1905)) ([b1617bf](https://github.com/freelabz/secator/commit/b1617bfb2dc9ab4d50b9f90c24541aae0bd9a494))
+* **ai:** report a shell command that failed before it started ([#1898](https://github.com/freelabz/secator/issues/1898)) ([82a952a](https://github.com/freelabz/secator/commit/82a952a4c9c668a5b80cc9fc558b461d9004af0c))
+* **ai:** resume shows the last reply and the run's warnings and errors ([#1921](https://github.com/freelabz/secator/issues/1921)) ([0614336](https://github.com/freelabz/secator/commit/06143365ed68af1a9836757604c3ce29880b59c2))
+* **ai:** run secator tasks with run_task, not run_shell ([#1927](https://github.com/freelabz/secator/issues/1927)) ([fe14235](https://github.com/freelabz/secator/commit/fe142356713fa350ed7054b9c5bd50f3af311694))
+* **ai:** show each finding type's required fields up front ([#1925](https://github.com/freelabz/secator/issues/1925)) ([ffcf4d6](https://github.com/freelabz/secator/commit/ffcf4d67bce943698d32f95d883d80ca6c75a349))
+* **ai:** subagents and heavy runs always run in the background; only shell picks ([#1899](https://github.com/freelabz/secator/issues/1899)) ([2f04780](https://github.com/freelabz/secator/commit/2f047808848fdaa55ba3c64091c90b7fcb3c7d45))
+* **ai:** subagents of an auto run stay auto ([#1929](https://github.com/freelabz/secator/issues/1929)) ([c12c107](https://github.com/freelabz/secator/commit/c12c10751e814bd85e4de385fc4cee1b67ef5e12))
+* **search_vulns:** only record vulnerabilities for targets tied to an asset ([#1913](https://github.com/freelabz/secator/issues/1913)) ([3332d9c](https://github.com/freelabz/secator/commit/3332d9ce2f5a92b5e3c9fa79afc2830965718eef))
+* **tasks:** command task takes the shell line as --command, inputs stay targets ([#1901](https://github.com/freelabz/secator/issues/1901)) ([a9ca60e](https://github.com/freelabz/secator/commit/a9ca60ec5f0cb551ffeb818f593e4cd69dbe5ea5))
+* **tui:** don't crash on a click that reaches an answered choice prompt ([#1911](https://github.com/freelabz/secator/issues/1911)) ([bf448d9](https://github.com/freelabz/secator/commit/bf448d9afad0cce6575727c9112139e568e17d4f))
+* **tui:** render user messages and subagent prompts as Markdown ([#1919](https://github.com/freelabz/secator/issues/1919)) ([b3ca22e](https://github.com/freelabz/secator/commit/b3ca22ed56a2313d98fb724631aa0c13faf3a2cc))
+* **tui:** show query results when a query_workspace call is opened ([#1920](https://github.com/freelabz/secator/issues/1920)) ([2c34600](https://github.com/freelabz/secator/commit/2c3460036bdf1a716d04df7473535c39af90e08c))
+* **tui:** show the prompt a subagent was given ([#1910](https://github.com/freelabz/secator/issues/1910)) ([cdd87f0](https://github.com/freelabz/secator/commit/cdd87f0662ccfb812cc1b23e339e83c89e1e5355))
+* **tui:** tell runner history runs apart; keep note bodies as plain text ([#1915](https://github.com/freelabz/secator/issues/1915)) ([d72f631](https://github.com/freelabz/secator/commit/d72f6314c6a91d0497944e91b0b1191bcb97e940))
+
+
+### Reverts
+
+* **ai:** drop the resume note keyed on the machine hostname ([#1908](https://github.com/freelabz/secator/issues/1908)) ([3b1b9ee](https://github.com/freelabz/secator/commit/3b1b9ee671d109bc0aaaa32b8e47ec633beb76fc))
+
 ## [0.65.0](https://github.com/freelabz/secator/compare/v0.64.0...v0.65.0) (2026-12-08)
 
 
