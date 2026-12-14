@@ -21,8 +21,26 @@ class _Base(_MigrateCase):
 
 	def setUp(self):
 		super().setUp()
+		self._pin_task_store()
 		self.migrate()
 		self.manager = WorkspaceManager(self.engine(), self.dst, COPY)
+
+	def _pin_task_store(self):
+		"""The sqlite duplicate routine is a Celery task: once the Celery app has registered it, calls
+		go to the first registered function, which a test that reloaded the secator modules may have
+		left bound to an older CONFIG. Point that CONFIG at this test's database as well."""
+		import secator.hooks.sqlite as sqlite_mod
+		from secator.config import CONFIG
+		scope = getattr(getattr(sqlite_mod.tag_duplicates, 'run', None), '__globals__', None)
+		if not scope or scope.get('CONFIG') in (None, CONFIG):
+			return
+		self._patch(mock.patch.object(scope['CONFIG'].addons.sqlite, 'path', CONFIG.addons.sqlite.path))
+
+		def close():
+			for conn in scope['_conns'].values():
+				conn.close()
+			scope['_conns'].clear()
+		self.addCleanup(close)
 
 	def by_source(self, docs=None):
 		docs = self.engine().search({}, scope_only=True) if docs is None else docs
@@ -158,7 +176,7 @@ class PickerLocal(_Base):
 		from secator.tui.workspace import WorkspaceManageApp
 
 		async def run():
-			app = WorkspaceManageApp(self.manager, summary=lambda: 'summary')
+			app = WorkspaceManageApp(self.manager, summary=lambda *args, **kwargs: '3  example')
 			async with app.run_test() as pilot:
 				await steps(app, pilot)
 		asyncio.run(run())
@@ -166,7 +184,7 @@ class PickerLocal(_Base):
 	async def open_findings(self, app, pilot):
 		await pilot.press('down', 'down', 'enter')  # Edit findings
 		await self.settle(app, pilot)
-		return app.screen.query_one('#picks')
+		return app.screen.query_one('#table')
 
 	@staticmethod
 	async def settle(app, pilot):
@@ -178,33 +196,37 @@ class PickerLocal(_Base):
 		marked = []
 
 		async def steps(app, pilot):
-			picks = await self.open_findings(app, pilot)
-			self.assertEqual(picks.option_count, 4)  # url, its duplicate, port, ip
-			await pilot.press(*'example')
+			table = await self.open_findings(app, pilot)
+			self.assertEqual(table.row_count, 4)  # url, its duplicate, port, ip
+			await pilot.press('slash', *'example')
 			await self.settle(app, pilot)
-			self.assertEqual(picks.option_count, 2)
+			self.assertEqual(table.row_count, 2)
 			await pilot.press('down', 'f')
 			await self.settle(app, pilot)
-			marked.append(picks.get_option_at_index(picks.highlighted).value)
-			self.assertIn('[FP]', str(picks.get_option_at_index(picks.highlighted).prompt))  # FP items stay listed
+			key = app.screen.current_key()
+			marked.append(key)
+			self.assertIn('FP', table.get_row(key)[-1].plain)  # FP findings stay listed, with an FP chip
 		self.run_app(steps)
 		self.assertEqual([d['_uuid'] for d in self.manager.search_findings() if d.get('is_false_positive')], marked)
 
 	def test_multi_select_and_edit_panel(self):
 		async def steps(app, pilot):
-			picks = await self.open_findings(app, pilot)
+			table = await self.open_findings(app, pilot)
 			app.screen.query_one('#search').value = 'type:port,ip'
 			await self.settle(app, pilot)
-			self.assertEqual(picks.option_count, 2)
-			await pilot.press('down', 'space', 'down', 'space', 'enter')
+			self.assertEqual(table.row_count, 2)
+			await pilot.press('space', 'space')  # the list has focus; space selects the row and moves down
+			self.assertEqual(len(app.screen.selected), 2)
+			await pilot.press('enter')
 			await pilot.pause()
 			panel = app.screen
 			self.assertEqual(len(panel.docs), 2)
-			panel.query_one('#is_false_positive').value = 'on'
+			panel.query_one('#is_false_positive').value = 'yes'
 			panel.query_one('#tags').value = '+wontfix'
-			panel.query_one('#note').value = 'lab hosts'
+			panel.query_one('#note').text = 'lab hosts'
 			await pilot.press('ctrl+s')
 			await self.settle(app, pilot)
+			self.assertIn('wontfix', table.get_row_at(0)[-1].plain)  # rows refreshed in place
 		self.run_app(steps)
 		found = self.by_source()
 		for key in ('u-port', 'u-ip'):

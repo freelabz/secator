@@ -1019,7 +1019,7 @@ def workspace_manage(workspace_opt, driver, action):
 		except ImportError:
 			raise click.ClickException(
 				'The interactive menu needs textual (`pip install textual`). Use --action to run an action without it.')
-		WorkspaceManageApp(manager, summary=lambda: _render_summary(engine, workspace_name)).run()
+		WorkspaceManageApp(manager, summary=lambda *args, **kwargs: _summary_query(engine, *args, **kwargs)).run()
 
 
 @workspace.command('migrate')

@@ -51,6 +51,18 @@ class WorkspaceManager:
 		self.driver = driver
 		self.workspace_name = workspace_name
 
+	def stats(self):
+		"""Counts shown by the menu: findings (false positives included), false positives, findings
+		tagged as duplicates, runners."""
+		findings = {'_type': {'$in': list(EDITABLE_TYPES)}}
+		# `_context.workspace_duplicate` is a protected field, stripped from a top-level query: nest it.
+		return {
+			'findings': self.engine.count(findings, scope_only=True),
+			'false_positives': self.engine.count({**findings, 'is_false_positive': True}, scope_only=True),
+			'duplicates': self.engine.count({'$and': [findings, {'_context.workspace_duplicate': True}]}, scope_only=True),
+			'runners': len(self.engine.list_runners(workspace_id=self.engine.workspace_id)),
+		}
+
 	# ---------- duplicates ----------
 
 	def tag_duplicates(self):
@@ -61,7 +73,6 @@ class WorkspaceManager:
 		native = getattr(hooks, 'tag_duplicates', None)
 		if not native:
 			return self._tag_duplicates(exclude)
-		# `_context.workspace_duplicate` is a protected field, stripped from a top-level query: nest it.
 		duplicates = {'$and': [{'_context.workspace_duplicate': True}]}
 		before = self.engine.count(duplicates, scope_only=True)
 		native(self.engine.workspace_id, exclude_types=exclude, max_items=-1)
