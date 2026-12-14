@@ -180,7 +180,7 @@ class TestHandleQuery(unittest.TestCase):
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')
 	def test_query_result_shows_context_without_run_plumbing(self, mock_get_engine):
-		"""A query result keeps the run ids, drivers and integration keys of `_context`, not its plumbing."""
+		"""A query result keeps the run ids and drivers of `_context`, not its plumbing or other keys."""
 		mock_engine = MagicMock()
 		mock_engine.search.return_value = [
 			{'_type': 'port', 'port': 443, '_uuid': 'u1', '_context': {
@@ -195,9 +195,9 @@ class TestHandleQuery(unittest.TestCase):
 		results = list(execute([_model_call('query_workspace', {'query': {'_type': 'port'}})], ctx))
 
 		content = next(r for r in results if isinstance(r, Ai) and r.ai_type == 'tool_result').message['content']
-		self.assertIn('"_context":{"task_id":"task-1","workflow_id":"wf-1","scan_id":"scan-1","drivers":["mongodb"],'
-		              '"inventory":{"owner":"ops"}}', content)
-		for hidden in ('anc-1', 'node-1', 'celery-', 'ws1', 'sess-1', 'ai_mode', 'th-1'):
+		self.assertIn('"_context":{"task_id":"task-1","workflow_id":"wf-1","scan_id":"scan-1","drivers":["mongodb"]}',
+		              content)
+		for hidden in ('inventory', 'anc-1', 'node-1', 'celery-', 'ws1', 'sess-1', 'ai_mode', 'th-1'):
 			self.assertNotIn(hidden, content)
 		self.assertEqual(content.count('_context'), 1)  # an item with only plumbing shows no `_context`
 

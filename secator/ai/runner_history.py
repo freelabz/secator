@@ -21,22 +21,16 @@ SUMMARY_FIELDS = (
 	'results_count', 'errors_count', 'progress',
 )
 
-# `_context` keys the model never needs: run plumbing (Celery, workflow wiring, chunks, report paths),
-# AI session state, and the workspace, which every query already fixes. Every other key is shown: the
-# ids of the task, workflow and scan behind a run or a finding, the drivers it was stored with, and any
-# key an integration adds.
-_CONTEXT_PLUMBING = frozenset({
-	'ancestor_id', 'node_id', 'node_name', 'node_chain_start', 'parent_scope', 'scope', 'task_chunk_id',
-	'has_parent', 'celery_id', 'celery_ids', 'routing_key', 'worker_name', 'report_dir', 'content', 'targets',
-	'workspace_id', 'workspace_name', 'workspace_duplicate',
-	'session_id', 'parent_session_id', 'subagent', 'tool_call_id', 'tool_call_name',
-})
+# The `_context` keys shown to the model: the ids of the task, workflow and scan behind a run or a
+# finding, the drivers it was stored with, and the site it ran from. The rest is run plumbing (Celery,
+# workflow wiring, chunks, report paths, AI session state) or the workspace, which every query fixes.
+MODEL_CONTEXT_KEYS = ('task_id', 'workflow_id', 'scan_id', 'drivers', 'site')
 
 
 def model_context(context):
-	"""The part of a run's or a finding's ``_context`` the model can reason on (see ``_CONTEXT_PLUMBING``)."""
-	return {k: v for k, v in (context or {}).items()
-	        if k not in _CONTEXT_PLUMBING and not k.startswith(('_', 'ai_')) and v not in (None, '', [], {})}
+	"""The part of a run's or a finding's ``_context`` the model can reason on (``MODEL_CONTEXT_KEYS``)."""
+	context = context or {}
+	return {k: context[k] for k in MODEL_CONTEXT_KEYS if context.get(k) not in (None, '', [], {})}
 
 
 def parse_dt(value):

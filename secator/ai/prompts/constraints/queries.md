@@ -43,7 +43,7 @@ Read the findings produced by ONE runner you just ran (instead of re-scanning th
 query_workspace(query={"_context.task_id": "<runner_id>"})                               # all findings from a run_task
 query_workspace(query={"_context.workflow_id": "<runner_id>", "_type": "port"})          # narrow a run_workflow to ports
 (the same rule holds for scans already in the workspace: scope by `_context.scan_id`.)
-Each result's `_context` shows the runs that produced it (`task_id`, `workflow_id`, `scan_id`) and the `drivers` it was stored with.
+Each result's `_context` shows the runs that produced it (`task_id`, `workflow_id`, `scan_id`) the `drivers` it was stored with, and its `site` when known.
 </example>
 
 <query_running_runner>
