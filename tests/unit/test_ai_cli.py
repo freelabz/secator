@@ -71,7 +71,7 @@ class TestAiCommand:
 	def test_single_dash_task_flags_are_forwarded(self, sub):
 		# `-headless` must reach the task, not be read as the wrapper's own -h.
 		with mock.patch('secator.ai.check.check_ai', return_value=True):
-			result, captured = invoke(['ai', sub, '-headless', '-p', 'hi'])
+			result, captured = invoke(['ai', sub, '-headless', '-p', 'hi', 'example.com'])
 		assert result.exit_code == 0, result.output
 		if sub == 'resume':
 			assert captured['run_opts']['headless'] is True and captured['run_opts']['resume'] is True
