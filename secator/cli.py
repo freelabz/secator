@@ -983,12 +983,36 @@ def workspace_summary(workspace_opt, driver, template_path):
 			raise click.UsageError(f'Could not read --template "{template_path}": {e}')
 	else:
 		template_str = DEFAULT_SUMMARY_TEMPLATE
+	console.print(_render_summary(engine, workspace_name, template_str))
 
+
+def _render_summary(engine, workspace_name, template_str=DEFAULT_SUMMARY_TEMPLATE):
+	"""Render a summary template against the workspace (rich markup)."""
 	def _query(type_or_expr, **kwargs):
 		return _summary_query(engine, type_or_expr, **kwargs)
 
-	rendered = Template(template_str).render(workspace=workspace_name, query=_query, q=_query)
-	console.print(rendered)
+	return Template(template_str).render(workspace=workspace_name, query=_query, q=_query)
+
+
+@workspace.command('manage')
+@click.option('-w', '-ws', '--workspace', 'workspace_opt', type=str, default=None, help='Workspace name (default: current)')  # noqa: E501
+@click.option('--driver', '-driver', type=click.Choice(['local', 'mongodb', 'api', 'sqlite']), default=None, help='Query backend driver')  # noqa: E501
+@click.option('--action', type=click.Choice(['summary', 'tag-duplicates']), default=None, help='Run one action and exit, without the interactive menu')  # noqa: E501
+def workspace_manage(workspace_opt, driver, action):
+	"""Manage a workspace interactively: summarize it, tag duplicate findings, search and edit findings
+	(false positive, acknowledged, vulnerability status, tags, notes) and search and delete runners.
+	"""
+	from secator.workspace_manage import WorkspaceManager
+	engine, workspace_name = _summary_query_engine(workspace_opt, driver)
+	manager = WorkspaceManager(engine, QueryEngine.resolve_backend(driver), workspace_name)
+	if action == 'summary':
+		console.print(_render_summary(engine, workspace_name))
+	elif action == 'tag-duplicates':
+		count = manager.tag_duplicates()
+		console.print(Info(message=f'Tagged {count} new duplicate finding(s) in workspace [bold]{workspace_name}[/].'))
+	else:
+		from secator.tui.workspace import WorkspaceManageApp
+		WorkspaceManageApp(manager, summary=lambda: _render_summary(engine, workspace_name)).run()
 
 
 @workspace.command('migrate')
