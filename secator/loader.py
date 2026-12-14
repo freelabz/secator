@@ -13,6 +13,21 @@ import re
 import sys
 
 
+def _is_test_module(path, base_dir):
+	"""Exclude test sources before plugin inspection or import.
+
+	Match relative to the discovery root so an ancestor named ``tests`` does
+	not exclude otherwise valid plugins. Explicit test execution is unaffected.
+	"""
+	relative = path.relative_to(base_dir)
+	return (
+		'tests' in relative.parts[:-1]
+		or relative.name == 'conftest.py'
+		or relative.name.startswith('test_')
+		or relative.name.endswith('_test.py')
+	)
+
+
 def _file_has_hooks(path):
 	"""Check if a Python file contains a HOOKS variable (driver indicator)."""
 	try:
@@ -248,6 +263,8 @@ def discover_external_tasks():
 	prev_state = sys.dont_write_bytecode
 	sys.dont_write_bytecode = True
 	for path in CONFIG.dirs.templates.glob('**/*.py'):
+		if _is_test_module(path, CONFIG.dirs.templates):
+			continue
 		if _file_has_hooks(path) or _file_has_exporter(path) or _file_has_ai_tool(path):
 			continue  # Skip driver/exporter/ai-tool files
 		try:
@@ -317,6 +334,8 @@ def discover_external_drivers():
 	prev_state = sys.dont_write_bytecode
 	sys.dont_write_bytecode = True
 	for path in CONFIG.dirs.templates.glob('**/*.py'):
+		if _is_test_module(path, CONFIG.dirs.templates):
+			continue
 		if not _file_has_hooks(path):
 			continue
 		try:
@@ -351,6 +370,8 @@ def discover_external_exporters():
 	prev_state = sys.dont_write_bytecode
 	sys.dont_write_bytecode = True
 	for path in CONFIG.dirs.templates.glob('**/*.py'):
+		if _is_test_module(path, CONFIG.dirs.templates):
+			continue
 		if not _file_has_exporter(path):
 			continue
 		try:
@@ -446,6 +467,8 @@ def discover_ai_tools():
 	sys.dont_write_bytecode = True
 	for base_dir in _ai_tool_dirs():
 		for path in base_dir.glob('**/*.py'):
+			if _is_test_module(path, base_dir):
+				continue
 			rp = path.resolve()
 			if rp in seen_files or not _file_has_ai_tool(path):
 				continue
