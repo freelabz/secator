@@ -35,6 +35,7 @@ class PythonRunner(Runner):
 		...             yield Tag(name="scanned", match=target)
 	"""
 	default_exporters = CONFIG.tasks.exporters
+	stops_at_next_item = True  # no process to kill: a stopped run ends its yielder at the next item
 	tags = []
 	opts = {}
 	default_inputs = None

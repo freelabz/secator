@@ -83,11 +83,8 @@ class prompt(PythonRunner):
             if yes or in_ci:
                 result = True
             else:
-                result = confirm_with_timeout(
-                    self.run_opts['message'].format(input=input),
-                    default=True,
-                    timeout=timeout
-                )
+                message = self.run_opts['message'].format(input=input)
+                result = self.ask(lambda: confirm_with_timeout(message, default=True, timeout=timeout))
 
             if result:
                 yield Tag(

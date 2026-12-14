@@ -180,7 +180,7 @@ class ai(PythonRunner):
 			yield Error(message='Missing ai addon: please run "secator install addons ai".')
 			return
 		if self.inputs == ['setup']:
-			setup_ai()
+			self.ask(setup_ai)
 			return
 		ctx, credential_error = self._wire()
 		if normalize_mode(ctx.model) in MODES:

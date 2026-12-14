@@ -25,7 +25,8 @@ def _passthrough_hooks(self, hook_type, *args, **kwargs):
 def _build_task(**run_opts):
 	"""A real command runner, built without firing construction-time hooks (no store I/O)."""
 	mod = importlib.import_module('secator.tasks.httpx')
-	with mock.patch.object(Runner, 'run_hooks', _passthrough_hooks):
+	no_item_hooks = mock.patch.object(Runner, '_item_hooks', lambda self, phase, items: items)
+	with mock.patch.object(Runner, 'run_hooks', _passthrough_hooks), no_item_hooks:
 		return mod.httpx(['http://localhost'], **run_opts)
 
 

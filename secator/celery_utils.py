@@ -37,7 +37,7 @@ class CeleryData(object):
 		Args:
 			result (Union[AsyncResult, GroupResult]): Celery result.
 			description (bool): Whether to show task description.
-			revoked (bool): Whether the task was revoked.
+			revoked (bool | Callable): Whether the task was revoked; a callable is read at each poll.
 			refresh_interval (int): Refresh interval.
 			print_remote_info (bool): Whether to display live results.
 			print_remote_title (str): Title for the progress panel.
@@ -190,14 +190,15 @@ class CeleryData(object):
 		"""
 		exit_loop = False
 		while not exit_loop:
+			stopped = revoked() if callable(revoked) else revoked
 			try:
-				yield from CeleryData.get_all_data(result, ids_map, revoked=revoked)
-				if result.ready() or revoked:
+				yield from CeleryData.get_all_data(result, ids_map, revoked=stopped)
+				if result.ready() or stopped:
 					debug('result is ready', sub='celery.poll', id=result.id)
 					exit_loop = True
 			except (KeyboardInterrupt, GreenletExit):
 				debug('encounted KeyboardInterrupt or GreenletExit', sub='celery.poll')
-				yield from CeleryData.get_all_data(result, ids_map, revoked=revoked)
+				yield from CeleryData.get_all_data(result, ids_map, revoked=stopped)
 				raise
 			except Exception as e:
 				error = Error.from_exception(e)
