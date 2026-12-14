@@ -1,5 +1,6 @@
 """`secator ai` and its subcommands are thin wrappers of `secator x ai` and its --setup / --test /
 --resume flags; `ai test` pings the model and explains a failure with a hint."""
+import re
 from contextlib import ExitStack
 from unittest import mock
 
@@ -186,6 +187,11 @@ class TestCheckAi:
 		assert 'Traceback' not in text
 
 
+def plain(result):
+	"""The output without colours: CI forces them, and their codes split the rendered text."""
+	return re.sub(r'\x1b\[[0-9;]*m', '', result.output)
+
+
 class TestAiModes:
 
 	def test_every_registered_mode_is_listed_with_the_default_marked(self):
@@ -193,9 +199,9 @@ class TestAiModes:
 		result, _ = invoke(['ai', 'modes'])
 		assert result.exit_code == 0, result.output
 		for mode in MODES:
-			assert mode in result.output
-		assert 'auto (default)' in result.output
-		assert '--mode exploit -p' in result.output
+			assert mode in plain(result)
+		assert 'auto (default)' in plain(result)
+		assert '--mode exploit -p' in plain(result)
 
 	def test_every_registered_mode_has_a_user_description(self):
 		from secator.ai.prompts import MODE_HELP, MODES
@@ -205,17 +211,17 @@ class TestAiModes:
 	def test_one_mode_shows_its_detail(self, args):
 		result, _ = invoke(args)
 		assert result.exit_code == 0, result.output
-		assert 'Tools' in result.output and '--mode exploit' in result.output
-		assert 'Proves one known vulnerability' in result.output
-		assert 'chat' not in result.output.split('Usage')[0]
+		assert 'Tools' in plain(result) and '--mode exploit' in plain(result)
+		assert 'Proves one known vulnerability' in plain(result)
+		assert 'chat' not in plain(result).split('Usage')[0]
 
 	def test_an_alias_shows_its_mode(self):
 		result, _ = invoke(['ai', 'modes', 'attack'])
 		assert result.exit_code == 0, result.output
-		assert 'scan (alias: attack)' in result.output
+		assert 'scan (alias: attack)' in plain(result)
 
 	def test_unknown_mode_is_a_friendly_error(self):
 		result, _ = invoke(['ai', 'modes', 'bogus'])
 		assert result.exit_code == 2
-		assert "Unknown mode 'bogus'" in result.output and 'exploit' in result.output
-		assert 'Traceback' not in result.output
+		assert "Unknown mode 'bogus'" in plain(result) and 'exploit' in plain(result)
+		assert 'Traceback' not in plain(result)
