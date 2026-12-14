@@ -1008,10 +1008,17 @@ def workspace_manage(workspace_opt, driver, action):
 	if action == 'summary':
 		console.print(_render_summary(engine, workspace_name))
 	elif action == 'tag-duplicates':
-		count = manager.tag_duplicates()
+		try:
+			count = manager.tag_duplicates()
+		except RuntimeError as e:
+			raise click.ClickException(str(e))
 		console.print(Info(message=f'Tagged {count} new duplicate finding(s) in workspace [bold]{workspace_name}[/].'))
 	else:
-		from secator.tui.workspace import WorkspaceManageApp
+		try:
+			from secator.tui.workspace import WorkspaceManageApp
+		except ImportError:
+			raise click.ClickException(
+				'The interactive menu needs textual (`pip install textual`). Use --action to run an action without it.')
 		WorkspaceManageApp(manager, summary=lambda: _render_summary(engine, workspace_name)).run()
 
 
@@ -2026,7 +2033,7 @@ def _resolve_runner_db_id(report_folder, runner_type_singular):
 
 
 def _delete_one_report(workspace_name, runner_type_plural, runner_type_singular, runner_number, runner_db_id, driver):
-	"""Perform the actual deletion for a single runner reference."""
+	"""Perform the actual deletion for a single runner reference. Returns False when a deletion failed."""
 	report_folder = Path(CONFIG.dirs.reports) / get_workspace_folder_name(workspace_name) / runner_type_plural / runner_number  # noqa: E501
 
 	# 1. Remove report folder (local driver only; api/mongodb delete from the backend)
@@ -2055,6 +2062,7 @@ def _delete_one_report(workspace_name, runner_type_plural, runner_type_singular,
 				console.print(Info(message=f'Deleted {runner_type_singular} document from MongoDB'))
 		except Exception as e:
 			console.print(Error(message=f'MongoDB deletion failed: {e}'))
+			return False
 
 	# 3. API backend
 	elif driver == 'api' and runner_db_id:
@@ -2066,6 +2074,7 @@ def _delete_one_report(workspace_name, runner_type_plural, runner_type_singular,
 			console.print(Info(message=f'Deleted {runner_type_singular} from API'))
 		except Exception as e:
 			console.print(Error(message=f'API deletion failed: {e}'))
+			return False
 
 	# 4. SQLite backend
 	elif driver == 'sqlite' and runner_db_id:
@@ -2084,6 +2093,8 @@ def _delete_one_report(workspace_name, runner_type_plural, runner_type_singular,
 			conn.commit()
 		except Exception as e:
 			console.print(Error(message=f'SQLite deletion failed: {e}'))
+			return False
+	return True
 
 
 @report.command(name='delete', aliases=['rm', 'remove'])

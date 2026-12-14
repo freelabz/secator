@@ -82,8 +82,9 @@ class ConfirmScreen(ModalScreen[bool]):
 		self.dismiss(value)
 
 
-class EditFindingsScreen(ModalScreen[str]):
-	"""Edit panel of the selected findings: only the fields their types have are shown."""
+class EditFindingsScreen(ModalScreen):
+	"""Edit panel of the selected findings: only the fields their types have are shown. Dismissed with
+	the edit to run (the picker runs it off the UI thread)."""
 
 	BINDINGS = [Binding('ctrl+s', 'save', 'Save'), Binding('escape', 'app.pop_screen', 'Cancel')]
 
@@ -130,13 +131,17 @@ class EditFindingsScreen(ModalScreen[str]):
 					(remove if tag.startswith('-') else add).append(tag.lstrip('+-'))
 			elif widget.id == 'note':
 				note = value
-		written, notes = self.manager.edit_findings(
-			self.docs, changes, add_tags=[t for t in add if t], remove_tags=[t for t in remove if t], note=note)
-		self.dismiss(f'Updated {written} finding(s)' + (f', added {notes} note(s)' if notes else ''))
+		add, remove = [t for t in add if t], [t for t in remove if t]
+
+		def edit():
+			written, notes = self.manager.edit_findings(self.docs, changes, add_tags=add, remove_tags=remove, note=note)
+			return f'Updated {written} finding(s)' + (f', added {notes} note(s)' if notes else '')
+		self.dismiss(edit)
 
 
-class RunnerActionsScreen(ModalScreen[str]):
-	"""Edit panel of the selected runners: the actions every driver supports."""
+class RunnerActionsScreen(ModalScreen):
+	"""Edit panel of the selected runners: the actions every driver supports. Dismissed with the
+	action to run."""
 
 	BINDINGS = [Binding('escape', 'app.pop_screen', 'Cancel')]
 
@@ -155,14 +160,14 @@ class RunnerActionsScreen(ModalScreen[str]):
 		skipped = len(self.runners) - len(deletable)
 		question = f'Delete {len(deletable)} runner(s) and their findings?'
 		if skipped:
-			question += f' [dim]({skipped} child runner(s) skipped: delete their root runner)[/]'
+			question += f' [dim]({skipped} chunk or child runner(s) skipped: delete their task or root runner)[/]'
 
-		def done(yes):
-			if not yes:
-				return self.dismiss('')
-			messages = [self.manager.delete_runner(r) for r in deletable]
-			self.dismiss(f'Deleted {len(deletable)} runner(s)\n' + '\n'.join(m for m in messages if m))
-		self.app.push_screen(ConfirmScreen(question), done)
+		def delete():
+			results = [self.manager.delete_runner(r) for r in deletable]
+			failed = [m for ok, m in results if not ok]
+			message = f'Deleted {len(results) - len(failed)} runner(s)'
+			return message + (f', {len(failed)} failed:\n' + '\n'.join(failed) if failed else '')
+		self.app.push_screen(ConfirmScreen(question), lambda yes: self.dismiss(delete if yes else None))
 
 
 class PickerScreen(Screen):
@@ -178,9 +183,11 @@ class PickerScreen(Screen):
 		super().__init__()
 		self.manager = manager
 		self.kind = kind
-		self.items = {}      # key -> doc of the listed items
-		self.selected = set()  # keys selected, kept across searches
+		self.items = {}     # key -> doc of the listed items
+		self.selected = {}  # key -> doc of the selected items, kept across searches
+		self.busy = False   # an edit is running
 		self._timer = None
+		self._search_id = 0  # the latest search: results of an older one are dropped
 
 	def compose(self) -> ComposeResult:
 		title = 'Edit findings' if self.kind == 'findings' else 'Edit runners'
@@ -207,7 +214,8 @@ class PickerScreen(Screen):
 
 	def on_selection_list_selection_toggled(self, event):
 		key = event.selection.value
-		self.selected.symmetric_difference_update({key})
+		if self.selected.pop(key, None) is None:
+			self.selected[key] = self.items[key]
 		self.show_count()
 
 	def action_focus_list(self):
@@ -220,17 +228,24 @@ class PickerScreen(Screen):
 	def key(doc):
 		return str(doc.get('_uuid') or doc.get('_id') or doc.get('_id_str') or id(doc))
 
-	@work(thread=True, exclusive=True)
 	def reload(self):
-		text = self.query_one(_SearchInput).value
+		self._search_id += 1
+		self.search(self._search_id, self.query_one(_SearchInput).value)
+
+	@work(thread=True)
+	def search(self, search_id, text):
 		search = self.manager.search_findings if self.kind == 'findings' else self.manager.search_runners
 		try:
 			docs = search(text)
 		except QuerySyntaxError as e:
-			return self.app.call_from_thread(self.set_status, f'[red]{escape(str(e))}[/]')
-		self.app.call_from_thread(self.show, docs)
+			return self.app.call_from_thread(self.show, search_id, error=str(e))
+		self.app.call_from_thread(self.show, search_id, docs)
 
-	def show(self, docs):
+	def show(self, search_id, docs=(), error=None):
+		if search_id != self._search_id:
+			return
+		if error:
+			return self.set_status(f'[red]{escape(error)}[/]')
 		picks = self.query_one(_Picks)
 		current = picks.get_option_at_index(picks.highlighted).value if picks.highlighted is not None else None
 		self.items = {self.key(d): d for d in docs}
@@ -268,8 +283,8 @@ class PickerScreen(Screen):
 			(f'{targets} · {doc.get("start_time") or ""}', 'dim'))
 
 	def targets(self):
-		"""The selected items of the current list, else the highlighted one."""
-		docs = [d for k, d in self.items.items() if k in self.selected]
+		"""The selected items, else the highlighted one."""
+		docs = list(self.selected.values())
 		picks = self.query_one(_Picks)
 		if not docs and picks.highlighted is not None:
 			docs = [self.items[picks.get_option_at_index(picks.highlighted).value]]
@@ -277,23 +292,42 @@ class PickerScreen(Screen):
 
 	def action_edit(self):
 		docs = self.targets()
-		if not docs:
+		if not docs or self.busy:
 			return
 		screen = EditFindingsScreen if self.kind == 'findings' else RunnerActionsScreen
-		self.app.push_screen(screen(self.manager, docs), self.edited)
+		self.app.push_screen(screen(self.manager, docs), self.apply)
 
 	def action_toggle_fp(self):
 		docs = [d for d in self.targets() if 'is_false_positive' in editable_fields(d.get('_type'))]
-		if self.kind != 'findings' or not docs:
+		if self.kind != 'findings' or not docs or self.busy:
 			return
 		value = not all(d.get('is_false_positive') for d in docs)
-		written, _ = self.manager.edit_findings(docs, {'is_false_positive': value})
-		self.edited(f'{"Marked" if value else "Unmarked"} {written} false positive(s)')
+
+		def toggle():
+			written, _ = self.manager.edit_findings(docs, {'is_false_positive': value})
+			return f'{"Marked" if value else "Unmarked"} {written} false positive(s)'
+		self.apply(toggle)
+
+	def apply(self, action):
+		"""Run an edit off the UI thread (a remote driver can be slow), one at a time."""
+		if action is None or self.busy:
+			return
+		self.busy = True
+		self.set_status('[dim]Saving...[/]')
+		self.run_edit(action)
+
+	@work(thread=True)
+	def run_edit(self, action):
+		try:
+			message = action()
+		except Exception as e:  # shown to the user: the picker stays usable
+			message = f'Edit failed: {e}'
+		self.app.call_from_thread(self.edited, message)
 
 	def edited(self, message):
-		if message:
-			self.notify(escape(message))
-			self.selected.clear()
+		self.busy = False
+		self.notify(escape(message))
+		self.selected.clear()
 		self.reload()
 
 

@@ -106,9 +106,9 @@ class QueryEngine:
         """Stream findings matching query in batches (never materializes all N)."""
         yield from self.backend.iterate(query, batch_size)
 
-    def count(self, query: dict) -> int:
-        """Count findings matching query."""
-        return self.backend.count(query)
+    def count(self, query: dict, scope_only: bool = False) -> int:
+        """Count findings matching query (``scope_only``: as in ``search``)."""
+        return self.backend.count(query, scope_only=scope_only)
 
     def update(self, query: dict, update: dict) -> int:
         """Update records matching query."""

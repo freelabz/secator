@@ -8,6 +8,7 @@ import pytest
 pytest.importorskip('mongomock')
 
 from click.testing import CliRunner  # noqa: E402
+from rich.text import Text  # noqa: E402
 
 from secator.workspace_manage import WorkspaceManager, editable_fields  # noqa: E402
 from tests.unit.test_workspace_migrate import COPY, _MigrateCase  # noqa: E402
@@ -49,20 +50,26 @@ class _ManageTests:
 		self.assertIn(dup['_uuid'], main['_related'])
 		self.assertEqual(self.manager.tag_duplicates(), 0)  # idempotent
 
+	def test_tag_duplicates_counts_false_positives(self):
+		self.engine().update({}, {'$set': {
+			'_tagged': False, '_context.workspace_duplicate': False, 'is_false_positive': True}})
+		self.assertEqual(self.manager.tag_duplicates(), 1)
+
 	def test_tag_duplicates_cli(self):
 		from secator.cli import cli
 		with mock.patch.object(WorkspaceManager, 'tag_duplicates', return_value=3) as tag:
 			result = CliRunner().invoke(cli, ['workspace', 'manage', '-w', COPY, '--driver', self.dst, '--action', 'tag-duplicates'])  # noqa: E501
 		self.assertEqual(result.exit_code, 0, result.output)
-		self.assertIn('Tagged 3 new duplicate', result.output)
+		self.assertIn('Tagged 3 new duplicate', Text.from_ansi(result.output).plain)
 		tag.assert_called_once()
 
 	def test_summary_cli(self):
 		from secator.cli import cli
 		result = CliRunner().invoke(cli, ['workspace', 'manage', '-w', COPY, '--driver', self.dst, '--action', 'summary'])
 		self.assertEqual(result.exit_code, 0, result.output)
-		self.assertIn('Workspace summary', result.output)
-		self.assertIn('443', result.output)
+		output = Text.from_ansi(result.output).plain
+		self.assertIn('Workspace summary', output)
+		self.assertIn('443', output)
 
 	def test_search_findings(self):
 		found = self.by_source(self.manager.search_findings('*login'))
@@ -101,7 +108,8 @@ class _ManageTests:
 		self.assertTrue(all(r['name'] == 'nmap' for r in runners))
 		self.assertEqual(self.manager.search_runners('status:FAILURE'), [r for r in self.manager.search_runners() if r.get('status') == 'FAILURE'])  # noqa: E501
 		root = next(r for r in runners if self.manager.can_delete(r) and not r.get('has_parent'))
-		message = self.manager.delete_runner(root)
+		ok, message = self.manager.delete_runner(root)
+		self.assertTrue(ok)
 		self.assertRegex(message, 'Deleted|Removed')
 		self.assertNotIn('\x1b', message)
 		self.assertNotIn('u-ip', self.by_source())

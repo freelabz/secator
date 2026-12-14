@@ -63,14 +63,18 @@ class WorkspaceManager:
 			return self._tag_duplicates(exclude)
 		# `_context.workspace_duplicate` is a protected field, stripped from a top-level query: nest it.
 		duplicates = {'$and': [{'_context.workspace_duplicate': True}]}
-		before = self.engine.count(duplicates)
+		before = self.engine.count(duplicates, scope_only=True)
 		native(self.engine.workspace_id, exclude_types=exclude, max_items=-1)
-		return self.engine.count(duplicates) - before
+		return self.engine.count(duplicates, scope_only=True) - before
 
 	def _tag_duplicates(self, exclude_types):
 		"""The drivers' duplicate tagging pass (see ``hooks.sqlite.tag_duplicates``), read and written
 		through the query layer, for a driver without a routine of its own. Returns the number of
-		findings tagged as duplicates."""
+		findings tagged as duplicates.
+
+		Raises:
+			RuntimeError: some writes did not go through.
+		"""
 		def load(*clauses):
 			query = {'$and': [{'_type': {'$nin': list(exclude_types)}}, *clauses]}
 			return list(load_output_types(self.engine.search(query, scope_only=True)))
@@ -82,10 +86,17 @@ class WorkspaceManager:
 		for uuid_, update in updates.items():
 			key = orjson.dumps(update, default=str, option=orjson.OPT_SORT_KEYS)
 			groups.setdefault(key, (update, []))[1].append(uuid_)
+		tagged = missed = 0
 		for update, uuids in groups.values():
 			for i in range(0, len(uuids), 500):
-				self.engine.update({'_uuid': {'$in': uuids[i:i + 500]}}, {'$set': update})
-		return sum(1 for update in updates.values() if update['_context.workspace_duplicate'])
+				batch = uuids[i:i + 500]
+				written = self.engine.update({'_uuid': {'$in': batch}}, {'$set': update})
+				missed += len(batch) - written
+				if update['_context.workspace_duplicate']:
+					tagged += written
+		if missed:
+			raise RuntimeError(f'{missed} of {len(updates)} duplicate tagging writes failed ({tagged} duplicates tagged).')
+		return tagged
 
 	# ---------- findings ----------
 
@@ -152,11 +163,18 @@ class WorkspaceManager:
 		return [r for r in runners if not query or match_query(r, query)]
 
 	def can_delete(self, runner):
-		"""Whether the runner can be deleted: a local child runner shares its root runner's report folder."""
+		"""Whether the runner can be deleted on its own: not a chunk (part of its task), and not a local
+		child runner (it shares its root runner's report folder)."""
+		if runner.get('chunk'):
+			return False
 		return self.driver != 'local' or str(runner.get('_id', '')).count('/') == 1
 
 	def delete_runner(self, runner):
-		"""Delete a runner and its findings, as ``secator report delete`` does. Returns its messages."""
+		"""Delete a runner and its findings, as ``secator report delete`` does.
+
+		Returns:
+			tuple: (whether every deletion succeeded, the messages it printed).
+		"""
 		from secator.cli import _delete_one_report
 		from rich.text import Text
 		from secator.rich import console
@@ -166,5 +184,5 @@ class WorkspaceManager:
 		else:
 			plural, number = f'{rtype}s', runner_key(runner.get('context') or {}, rtype)
 		with console.capture() as capture:
-			_delete_one_report(self.workspace_name, plural, rtype, number, number, self.driver)
-		return Text.from_ansi(capture.get()).plain.strip()
+			ok = _delete_one_report(self.workspace_name, plural, rtype, number, number, self.driver)
+		return ok, Text.from_ansi(capture.get()).plain.strip()
