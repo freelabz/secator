@@ -158,6 +158,7 @@ class WorkspaceManager:
 	def delete_runner(self, runner):
 		"""Delete a runner and its findings, as ``secator report delete`` does. Returns its messages."""
 		from secator.cli import _delete_one_report
+		from rich.text import Text
 		from secator.rich import console
 		rtype = (runner.get('config') or {}).get('type') or str(runner.get('_type', '')).removesuffix('s')
 		if self.driver == 'local':
@@ -166,4 +167,4 @@ class WorkspaceManager:
 			plural, number = f'{rtype}s', runner_key(runner.get('context') or {}, rtype)
 		with console.capture() as capture:
 			_delete_one_report(self.workspace_name, plural, rtype, number, number, self.driver)
-		return capture.get().strip()
+		return Text.from_ansi(capture.get()).plain.strip()

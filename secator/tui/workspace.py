@@ -292,7 +292,7 @@ class PickerScreen(Screen):
 
 	def edited(self, message):
 		if message:
-			self.notify(message)
+			self.notify(escape(message))
 			self.selected.clear()
 		self.reload()
 

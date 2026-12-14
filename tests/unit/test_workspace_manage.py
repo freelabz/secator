@@ -101,7 +101,9 @@ class _ManageTests:
 		self.assertTrue(all(r['name'] == 'nmap' for r in runners))
 		self.assertEqual(self.manager.search_runners('status:FAILURE'), [r for r in self.manager.search_runners() if r.get('status') == 'FAILURE'])  # noqa: E501
 		root = next(r for r in runners if self.manager.can_delete(r) and not r.get('has_parent'))
-		self.manager.delete_runner(root)
+		message = self.manager.delete_runner(root)
+		self.assertRegex(message, 'Deleted|Removed')
+		self.assertNotIn('\x1b', message)
 		self.assertNotIn('u-ip', self.by_source())
 		self.assertIn('u-url', self.by_source())
 
