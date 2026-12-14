@@ -264,8 +264,8 @@ def _by_workspace(results):
 	parts = {}
 	for result in results:
 		context = (result.get("_context") if isinstance(result, dict) else result._context) or {}
-		# the id first: two workspaces may share a name
-		parts.setdefault((context.get("workspace_id") or "", context.get("workspace_name") or ""), []).append(result)
+		# the id is the workspace's identity (two workspaces may share a name); the name only when there is no id
+		parts.setdefault(context.get("workspace_id") or context.get("workspace_name") or "", []).append(result)
 	return list(parts.values())
 
 
