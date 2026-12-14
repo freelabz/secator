@@ -162,7 +162,9 @@ class AiGroup(OrderedGroup):
 
 def run_ai_task(ctx, args):
 	"""Run `secator x ai <args>`: the same command, so the same options, targets and flags."""
-	cmd = ctx.find_root().command.commands['task'].commands['ai']
+	cmd = ctx.find_root().command.commands['task'].commands.get('ai')
+	if cmd is None:  # not registered: the ai addon's dependencies are missing
+		raise click.UsageError('The ai task is not available: please run "secator install addons ai".')
 	with cmd.make_context('x ai', list(args), parent=ctx.find_root()) as sub_ctx:
 		return cmd.invoke(sub_ctx)
 
@@ -185,14 +187,18 @@ def ai_setup(ctx):
 	run_ai_task(ctx, ['--setup'])
 
 
-@ai_group.command(name='test', aliases=['t'], context_settings=dict(ignore_unknown_options=True, allow_extra_args=True))
+# No help option of their own: every argument (`--help`, `-headless`...) goes to `x ai` untouched.
+@ai_group.command(
+	name='test', aliases=['t'], add_help_option=False,
+	context_settings=dict(ignore_unknown_options=True, allow_extra_args=True))
 @click.pass_context
 def ai_test(ctx):
 	"""Check the AI model replies (x ai --test)"""
 	run_ai_task(ctx, ['--test', *ctx.args])
 
 
-@ai_group.command(name='resume', context_settings=dict(ignore_unknown_options=True, allow_extra_args=True))
+@ai_group.command(
+	name='resume', add_help_option=False, context_settings=dict(ignore_unknown_options=True, allow_extra_args=True))
 @click.pass_context
 def ai_resume(ctx):
 	"""Resume an AI session (x ai --resume)"""

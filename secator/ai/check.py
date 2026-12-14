@@ -89,16 +89,16 @@ def check_ai(model=None, api_base=None, api_key=None):
 		return fail(credential_error, 'Pass --api-key along with --api-base.')
 	if not model:
 		return fail('No AI model configured.', 'Run `secator ai setup`, or set addons.ai.default_model.')
-	oauth2 = endpoint._uses_oauth2(api_base, api_key)
-	missing = [] if oauth2 else _missing_keys(model, api_base, api_key)
-	if missing:
-		return fail(f'No API key for {escape(model)} (missing {", ".join(missing)}).',
-		            'Run `secator ai setup` to save a key, or export it.')
 	on = f' on {escape(mask_url(api_base))}' if api_base else ''
 	console.print(f'[dim]Checking {escape(model)}{on}…[/]')
 	try:
 		ping_model(model, api_base=api_base, api_key=api_key)
 	except Exception as e:  # noqa: BLE001 - explained to the user with a hint
+		# Pinged anyway: a provider with a default local base (e.g. ollama) works without its env var.
+		missing = [] if endpoint._uses_oauth2(api_base, api_key) else _missing_keys(model, api_base, api_key)
+		if missing:
+			return fail(f'No API key for {escape(model)} (missing {", ".join(missing)}).',
+			            'Run `secator ai setup` to save a key, or export it.')
 		message, hint = explain_failure(e, api_base, api_key, config.oauth2_client_secret)
 		return fail(f'{escape(model)}: {message}', hint)
 	console.print(f'[bold green]✓[/] {escape(model)} replied.')

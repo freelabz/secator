@@ -67,6 +67,29 @@ class TestAiCommand:
 		assert captured['run_opts']['resume'] is True
 		assert captured['run_opts']['prompt'] == 'hi'
 
+	@pytest.mark.parametrize('sub', ['resume', 'test'])
+	def test_single_dash_task_flags_are_forwarded(self, sub):
+		# `-headless` must reach the task, not be read as the wrapper's own -h.
+		with mock.patch('secator.ai.check.check_ai', return_value=True):
+			result, captured = invoke(['ai', sub, '-headless', '-p', 'hi'])
+		assert result.exit_code == 0, result.output
+		if sub == 'resume':
+			assert captured['run_opts']['headless'] is True and captured['run_opts']['resume'] is True
+
+	def test_subcommand_help_is_the_task_help(self):
+		result, captured = invoke(['ai', 'resume', '--help'])
+		assert result.exit_code == 0
+		assert '--resume' in result.output and not captured
+
+	def test_missing_ai_task_is_a_usage_error(self):
+		from secator.cli import cli
+		task_cmds = cli.commands['task'].commands
+		with mock.patch.dict(task_cmds):
+			del task_cmds['ai']
+			result, captured = invoke(['ai', 'setup'])
+		assert result.exit_code == 2
+		assert 'secator install addons ai' in result.output and not captured
+
 	def test_bare_ai_runs_the_task_with_its_targets_and_options(self):
 		result, captured = invoke(['ai', 'example.com', '-p', 'hi', '--headless'])
 		assert result.exit_code == 0, result.output
@@ -115,12 +138,22 @@ class TestCheckAi:
 		assert 'anthropic/m replied' in text
 
 	def test_missing_key(self, ai_config):
+		import litellm
+		rejected = litellm.AuthenticationError('x-api-key header is required', 'anthropic', 'anthropic/m')
 		with mock.patch.dict(CONFIG.addons.ai, {'api_key': ''}):
-			ok, llm, text = check(None)
+			ok, llm, text = check(_reply(rejected))
 		assert ok is False
-		llm.assert_not_called()
+		assert not llm.call_args.kwargs['api_key']
 		assert 'No API key for anthropic/m (missing ANTHROPIC_API_KEY)' in text
 		assert 'secator ai setup' in text
+
+	def test_missing_env_var_is_not_a_failure_when_the_model_replies(self, ai_config):
+		# e.g. ollama: litellm reports OLLAMA_API_BASE missing, yet the call goes to its default local base.
+		from secator.ai.llm import Reply
+		with mock.patch.dict(CONFIG.addons.ai, {'api_key': '', 'default_model': 'ollama_chat/llama3.2'}):
+			ok, llm, _ = check(Reply(content='OK', model='ollama_chat/llama3.2'))
+		assert ok is True
+		llm.assert_called_once()
 
 	def test_no_model(self, ai_config):
 		with mock.patch.dict(CONFIG.addons.ai, {'default_model': ''}):
