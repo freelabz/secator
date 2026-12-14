@@ -170,7 +170,10 @@ def run_ai_task(ctx, args):
 @cli.group(name='ai', cls=AiGroup, invoke_without_command=True)
 @click.pass_context
 def ai_group(ctx):
-	"""Run the AI assistant. Same as `secator x ai`, whose options and targets it takes."""
+	"""Run the AI assistant (x ai)
+
+	Same as `secator x ai`: any arguments other than a subcommand are its targets and options.
+	"""
 	if ctx.invoked_subcommand is None:
 		run_ai_task(ctx, ctx.meta.get('ai_task_args', []))
 
