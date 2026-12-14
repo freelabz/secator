@@ -264,7 +264,8 @@ def _by_workspace(results):
 	parts = {}
 	for result in results:
 		context = (result.get("_context") if isinstance(result, dict) else result._context) or {}
-		parts.setdefault(context.get("workspace_name") or context.get("workspace_id") or "", []).append(result)
+		# the id first: two workspaces may share a name
+		parts.setdefault((context.get("workspace_id") or "", context.get("workspace_name") or ""), []).append(result)
 	return list(parts.values())
 
 
@@ -378,7 +379,10 @@ class QueryWorkspace(BaseTool):
 					result = result.toDict()
 				if ctx.all_workspaces:  # the model does not see `_context`: name the workspace each result is from
 					source = result.get("_context") or {}
-					result["_workspace"] = source.get("workspace_name") or source.get("workspace_id") or ""
+					name, workspace_id = source.get("workspace_name"), source.get("workspace_id")
+					result["_workspace"] = name or workspace_id or ""
+					if workspace_id and workspace_id != result["_workspace"]:  # names are not unique: the id tells them apart
+						result["_workspace_id"] = workspace_id
 				result["_context"].update(context)
 				yield result
 		except Exception as e:

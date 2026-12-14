@@ -220,6 +220,21 @@ class TestSqliteAllWorkspaces(_SqliteStore, _Behaviour, unittest.TestCase):
 		rows = [i for i in items if isinstance(i, dict) and i.get('_workspace')]
 		self.assertEqual(sorted(r['_workspace'] for r in rows), ['alpha', 'beta'])
 
+	def test_group_keeps_same_named_workspaces_apart(self):
+		twin = {**_vuln('uuid-t', 'alpha', 'vuln in alpha'), 'id': 'CVE-0000-2'}
+		twin['_context'] = {'workspace_id': 'alpha-2', 'workspace_name': 'alpha'}
+		alpha = {**DOCS[0], 'id': 'CVE-0000-2'}
+		conn = self.sqlite_mod.get_sqlite_conn()
+		for doc in (twin, alpha):
+			conn.execute('INSERT OR REPLACE INTO findings (uuid, type, workspace_id, data) VALUES (?, ?, ?, ?)',
+			             (doc['_uuid'], doc['_type'], doc['_context']['workspace_id'], json.dumps(doc)))
+		conn.commit()
+		items = list(dispatch(Call('query_workspace', {
+			'query': {'_type': 'vulnerability', 'id': 'CVE-0000-2'}, 'group': True, 'description': 'g'}), self._ctx(True)))
+		rows = [i for i in items if isinstance(i, dict) and i.get('_workspace')]
+		self.assertEqual(sorted((r['_workspace'], r.get('_workspace_id', '')) for r in rows),
+		                 [('alpha', ''), ('alpha', 'alpha-2')])
+
 
 class _FakeApiStore:
 	def __init__(self, docs):
