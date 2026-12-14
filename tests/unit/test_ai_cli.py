@@ -184,3 +184,38 @@ class TestCheckAi:
 		assert message in text and hint in text
 		assert secret not in text
 		assert 'Traceback' not in text
+
+
+class TestAiModes:
+
+	def test_every_registered_mode_is_listed_with_the_default_marked(self):
+		from secator.ai.prompts import MODES
+		result, _ = invoke(['ai', 'modes'])
+		assert result.exit_code == 0, result.output
+		for mode in MODES:
+			assert mode in result.output
+		assert 'auto (default)' in result.output
+		assert '--mode exploit -p' in result.output
+
+	def test_every_registered_mode_has_a_user_description(self):
+		from secator.ai.prompts import MODE_HELP, MODES
+		assert set(MODES) | {'auto'} <= set(MODE_HELP)
+
+	@pytest.mark.parametrize('args', [['ai', 'modes', 'exploit'], ['ai', 'm', 'EXPLOIT']])
+	def test_one_mode_shows_its_detail(self, args):
+		result, _ = invoke(args)
+		assert result.exit_code == 0, result.output
+		assert 'Tools' in result.output and '--mode exploit' in result.output
+		assert 'Proves one known vulnerability' in result.output
+		assert 'chat' not in result.output.split('Usage')[0]
+
+	def test_an_alias_shows_its_mode(self):
+		result, _ = invoke(['ai', 'modes', 'attack'])
+		assert result.exit_code == 0, result.output
+		assert 'scan (alias: attack)' in result.output
+
+	def test_unknown_mode_is_a_friendly_error(self):
+		result, _ = invoke(['ai', 'modes', 'bogus'])
+		assert result.exit_code == 2
+		assert "Unknown mode 'bogus'" in result.output and 'exploit' in result.output
+		assert 'Traceback' not in result.output

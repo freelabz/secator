@@ -102,6 +102,25 @@ MODES = _load_modes()
 # Former mode names, still found in stored sessions and passed by older callers.
 MODE_ALIASES = {"attack": "scan"}
 
+# What each mode is for, shown to users by `secator ai modes` (the frontmatter description is written for
+# the model). Kept out of the prompt files so the prompts stay unchanged; a mode missing here shows its
+# frontmatter description. "auto", the default, is no registered mode: it picks one per message.
+MODE_HELP = {
+	"auto": "Picks the mode from each message (scan, chat or exploit) and switches as the conversation moves on.",
+	"scan": "Active testing: runs secator tasks, workflows and shell commands against the targets, and records "
+	        "and curates findings. Use it for recon and scanning, and to exploit what it finds.",
+	"chat": "Read-only Q&A over the workspace: queries the stored findings and explains them. It never runs tools "
+	        "or changes findings (in auto mode it switches to scan when asked to act).",
+	"exploit": "Proves one known vulnerability by actually exploiting it, and records the proof of concept on the "
+	           "finding. Use it once a vulnerability is identified.",
+	"contribute": "Writes new secator tasks, workflows or scans (or framework code) and proves them with real, "
+	              "reproducible tests. Use it to extend secator itself.",
+	"monitor": "Re-checks the existing findings against their targets and records what changed. It never scans "
+	           "for or adds new findings.",
+	"research": "Researches a vulnerability (a CVE or a 0-day): finds or builds a working PoC in a sandbox lab with "
+	            "adversarial subagents, then records it.",
+}
+
 
 def normalize_mode(mode):
 	"""The current name of a mode (``attack`` is ``scan``)."""
