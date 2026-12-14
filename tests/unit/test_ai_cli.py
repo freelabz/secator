@@ -1,0 +1,153 @@
+"""`secator ai` and its subcommands are thin wrappers of `secator x ai` and its --setup / --test /
+--resume flags; `ai test` pings the model and explains a failure with a hint."""
+from contextlib import ExitStack
+from unittest import mock
+
+import pytest
+from click.testing import CliRunner
+from rich.console import Console
+
+from secator.config import CONFIG
+from secator.definitions import ADDONS_ENABLED
+
+pytestmark = pytest.mark.skipif(not ADDONS_ENABLED.get('ai', False), reason='ai addon not installed')
+
+
+def invoke(args):
+	"""Run `secator <args>` with no worker; returns (result, run options and inputs of the runner if one was built)."""
+	import secator.cli_helper as cli_helper
+	from secator.cli import cli
+	captured = {}
+
+	def fake_init(self, config, inputs, run_opts=None, hooks=None, context=None):
+		captured.update(inputs=inputs, run_opts=run_opts or {})
+
+	with ExitStack() as stack:
+		stack.enter_context(mock.patch('secator.celery.is_celery_worker_alive', return_value=False))
+		stack.enter_context(mock.patch.object(cli_helper.Task, '__init__', fake_init))
+		stack.enter_context(mock.patch.object(cli_helper.Task, '__iter__', lambda self: iter([])))
+		result = CliRunner().invoke(cli, ['-q', *args])
+	return result, captured
+
+
+class TestAiCommand:
+
+	def test_help_lists_the_subcommands(self):
+		result, _ = invoke(['ai', '--help'])
+		assert result.exit_code == 0, result.output
+		for name in ('setup', 'test', 'resume'):
+			assert name in result.output
+
+	@pytest.mark.parametrize('args', [['x', 'ai', '--setup'], ['ai', 'setup'], ['ai', 's']])
+	def test_setup_paths_reach_the_same_wizard(self, args):
+		with mock.patch('secator.ai.setup.setup_ai') as wizard:
+			result, captured = invoke(args)
+		assert result.exit_code == 0, result.output
+		wizard.assert_called_once_with()
+		assert not captured  # no runner
+
+	@pytest.mark.parametrize('args', [['x', 'ai', '--test'], ['ai', 'test'], ['ai', 't']])
+	def test_test_paths_reach_the_same_check(self, args):
+		with mock.patch('secator.ai.check.check_ai', return_value=True) as check:
+			result, captured = invoke(args)
+		assert result.exit_code == 0, result.output
+		check.assert_called_once_with(CONFIG.addons.ai.default_model, '', '')
+		assert not captured
+
+	def test_test_forwards_options_and_fails_non_zero(self):
+		with mock.patch('secator.ai.check.check_ai', return_value=False) as check:
+			result, _ = invoke(['ai', 'test', '--model', 'openai/m', '--api-base', 'https://llm.example/v1'])
+		assert result.exit_code == 1
+		check.assert_called_once_with('openai/m', 'https://llm.example/v1', '')
+
+	def test_resume_forwards_its_args(self):
+		result, captured = invoke(['ai', 'resume', '-p', 'hi', '--headless', 'example.com'])
+		assert result.exit_code == 0, result.output
+		assert captured['inputs'] == 'example.com'
+		assert captured['run_opts']['resume'] is True
+		assert captured['run_opts']['prompt'] == 'hi'
+
+	def test_bare_ai_runs_the_task_with_its_targets_and_options(self):
+		result, captured = invoke(['ai', 'example.com', '-p', 'hi', '--headless'])
+		assert result.exit_code == 0, result.output
+		assert captured['inputs'] == 'example.com'
+		assert captured['run_opts']['prompt'] == 'hi'
+		assert captured['run_opts']['resume'] is False
+
+	def test_bare_ai_rejects_unknown_options_like_the_task(self):
+		result, captured = invoke(['ai', '--no-such-option'])
+		assert result.exit_code == 2
+		assert not captured
+
+
+def _reply(error, model='anthropic/m'):
+	from secator.ai.llm import _failure
+	return _failure(error, model)
+
+
+@pytest.fixture
+def ai_config(monkeypatch):
+	for name in ('ANTHROPIC_API_KEY', 'SECATOR_ADDONS_AI_API_KEY'):
+		monkeypatch.delenv(name, raising=False)
+	config = {'default_model': 'anthropic/m', 'api_key': 'sk-ant-secret-0123456789', 'api_base': '',
+	          'oauth2_endpoint': '', 'oauth2_client_secret': '', 'custom_disallow_config_token': False}
+	with mock.patch.dict(CONFIG.addons.ai, config):
+		yield
+
+
+def check(reply):
+	"""Run check_ai with call_llm answering ``reply``; returns (ok, call_llm mock, printed text)."""
+	from secator.ai import check as c
+	rec = Console(record=True, width=300)
+	with mock.patch.object(c, 'console', rec), mock.patch.object(c, 'call_llm', return_value=reply) as llm:
+		ok = c.check_ai()
+	return ok, llm, rec.export_text()
+
+
+class TestCheckAi:
+
+	def test_success(self, ai_config):
+		from secator.ai.llm import Reply
+		ok, llm, text = check(Reply(content='OK', model='anthropic/m'))
+		assert ok is True
+		assert llm.call_args.args[1] == 'anthropic/m'
+		assert llm.call_args.kwargs['api_key'] == 'sk-ant-secret-0123456789'
+		assert 'anthropic/m replied' in text
+
+	def test_missing_key(self, ai_config):
+		with mock.patch.dict(CONFIG.addons.ai, {'api_key': ''}):
+			ok, llm, text = check(None)
+		assert ok is False
+		llm.assert_not_called()
+		assert 'No API key for anthropic/m (missing ANTHROPIC_API_KEY)' in text
+		assert 'secator ai setup' in text
+
+	def test_no_model(self, ai_config):
+		with mock.patch.dict(CONFIG.addons.ai, {'default_model': ''}):
+			ok, llm, text = check(None)
+		assert ok is False
+		llm.assert_not_called()
+		assert 'No AI model configured' in text
+
+	@pytest.mark.parametrize('error, message, hint', [
+		('auth', 'API key rejected by the provider', 'secator ai setup'),
+		('timeout', 'No answer within', 'addons.ai.request_timeout'),
+		('rate_limit', 'Rate limited by the provider', 'quota'),
+		('connection', 'Could not reach the provider', 'proxy'),
+		('not_found', 'Unknown model', 'secator ai setup'),
+	])
+	def test_failures_are_explained(self, ai_config, error, message, hint):
+		import litellm
+		secret = 'sk-ant-secret-0123456789'
+		errors = {
+			'auth': litellm.AuthenticationError(f'invalid x-api-key {secret}', 'anthropic', 'anthropic/m'),
+			'timeout': litellm.Timeout('Request timed out', model='anthropic/m', llm_provider='anthropic'),
+			'rate_limit': litellm.RateLimitError('Too many requests', 'anthropic', 'anthropic/m'),
+			'connection': litellm.APIConnectionError('Connection refused', 'anthropic', 'anthropic/m'),
+			'not_found': litellm.NotFoundError('model: anthropic/m', 'anthropic/m', 'anthropic'),
+		}
+		ok, _, text = check(_reply(errors[error]))
+		assert ok is False
+		assert message in text and hint in text
+		assert secret not in text
+		assert 'Traceback' not in text

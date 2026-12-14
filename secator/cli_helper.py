@@ -276,8 +276,24 @@ def register_runner(cli_endpoint, config):
 		# unknown_opts = get_unknown_opts(ctx)
 		# opts.update(unknown_opts)
 
-		# Expand input (`ai --show-map` takes none: never wait on stdin for it)
 		inputs = opts.pop('inputs')
+		is_ai = getattr(config, 'name', '') == 'ai'
+		if is_ai and inputs == 'setup':  # deprecated `x ai setup`: drop in the next release
+			console.print('[bold orange3]`secator x ai setup` is deprecated: use `secator ai setup` (or --setup).[/]')
+			opts['setup'] = True
+		# `ai --setup` (interactive wizard) and `--test` (one model ping) run here: no runner, no worker.
+		if is_ai and (opts.get('setup', False) or opts.get('test', False)):
+			if not ADDONS_ENABLED['ai']:
+				console.print('[bold red]Missing ai addon: please run "secator install addons ai".[/]')
+				sys.exit(1)
+			if opts.get('setup', False):
+				from secator.ai.setup import setup_ai
+				setup_ai()
+				return
+			from secator.ai.check import check_ai
+			sys.exit(0 if check_ai(opts['model'], opts['api_base'], opts['api_key']) else 1)
+
+		# Expand input (`ai --show-map` takes none: never wait on stdin for it)
 		inputs = [] if opts.get('show_map', False) else expand_input(inputs, ctx)
 
 		# Build hooks from driver name
@@ -340,27 +356,24 @@ def register_runner(cli_endpoint, config):
 		hooks = deep_merge_dicts(*hooks)
 
 		# Resolve the `ai` front-end BEFORE deciding sync/worker: the TUI drives the task
-		# in-process (sync), and `setup`/`--show-prompt` are local plain-console flows — none
-		# of them dispatch to a worker, so they must not trigger the worker/redis checks below.
+		# in-process (sync), and `--show-prompt` is a local plain-console flow — neither
+		# dispatches to a worker, so they must not trigger the worker/redis checks below.
 		# The TUI only forces local when it will ACTUALLY launch (a real TTY, not a worker, not
 		# piped) — a non-TTY `ai <target>` run still dispatches to the worker as usual.
 		import sys as _sys
 		from secator.definitions import IN_WORKER
-		is_ai = getattr(config, 'name', '') == 'ai'
-		is_setup = is_ai and inputs in ('setup', ['setup'])
 		# `ai --show-map` only reads the store and prints to the terminal: no runner, no write.
 		if is_ai and opts.get('show_map', False):
 			task_cls.show_map(context, resume=opts.get('resume', False))
 			return
 		wants_tui = (
-			is_ai and not opts.get('headless', False)
-			and not is_setup and not opts.get('show_prompt', False)
+			is_ai and not opts.get('headless', False) and not opts.get('show_prompt', False)
 		)
 		tui_will_launch = wants_tui and not IN_WORKER and getattr(_sys.stdout, 'isatty', lambda: False)()
-		ai_local = is_ai and (is_setup or opts.get('show_prompt', False) or tui_will_launch)
+		ai_local = is_ai and (opts.get('show_prompt', False) or tui_will_launch)
 
 		# Enable sync or not
-		# Some task invocations are interactive/local-only (e.g. `ai setup`, any TUI run) and
+		# Some task invocations are interactive/local-only (e.g. any TUI run) and
 		# must never be dispatched to a worker, even when one is alive.
 		force_local = (cli_endpoint.name == 'task' and task_cls.requires_local_execution(inputs, opts)) or ai_local
 		if sync or dry_run or force_local:
@@ -405,7 +418,7 @@ def register_runner(cli_endpoint, config):
 		)
 
 		# Textual TUI for the ai task (local interactive). `tui_will_launch` was resolved above
-		# (on by default; `--headless` opts out; never for `setup`/`--show-prompt`; only on a
+		# (on by default; `--headless` opts out; never for `--show-prompt`; only on a
 		# real TTY, not piped/worker). It owns the screen and drives the runner itself, so
 		# branch BEFORE the console-capturing block. Falls back to console if textual is absent.
 		if tui_will_launch:

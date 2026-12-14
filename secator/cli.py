@@ -146,6 +146,56 @@ for config in SCANS:
 		console.print(Warning(message=f'Skipping scan {config.name!r}: {e}'))
 
 
+# ----#
+# AI #
+# ----#
+
+
+class AiGroup(OrderedGroup):
+	"""`secator ai`: a subcommand, or else the `ai` task with every argument passed through."""
+
+	def parse_args(self, ctx, args):
+		if args and args[0] not in self.commands and args[0] not in ctx.help_option_names:
+			ctx.meta['ai_task_args'], args = args, []
+		return super().parse_args(ctx, args)
+
+
+def run_ai_task(ctx, args):
+	"""Run `secator x ai <args>`: the same command, so the same options, targets and flags."""
+	cmd = ctx.find_root().command.commands['task'].commands['ai']
+	with cmd.make_context('x ai', list(args), parent=ctx.find_root()) as sub_ctx:
+		return cmd.invoke(sub_ctx)
+
+
+@cli.group(name='ai', cls=AiGroup, invoke_without_command=True)
+@click.pass_context
+def ai_group(ctx):
+	"""Run the AI assistant. Same as `secator x ai`, whose options and targets it takes."""
+	if ctx.invoked_subcommand is None:
+		run_ai_task(ctx, ctx.meta.get('ai_task_args', []))
+
+
+@ai_group.command(name='setup', aliases=['s'])
+@click.pass_context
+def ai_setup(ctx):
+	"""Set up the AI model (x ai --setup)"""
+	run_ai_task(ctx, ['--setup'])
+
+
+@ai_group.command(name='test', aliases=['t'], context_settings=dict(ignore_unknown_options=True, allow_extra_args=True))
+@click.pass_context
+def ai_test(ctx):
+	"""Check the AI model replies (x ai --test)"""
+	run_ai_task(ctx, ['--test', *ctx.args])
+
+
+@ai_group.command(name='resume', context_settings=dict(ignore_unknown_options=True, allow_extra_args=True))
+@click.pass_context
+def ai_resume(ctx):
+	"""Resume an AI session (x ai --resume)"""
+	run_ai_task(ctx, ['--resume', *ctx.args])
+
+
 # --------#
 # WORKER #
 # --------#
@@ -2502,7 +2552,7 @@ r list [blue]-d[/] [bright_magenta]1h[/]              [grey42]# list reports fro
 r list [blue]-i[/]                 [grey42]# list reports that are 'interesting' (i.e: that contain vulns)[/]
 
 [grey42]# Query workspace results...[/]
-q "Show me the top 5 vulnerabilities in my workspace"          [grey42]# using AI (run `secator x ai setup` first to set your model)[/]
+q "Show me the top 5 vulnerabilities in my workspace"          [grey42]# using AI (run `secator ai setup` first to set your model)[/]
 q [bright_magenta]"port.host == 'localhost' && port.port == 6379"[/]              [grey42]# find what's running on a specific port[/]
 q [bright_magenta]"port.port in [22,2222] || port.service_name ~= 'ssh'"[/]       [grey42]# ... or all ports 22 or 2222, or which identified service contains 'ssh'[/]
 q [bright_magenta]"port.state == 'open' && port.service_confidence == 'high'"[/]  [grey42]# ... or only high confidence, opened ports[/]
@@ -2779,8 +2829,9 @@ def install_ai():
 		cmd=f'{sys.executable} -m pip install secator[ai]',
 		title='AI addon',
 		next_steps=[
-			'Run [bold green4]secator x ai setup[/] to configure your AI model and API key.',
-			'Run [bold green4]secator x ai -p "your prompt"[/] to run AI-powered pentesting.',
+			'Run [bold green4]secator ai setup[/] to configure your AI model and API key.',
+			'Run [bold green4]secator ai test[/] to check that your AI model replies.',
+			'Run [bold green4]secator ai -p "your prompt"[/] to run AI-powered pentesting.',
 		],
 	)
 

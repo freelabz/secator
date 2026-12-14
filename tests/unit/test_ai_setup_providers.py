@@ -8,6 +8,7 @@ import pytest
 
 from secator.config import CONFIG
 from secator.ai import setup as u
+from secator.ai.llm import Reply
 
 
 class TestNormalizeApiBase:
@@ -183,7 +184,7 @@ def _run_wizard(monkeypatch, tmp_path, answers, config=None, **patches):
 	cfg = 'secator.config.Config'
 	with patch.object(u, 'console', rec), \
 		patch('rich.prompt.Prompt.ask', side_effect=_asker(answers)), \
-		patch.object(u, 'call_llm', patches.pop('call_llm', MagicMock(return_value={'content': 'OK'}))) as llm, \
+		patch('secator.ai.check.call_llm', patches.pop('call_llm', MagicMock(return_value=Reply(content='OK')))) as llm, \
 		patch(f'{cfg}.set') as cfg_set, patch(f'{cfg}.validate', return_value=True), \
 		patch(f'{cfg}.save') as cfg_save:
 		for name, value in patches.items():
@@ -274,6 +275,19 @@ class TestSetupWizard:
 		assert result is None and not saved
 		save.assert_not_called()
 		assert 'saved setup is unchanged' in text
+
+	def test_model_that_does_not_reply_fails_the_verify(self, tmp_path, monkeypatch):
+		# call_llm never raises: a failed reply is a failed check, not a "replied".
+		answers = [('Provider', 'Anthropic'), ('API key', 'sk-ant-test'), ('Model', '1'), ('Intent model', ''),
+		           ('Pick something else?', 'n'), ('Save anyway?', '')]
+		failed = Reply(model='anthropic/m', stop='auth', error='AuthenticationError: invalid x-api-key (401)')
+		result, saved, save, _, text = _run_wizard(
+			monkeypatch, tmp_path, answers, _list_provider_models=MagicMock(return_value=['anthropic/m']),
+			call_llm=MagicMock(return_value=failed))
+		assert result is None and not saved
+		save.assert_not_called()
+		assert 'Key rejected by Anthropic (401)' in text
+		assert 'replied' not in text
 
 	def test_failed_verify_can_save_anyway(self, tmp_path, monkeypatch):
 		answers = [('Provider', 'Anthropic'), ('API key', 'k'), ('Model', '1'), ('Intent model', ''),
