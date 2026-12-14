@@ -109,6 +109,10 @@ class ai(PythonRunner):
 		"show_prompt": {
 			"is_flag": True, "default": False, "help": "Write the rendered system prompt to stdout, then exit"},
 		"dangerous": {"is_flag": True, "default": False, "help": "Skip all permission engine checks (dangerous!)"},
+		"all_workspaces": {
+			"is_flag": True, "default": False,
+			"help": "Let the AI read data from EVERY workspace (dangerous!): query_workspace, list_runners and get_runner "
+			        "search all workspaces. Runners it starts, findings it adds and every write stay in the current workspace"},  # noqa: E501
 		"isolated": {
 			"is_flag": True,
 			# From the config, so a worker set up for isolation isolates every run without the caller asking.
@@ -205,6 +209,9 @@ class ai(PythonRunner):
 			yield Warning(message=(
 				f'interactive="remote" but query engine resolved to "{store}" backend (expected mongodb/api). The '
 				'answer channel will not work — check that the `mongodb` driver is in the runner context.'))
+		if ctx.all_workspaces and not ctx.subagent:
+			yield Warning(message='--all-workspaces: the AI reads data from every workspace. Runners, findings and '
+			                      'other writes stay in the current workspace.')
 		agent = Agent(ctx)
 		try:
 			for item in agent.run():
@@ -279,6 +286,7 @@ class ai(PythonRunner):
 			subagent=subagent, mode="" if mode == "auto" else mode, mode_is_auto=auto,
 			sync=False if opt("async_tasks") else self.sync, backend=frontend, session_id=session_id,
 			isolated=opt("isolated"), in_scope=in_scope, out_of_scope=out_of_scope, dangerous=opt("dangerous"),
+			all_workspaces=opt("all_workspaces"),
 			permission_engine=engine, run_item_update_hooks=partial(self.run_hooks, 'on_item_update', sub='item'),
 			aborted=lambda: is_revoked(context.get("celery_id")), budget=Budget(opt("max_iterations")),
 			prompt=prompt, session_name=session_name, resume=opt("resume") and not subagent,

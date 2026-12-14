@@ -22,6 +22,7 @@ _SHELL_COMMAND_TASKS = ("command", "msfconsole")
 _FORBIDDEN_CHILD_OPT_KEYS = frozenset({
 	"dangerous", "interactive", "hooks", "sync", "subagent", "tty", "dry_run", "exporters", "enable_reports",
 	"isolated", "output_path", "reports_folder", "cwd", "in_scope", "out_of_scope", "env", "pii_map",
+	"all_workspaces",
 })
 _MAX_CHILD_ITERATIONS = 25
 

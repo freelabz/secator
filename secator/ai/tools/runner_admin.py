@@ -1,6 +1,6 @@
 """Tools on runners that already exist: list_runners, get_runner, stop_runner."""
 from secator.ai.runner_history import (
-	TERMINAL_STATUSES, _own_ids, filter_runners, find_runner_doc, runner_live_view, runner_scope)
+	TERMINAL_STATUSES, _own_ids, filter_runners, find_runner_doc, runner_live_view, runner_scope, runner_workspace)
 from secator.ai.tools.base import BaseTool, ToolError, _function, result_context
 from secator.ai.tools.runners import stop_runner
 from secator.output_types import Ai, Info, Warning
@@ -24,14 +24,15 @@ def _query_context(call, ctx):
 	return {**result_context(call, ctx), "ai_query_result": True}
 
 
-def _lookup(call, ctx):
-	"""The store, the doc and the type of the runner a call names; the doc is None when it is not found."""
+def _lookup(call, ctx, read=False):
+	"""The store, the doc and the type of the runner a call names; the doc is None when it is not found.
+	``read``: a read-only lookup, across every workspace when the run has ``all_workspaces``."""
 	try:
-		engine = ctx.get_query_engine()
+		engine = ctx.get_read_engine() if read else ctx.get_query_engine()
 	except Exception:  # no store to look in
 		return None, None, None
-	doc, rtype = find_runner_doc(
-		engine, call.get("runner_id"), call.get("runner_type"), ctx.context.get("workspace_id") or None)
+	workspace_id = ctx.read_workspace_id() if read else ctx.context.get("workspace_id") or None
+	doc, rtype = find_runner_doc(engine, call.get("runner_id"), call.get("runner_type"), workspace_id)
 	return engine, doc, rtype
 
 
@@ -68,17 +69,17 @@ class ListRunners(BaseTool):
 		runner_type = str(call.get("runner_type") or "").strip().lower() or None
 		since, status, limit = call.get("since"), call.get("status"), call.get("limit", 50)
 		workspace_id = ctx.context.get("workspace_id", "")
-		engine = ctx.get_query_engine()
+		engine = ctx.get_read_engine()
 		if engine.backend.name != "json" and not workspace_id:
 			raise ToolError("No workspace available to list runners", "warning")
 		try:
 			runners = engine.list_runners(
-				workspace_id=workspace_id or None, runner_type=runner_type,
+				workspace_id=ctx.read_workspace_id(), runner_type=runner_type,
 				has_parent=None if call.get("include_children") else False, order=RUNNER_ORDER_DESC)
 		except Exception as e:
 			raise ToolError(f"Failed to list runners: {e}")
 		try:
-			summaries = filter_runners(runners, since=since, status=status, limit=limit)
+			summaries = filter_runners(runners, since=since, status=status, limit=limit, with_workspace=ctx.all_workspaces)
 		except ValueError as e:
 			raise ToolError(str(e))
 		filters = (f" since {since}" if since else "", f" status={status}" if status else "")
@@ -110,11 +111,13 @@ class GetRunner(BaseTool):
 		runner_id = str(call.get("runner_id") or "").strip()
 		if not runner_id:
 			raise ToolError("get_runner needs a runner_id.")
-		engine, doc, rtype = _lookup(call, ctx)
+		engine, doc, rtype = _lookup(call, ctx, read=True)
 		if doc is None:
 			raise ToolError(f"Runner {runner_id!r} not found in this workspace. Use a runner_id from a run result "
 			                f"or list_runners (`run_id`).")
-		view = runner_live_view(engine, doc, rtype, workspace_id=ctx.context.get("workspace_id") or None)
+		view = runner_live_view(engine, doc, rtype, workspace_id=ctx.read_workspace_id())
+		if ctx.all_workspaces:
+			view["_workspace"] = runner_workspace(doc)
 		yield {"_type": "runner_status", **view, "_context": _query_context(call, ctx)}
 
 

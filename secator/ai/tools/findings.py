@@ -324,7 +324,7 @@ class QueryWorkspace(BaseTool):
 		limit = _integer(call.get("limit"), AI_MAX_RESULTS)
 		offset = max(_integer(call.get("offset"), 0), 0)
 		group = bool(call.get("group", False))
-		engine = ctx.get_query_engine()
+		engine = ctx.get_read_engine()
 		# The local driver answers from this run's own findings; any other needs a workspace to read.
 		is_local = engine.backend.name == "json"
 		if not is_local and not ctx.context.get("workspace_id"):
@@ -364,6 +364,9 @@ class QueryWorkspace(BaseTool):
 			for result in results:
 				if isinstance(result, OutputType):
 					result = result.toDict()
+				if ctx.all_workspaces:  # the model does not see `_context`: name the workspace each result is from
+					source = result.get("_context") or {}
+					result["_workspace"] = source.get("workspace_name") or source.get("workspace_id") or ""
 				result["_context"].update(context)
 				yield result
 		except Exception as e:

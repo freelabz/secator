@@ -254,8 +254,8 @@ class JsonBackend(QueryBackend):
 	scan_per_query = True  # every query reads every report file of the workspace
 
 	def __init__(self, workspace_id: str, config: Optional[dict] = None,
-				 context: Optional[dict] = None):
-		super().__init__(workspace_id, config, context=context)
+				 context: Optional[dict] = None, all_workspaces: bool = False):
+		super().__init__(workspace_id, config, context=context, all_workspaces=all_workspaces)
 		reports_dir = config.get('reports_dir', CONFIG.dirs.reports) if config else CONFIG.dirs.reports
 		self.reports_dir = Path(reports_dir).expanduser()
 
@@ -275,8 +275,19 @@ class JsonBackend(QueryBackend):
 		workspace_folder = get_workspace_folder_name(self.workspace_id, self.reports_dir)
 		return self.reports_dir / workspace_folder
 
+	def _workspace_paths(self):
+		"""The workspace dirs this backend reads: its own, or every workspace dir of the reports dir in
+		``all_workspaces`` mode (where the run-scoped ``context['report_dir']`` hint is not used)."""
+		if not self.all_workspaces:
+			return [self._get_workspace_path()]
+		return [Path(ws['path']) for ws in self.list_workspaces()]
+
+	def _run_dir_hint(self):
+		"""The run-scoped report dir to read instead of the workspace, if any (never across workspaces)."""
+		return None if self.all_workspaces else self.context.get('report_dir')
+
 	def _iter_report_dir(self, report_dir: Path, runner_type_singular: str, query: dict, needles: list = None,
-						type_sets: list = None):
+						type_sets: list = None, workspace_name: str = None):
 		"""Yield one runner's records matching ``query``, keeping only each finding's LATEST record.
 
 		The live store (``results.ndjson``) is append-only: updating a finding appends a new record
@@ -295,12 +306,17 @@ class JsonBackend(QueryBackend):
 		``needles``: pass 1 skips ndjson lines missing any of these byte strings without parsing
 		them (see ``_line_needles``); ``type_sets`` skips lines naming none of a set's types
 		(see ``_line_type_sets``). Every record of one finding has the same ``_uuid`` and
-		``_type``, so the latest record of each finding that can match is still indexed."""
+		``_type``, so the latest record of each finding that can match is still indexed.
+
+		``workspace_name``: set as ``_context.workspace_name`` on records that carry none (cross-workspace
+		reads, so each result names its workspace)."""
 		runner_id = report_dir.name
 
 		def _tag(rec):
 			if isinstance(rec, dict) and f'{runner_type_singular}_id' not in rec.get('_context', {}):
 				rec.setdefault('_context', {})[f'{runner_type_singular}_id'] = runner_id
+			if workspace_name and isinstance(rec, dict) and not rec.get('_context', {}).get('workspace_name'):
+				rec.setdefault('_context', {})['workspace_name'] = workspace_name
 			return rec
 
 		def _latest_matching(records):
@@ -366,22 +382,24 @@ class JsonBackend(QueryBackend):
 		they were numbered, so a runner that emits a finding of a run it started holds the copy read."""
 		needles = _line_needles(query)
 		type_sets = _line_type_sets(query)
-		report_dir = self.context.get('report_dir')
+		report_dir = self._run_dir_hint()
 		if report_dir:
 			report_dir = Path(report_dir)
-			dirs = [(report_dir, report_dir.parent.name.rstrip('s') or 'task')]
+			dirs = [(report_dir, report_dir.parent.name.rstrip('s') or 'task', None)]
 		else:
-			workspace_path = self._get_workspace_path()
 			dirs = []
-			if workspace_path.exists():
+			for workspace_path in self._workspace_paths():
+				if not workspace_path.exists():
+					continue
+				workspace_name = workspace_path.name if self.all_workspaces else None
 				for runner_type in ['tasks', 'workflows', 'scans']:
 					runner_path = workspace_path / runner_type
 					if runner_path.exists():
 						runner_dirs = sorted((d for d in runner_path.iterdir() if d.is_dir()), key=lambda d: (len(d.name), d.name))
-						dirs.extend((d, runner_type.rstrip('s')) for d in runner_dirs)
+						dirs.extend((d, runner_type.rstrip('s'), workspace_name) for d in runner_dirs)
 		seen = set()
-		for d, singular in dirs:
-			for rec in self._iter_report_dir(d, singular, query, needles, type_sets):
+		for d, singular, workspace_name in dirs:
+			for rec in self._iter_report_dir(d, singular, query, needles, type_sets, workspace_name):
 				uid = rec.get('_uuid') if isinstance(rec, dict) else None
 				if uid:
 					if uid in seen:
@@ -428,44 +446,37 @@ class JsonBackend(QueryBackend):
 	def _report_files(self):
 		"""Yield the report.json paths this backend reads — the run-scoped file when
 		``context['report_dir']`` is set, else every report in the workspace."""
-		report_dir = self.context.get('report_dir')
+		report_dir = self._run_dir_hint()
 		if report_dir:
 			p = Path(report_dir) / 'report.json'
 			if p.exists():
 				yield p
 			return
-		workspace_path = self._get_workspace_path()
-		if not workspace_path.exists():
-			return
-		for runner_type in ['tasks', 'workflows', 'scans']:
-			runner_path = workspace_path / runner_type
-			if not runner_path.exists():
-				continue
-			for d in runner_path.iterdir():
-				if d.is_dir() and (d / 'report.json').exists():
-					yield d / 'report.json'
+		for d in self._report_dirs():
+			if (d / 'report.json').exists():
+				yield d / 'report.json'
 
 	def _report_dirs(self):
 		"""Yield each runner's report DIR — the run-scoped dir when ``context['report_dir']``
 		is set, else every runner dir in the workspace. (``_report_files`` yields the legacy
 		``report.json`` paths; this yields the dirs so we can reach the live ``results.ndjson``
 		too.)"""
-		report_dir = self.context.get('report_dir')
+		report_dir = self._run_dir_hint()
 		if report_dir:
 			p = Path(report_dir)
 			if p.exists():
 				yield p
 			return
-		workspace_path = self._get_workspace_path()
-		if not workspace_path.exists():
-			return
-		for runner_type in ['tasks', 'workflows', 'scans']:
-			runner_path = workspace_path / runner_type
-			if not runner_path.exists():
+		for workspace_path in self._workspace_paths():
+			if not workspace_path.exists():
 				continue
-			for d in runner_path.iterdir():
-				if d.is_dir():
-					yield d
+			for runner_type in ['tasks', 'workflows', 'scans']:
+				runner_path = workspace_path / runner_type
+				if not runner_path.exists():
+					continue
+				for d in runner_path.iterdir():
+					if d.is_dir():
+						yield d
 
 	def _execute_update(self, query: dict, update: dict) -> int:
 		"""Apply a ``$set`` to matching findings directly in the store.

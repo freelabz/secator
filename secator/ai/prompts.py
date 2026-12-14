@@ -503,7 +503,7 @@ def _drop_block(text: str, tag: str, joiner: str) -> str:
 
 def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scope=None, out_of_scope=None,
                       isolated=None, is_subagent: bool = False, workspace_name=None, workspace_id=None,
-                      context_includes=None, subagent_permissions: str = "") -> str:
+                      context_includes=None, subagent_permissions: str = "", all_workspaces: bool = False) -> str:
 	"""The system prompt of a mode. ``isolated`` None: the configured shell default, and no session context block."""
 	from secator.ai.context import load_context_blocks
 	mode = normalize_mode(mode)
@@ -556,6 +556,8 @@ def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scop
 			result += "\n\n" + section
 	if isolated is not None:
 		result += "\n\n" + build_session_context(isolated=bool(isolated))
+	if all_workspaces:
+		result += "\n\n" + load_prompt("constraints/all_workspaces.md")
 
 	# Before the user context is appended: its text is never substituted.
 	result = result.replace("$runner_dir", workspace_path or "<workspace>")
@@ -587,7 +589,7 @@ def system_prompt(ctx, mode):
 		mode, workspace_path=ctx.workspace, backend=ctx.backend, in_scope=ctx.in_scope, out_of_scope=ctx.out_of_scope,
 		isolated=ctx.isolated, is_subagent=ctx.subagent, workspace_name=ctx.workspace_name,
 		workspace_id=ctx.context.get("workspace_id"), context_includes=ctx.context_includes,
-		subagent_permissions=permissions)
+		subagent_permissions=permissions, all_workspaces=ctx.all_workspaces)
 
 
 def format_continue(iteration: int, max_iterations: int, instruction="continue") -> str:
