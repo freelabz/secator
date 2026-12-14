@@ -156,6 +156,23 @@ class TestCheckAi:
 		assert ok is True
 		llm.assert_called_once()
 
+	def test_connection_failure_is_not_blamed_on_a_missing_env_var(self, ai_config):
+		import litellm
+		refused = litellm.APIConnectionError('Connection refused', 'ollama_chat', 'ollama_chat/llama3.2')
+		with mock.patch.dict(CONFIG.addons.ai, {'api_key': '', 'default_model': 'ollama_chat/llama3.2'}):
+			ok, _, text = check(_reply(refused, 'ollama_chat/llama3.2'))
+		assert ok is False
+		assert 'Could not reach the provider' in text and 'No API key' not in text
+
+	def test_credential_in_a_url_of_the_error_is_masked(self, ai_config):
+		import litellm
+		url = 'https://llm.example/oauth2/token?api_key=disposable-token-0123456789'
+		refused = litellm.APIConnectionError(f'Connection refused: {url}', 'openai', 'openai/m')
+		with mock.patch.dict(CONFIG.addons.ai, {'oauth2_endpoint': url}):
+			ok, _, text = check(_reply(refused, 'openai/m'))
+		assert ok is False
+		assert 'disposable-token-0123456789' not in text
+
 	def test_no_model(self, ai_config):
 		with mock.patch.dict(CONFIG.addons.ai, {'default_model': ''}):
 			ok, llm, text = check(None)
@@ -213,7 +230,13 @@ class TestAiModes:
 		assert result.exit_code == 0, result.output
 		assert 'Tools' in plain(result) and '--mode exploit' in plain(result)
 		assert 'Proves one known vulnerability' in plain(result)
+		assert 'run_shell' in plain(result) and '*' not in plain(result).split('Usage')[0]
 		assert 'chat' not in plain(result).split('Usage')[0]
+
+	def test_pinned_chat_does_not_list_change_mode(self):
+		result, _ = invoke(['ai', 'modes', 'chat'])
+		assert result.exit_code == 0, result.output
+		assert 'query_workspace' in plain(result) and 'change_mode' not in plain(result)
 
 	def test_an_alias_shows_its_mode(self):
 		result, _ = invoke(['ai', 'modes', 'attack'])

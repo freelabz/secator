@@ -109,8 +109,8 @@ MODE_HELP = {
 	"auto": "Picks the mode from each message (scan, chat or exploit) and switches as the conversation moves on.",
 	"scan": "Active testing: runs secator tasks, workflows and shell commands against the targets, and records "
 	        "and curates findings. Use it for recon and scanning, and to exploit what it finds.",
-	"chat": "Read-only Q&A over the workspace: queries the stored findings and explains them. It never runs tools "
-	        "or changes findings (in auto mode it switches to scan when asked to act).",
+	"chat": "Read-only Q&A over the workspace: queries the stored findings (and the web) and explains them. It "
+	        "never scans or changes findings (in auto mode it switches to scan when asked to act).",
 	"exploit": "Proves one known vulnerability by actually exploiting it, and records the proof of concept on the "
 	           "finding. Use it once a vulnerability is identified.",
 	"contribute": "Writes new secator tasks, workflows or scans (or framework code) and proves them with real, "

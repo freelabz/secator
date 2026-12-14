@@ -210,7 +210,13 @@ def ai_resume(ctx):
 def ai_modes(name):
 	"""List the AI modes, or show one"""
 	from rich.markup import escape
+	from types import SimpleNamespace
+	from secator.ai.mode import build_tool_schemas
 	from secator.ai.prompts import MODE_ALIASES, MODE_HELP, MODES, normalize_mode
+
+	def tool_names(mode):  # what the model gets when the mode is pinned with --mode, as in the usage below
+		schemas = build_tool_schemas(mode, mode_is_auto=False, backend=SimpleNamespace(extra_tools=list))
+		return [schema['function']['name'] for schema in schemas]
 	modes = {'auto': {}, **MODES}
 	if name:
 		mode = normalize_mode(name)
@@ -228,8 +234,7 @@ def ai_modes(name):
 		label += f' [dim](alias: {aliases[mode]})[/]' if mode in aliases else ''
 		row = [label, MODE_HELP.get(mode) or cfg.get('description', '')]
 		if name:
-			tools = cfg.get('tools') or ['those of the mode it picks']
-			row.append('all tools' if tools == ['*'] else ', '.join(tools))
+			row.append(', '.join(tool_names(mode)) if mode != 'auto' else 'those of the mode it picks')
 		table.add_row(*row)
 	console.print(table)
 	mode = next(iter(modes)) if name else 'exploit'

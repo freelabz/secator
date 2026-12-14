@@ -39,6 +39,9 @@ def ping_model(model, api_base=None, api_key=None):
 def explain_failure(error, api_base=None, *secrets):
 	"""``(message, hint)`` for a failed ping: what went wrong in one line, and how to fix it."""
 	text = str(error)
+	for url in (api_base, CONFIG.addons.ai.oauth2_endpoint):  # a URL in the error may carry a credential
+		if url:
+			text = text.replace(url, mask_url(url))
 	for secret in secrets:
 		if secret:
 			text = text.replace(secret, mask_secret(secret))
@@ -95,7 +98,9 @@ def check_ai(model=None, api_base=None, api_key=None):
 		ping_model(model, api_base=api_base, api_key=api_key)
 	except Exception as e:  # noqa: BLE001 - explained to the user with a hint
 		# Pinged anyway: a provider with a default local base (e.g. ollama) works without its env var.
-		missing = [] if endpoint._uses_oauth2(api_base, api_key) else _missing_keys(model, api_base, api_key)
+		# A connection failure is explained as one: a local provider's missing base var does not cause it.
+		skip = getattr(e, 'stop', '') == 'connection' or endpoint._uses_oauth2(api_base, api_key)
+		missing = [] if skip else _missing_keys(model, api_base, api_key)
 		if missing:
 			return fail(f'No API key for {escape(model)} (missing {", ".join(missing)}).',
 			            'Run `secator ai setup` to save a key, or export it.')
