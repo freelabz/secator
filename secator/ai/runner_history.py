@@ -21,6 +21,23 @@ SUMMARY_FIELDS = (
 	'results_count', 'errors_count', 'progress',
 )
 
+# `_context` keys the model never needs: run plumbing (Celery, workflow wiring, chunks, report paths),
+# AI session state, and the workspace, which every query already fixes. Every other key is shown: the
+# ids of the task, workflow and scan behind a run or a finding, the drivers it was stored with, and any
+# key an integration adds.
+_CONTEXT_PLUMBING = frozenset({
+	'ancestor_id', 'node_id', 'node_name', 'node_chain_start', 'parent_scope', 'scope', 'task_chunk_id',
+	'has_parent', 'celery_id', 'celery_ids', 'routing_key', 'worker_name', 'report_dir', 'content', 'targets',
+	'workspace_id', 'workspace_name', 'workspace_duplicate',
+	'session_id', 'parent_session_id', 'subagent', 'tool_call_id', 'tool_call_name',
+})
+
+
+def model_context(context):
+	"""The part of a run's or a finding's ``_context`` the model can reason on (see ``_CONTEXT_PLUMBING``)."""
+	return {k: v for k, v in (context or {}).items()
+	        if k not in _CONTEXT_PLUMBING and not k.startswith(('_', 'ai_')) and v not in (None, '', [], {})}
+
 
 def parse_dt(value):
 	"""Parse a runner timestamp into an aware UTC ``datetime``, or None.
@@ -81,6 +98,9 @@ def summarize_runner(runner):
 	scope_id = context.get(f'{rtype}_id') if rtype else None
 	if scope_id:
 		out['run_id'] = scope_id
+	shown = {k: v for k, v in model_context(context).items() if k != f'{rtype}_id'}
+	if shown:
+		out['context'] = shown
 	return out
 
 
