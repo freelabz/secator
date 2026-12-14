@@ -185,6 +185,11 @@
       {
        "_id": "tasks/<N>",
        "_type": "task",
+       "context": {
+        "drivers": [
+         "json"
+        ]
+       },
        "elapsed_human": "<str>",
        "end_time": null,
        "name": "ai",
@@ -278,6 +283,11 @@
       {
        "_id": "tasks/<N>",
        "_type": "task",
+       "context": {
+        "drivers": [
+         "json"
+        ]
+       },
        "elapsed_human": "<str>",
        "end_time": null,
        "name": "ai",
@@ -371,6 +381,11 @@
       {
        "_id": "tasks/<N>",
        "_type": "task",
+       "context": {
+        "drivers": [
+         "json"
+        ]
+       },
        "elapsed_human": "<str>",
        "end_time": "<DATE>",
        "name": "httpx",
@@ -385,6 +400,11 @@
       {
        "_id": "tasks/<N>",
        "_type": "task",
+       "context": {
+        "drivers": [
+         "json"
+        ]
+       },
        "elapsed_human": "<str>",
        "end_time": null,
        "name": "ai",
@@ -779,6 +799,11 @@
     {
      "_id": "tasks/<N>",
      "_type": "task",
+     "context": {
+      "drivers": [
+       "json"
+      ]
+     },
      "elapsed_human": "<str>",
      "end_time": null,
      "name": "ai",
@@ -811,6 +836,11 @@
     {
      "_id": "tasks/<N>",
      "_type": "task",
+     "context": {
+      "drivers": [
+       "json"
+      ]
+     },
      "elapsed_human": "<str>",
      "end_time": "<DATE>",
      "name": "httpx",
@@ -825,6 +855,11 @@
     {
      "_id": "tasks/<N>",
      "_type": "task",
+     "context": {
+      "drivers": [
+       "json"
+      ]
+     },
      "elapsed_human": "<str>",
      "end_time": null,
      "name": "ai",
@@ -846,6 +881,11 @@
     {
      "_id": "tasks/<N>",
      "_type": "task",
+     "context": {
+      "drivers": [
+       "json"
+      ]
+     },
      "elapsed_human": "<str>",
      "end_time": null,
      "name": "ai",
