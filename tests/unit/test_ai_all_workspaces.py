@@ -190,6 +190,14 @@ class TestJsonAllWorkspaces(_JsonStore, _Behaviour, unittest.TestCase):
 		results = QueryEngine('beta', context={'drivers': [], 'workspace_name': 'beta'}).search({'_uuid': 'uuid-b'})
 		self.assertEqual(_names(results), ['vuln in beta'])
 
+	def test_ambiguous_report_id_is_refused_across_workspaces(self):
+		items = list(dispatch(Call('get_runner', {'runner_id': 'tasks/0', 'runner_type': 'task'}), self._ctx(True)))
+		self.assertFalse([i for i in items if isinstance(i, dict) and i.get('_type') == 'runner_status'])
+		self.assertTrue([i for i in items if 'several workspaces' in str(getattr(i, 'message', ''))])
+		pinned = [i for i in dispatch(Call('get_runner', {'runner_id': 'tasks/0', 'runner_type': 'task'}), self._ctx(False))
+		          if isinstance(i, dict) and i.get('_type') == 'runner_status']
+		self.assertEqual(len(pinned), 1)
+
 	def test_run_dir_hint_is_ignored_across_workspaces(self):
 		context = {**self.context(), 'report_dir': str(self.reports / 'alpha' / 'tasks' / '0')}
 		self.assertEqual(_names(QueryEngine('alpha', context=context).search({})), ['vuln in alpha'])
@@ -198,7 +206,19 @@ class TestJsonAllWorkspaces(_JsonStore, _Behaviour, unittest.TestCase):
 
 
 class TestSqliteAllWorkspaces(_SqliteStore, _Behaviour, unittest.TestCase):
-	pass
+
+	def test_group_never_merges_two_workspaces(self):
+		same = {**_vuln('uuid-c', 'beta', 'vuln in alpha'), 'id': 'CVE-0000-1'}
+		alpha = {**DOCS[0], 'id': 'CVE-0000-1'}
+		conn = self.sqlite_mod.get_sqlite_conn()
+		for doc in (same, alpha):
+			conn.execute('INSERT OR REPLACE INTO findings (uuid, type, workspace_id, data) VALUES (?, ?, ?, ?)',
+			             (doc['_uuid'], doc['_type'], doc['_context']['workspace_id'], json.dumps(doc)))
+		conn.commit()
+		items = list(dispatch(Call('query_workspace', {
+			'query': {'_type': 'vulnerability', 'id': 'CVE-0000-1'}, 'group': True, 'description': 'g'}), self._ctx(True)))
+		rows = [i for i in items if isinstance(i, dict) and i.get('_workspace')]
+		self.assertEqual(sorted(r['_workspace'] for r in rows), ['alpha', 'beta'])
 
 
 class _FakeApiStore:
@@ -268,6 +288,12 @@ class TestChildrenStayPinned(unittest.TestCase):
 	def test_model_cannot_pass_all_workspaces_to_a_child(self):
 		from secator.ai.tools.runners import _sanitize_child_opts
 		self.assertEqual(_sanitize_child_opts({'all_workspaces': True, 'rate_limit': 5}), {'rate_limit': 5})
+
+	def test_prefixed_forbidden_child_opts_are_dropped(self):
+		# a workflow strips its own name from an option, and a task reads its prefixed options
+		from secator.ai.tools.runners import _sanitize_child_opts
+		opts = {'custom_all_workspaces': True, 'ai.all_workspaces': True, 'custom_dangerous': True, 'rate_limit': 5}
+		self.assertEqual(_sanitize_child_opts(opts), {'rate_limit': 5})
 
 	def test_child_run_opts_and_context(self):
 		from secator.ai.tools.base import result_context

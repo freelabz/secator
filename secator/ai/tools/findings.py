@@ -259,6 +259,15 @@ def _union_live_results(persisted, live, query, limit):
 	return persisted[:limit] if limit else persisted
 
 
+def _by_workspace(results):
+	"""``results`` split by the workspace of each finding, in order of first appearance."""
+	parts = {}
+	for result in results:
+		context = (result.get("_context") if isinstance(result, dict) else result._context) or {}
+		parts.setdefault(context.get("workspace_name") or context.get("workspace_id") or "", []).append(result)
+	return list(parts.values())
+
+
 def _integer(value, default):
 	return int(value) if isinstance(value, (int, float)) else default
 
@@ -347,7 +356,10 @@ class QueryWorkspace(BaseTool):
 				results = [r for r in results
 				           if not ((r.get("_context") if isinstance(r, dict) else r._context) or {}).get("workspace_duplicate")]
 			if group and group_cls._group_by:
-				results = group_findings(results, list(group_cls._group_by), group_cls._group_aggregate, with_members=True)
+				# Across workspaces, a group never merges findings of two workspaces.
+				parts = _by_workspace(results) if ctx.all_workspaces else [results]
+				results = [row for part in parts for row in group_findings(
+					part, list(group_cls._group_by), group_cls._group_aggregate, with_members=True)]
 			elif group:
 				results = [_single_row(result) for result in results]
 			yield Ai(content=shown, ai_type="query", extra_data={

@@ -67,9 +67,10 @@ def parse_since(since, now=None):
 
 
 def runner_workspace(runner):
-	"""The workspace a runner doc belongs to: the ``_workspace`` a backend's listing sets, else its context."""
+	"""The workspace a runner doc belongs to: its context's name, else the ``_workspace`` label a backend's
+	listing sets (e.g. a sanitized folder name), else its context's id."""
 	context = runner.get('context') or {}
-	return runner.get('_workspace') or context.get('workspace_name') or context.get('workspace_id') or ''
+	return context.get('workspace_name') or runner.get('_workspace') or context.get('workspace_id') or ''
 
 
 def summarize_runner(runner, with_workspace=False):

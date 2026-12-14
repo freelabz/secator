@@ -33,7 +33,22 @@ def _lookup(call, ctx, read=False):
 		return None, None, None
 	workspace_id = ctx.read_workspace_id() if read else ctx.context.get("workspace_id") or None
 	doc, rtype = find_runner_doc(engine, call.get("runner_id"), call.get("runner_type"), workspace_id)
+	if doc is not None and read and ctx.all_workspaces:
+		_refuse_ambiguous(engine, str(call.get("runner_id") or "").strip(), rtype)
 	return engine, doc, rtype
+
+
+def _refuse_ambiguous(engine, runner_id, rtype):
+	"""Across workspaces, an id that names runners of several workspaces (a local report id such as
+	``tasks/0``) is refused: the model is asked for the runner's unique ``run_id``."""
+	try:
+		docs = engine.list_runners(runner_type=rtype) or []
+	except Exception:  # the lookup already found it: a listing failure does not hide it
+		return
+	owners = {runner_workspace(doc) for doc in docs if runner_id in _own_ids(doc, rtype)}
+	if len(owners) > 1:
+		raise ToolError(f"Runner id {runner_id!r} exists in several workspaces ({', '.join(sorted(owners))}): "
+		                f"use the runner's `run_id` from list_runners instead.")
 
 
 class ListRunners(BaseTool):
