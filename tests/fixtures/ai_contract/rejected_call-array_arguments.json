@@ -11,11 +11,11 @@
    {
     "_type": "ai",
     "ai_type": "prompt",
-    "content": "[scenario:rejected_call-array_arguments] run the scenario",
+    "content": "[scenario:rejected_call-array_arguments] run the scenario\n\nTargets:\n- 127.0.0.1",
     "context": "",
     "extra_data": {},
     "message": {
-     "content": "[scenario:rejected_call-array_arguments] run the scenario",
+     "content": "[scenario:rejected_call-array_arguments] run the scenario\n\nTargets:\n- 127.0.0.1",
      "role": "user"
     },
     "status": "",
@@ -100,7 +100,7 @@
     {
      "new": [
       {
-       "content": "[scenario:rejected_call-array_arguments] run the scenario",
+       "content": "[scenario:rejected_call-array_arguments] run the scenario\n\nTargets:\n- 127.0.0.1",
        "role": "user"
       }
      ],

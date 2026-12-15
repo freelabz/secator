@@ -11,11 +11,11 @@
    {
     "_type": "ai",
     "ai_type": "prompt",
-    "content": "[scenario:plugin_tool] run the scenario",
+    "content": "[scenario:plugin_tool] run the scenario\n\nTargets:\n- 127.0.0.1",
     "context": "",
     "extra_data": {},
     "message": {
-     "content": "[scenario:plugin_tool] run the scenario",
+     "content": "[scenario:plugin_tool] run the scenario\n\nTargets:\n- 127.0.0.1",
      "role": "user"
     },
     "status": "",
@@ -216,7 +216,7 @@
     {
      "new": [
       {
-       "content": "[scenario:plugin_tool] run the scenario",
+       "content": "[scenario:plugin_tool] run the scenario\n\nTargets:\n- 127.0.0.1",
        "role": "user"
       }
      ],

@@ -59,7 +59,8 @@ class ai(PythonRunner):
 	opts = {
 		"name": {"type": str, "default": "", "short": "n", "internal_name": "session_name", "help": "Name for the AI session or subagent"},  # noqa: E501
 		"prompt": {"type": str, "default": "", "short": "p", "help": "Prompt"},
-		"mode": {"type": str, "default": "", "help": f"Mode: {', '.join(MODES)}"},  # derive from MODES, don't drift
+		# Derived from MODES, so it does not drift.
+		"mode": {"type": str, "default": "", "choices": list(MODES), "help": f"Mode: {', '.join(MODES)}"},
 		"model": {"type": str, "default": CONFIG.addons.ai.default_model, "help": "LLM model"},
 		# Never defaults to the configured key: option defaults are served to clients. Read from the config at run time.
 		"api_key": {"type": str, "default": "", "sensitive": True, "help": "API key for LLM provider (defaults to configured key)"},  # noqa: E501
@@ -233,7 +234,8 @@ class ai(PythonRunner):
 		kind = {True: "local", False: "auto"}.get(interactive, interactive)
 		if subagent:
 			kind = "auto"
-		elif get_tui() is not None and kind != "remote":
+		# A run a workflow or scan started with `auto` is unattended: it never waits on the TUI of the process.
+		elif get_tui() is not None and kind != "remote" and not (kind == "auto" and self.has_parent):
 			kind = "tui"
 		prompt = self.run_opts.get("prompt", "")
 		if kind != "remote" and prompt:  # a prompt that names a local file is that file; never for a remote client

@@ -11,6 +11,7 @@ if ADDONS_ENABLED['ai']:
 		get_mode_config,
 		format_tool_result,
 		format_continue,
+		first_message,
 		build_scope_section,
 		load_prompt,
 		tool_matches_mode,
@@ -1223,3 +1224,40 @@ class TestModeToolPatterns(unittest.TestCase):
 				self.assertTrue(
 					any(fnmatch.fnmatchcase(n, pat) for n in names),
 					f"{mode}: include pattern {pat!r} matches no known tool")
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestFirstMessage(unittest.TestCase):
+	"""first_message() adds the run targets to the opening user message."""
+
+	def test_targets_are_appended_when_absent_from_the_prompt(self):
+		msg = first_message("Scan it", ["example.com", "1.2.3.4"])
+		self.assertIn("Targets:", msg)
+		self.assertIn("- example.com", msg)
+		self.assertIn("- 1.2.3.4", msg)
+		self.assertTrue(msg.startswith("Scan it"))
+
+	def test_target_already_in_the_prompt_is_not_duplicated(self):
+		msg = first_message("Scan example.com now", ["example.com"])
+		self.assertEqual(msg.count("example.com"), 1)
+		self.assertNotIn("Targets:", msg)
+
+	def test_mixed_targets_only_lists_the_missing_ones(self):
+		msg = first_message("Focus on example.com", ["example.com", "1.2.3.4"])
+		self.assertIn("Targets:", msg)
+		self.assertIn("- 1.2.3.4", msg)
+		self.assertNotIn("- example.com", msg)
+
+	def test_a_longer_name_does_not_count_as_a_mention(self):
+		self.assertIn("- 10.0.0.1", first_message("Scan 10.0.0.15", ["10.0.0.1"]))
+		self.assertIn("- example.com", first_message("Scan notexample.com", ["example.com"]))
+
+	def test_a_mention_at_the_end_of_a_sentence_counts(self):
+		self.assertEqual(first_message("Scan example.com.", ["example.com"]), "Scan example.com.")
+
+	def test_no_targets_returns_the_prompt_unchanged(self):
+		self.assertEqual(first_message("Just chat", []), "Just chat")
+
+	def test_empty_prompt_still_carries_targets(self):
+		msg = first_message("", ["h"])
+		self.assertEqual(msg, "Targets:\n- h")

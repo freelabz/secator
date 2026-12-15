@@ -11,11 +11,11 @@
    {
     "_type": "ai",
     "ai_type": "prompt",
-    "content": "[scenario:empty_replies_give_up] run the scenario",
+    "content": "[scenario:empty_replies_give_up] run the scenario\n\nTargets:\n- 127.0.0.1",
     "context": "",
     "extra_data": {},
     "message": {
-     "content": "[scenario:empty_replies_give_up] run the scenario",
+     "content": "[scenario:empty_replies_give_up] run the scenario\n\nTargets:\n- 127.0.0.1",
      "role": "user"
     },
     "status": "",
@@ -163,7 +163,7 @@
     {
      "new": [
       {
-       "content": "[scenario:empty_replies_give_up] run the scenario",
+       "content": "[scenario:empty_replies_give_up] run the scenario\n\nTargets:\n- 127.0.0.1",
        "role": "user"
       }
      ],

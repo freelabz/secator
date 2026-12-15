@@ -31,7 +31,8 @@ OPTS = [
 	('name', {'type': str, 'default': '', 'short': 'n', 'internal_name': 'session_name'},
 	 'Name for the AI session or subagent'),
 	('prompt', {'type': str, 'default': '', 'short': 'p'}, 'Prompt'),
-	('mode', {'type': str, 'default': ''}, 'Mode: scan, chat, exploit, contribute, monitor, research'),
+	('mode', {'type': str, 'default': '', 'choices': list(MODES)},
+	 'Mode: scan, chat, exploit, contribute, monitor, research'),
 	('model', {'type': str, 'default': CONFIG.addons.ai.default_model}, 'LLM model'),
 	('api_key', {'type': str, 'default': '', 'sensitive': True}, 'API key for LLM provider (defaults to configured key)'),
 	('api_base', {'type': str, 'default': ''}, 'API base URL (defaults to configured base)'),
@@ -200,6 +201,11 @@ class TestWire:
 		assert (task.print_item, task.print_line) == ((False, False) if frontend is Tui else (True, True))
 		assert [session_id for _, session_id in tui.sources] == ([run.session_id] if frontend is Tui else [])
 
+	@pytest.mark.parametrize('interactive, frontend', [('auto', Frontend), ('local', Tui)])
+	def test_run_started_by_a_workflow_in_the_tui(self, make_task, tui, interactive, frontend):
+		"""An `auto` run a workflow started stays unattended under the TUI: it never waits on a prompt."""
+		assert type(wire(make_task(interactive=interactive, has_parent=True)).backend) is frontend
+
 	def test_front_end_waits_as_long_as_configured(self, make_task):
 		with mock.patch.dict(CONFIG.addons.ai, {'user_response_timeout': 42}):
 			assert wire(make_task(interactive='remote')).backend.timeout == 42
@@ -363,6 +369,16 @@ class TestYielder:
 
 class TestRun:
 	"""The task around a run of the agent."""
+
+	def test_targets_reach_the_opening_user_message(self, make_task, llm):
+		"""A run with targets puts them in the first user message, not only in its scope."""
+		task = make_task(inputs=['example.com', '1.2.3.4'], prompt='Scan it', mode='scan',
+		                 interactive='auto', model=MODEL, max_iterations=1, sensitive=False)
+		llm.replies = [Reply(content='done', model=MODEL, usage=USAGE)]
+		list(task.yielder())
+		first_user = next(m for m in llm.calls[0].messages if m['role'] == 'user')
+		assert 'Targets:' in first_user['content']
+		assert '- example.com' in first_user['content'] and '- 1.2.3.4' in first_user['content']
 
 	def test_run_of_the_agent_is_the_output_of_the_task(self, make_task, llm):
 		task = make_task(prompt='hi', mode='chat', interactive='auto', model=MODEL)
