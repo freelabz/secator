@@ -79,6 +79,13 @@ products:
               internet information services iis]
     cpes: [microsoft:iis]
     common: true
+  - key: microsoft:.net_framework
+    name: Microsoft .NET Framework
+    # ASP.NET Core is a separate product (microsoft:asp.net_core).
+    aliases: [asp.net, microsoft asp.net, aspnet]
+    # ASP.NET versions come from X-AspNet-Version: the CLR version (4.0.30319 for every 4.x).
+    versionless_aliases: [asp.net, microsoft asp.net, aspnet]
+    common: true
   - key: openbsd:openssh
     name: OpenSSH
     aliases: [openssh]

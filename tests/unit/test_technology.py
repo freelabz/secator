@@ -32,6 +32,9 @@ CASES = [
 		('oracle weblogic admin httpd', None), ('weblogic server', 'oracle'), ('WebLogic Server', 'Oracle')]),
 	('synology:diskstation_manager', 'Synology DiskStation Manager', [
 		('Synology DiskStation', None), ('DiskStation Manager (DSM)', 'Synology')]),
+	('microsoft:.net_framework', 'Microsoft .NET Framework', [
+		('Microsoft ASP.NET', None), ('Microsoft ASP.NET:4.0.30319', None), ('microsoft-asp.net', None),
+		('aspnet', None), ('ASP.NET', 'Microsoft'), ('.NET Framework', 'Microsoft'), ('Microsoft .NET Framework', None)]),
 ]
 
 # Spellings that must NOT resolve to the given key (or must stay unknown when key is None).
@@ -53,6 +56,10 @@ NEGATIVES = [
 	('Platform', 'XWiki', None),
 	('Microsoft', 'Microsoft', None),
 	('Apache', 'Oracle', 'apache:http_server'),
+	('ASP.NET Core', 'Microsoft', None),
+	('Microsoft ASP.NET Core', None, None),
+	('.NET Core', None, None),
+	('.NET', 'Microsoft', None),
 ]
 
 
@@ -80,6 +87,11 @@ class TestTechnologyCatalog(unittest.TestCase):
 		self.assertEqual(lookup('Tomcat', 'Apache')[0], 'apache:tomcat')
 		# the Coyote number is the connector protocol, not a Tomcat release
 		self.assertIsNone(normalize_technology('Apache-Coyote/1.1')['version'])
+
+	def test_aspnet_version_is_not_the_framework_release(self):
+		self.assertIsNone(normalize_technology('Microsoft ASP.NET:4.0.30319')['version'])
+		self.assertIsNone(normalize_technology('aspnet', version='4.0.30319')['version'])
+		self.assertEqual(normalize_technology('.NET Framework', '4.8', 'Microsoft')['version'], '4.8')
 
 	def test_fuzzy_maps_only_into_the_catalog(self):
 		key, method = lookup('Synology DiskStation Mgr')
@@ -325,6 +337,10 @@ class TestNucleiTechnology(unittest.TestCase):
 			 ('OpenSSH', None, 'openbsd:openssh')),
 			(_nuclei_item('php-detect', ['tech', 'php'], extracted=['8.5.8'], metadata={'vendor': 'php', 'product': 'php'}),
 			 ('PHP', '8.5.8', 'php:php')),
+			(_nuclei_item('tech-detect', ['tech', 'discovery'], matcher_name='microsoft-asp.net'),
+			 ('Microsoft .NET Framework', None, 'microsoft:.net_framework')),
+			(_nuclei_item('aspnet-version-detect', ['tech', 'detect', 'aspnet', 'discovery'], extracted=['4.0.30319']),
+			 ('Microsoft .NET Framework', None, 'microsoft:.net_framework')),
 		]
 		for item, (product, version, key) in cases:
 			with self.subTest(template=item['template-id'], matcher=item.get('matcher-name')):
