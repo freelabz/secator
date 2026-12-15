@@ -91,6 +91,7 @@ class TestTechnologyCatalog(unittest.TestCase):
 	def test_aspnet_version_is_not_the_framework_release(self):
 		self.assertIsNone(normalize_technology('Microsoft ASP.NET:4.0.30319')['version'])
 		self.assertIsNone(normalize_technology('aspnet', version='4.0.30319')['version'])
+		self.assertIsNone(normalize_technology('ASP.NET server:4.0.30319')['version'])
 		self.assertEqual(normalize_technology('.NET Framework', '4.8', 'Microsoft')['version'], '4.8')
 
 	def test_fuzzy_maps_only_into_the_catalog(self):
