@@ -1333,9 +1333,13 @@ class Config(DotMap):
 		by underscores), e.g. ``SECATOR_CELERY_BROKER_URL``. Dynamic dict keys are also supported, e.g.
 		``SECATOR_TASKS_OVERRIDES_NMAP_MAX_TIMEOUT=500`` maps to ``tasks.overrides.nmap.max_timeout``, and
 		``SECATOR_WORKFLOWS_OVERRIDES_HOST_RECON_DISABLED=1`` to ``workflows.overrides.host_recon.disabled``.
+		A field of a dict of models is set the same way, e.g. ``SECATOR_ADDONS_AI_PROVIDERS_WORK_AUTH=oauth2``
+		maps to ``addons.ai.providers.work.auth`` (the entry is created with the model defaults if needed).
+		Variables apply in name order, so a whole-dict value (``SECATOR_ADDONS_AI_PROVIDERS='{...}'``) comes
+		before the per-field ones that refine it.
 		"""
 		prefix = 'SECATOR_'
-		for var in os.environ:
+		for var in sorted(os.environ):
 			if not var.startswith(prefix) or var in NON_CONFIG_ENV_VARS:
 				continue
 			if var in DEPRECATED_ENV_VARS:
@@ -1350,7 +1354,17 @@ class Config(DotMap):
 					console.print(f'[bold orange1]{var} (unknown config key, ignored)[/]')
 				continue
 			parts = path.split('.')
-			snapshot = copy.deepcopy(self[parts[0]])
+			snapshot, keymap = copy.deepcopy(self[parts[0]]), self._keymap
+			model = Config._dict_value_model(parts[:-2])
+			if model:
+				# A field of a dict-of-models entry (e.g. addons.ai.providers.<id>.auth): an entry the config
+				# does not have (e.g. a provider set only through env vars) starts from the model defaults, and
+				# its fields are keyed, so the field is set with the same coercion as for an entry from the file.
+				entries = self
+				for part in parts[:-2]:
+					entries = entries[part]
+				entry = entries.setdefault(parts[-2], DotMap(model().model_dump()))
+				self._keymap = {**keymap, **Config.build_key_map(entry, parts[:-1])}
 			self.set(path, os.environ[var], set_partial=False)
 			# Validate the overridden config with the schema: an invalid value (e.g. a non-integer for an
 			# int key, a non-JSON value for a dict key) is rejected, and a valid one is stored with the
@@ -1360,7 +1374,7 @@ class Config(DotMap):
 			except (RuntimeError, TypeError, ValueError):  # e.g. Path.expanduser() on '~unknown_user'
 				validated = None
 			if validated is None:
-				self[parts[0]] = snapshot
+				self[parts[0]], self._keymap = snapshot, keymap
 				if print_errors:
 					console.print(f'[bold red]{var} (override failed, ignored)[/]')
 				continue
@@ -1419,6 +1433,16 @@ class Config(DotMap):
 			attr = remainder[len(name) + 1:]
 			return f'{dotted_prefix}.{name}.{attr}'
 
+		# A dict of models (e.g. addons.ai.providers) maps an id -> {field: value}: the field is the longest
+		# model field ending the remainder (api_key_env, not api_key), the id is the rest (it may hold '_').
+		model = Config._dict_value_model(path_parts)
+		if model:
+			fields = [f for f in model.model_fields if remainder.endswith('_' + f)]
+			if not fields:
+				return None
+			field = max(fields, key=len)
+			return f'{dotted_prefix}.{remainder[:-len(field) - 1]}.{field}'
+
 		# Generic single-level dynamic dict (e.g. wordlists.defaults): the remainder is the leaf key.
 		return f'{dotted_prefix}.{remainder}'
 
@@ -1450,6 +1474,25 @@ class Config(DotMap):
 			else:
 				model = None  # leaf or container; no further sub-models to walk
 		return typing.get_origin(annotation) is dict
+
+	@staticmethod
+	def _dict_value_model(path_parts):
+		"""Return the value model of a ``Dict[str, <BaseModel>]`` config field, else None.
+
+		Args:
+			path_parts (list[str]): Dotted config path components (e.g. ['addons', 'ai', 'providers']).
+
+		Returns:
+			type[BaseModel] | None: The model of the dict values (e.g. ``AiProvider``).
+		"""
+		import typing
+		if not Config._is_dynamic_dict_path(path_parts):
+			return None
+		annotation = SecatorConfig
+		for part in path_parts:
+			annotation = annotation.model_fields[part].annotation
+		model = typing.get_args(annotation)[-1]
+		return model if isinstance(model, type) and issubclass(model, BaseModel) else None
 
 	@staticmethod
 	def _match_task_name(remainder, section='tasks'):

@@ -715,6 +715,37 @@ addons:
         models: [openai/gpt-x, openai/gpt-x-mini]
 ```
 
+**Environment variables only.** For a config set only through environment variables (containers,
+CI), each provider field has its own variable, `SECATOR_ADDONS_AI_PROVIDERS_<ID>_<FIELD>`:
+
+```bash
+SECATOR_ADDONS_AI_DEFAULT_PROVIDER=work
+SECATOR_ADDONS_AI_DEFAULT_MODEL=work/openai/gpt-x
+SECATOR_ADDONS_AI_PROVIDERS_WORK_API_BASE=https://llm.example.com/v1
+SECATOR_ADDONS_AI_PROVIDERS_WORK_AUTH=oauth2
+SECATOR_ADDONS_AI_PROVIDERS_WORK_OAUTH2_ENDPOINT=https://llm.example.com/oauth2/token
+SECATOR_ADDONS_AI_PROVIDERS_WORK_OAUTH2_CLIENT_ID=secator
+SECATOR_ADDONS_AI_PROVIDERS_WORK_OAUTH2_CLIENT_SECRET=<secret>
+SECATOR_ADDONS_AI_PROVIDERS_ANTHROPIC_TYPE=anthropic
+SECATOR_ADDONS_AI_PROVIDERS_ANTHROPIC_API_KEY_ENV=ANTHROPIC_API_KEY
+```
+
+`<FIELD>` is the longest field name the variable ends with (`..._API_KEY_ENV` sets `api_key_env`,
+not `api_key`); the rest is the id, lowercased, underscores included (`..._MY_WORK_TYPE` sets
+provider `my_work`). Ids set this way are lowercase, and cannot hold a hyphen (it is not allowed in
+an environment variable name). A provider that is not in the config file is created with the
+default fields. `models` takes a comma-separated list or a JSON array. An unknown field, or an
+invalid value (e.g. `AUTH=basic`), is ignored with a message and the provider is left as it was.
+
+The whole dict can also be set as JSON:
+
+```bash
+SECATOR_ADDONS_AI_PROVIDERS='{"work": {"api_base": "https://llm.example.com/v1", "auth": "oauth2", "oauth2_endpoint": "https://llm.example.com/oauth2/token", "oauth2_client_id": "secator", "oauth2_client_secret": "<secret>"}, "anthropic": {"type": "anthropic", "api_key_env": "ANTHROPIC_API_KEY"}}'
+```
+
+The JSON variable replaces the file's providers; the per-field variables then apply on top of it
+(file < `SECATOR_ADDONS_AI_PROVIDERS` < `SECATOR_ADDONS_AI_PROVIDERS_<ID>_<FIELD>`).
+
 **Model references** are resolved by one rule, for every call:
 
 1. `<provider>/<model>` where `<provider>` is a configured provider id: that provider, the rest

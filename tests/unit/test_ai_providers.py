@@ -1,4 +1,5 @@
 """Named model providers: `<provider>/<model>` resolution, per-call auth (key / OAuth2), switching, migration."""
+import json
 import os
 import stat
 from types import SimpleNamespace
@@ -419,3 +420,88 @@ class TestCommands:
 			assert interactivity.pick_model('nope', 'tok/claude-x') == 'tok/nope'  # the default provider's
 		with ai_config({'oa': {**TWO['oa'], 'oauth2_client_id': ''}}):
 			assert interactivity.pick_model('oa/gpt-x', 'claude-x') == ''
+
+
+class TestEnvVars:
+	"""``SECATOR_ADDONS_AI_PROVIDERS_<ID>_<FIELD>`` sets one field of a provider, e.g. in a container or CI."""
+
+	PREFIX = 'SECATOR_ADDONS_AI_PROVIDERS_'
+	WORK = {
+		'WORK_TYPE': 'openai', 'WORK_API_BASE': GW, 'WORK_AUTH': 'oauth2', 'WORK_OAUTH2_ENDPOINT': TOKEN_URL,
+		'WORK_OAUTH2_CLIENT_ID': 'secator', 'WORK_OAUTH2_CLIENT_SECRET': 'client-secret-1'}
+
+	def _config(self, tmp_path, env, data=None):
+		path = tmp_path / 'config.yml'
+		path.write_text(yaml.safe_dump(data or {}))
+		with patch.dict(os.environ, {k if k.startswith('SECATOR_') else self.PREFIX + k: v for k, v in env.items()}):
+			return path, Config.parse(path=path, print_errors=False)
+
+	def test_an_oauth2_provider_from_env_vars_only(self, tmp_path, api):
+		env = {**self.WORK, 'SECATOR_ADDONS_AI_DEFAULT_PROVIDER': 'work'}
+		_, config = self._config(tmp_path, env)
+		work = config.addons.ai.providers.work
+		assert (work.type, work.api_base, work.auth) == ('openai', GW, 'oauth2')
+		assert (work.oauth2_endpoint, work.oauth2_client_id, work.oauth2_client_secret) == (
+			TOKEN_URL, 'secator', 'client-secret-1')
+		assert work.api_key == '' and work.models == []  # the other fields keep the model defaults
+		assert config.addons.ai.default_provider == 'work'
+		assert 'client-secret-1' not in Config.dump(config, partial=False, mask=True)
+		api.post.return_value = _token('tok-env-1')
+		with ai_config(dict(config.addons.ai.providers), 'work'):
+			assert resolve_model('work/openai/gpt-x').api_base == GW
+			call('work/openai/gpt-x')
+		assert api.post.call_args.args[0] == TOKEN_URL
+		kwargs = api.completion.call_args.kwargs
+		assert (kwargs['model'], kwargs['api_base'], kwargs['api_key']) == ('openai/gpt-x', GW, 'tok-env-1')
+
+	def test_ids_with_underscores_and_the_longest_field_wins(self, tmp_path):
+		_, config = self._config(tmp_path, {
+			'MY_WORK_TYPE': 'openai', 'ANTHROPIC_API_KEY_ENV': 'ANTHROPIC_API_KEY', 'TOK_API_KEY': 'sk-env-1'})
+		got = config.addons.ai.providers
+		assert set(got) == {'my_work', 'anthropic', 'tok'}
+		assert got.my_work.type == 'openai'
+		assert (got.anthropic.api_key_env, got.anthropic.api_key) == ('ANTHROPIC_API_KEY', '')
+		assert (got.tok.api_key, got.tok.api_key_env) == ('sk-env-1', '')
+
+	def test_an_unknown_field_is_ignored(self, tmp_path):
+		with patch('secator.config.console') as console:
+			with patch.dict(os.environ, {self.PREFIX + 'WORK_BOGUS': '1'}):
+				config = Config.parse(path=tmp_path / 'none.yml', print_errors=True)
+		printed = ' '.join(str(c.args[0]) for c in console.print.call_args_list if c.args)
+		assert f'{self.PREFIX}WORK_BOGUS (unknown config key, ignored)' in printed
+		assert config.addons.ai.providers == {}
+
+	def test_field_vars_override_the_json_var_and_the_file(self, tmp_path):
+		data = {'addons': {'ai': {'providers': {
+			'work': {'type': 'openai', 'api_base': 'https://file.example.com/v1', 'default_model': 'm-file'},
+			'tok': {'type': 'anthropic', 'api_key': 'sk-file-1'}}}}}
+		env = {
+			'SECATOR_ADDONS_AI_PROVIDERS': json.dumps({'work': {
+				'type': 'openai', 'api_base': 'https://json.example.com/v1', 'default_model': 'm-json'}}),
+			'WORK_API_BASE': GW, 'TOK_API_KEY': 'sk-env-1'}
+		path, config = self._config(tmp_path, env, data)
+		got = config.addons.ai.providers
+		assert (got.work.api_base, got.work.default_model) == (GW, 'm-json')
+		assert (got.tok.type, got.tok.api_key) == ('', 'sk-env-1')  # the JSON var replaced the file's providers
+		assert yaml.safe_load(path.read_text()) == data  # env values stay out of the file
+
+	def test_a_field_var_overrides_a_file_value(self, tmp_path):
+		data = {'addons': {'ai': {'providers': {'work': {'type': 'openai', 'api_base': 'https://file.example.com/v1'}}}}}
+		_, config = self._config(tmp_path, {'WORK_API_BASE': GW}, data)
+		assert (config.addons.ai.providers.work.type, config.addons.ai.providers.work.api_base) == ('openai', GW)
+
+	@pytest.mark.parametrize('value', ['m1,m2', '["m1", "m2"]'])
+	def test_models_from_env(self, tmp_path, value):
+		_, config = self._config(tmp_path, {'WORK_MODELS': value})
+		assert list(config.addons.ai.providers.work.models) == ['m1', 'm2']
+
+	def test_an_invalid_auth_is_rejected_and_the_provider_left_unchanged(self, tmp_path):
+		data = {'addons': {'ai': {'providers': {'work': {'type': 'openai', 'auth': 'none'}}}}}
+		_, config = self._config(tmp_path, {'WORK_AUTH': 'basic', 'NEW_AUTH': 'basic'}, data)
+		assert config.addons.ai.providers.work.auth == 'none'
+		assert 'new' not in config.addons.ai.providers  # not created by a rejected value
+
+	def test_providers_from_field_vars_are_not_migrated(self, tmp_path):
+		path, config = self._config(tmp_path, self.WORK, TestLegacy.LEGACY_FILE)
+		assert migrate_legacy_config(config) is None
+		assert yaml.safe_load(path.read_text()) == TestLegacy.LEGACY_FILE
