@@ -475,7 +475,9 @@ def _step_menu(state, saved):
 		('Change provider / API base', [_step_provider, _step_auth, _step_model, _step_intent, _step_save]),
 		('Change credentials', [_step_auth, _step_save]),
 		('Change intent model', [_step_intent, _step_save]),
-		('Test configuration', [_step_test]),
+		('Providers: add, edit, sign in or out, remove, set the default', [_step_providers]),
+		('Default / intent / fallback model (any provider)', [_step_refs]),
+		('Test a model', [_step_test]),
 		('Done', []),
 	]
 	picked = _choose('What do you want to change?', [a[0] for a in actions])
@@ -614,8 +616,12 @@ def _step_auth(state, saved):
 	cred = state['cred']
 	method = 'key'
 	if state['kind'] != 'lite':
-		options = ['API key', 'OAuth2 (client ID + secret)']
-		method = ('key', 'oauth2')[_choose('How do you sign in?', options, default=int(cred['method'] == 'oauth2'))]
+		options = ['API key', 'OAuth2 (client ID + secret)', 'None (the endpoint needs no authentication)']
+		methods = ('key', 'oauth2', 'none')
+		method = methods[_choose('How do you sign in?', options, default=methods.index(cred['method']))]
+	if method == 'none':
+		state.update(cred=_blank_cred('none'), token=None)
+		return
 	while True:
 		new = _ask_oauth2(state, cred) if method == 'oauth2' else _ask_key(state, cred)
 		state.update(cred=new, token=None)
@@ -673,12 +679,6 @@ def _step_intent(state, saved):
 		state['models'], state['route'], default, 'Intent model', shown=state.get('shown'))
 
 
-def _step_test(state, saved):
-	"""The saved setup answers a ping, as `secator ai --test` checks it."""
-	console.print()
-	check_ai()
-
-
 def _step_save(state, saved):
 	"""Verify what changed, then save it; on failure the saved setup is kept."""
 	cred = state['cred']
@@ -686,8 +686,9 @@ def _step_save(state, saved):
 	# OAuth2 keeps the saved API key until the user confirms its removal below.
 	values = {key: cred[field] for field, key in _CRED_KEYS.items()}
 	values.update(api_base=state['base'], api_key=saved['cred']['api_key'] if oauth2 else cred['api_key'])
+	pid, current = _quick_settings()
 	auth_changed = cred['method'] != saved['cred']['method'] or any(
-		values[k] != (CONFIG.addons.ai[k] or '') for k in ('api_base', *_CRED_KEYS.values()))
+		values[k] != current[k] for k in ('api_base', *_CRED_KEYS.values()))
 	same = _same_target(state, saved)
 	model = saved['model'] if same and _same_model(state['model'], saved['model']) else state['model']
 	intent = saved['intent'] if same and _same_model(state['intent'], saved['intent']) else state['intent']
@@ -707,7 +708,7 @@ def _step_save(state, saved):
 	for m in checks if not failed else []:
 		console.print(f"  [dim]Checking {escape(m)}…[/]")
 		try:
-			ping_model(m, api_base=state['base'], api_key=token)
+			ping_model(m, api_base=state['base'], api_key=token, resolve=False)
 			console.print(f"  [green]✓ {escape(m)} replied.[/]")
 		except Exception as e:  # noqa: BLE001 - explained to the user, who decides
 			failed.append(m)
@@ -730,6 +731,16 @@ def _step_save(state, saved):
 			console.print("  [yellow]Nothing saved: the saved API key would still be used instead of OAuth2.[/]")
 			return None
 		values['api_key'] = ''
+	if pid:  # the default provider's entry: a new target's model ids keep their route, so its type is left empty
+		from secator.ai.providers import ref_of, split_ref
+		entry = {k: v for k, v in dict(CONFIG.addons.ai.providers[pid]).items() if k not in values}
+		auth = {'oauth2': 'oauth2', 'none': 'none'}.get(cred['method'], 'token')
+		entry.update(values, type=entry.get('type', '') if same else '', auth=auth, default_model=model)
+		_set_provider(pid, {k: v for k, v in entry.items() if v not in ('', [], None)})
+
+		def qualify(m):  # a model of this provider gets its id; a reference to another provider stays as is
+			return m if not m or split_ref(m)[0] not in ('', pid) else ref_of(pid, m)
+		values = {'default_model': qualify(model), 'intent_model': qualify(intent)}
 	for name, value in values.items():
 		if value != (CONFIG.addons.ai[name] or ''):
 			CONFIG.set(f'addons.ai.{name}', value)
@@ -758,19 +769,41 @@ def setup_ai():
 		return None
 
 
+def _quick_settings():
+	"""``(provider id, settings)`` the setup steps edit: the default provider's entry when one is configured, else
+	the addons.ai keys (id ''). ``settings``: the endpoint and credential keys, '' when unset."""
+	from secator.ai.providers import LEGACY_KEYS, provider
+	ai = CONFIG.addons.ai
+	pid = ai.default_provider if ai.default_provider in (ai.providers or {}) else ''
+	from secator.ai.providers import provider_route
+	src = provider(pid).model_dump() if pid else {key: ai[key] for key in LEGACY_KEYS}
+	if pid and not src.get('api_base'):  # a gateway type: its endpoint
+		src['api_base'] = provider_route(provider(pid))[1]
+	return pid, {key: src.get(key) or '' for key in LEGACY_KEYS}
+
+
 def _saved_setup():
 	"""The saved AI setup, as the wizard state it starts from."""
 	import litellm
+	from secator.ai.providers import split_ref
 	ai = CONFIG.addons.ai
-	model = ai.default_model or ''
+	pid, src = _quick_settings()
+
+	def own(ref):  # a model of the edited provider, without its provider id
+		return split_ref(ref)[1] if ref and split_ref(ref)[0] == pid else ref or ''
+	model = own(ai.default_model)
 	try:
 		route = litellm.get_llm_provider(model)[1] if model else ''
 	except Exception:  # noqa: BLE001 - unknown model: no saved provider to match
 		route = model.split('/')[0] if '/' in model else ''
-	saved = {'model': model, 'intent': ai.intent_model or '', 'route': route, 'base': (ai.api_base or '').rstrip('/')}
+	saved = {'model': model, 'intent': own(ai.intent_model), 'route': route, 'base': src['api_base'].rstrip('/')}
 	# Same precedence as the runtime: a saved API key wins over OAuth2 settings.
-	cred = _blank_cred('oauth2' if ai.oauth2_client_id and not ai.api_key else 'key')
-	cred.update({field: ai[key] or '' for field, key in _CRED_KEYS.items()})
+	if pid:
+		auth = dict(CONFIG.addons.ai.providers[pid]).get('auth') or 'token'
+	else:
+		auth = 'oauth2' if src['oauth2_client_id'] and not src['api_key'] else 'token'
+	cred = _blank_cred({'oauth2': 'oauth2', 'none': 'none'}.get(auth, 'key'))
+	cred.update({field: src[key] for field, key in _CRED_KEYS.items()})
 	entry = _saved_entry(_provider_entries(), saved)
 	provider = _entry_state(entry, saved['base']) if entry else _entry_state(('lite', route, pretty_provider(route)))
 	# The provider entry's route wins (e.g. a registry `openrouter` route over an older `openai/` id),
@@ -826,8 +859,12 @@ def _entry_name(entry):
 
 
 def print_providers():
-	"""`secator ai --providers`: the providers the setup offers, the configured one marked with its credentials."""
+	"""`secator ai --providers`: the configured providers (the default one marked), then those the setup offers."""
 	from rich.table import Table
+	if CONFIG.addons.ai.providers:
+		console.print('[bold]Configured providers[/]', end='')
+		_print_providers()
+		console.print('\n[bold]Providers the setup offers[/]')
 	saved = _saved_setup()
 	entries = _provider_entries()
 	current = _saved_entry(entries, saved)
@@ -852,7 +889,19 @@ def print_providers():
 
 
 def print_models(provider=''):
-	"""`secator ai --models [provider]`: LiteLLM's bundled models of a provider (the configured one by default)."""
+	"""`secator ai --models [provider]`: the models of a configured provider (its `models`, else LiteLLM's bundled
+	list of its type), or LiteLLM's bundled models of a provider the setup offers; the default provider's by default."""
+	ai = CONFIG.addons.ai
+	pid = provider or ai.default_provider
+	if pid in (ai.providers or {}):
+		from secator.ai.providers import configured_providers, list_models
+		default = configured_providers()[pid]['default']
+		models = list_models(pid, live=False)[0]
+		if not models:
+			console.print(f"  [yellow]{escape(pid)} has no model list: set its `models`, or see `secator ai --setup`.[/]")
+			return
+		_print_models(models, default or None, f' of {escape(pid)} (use as --model {escape(pid)}/<model>)', rows=len(models))
+		return
 	saved = state = _saved_setup()
 	if provider:
 		entry = next((e for e in _provider_entries() if e[0] != 'custom' and provider.lower() in (
@@ -868,3 +917,249 @@ def print_models(provider=''):
 	models = _newest_first(m for m in _provider_catalog(state['catalog']) if _is_chat_model(m))
 	default = next((m for m in models if _same_model(m, saved['model'])), None) if _same_target(state, saved) else None
 	_print_models(models, default, f" of {state['label']}", rows=len(models))
+
+
+# --- Named providers (addons.ai.providers) ------------------------------------------------------------------------
+
+_PROVIDER_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+
+
+def _print_providers():
+	"""The providers a model can be picked from, the default one marked."""
+	from rich.table import Table
+	from secator.ai.providers import SETTINGS_ID, configured_providers
+	ai = CONFIG.addons.ai
+	default = ai.default_provider if ai.default_provider in (ai.providers or {}) else SETTINGS_ID
+	table = Table(box=None, padding=(0, 2), header_style='dim')
+	for col in ('Provider', 'Type', 'Auth', 'Status', 'Default model'):
+		table.add_column(col)
+	for pid, info in configured_providers().items():
+		name = f'[bold]{escape(pid)}[/]' + (' [cyan]● default[/]' if pid == default else '')
+		if pid == SETTINGS_ID and SETTINGS_ID not in (ai.providers or {}):
+			name += ' [dim](addons.ai settings)[/]'
+		status = {'ready': 'green'}.get(info['status'], 'yellow')
+		table.add_row(name, escape(info['type']), info['auth'], f"[{status}]{info['status']}[/]",
+		              escape(info['default'] or '—'))
+	console.print()
+	console.print(table)
+	return default
+
+
+def _provider_state(pid):
+	"""The wizard state of provider ``pid`` (its kind, route, base and credentials), as `_saved_setup` builds it."""
+	from secator.ai.providers import provider, provider_route
+	p = provider(pid)
+	gateway = next((g for g in load_ai_providers() if g['name'] == p.type), None)
+	route = provider_route(p)[0]
+	if gateway and p.api_base and p.api_base.rstrip('/') != gateway['api_base'].rstrip('/'):
+		gateway = None  # its own endpoint overrides the gateway's: edited (and its key kept) as a custom base
+	if gateway:
+		provider = _entry_state(('gateway', gateway, escape(gateway.get('label') or gateway['name'])))
+	elif p.api_base:
+		provider = _entry_state(('custom', None, 'Custom'), p.api_base.rstrip('/'))
+		provider['route'] = route or 'openai'
+	else:
+		provider = _entry_state(('lite', route, pretty_provider(route)))
+	method = {'oauth2': 'oauth2', 'none': 'none'}.get(p.auth, 'key')
+	cred = {**_blank_cred(method), 'api_key': p.api_key or '', 'endpoint': p.oauth2_endpoint or '',
+	        'client_id': p.oauth2_client_id or '', 'client_secret': p.oauth2_client_secret or '',
+	        'scope': p.oauth2_scope or ''}
+	model = _with_route(route, p.default_model) if p.default_model and route else p.default_model or ''
+	return {**provider, 'cred': cred, 'model': model, 'intent': '', 'step': (1, 1)}
+
+
+def _save_provider(pid, state):
+	"""Write provider ``pid`` from a wizard state; whether it was saved."""
+	cred, kind, route = state['cred'], state['kind'], state['route']
+	model = state.get('model') or ''
+	entry = {
+		'type': state['gateway']['name'] if kind == 'gateway' else route,
+		'api_base': state['base'] if kind == 'custom' else '',
+		'auth': {'oauth2': 'oauth2', 'none': 'none'}.get(cred['method'], 'token'),
+		'api_key': cred['api_key'] if cred['method'] == 'key' else '',
+		'oauth2_endpoint': cred['endpoint'], 'oauth2_client_id': cred['client_id'],
+		'oauth2_client_secret': cred['client_secret'], 'oauth2_scope': cred['scope'],
+		'default_model': model[len(route) + 1:] if route and model.startswith(f'{route}/') else model,
+	}
+	from secator.ai.providers import provider
+	old = provider(pid) if pid in (CONFIG.addons.ai.providers or {}) else None
+	if old is not None:
+		entry.update(api_key_env=old.api_key_env or '', models=list(old.models or []))
+	_set_provider(pid, {k: v for k, v in entry.items() if v not in ('', [])} or {'type': ''})
+	if not CONFIG.validate():
+		console.print("  [red]The config did not validate: nothing saved.[/]")
+		return False
+	CONFIG.save()
+	return True
+
+
+def _set_provider(pid, entry):
+	"""Set (or remove, with ``entry`` None) provider ``pid``: the whole map is set, so the saved file holds all of it."""
+	providers = {k: {f: x for f, x in dict(v).items() if x not in ('', [], None)}
+	             for k, v in (CONFIG.addons.ai.providers or {}).items() if k != pid}
+	if entry is not None:
+		providers[pid] = entry
+	CONFIG.set('addons.ai.providers', providers)
+
+
+def _ask_provider_id(new=True):
+	"""A provider id: a new one, or one of the configured providers."""
+	from secator.ai.providers import SETTINGS_ID
+	providers = CONFIG.addons.ai.providers or {}
+	if not new:
+		if not providers:
+			console.print("  [yellow]No provider configured yet.[/]")
+			return None
+		ids = list(providers)
+		return ids[_choose('Which provider?', ids)]
+	while True:
+		pid = _ask('Provider id', help='A short name, used in model references: <id>/<model> (e.g. work, local).')
+		if not _PROVIDER_ID_RE.match(pid or ''):
+			console.print("  [red]Letters, digits, '_', '-' and '.' only.[/]")
+		elif pid == SETTINGS_ID:
+			console.print(f"  [red]'{SETTINGS_ID}' names the addons.ai settings: pick another id.[/]")
+		elif pid in providers:
+			console.print(f"  [red]{escape(pid)} exists: edit it instead.[/]")
+		else:
+			return pid
+
+
+def edit_provider(pid, new=False):
+	"""Add (``new``) or edit provider ``pid``: its type and base, sign-in (key or OAuth2), default model."""
+	state = {'kind': 'lite', 'label': '', 'gateway': {}, 'route': '', 'base': '', 'catalog': None,
+	         'cred': _blank_cred(), 'model': '', 'intent': '', 'step': (1, 1)} if new else _provider_state(pid)
+	saved = {**state, 'cred': dict(state['cred'])}
+	if new or _yes('Change its type / API base?', default=False):
+		_step_provider(state, saved)
+	_step_auth(state, saved)
+	_step_model(state, saved)
+	if not _save_provider(pid, state):
+		return False
+	console.print(f"  [green]✓ Provider {escape(pid)} saved.[/]")
+	ai = CONFIG.addons.ai
+	if ai.default_provider not in (ai.providers or {}) and _yes(f'Make {escape(pid)} the default provider?', True):
+		CONFIG.set('addons.ai.default_provider', pid)
+		CONFIG.save()
+	return True
+
+
+def login_provider(pid):
+	"""Sign provider ``pid`` in again: a new API key, or OAuth2 client credentials checked against the token URL."""
+	from secator.ai import endpoint
+	state = _provider_state(pid)
+	old = state['cred']
+	if old['method'] == 'none':
+		console.print(f"  [green]✓ Provider {escape(pid)} needs no sign-in (auth: none).[/]")
+		return True
+	cred = _ask_oauth2(state, old) if old['method'] == 'oauth2' else _ask_key(state, old)
+	state.update(cred=cred, token=None)
+	try:
+		_bearer(state)  # OAuth2: fetches a token, so a refused client is reported now
+	except Exception as e:  # noqa: BLE001 - explained to the user
+		console.print(f"  [red]✗ {_explain_error(e, state, cred['client_secret'])}[/]")
+		return False
+	endpoint._oauth2_tokens.drop((old['endpoint'], old['client_id'], old['client_secret'], old['scope']))
+	if not _save_provider(pid, state):
+		return False
+	console.print(f"  [green]✓ Provider {escape(pid)} signed in.[/]")
+	return True
+
+
+def logout_provider(pid):
+	"""Forget the saved secret of provider ``pid`` (its API key, or its OAuth2 client secret and token)."""
+	from secator.ai import endpoint
+	from secator.ai.providers import provider
+	p = provider(pid)
+	endpoint._oauth2_tokens.drop((p.oauth2_endpoint, p.oauth2_client_id, p.oauth2_client_secret, p.oauth2_scope))
+	entry = {**dict(CONFIG.addons.ai.providers[pid])}
+	entry.pop('oauth2_client_secret' if p.auth == 'oauth2' else 'api_key', None)
+	_set_provider(pid, entry)
+	CONFIG.save()
+	console.print(f"  [green]✓ Provider {escape(pid)} signed out.[/]")
+
+
+def remove_provider(pid):
+	ai = CONFIG.addons.ai
+	_set_provider(pid, None)
+	if ai.default_provider == pid:
+		CONFIG.set('addons.ai.default_provider', '')
+	CONFIG.save()
+	console.print(f"  [green]✓ Provider {escape(pid)} removed.[/]")
+
+
+def pick_ref(label, default=None):
+	"""A model reference ``<provider>/<model>``: a provider from the list, then one of its models."""
+	from secator.ai.providers import configured_providers, list_models, ref_of
+	providers = configured_providers()
+	ids = list(providers)
+	pid = ids[_choose(f'{label}: which provider?', [
+		f"{i} · {info['type']} · {info['auth']} · {info['status']}" for i, info in providers.items()])]
+	if providers[pid]['hint']:
+		console.print(f"  [yellow]{escape(providers[pid]['hint'])}[/]")
+	with maybe_status(f'[bold cyan]Listing the models of {escape(pid)}…[/]', spinner='dots'):
+		models, _ = list_models(pid)
+	refs = [ref_of(pid, m) for m in models]
+	return _pick_model(refs, pid, default if default in refs else None, label)[0]
+
+
+def _step_providers(state, saved):
+	"""List the providers; add, edit, sign in or out, remove one, or set the default provider."""
+	while True:
+		_print_providers()
+		actions = ['Add a provider', 'Edit a provider', 'Sign a provider in again', 'Sign a provider out',
+		           'Remove a provider', 'Set the default provider', 'Back']
+		picked = _choose('Providers', actions, default=0)
+		if picked == len(actions) - 1:
+			raise _Back(_step_menu)
+		try:
+			if picked == 0:
+				edit_provider(_ask_provider_id(), new=True)
+				continue
+			pid = _ask_provider_id(new=False)
+			if pid is None:
+				continue
+			if picked == 1:
+				edit_provider(pid)
+			elif picked == 2:
+				login_provider(pid)
+			elif picked == 3:
+				logout_provider(pid)
+			elif picked == 4 and _yes(f'Remove {escape(pid)}?', default=False):
+				remove_provider(pid)
+			elif picked == 5:
+				CONFIG.set('addons.ai.default_provider', pid)
+				CONFIG.save()
+		except _Back:  # back from a step of the sub-flow: to this list
+			continue
+		finally:
+			_reload(state, saved)
+
+
+def _reload(state, saved):
+	"""Start the menu again from the saved setup: a later quick-path save must not undo what a sub-flow saved."""
+	fresh = _saved_setup()
+	for d in (state, saved):
+		d.update({**fresh, 'cred': dict(fresh['cred'])})
+
+
+def _step_refs(state, saved):
+	"""Set the default, intent or fallback model to a model of any provider."""
+	ai = CONFIG.addons.ai
+	keys = [('default_model', 'Default model'), ('intent_model', 'Intent model'), ('fallback_model', 'Fallback model')]
+	picked = _choose('Which model?', [f'{label} [dim]({escape(ai[key] or "not set")})[/]' for key, label in keys])
+	key, label = keys[picked]
+	ref = pick_ref(label, ai[key] or None)
+	CONFIG.set(f'addons.ai.{key}', ref)
+	CONFIG.save()
+	_reload(state, saved)
+	console.print(f"  [green]✓ {label}: {escape(ref)}[/]")
+	raise _Back(_step_menu)
+
+
+def _step_test(state, saved):
+	"""Ping a model: the configured default one, or one picked from a provider."""
+	ai = CONFIG.addons.ai
+	choices = [f'Default model [dim]({escape(ai.default_model or "not set")})[/]', 'Pick a provider and model']
+	ref = ai.default_model if _choose('Test which model?', choices) == 0 else pick_ref('Model to test')
+	check_ai(ref)
+	raise _Back(_step_menu)

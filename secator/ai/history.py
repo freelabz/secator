@@ -145,8 +145,9 @@ def tokens_by_category(messages, model: str) -> Dict[str, int]:
 def get_context_window(model: str) -> int:
 	"""The model's context window in tokens, from litellm, else ``addons.ai.context_window``."""
 	import litellm
+	from secator.ai.providers import litellm_model
 	try:
-		info = litellm.get_model_info(model) or {}
+		info = litellm.get_model_info(litellm_model(model)) or {}
 	except Exception:  # noqa: BLE001 - raised for a model litellm does not know
 		info = {}
 	return info.get("max_input_tokens") or info.get("max_tokens") or CONFIG.addons.ai.context_window

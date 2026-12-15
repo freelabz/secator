@@ -634,14 +634,16 @@ is logged at debug level (`SECATOR_DEBUG=hooks.celery_events`) and never fails t
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `addons.ai.api_key` | `string` | `''` | AI provider API key |
-| `addons.ai.api_base` | `string` | `''` | Custom API base URL |
+| `addons.ai.providers` | `dict` | `{}` | Named model providers, `{id: provider}` (see **Model providers** below) |
+| `addons.ai.default_provider` | `string` | `''` | Provider id serving a model named without one |
+| `addons.ai.api_key` | `string` | `''` | AI provider API key (deprecated: `providers.<id>.api_key`) |
+| `addons.ai.api_base` | `string` | `''` | Custom API base URL (deprecated: `providers.<id>.api_base`) |
 | `addons.ai.oauth2_endpoint` | `string` | `''` | OAuth2 token URL (https). When set (and `api_key` is empty), a `client_credentials` token is fetched and sent as the API key to `api_base` only (https `api_base` required); refreshed before expiry and once on a 401. Must be set explicitly: when empty, OAuth2 is not used (the `ai` task warns if a client id/secret is set). The usual value is the origin of `api_base` + `/oauth2/token` (`https://company.com/v1` → `https://company.com/oauth2/token`) |
 | `addons.ai.oauth2_client_id` | `string` | `''` | OAuth2 client id (sent with HTTP Basic auth, form-encoded per RFC 6749) |
 | `addons.ai.oauth2_client_secret` | `string` | `''` | OAuth2 client secret |
-| `addons.ai.oauth2_scope` | `string` | `''` | Optional OAuth2 scope |
-| `addons.ai.default_model` | `string` | `''` | Default AI model. Empty until set: `secator ai --setup` picks it (an interactive `secator ai` run starts the setup when it is empty) |
-| `addons.ai.intent_model` | `string` | `''` | Lightweight intent-detection model (empty: the default model) |
+| `addons.ai.oauth2_scope` | `string` | `''` | Optional OAuth2 scope (the four `oauth2_*` keys are deprecated: `providers.<id>.oauth2_*`) |
+| `addons.ai.default_model` | `string` | `''` | Default AI model (a model reference, see below). Empty until set: `secator ai --setup` picks it (an interactive `secator ai` run starts the setup when it is empty) |
+| `addons.ai.intent_model` | `string` | `''` | Lightweight intent-detection model (a model reference; empty: the default model) |
 | `addons.ai.temperature` | `float` | `0.7` | Sampling temperature |
 | `addons.ai.max_tokens_total` | `int` | `100000` | Max tokens per session |
 | `addons.ai.user_response_timeout` | `int` | `600` | User interaction timeout (s) |
@@ -675,6 +677,101 @@ bundled entries by `name`). Add a gateway with a data-only entry — no code:
     { "name": "myrouter", "label": "My Router", "api_base": "https://api.myrouter.ai/v1", "docs": "https://docs.myrouter.ai", "key_hint": "sk-mr-" }
   ]
 }
+```
+
+**Model providers.** Several providers can be configured at once, each with its own endpoint
+and auth, and a model of any of them can be used anywhere a model is chosen: `--model`,
+`default_model`, `intent_model`, `fallback_model`, a subagent's model, and `/model` in a chat
+(the next model call goes to the new model with its provider's credentials; the conversation
+is kept). A provider entry:
+
+| Field | Description |
+|-------|-------------|
+| `type` | A LiteLLM provider (`anthropic`, `openai`, `ollama`, `gemini`, `mistral`, …: the route the model is sent with), or a gateway of the registry below (e.g. `openrouter`, which also gives the API base). Empty: the model id is sent as written (it carries its own route). |
+| `api_base` | https URL (http only for a bare localhost host); empty = the type's own |
+| `auth` | `token` (default), `oauth2` or `none` (no key is sent, not even one of the environment) |
+| `api_key` / `api_key_env` | `token`: the key, or the name of the env var holding it. Neither: the type's usual env var (`ANTHROPIC_API_KEY`, …) |
+| `oauth2_endpoint`, `oauth2_client_id`, `oauth2_client_secret`, `oauth2_scope` | `oauth2`: the client-credentials grant described above, per provider. The token is kept in memory per client, refreshed before it expires and once on a 401 |
+| `default_model` | The model picked when only the provider is named |
+| `models` | Models offered when the provider cannot list its own (`/model` lists them live first) |
+
+```yaml
+addons:
+  ai:
+    default_provider: anthropic
+    default_model: claude-sonnet-4-6          # -> anthropic/claude-sonnet-4-6
+    fallback_model: work/openai/gpt-x         # a model of the `work` provider
+    providers:
+      anthropic:
+        type: anthropic
+        api_key_env: ANTHROPIC_API_KEY        # token auth, key read from the environment
+      work:
+        type: ''                              # models carry their own route (openai/...)
+        api_base: https://llm.example.com/v1
+        auth: oauth2
+        oauth2_endpoint: https://llm.example.com/oauth2/token
+        oauth2_client_id: secator
+        oauth2_client_secret: <secret>
+        models: [openai/gpt-x, openai/gpt-x-mini]
+```
+
+**Model references** are resolved by one rule, for every call:
+
+1. `<provider>/<model>` where `<provider>` is a configured provider id: that provider, the rest
+   is the model, slashes included (`work/openai/gpt-x` → provider `work`, model `openai/gpt-x`).
+   A configured id wins over a LiteLLM route of the same name: with a provider named `openai`,
+   `openai/gpt-x` is that provider's.
+2. `default/<model>` when no provider is named `default`: the single-provider keys
+   (`addons.ai.api_key`, `api_base`, `oauth2_*`).
+3. Anything else (a bare model, or a first segment that is no provider id): `default_provider`,
+   with the **whole** reference as the model; with no `default_provider`, the single-provider
+   keys, exactly as before.
+
+Each call gets the credentials of the provider that serves it; a key is only sent to the
+endpoint it was configured for. Usage records carry `provider` and `provider_model` when a
+named provider served the call. Manage providers from the **Providers** entry of the
+`secator ai --setup` menu (add, edit, sign in or out, remove, set the default), list them with
+`secator ai --providers` and their models with `secator ai --models <provider>`, and check a model
+with `secator ai --test --model <provider>/<model>`.
+
+**Migration from the single-provider keys.** The `api_key`, `api_base` and `oauth2_*` keys keep
+working, read as the implicit provider `default`. The first `secator ai` (or `secator x ai`) run, listing or setup on a config
+file that still has them moves them, as they are, to `providers.default` and sets
+`default_provider: default`, after a backup (`config.yml.bak-<timestamp>`); it says what moved.
+Model ids stay as they were (the migrated provider has an empty `type`). Nothing is written in a
+worker, to a file that cannot be written, for configs set only through environment variables,
+when providers are already set, or when one of the old keys is also set through the environment:
+those keep working as read. The OAuth2 token cache is keyed by the client settings, which do
+not change, so a fetched token stays in use. Set next to `providers`, the old keys are ignored
+for models a provider serves, with a warning once per process.
+
+Before:
+
+```yaml
+addons:
+  ai:
+    api_base: https://llm.example.com/v1
+    oauth2_endpoint: https://llm.example.com/oauth2/token
+    oauth2_client_id: secator
+    oauth2_client_secret: <secret>
+    default_model: openai/qwen
+```
+
+After:
+
+```yaml
+addons:
+  ai:
+    default_model: openai/qwen        # unchanged: served by the default provider
+    default_provider: default
+    providers:
+      default:
+        type: ''
+        auth: oauth2
+        api_base: https://llm.example.com/v1
+        oauth2_endpoint: https://llm.example.com/oauth2/token
+        oauth2_client_id: secator
+        oauth2_client_secret: <secret>
 ```
 
 **AI permission policy** (`addons.ai.permissions`) has three keys — `allow`, `deny`, and `ask` — each a list of permission rules:

@@ -5,7 +5,7 @@ import re
 from collections.abc import MutableMapping
 from pathlib import Path
 from subprocess import call, DEVNULL
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from typing_extensions import Annotated, Self
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -465,6 +465,25 @@ class WebSearchConfig(StrictModel):
 	tavily_api_key: Secret = ''
 
 
+class AiProvider(StrictModel):
+	"""One named model provider of ``addons.ai.providers``: its models are addressed as ``<id>/<model>``."""
+	# A LiteLLM provider (anthropic, openai, ollama, gemini, mistral, ...: the model route) or a gateway of
+	# the provider registry (secator/ai/providers.json, e.g. openrouter), which also gives the API base.
+	# '' sends the model id as written (it carries its own route).
+	type: str = ''
+	api_base: str = ''  # https:// (http:// only for a bare localhost host); empty = the type's own
+	auth: Literal['token', 'oauth2', 'none'] = 'token'
+	api_key: Secret = ''  # token: the key; empty = `api_key_env`, then the type's usual env var (ANTHROPIC_API_KEY, ...)
+	api_key_env: str = ''  # token: name of the env var holding the key
+	# oauth2: client-credentials grant, as addons.ai.oauth2_* (the token is fetched and refreshed per provider).
+	oauth2_endpoint: str = ''
+	oauth2_client_id: str = ''
+	oauth2_client_secret: Secret = ''
+	oauth2_scope: str = ''
+	default_model: str = ''  # model picked when only the provider is named
+	models: List[str] = []   # offered when the provider cannot list its models
+
+
 class AiAddon(StrictModel):
 	api_key: Secret = ''
 	api_base: str = ''
@@ -483,6 +502,11 @@ class AiAddon(StrictModel):
 	custom_disallow_config_token: bool = False
 	default_model: str = ''
 	intent_model: str = ''  # empty: the main model
+	# Named providers, each with its own endpoint and auth: a model is chosen as `<provider id>/<model>`
+	# (--model, default_model, intent_model, fallback_model, /model). Any other model (no provider id, or a first
+	# segment that is no provider id) goes, whole, to `default_provider`; with none, to the settings above.
+	providers: Dict[str, AiProvider] = {}
+	default_provider: str = ''
 	# Extra (non-core) AI tools ALWAYS added on top of a mode's baseline for every AI run,
 	# by tool name or fnmatch glob (e.g. `sysreptor_*`). A custom installation uses this to
 	# make its own tools (loaded from the templates dir / `SECATOR_AI_TOOLS_DIRS` / a bundle)

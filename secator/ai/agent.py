@@ -10,6 +10,7 @@ from secator.ai.llm import call_llm
 from secator.ai.mode import detect_mode
 from secator.ai.prompts import (
 	MODES, first_message, format_continue, get_mode_config, load_prompt, normalize_mode, system_prompt)
+from secator.ai.providers import resolve_model
 from secator.ai.session import DISMISS_ANSWER, list_sessions, pii_map_update
 from secator.ai.tools import build_tool_schemas
 from secator.ai.tools.base import USAGE_COUNTERS, ActionContext
@@ -49,6 +50,8 @@ FAILURES = {
 }
 # The usage a call's record carries: the keys of the run's totals, and the charge the provider reported.
 CALL_USAGE = tuple(key for key, _, _ in USAGE_COUNTERS) + ("provider_cost",)
+# With them, when a provider of addons.ai.providers served the call: its id and the model it was routed to.
+PROVIDER_USAGE = ("provider", "provider_model")
 EMPTY_GIVE_UP = (
 	"{n} consecutive empty responses — {reason}. Not a lack of tool-calling support. If it persists, try a "
 	"different model or provider — e.g. route Anthropic directly instead of via OpenRouter, which can moderate "
@@ -103,6 +106,7 @@ class Run(ActionContext):
 	intent_model: str = ""
 	temperature: float = 0.7
 	window: int = 0               # token budget of a request; shrunk when the provider says it overflowed
+	window_set: Any = None        # the window before an overflow shrank it: restored on a model switch
 	extra_tools: Any = None
 	workspace: str = ""           # reports folder of the run
 	workspace_name: str = ""
@@ -354,6 +358,23 @@ class Agent:
 		if name:
 			ctx.session_name = ctx.context["session_name"] = name
 		ctx.compact = ctx.compact or bool(control.get("compact"))
+		yield from self._switch_model(str(control.get("model") or "").strip())
+
+	def _switch_model(self, ref):
+		"""``/model``: the next calls go to ``ref`` (any provider: each call resolves its own credentials)."""
+		ctx = self.ctx
+		if not ref or ref == ctx.model and not ctx.model_override:
+			return
+		problem = resolve_model(ref, ctx.api_base, ctx.api_key).problem
+		if problem:
+			yield Warning(message=f"Still on '{ctx.active_model}': {problem}.")
+			return
+		yield Ai(content=ref, ai_type="model_changed", extra_data={
+			"from": ctx.active_model, "reason": "user", "until": "session"})
+		ctx.model, ctx.model_override, ctx.override_reason = ref, "", ""
+		if ctx.window_set is not None:  # the shrunk window was the old model's
+			ctx.window, ctx.window_set = ctx.window_set, None
+		ctx.history.model = ctx.context["ai_model"] = ref  # trim and count against the new model's window
 
 	def _compact(self, force=False):
 		"""Shrink the history when it nears the window, or when the user asks."""
@@ -417,7 +438,8 @@ class Agent:
 	def _usage(self, reply, purpose):
 		"""The ``usage`` item of a model call that no ``response`` item records."""
 		return Ai(content='', ai_type='usage', model=reply.model, extra_data={
-			'purpose': purpose, **{key: reply.usage.get(key) for key in CALL_USAGE}})
+			'purpose': purpose, **{key: reply.usage.get(key) for key in CALL_USAGE},
+			**{key: reply.usage[key] for key in PROVIDER_USAGE if reply.usage.get(key)}})
 
 	def model(self):
 		ctx = self.ctx
@@ -448,7 +470,8 @@ class Agent:
 		budget = self.ctx.budget
 		return Ai(content=content, ai_type="response", mode=self.ctx.mode, model=reply.model, extra_data={
 			"iteration": budget.used, "max_iterations": budget.limit,
-			**{key: reply.usage.get(key) for key in CALL_USAGE}}, **fields)
+			**{key: reply.usage.get(key) for key in CALL_USAGE},
+			**{key: reply.usage[key] for key in PROVIDER_USAGE if reply.usage.get(key)}}, **fields)
 
 	def _assistant(self, reply):
 		"""Add the reply to the history; its ``response`` item."""
@@ -570,6 +593,7 @@ class Agent:
 			yield Error(message=reply.error)
 			return State.FAILED
 		sent = min(ctx.history.count_tokens(ctx.active_model), ctx.history._trim_budget(ctx.window))
+		ctx.window_set = ctx.window if ctx.window_set is None else ctx.window_set
 		ctx.window = int(sent * 0.75)
 		yield Warning(message=(
 			f"Prompt over the context window of '{ctx.active_model}': retrying with history compacted or trimmed "

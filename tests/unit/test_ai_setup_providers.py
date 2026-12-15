@@ -710,8 +710,8 @@ class TestReRun:
 		assert llm.call_args.kwargs['api_key'] == 'sk-ant-saved-key-1234567890'
 		assert saved == {'addons.ai.default_model': 'anthropic/claude-y'}
 
-	def test_test_configuration_pings_the_saved_model_and_saves_nothing(self, tmp_path, monkeypatch):
-		answers = [('Choice', 'Test configuration')]
+	def test_test_a_model_pings_the_saved_model_and_saves_nothing(self, tmp_path, monkeypatch):
+		answers = [('Choice', 'Test a model'), ('Choice', ''), ('Choice', 'Done')]
 		result, saved, save, llm, _ = _run_wizard(
 			monkeypatch, tmp_path, answers,
 			config={'api_key': 'sk-ant-saved-key-1234567890', 'default_model': 'anthropic/claude-x'})

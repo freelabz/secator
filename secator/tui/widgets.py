@@ -318,9 +318,16 @@ class PromptInput(TextArea):
 		when it matched a command (Tab is consumed); anything else keeps Tab's usual focus move."""
 		commands = getattr(self.app, "SLASH_COMMANDS", None) or {}
 		text = self.text
-		if not commands or not text.startswith("/") or any(c.isspace() for c in text):
+		cmd, sep, arg = text.partition(" ")
+		args_of = getattr(self.app, "slash_arg_candidates", None)
+		if sep and args_of and cmd in commands and not any(c.isspace() for c in arg):
+			# "/cmd <prefix>": complete the argument from the app's candidates for that command
+			new_text, candidates = complete_slash(arg, {c: ("", "") for c in args_of(cmd)})
+			new_text = f"{cmd} {new_text}"
+		elif not commands or not text.startswith("/") or any(c.isspace() for c in text):
 			return False
-		new_text, candidates = complete_slash(text, commands)
+		else:
+			new_text, candidates = complete_slash(text, commands)
 		if new_text != text:
 			self.text = new_text
 			self.move_cursor(self.document.end)

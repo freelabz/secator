@@ -10,6 +10,7 @@ from typing import Dict, List, Optional, Tuple
 
 from secator.ai import endpoint
 from secator.ai.history import OUTPUT_TOKEN_RESERVATION, _repair_orphan_tool_uses
+from secator.ai.providers import Target, login_hint, resolve_model
 from secator.config import CONFIG
 from secator.output_types import Error, Warning
 from secator.rich import console
@@ -259,14 +260,14 @@ def _accepted_temperature(model, temperature):
 	return temperature if 'temperature' in sent else 1
 
 
-def _complete(kwargs, purpose, use_oauth2, wait, notify):
+def _complete(kwargs, purpose, target, wait, notify):
 	"""litellm.completion with retries: transient errors back off, a transcript the endpoint mangles is split."""
 	import litellm
 	model = kwargs["model"]
 	retryable = (
 		litellm.InternalServerError, litellm.RateLimitError, litellm.ServiceUnavailableError,
 		litellm.APIConnectionError, litellm.APIError, litellm.Timeout)
-	oauth2_retried = False
+	use_oauth2, oauth2_retried = target.oauth2 is not None, False
 	for attempt in range(1, MAX_ATTEMPTS + 1):
 		last = attempt == MAX_ATTEMPTS
 		try:
@@ -302,10 +303,12 @@ def _complete(kwargs, purpose, use_oauth2, wait, notify):
 			if use_oauth2 and not oauth2_retried and not last:
 				# Token revoked or expired early: refetch once and retry.
 				oauth2_retried = True
-				kwargs["api_key"] = endpoint._oauth2_tokens.get(force=True)
+				kwargs["api_key"] = _oauth2_token(target, force=True)
 				continue
 			if use_oauth2:
-				console.print(Error(message='Check addons.ai.oauth2_client_id / oauth2_client_secret / oauth2_scope'))
+				console.print(Error(message=(
+					login_hint(target.provider).capitalize() if target.provider else
+					'Check addons.ai.oauth2_client_id / oauth2_client_secret / oauth2_scope')))
 			raise
 
 
@@ -347,14 +350,15 @@ def _usage(response, model, messages, content, tool_calls):
 
 def call_llm(messages: List[Dict], model: str, temperature: float = 0.7, api_base: Optional[str] = None,
              api_key: Optional[str] = None, tools: Optional[List[Dict]] = None, purpose: str = 'main',
-             wait=time.sleep, notify=console.print) -> Reply:
+             wait=time.sleep, notify=console.print, resolve=True) -> Reply:
 	"""One model call. Never raises: a failure is a ``Reply`` whose ``stop`` says which.
 
 	``purpose`` names the call in errors; ``wait(seconds)`` is the pause between the retries of a transient error,
-	each announced with ``notify(warning)``.
+	each announced with ``notify(warning)``. ``resolve=False`` sends ``model`` as is to ``api_base`` with ``api_key``,
+	whatever provider its name matches (a check of credentials not saved yet).
 	"""
 	try:
-		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify)
+		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify, resolve)
 	except Exception as e:  # noqa: BLE001
 		return _failure(e, model)
 
@@ -409,8 +413,29 @@ def _retry_after(error):
 	return seconds if seconds > 0 else 0  # NaN too
 
 
-def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify):
-	init_llm(api_key=api_key)
+def _oauth2_token(target, force=False):
+	"""The OAuth2 token of ``target``; a provider whose token cannot be fetched is an auth failure with a hint."""
+	try:
+		return endpoint._oauth2_tokens.get(force=force, settings=target.oauth2)
+	except RuntimeError as e:
+		if not target.provider:
+			raise
+		import litellm
+		raise litellm.AuthenticationError(
+			message=f'{e} Provider {target.provider!r}: {login_hint(target.provider)}.',
+			llm_provider=target.provider, model=target.model) from e
+
+
+def _call(messages, ref, temperature, api_base, api_key, tools, purpose, wait, notify, resolve=True):
+	# Resolved on every call: a model of another provider (a switch, the fallback) gets that provider's
+	# endpoint and credentials. ``ref`` is what the run calls the model, and what its replies are recorded under.
+	target = resolve_model(ref, api_base, api_key) if resolve else Target(ref, api_base or None, api_key or None)
+	if target.problem:
+		import litellm
+		raise litellm.AuthenticationError(message=target.problem, llm_provider=target.provider, model=target.model)
+	model, api_base, api_key = target.model, target.api_base, target.api_key
+	# The key goes with the call, never as the process-wide litellm.api_key (calls run in several threads).
+	init_llm()
 	kwargs = dict(
 		model=model,
 		messages=_provider_messages(messages, model, api_base),
@@ -424,24 +449,28 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait,
 		# A stalled connection fails (and is retried) instead of holding the run for litellm's default of 6000s.
 		timeout=CONFIG.addons.ai.request_timeout,
 	)
+	if api_key:
+		kwargs["api_key"] = api_key
 	# OAuth2: (re)checked on every call so a long run never sends an expired token.
-	use_oauth2 = endpoint._uses_oauth2(api_base, api_key)
-	if use_oauth2:
+	if target.oauth2:
 		if endpoint._normalize_api_base(api_base)[1]:
-			raise ValueError('addons.ai.api_base must be https:// (http:// only for a bare localhost host) with OAuth2.')
-		kwargs["api_key"] = endpoint._oauth2_tokens.get()
+			where = f'addons.ai.providers.{target.provider}.api_base' if target.provider else 'addons.ai.api_base'
+			raise ValueError(f'{where} must be https:// (http:// only for a bare localhost host) with OAuth2.')
+		kwargs["api_key"] = _oauth2_token(target)
 	if tools is not None:
 		kwargs["tools"] = tools  # tool_choice left unset: "auto" is the default with tools
 
-	response = _complete(kwargs, purpose, use_oauth2, wait, notify)
+	response = _complete(kwargs, purpose, target, wait, notify)
 	content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
 	usage = _usage(response, model, kwargs["messages"], content, tool_calls)
+	if target.provider:  # billed to that provider, for the model it routed
+		usage.update(provider=target.provider, provider_model=model)
 	if tools and not tool_calls:
 		tool_calls, content = parse_text_tool_calls(content)
 	if content or tool_calls:
 		stop = 'tools' if tool_calls else 'length' if finish_reason == 'length' else 'end'
-		return Reply(content or '', tool_calls, usage, model, stop)
-	return _no_answer(response, model, purpose, usage, finish_reason)
+		return Reply(content or '', tool_calls, usage, ref, stop)
+	return _no_answer(response, ref, purpose, usage, finish_reason)
 
 
 # Some models write their tool calls as text (`<tool_call>` blocks) in the reply content.
@@ -498,7 +527,7 @@ def parse_text_tool_calls(content: Optional[str]) -> Tuple[List, Optional[str]]:
 def _model_info(model):
 	"""LiteLLM's metadata for ``model`` (price, context, flags), or ``{}`` when it has none."""
 	import litellm
-	parts = model.split('/')
+	parts = model.split('/')  # the routed model (resolved by the caller)
 	# `openai/anthropic/claude-x` (a gateway route) is priced as `anthropic/claude-x`, then `claude-x`.
 	for i in range(len(parts)):
 		info = litellm.model_cost.get('/'.join(parts[i:]))

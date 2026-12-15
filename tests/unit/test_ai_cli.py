@@ -26,6 +26,7 @@ def invoke(args):
 
 	with ExitStack() as stack:
 		stack.enter_context(mock.patch('secator.celery.is_celery_worker_alive', return_value=False))
+		stack.enter_context(mock.patch('secator.ai.providers.migrate_legacy_config'))  # never the user's config file
 		stack.enter_context(mock.patch.object(cli_helper.Task, '__init__', fake_init))
 		stack.enter_context(mock.patch.object(cli_helper.Task, '__iter__', lambda self: iter([])))
 		result = CliRunner().invoke(cli, ['-q', *args])

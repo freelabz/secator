@@ -20,6 +20,7 @@ from textual.widgets import Static
 from secator.ai.runner_history import parse_dt
 from secator.output_types.ai import AI_TYPES
 from secator.tui.app import TUIApp
+from secator.tui.model_picker import ModelPicker
 from secator.tui.model_view import (
 	MODEL_VIEW_OFF, MODEL_VIEW_ON, message_signature, model_view_entries, model_view_summary)
 from secator.tui.render import finding_text, markdown_text, user_markdown
@@ -109,6 +110,13 @@ class AITUI(TUIApp):
 			"The fallback stays on for the rest of this turn; your next message goes back to your model. "
 			"Most refusals, content blocks and outages already fail over on their own — this is the manual "
 			"escape hatch for the ones that do not."),
+		"/model": SlashCommand(
+			"[provider[/model]]", "switch the model, on any configured provider",
+			"Without an argument, lists the providers (with their auth and whether they can be used now), then the "
+			"models of the one you pick (listed live from the provider, else from its configured list). Type to "
+			"filter, Enter to pick, Esc to go back. `/model <provider>` opens on that provider's models, "
+			"`/model <provider>/<model>` switches at once. The next model call goes to the new model, with its "
+			"provider's own credentials; the conversation is kept."),
 		"/retry-fallback": SlashCommand(
 			"", "re-run the last turn on the fallback model (alias of /fallback)",
 			"Deprecated alias of /fallback.", hidden=True),
@@ -166,6 +174,7 @@ class AITUI(TUIApp):
 		self._decrypt = None           # the run's decrypt: shows placeholders of model-facing text as real values
 		self._decrypts: dict = {}      # session id -> the decrypt of a subagent: its own placeholders
 		self._query_cards: dict = {}   # tool call id -> its query card, filled with the results of its tool_result
+		self._model_lists: dict = {}   # provider id -> (models, listed live): each provider is listed once per session
 
 	def tui_set_saver(self, save) -> None:
 		"""Register the callable that saves the session (any thread)."""
@@ -255,6 +264,70 @@ class AITUI(TUIApp):
 		if self._active_choice is not None:
 			self._restore_input()
 		self._resolve_pending(text)
+
+	async def _slash_model(self, text: str) -> None:
+		"""`/model [provider[/model]]`: switch the model of the next calls (the run applies it before its next call)."""
+		from secator.ai.providers import configured_providers, split_ref
+		arg = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
+		providers = await asyncio.to_thread(configured_providers)
+		pid, sep, model = arg.partition("/")
+		if arg and not (pid in providers and not sep):  # a full reference: switch at once
+			pid, model = (pid, model) if pid in providers else split_ref(arg)
+			await self._switch_model(providers, pid or "default", model)
+			return
+		if self._active_choice is not None or getattr(self, "_active_permission", None) is not None:
+			await self._append_note(Text("Answer the question first, then /model.", style="#6b7187"))
+			return
+		current = split_ref(self._meta.get("model") or "")
+		host = self.query_one("#choice-host")
+		await host.remove_children()
+
+		async def pick(pid, model):
+			self._restore_input()
+			self._focus_input()
+			await self._switch_model(providers, pid, model)
+
+		await host.mount(ModelPicker(
+			providers, (current[0] or "default", current[1]), self._models_of, pick, self._close_picker, provider=pid))
+		self.query_one("#input-box").display = False
+		host.display = True
+
+	def slash_arg_candidates(self, cmd: str) -> list:
+		"""Tab completion of a command's argument: provider ids, and the models already listed, for /model."""
+		if cmd != "/model":
+			return []
+		from secator.ai.providers import configured_providers
+		ids = list(configured_providers())
+		return ids + [f"{pid}/{m}" for pid, (models, _) in self._model_lists.items() for m in models]
+
+	def _models_of(self, pid):
+		"""The models of provider ``pid``, listed once per session (any thread)."""
+		from secator.ai.providers import list_models
+		if pid not in self._model_lists:
+			self._model_lists[pid] = list_models(pid)
+		return self._model_lists[pid]
+
+	def _close_picker(self) -> None:
+		self._restore_input()
+		self._focus_input()
+
+	async def _switch_model(self, providers, pid, model) -> None:
+		"""Queue the switch to ``pid``/``model`` for the run, or say why that provider cannot be used now."""
+		from secator.ai.providers import ref_of, resolve_model
+		info = providers.get(pid)
+		ref = ref_of(pid, model)
+		if info is None:
+			problem = f"Unknown provider {pid!r}: `secator ai --providers` shows them."
+		else:
+			problem = info.get("hint") or (await asyncio.to_thread(resolve_model, ref)).problem
+		if problem or not model:
+			await self._append_note(Text(problem or f"Name a model: /model {pid}/<model>", style="#e6c15a"))
+			return
+		self._meta["model"] = ref
+		self._render_meta()
+		with self._control_lock:
+			self._control["model"] = ref
+		await self._append_note(Text.from_markup(f"[dim]↻ Model: [b]{escape(ref)}[/][/]"))
 
 	async def _slash_retry_fallback(self, text: str) -> None:
 		"""Deprecated alias of `/fallback`."""
@@ -535,6 +608,8 @@ class AITUI(TUIApp):
 				# _uuid before it is persisted, so it is matched on a field signature.
 				self._pending_finding_sigs.add(_finding_sig(fd))
 			await self._append(ActionPanel(_ACTION_VERBS[at], name, finding_text(None, fd) if fd else None))
+		elif at == "model_changed" and (d.get("extra_data") or {}).get("until") == "session":
+			pass  # a /model switch: confirmed when it was picked
 		elif at in _NOTICES:
 			markup, css = _NOTICES[at]
 			await self._append(Static(Text.from_markup(markup.format(escape(content))), classes=css))

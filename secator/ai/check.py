@@ -3,8 +3,8 @@ import re
 
 from rich.markup import escape
 
-from secator.ai import endpoint
 from secator.ai.llm import call_llm
+from secator.ai.providers import login_hint, resolve_model
 from secator.config import CONFIG, mask_secret, mask_url
 from secator.rich import console
 
@@ -23,13 +23,16 @@ class PingFailed(Exception):
 		self.stop = reply.stop
 
 
-def ping_model(model, api_base=None, api_key=None):
-	"""Ask ``model`` to reply OK. Raises ``PingFailed`` when it does not answer."""
+def ping_model(model, api_base=None, api_key=None, resolve=True):
+	"""Ask ``model`` to reply OK. Raises ``PingFailed`` when it does not answer.
+
+	``resolve=False``: ``model`` as is, on ``api_base`` with ``api_key`` (credentials not saved yet).
+	"""
 	import litellm
 	try:
 		with console.capture():  # call_llm's own retry / auth logs would bury the result
 			reply = call_llm([{"role": "user", "content": "Reply with only: OK"}], model, temperature=0,
-			                 api_base=api_base, api_key=api_key, purpose='setup check')
+			                 api_base=api_base, api_key=api_key, purpose='setup check', resolve=resolve)
 	finally:
 		litellm.api_key = None  # the key / token must not linger in the process
 	if reply.stop in _FAILED or (reply.stop == 'end' and reply.error):  # an empty completion is no answer
@@ -92,19 +95,27 @@ def check_ai(model=None, api_base=None, api_key=None):
 		return fail(credential_error, 'Pass --api-key along with --api-base.')
 	if not model:
 		return fail('No AI model configured.', 'Run `secator ai --setup`, or set addons.ai.default_model.')
+	target = resolve_model(model, api_base, api_key)
+	if target.problem:  # a named provider that cannot be called now: no ping
+		return fail(escape(target.problem[0].upper() + target.problem[1:]) + '.', _SETUP_HINT)
+	if target.provider:  # its own endpoint and credentials, never the run's
+		api_base, api_key = target.api_base, target.api_key
 	on = f' on {escape(mask_url(api_base))}' if api_base else ''
-	console.print(f'[dim]Checking {escape(model)}{on}…[/]')
+	via = f' (provider {escape(target.provider)}: {escape(target.model)})' if target.provider else ''
+	console.print(f'[dim]Checking {escape(model)}{via}{on}…[/]')
 	try:
 		ping_model(model, api_base=api_base, api_key=api_key)
 	except Exception as e:  # noqa: BLE001 - explained to the user with a hint
 		# Pinged anyway: a provider with a default local base (e.g. ollama) works without its env var.
 		# A connection failure is explained as one: a local provider's missing base var does not cause it.
-		skip = getattr(e, 'stop', '') == 'connection' or endpoint._uses_oauth2(api_base, api_key)
-		missing = [] if skip else _missing_keys(model, api_base, api_key)
+		skip = getattr(e, 'stop', '') == 'connection' or target.oauth2 is not None
+		missing = [] if skip else _missing_keys(target.model, api_base, api_key)
 		if missing:
 			return fail(f'No API key for {escape(model)} (missing {", ".join(missing)}).',
 			            'Run `secator ai --setup` to save a key, or export it.')
-		message, hint = explain_failure(e, api_base, api_key, config.oauth2_client_secret)
+		message, hint = explain_failure(e, api_base, api_key, config.oauth2_client_secret, *(target.oauth2 or ())[2:3])
+		if target.oauth2 and target.provider and getattr(e, 'stop', '') == 'auth':
+			hint = f'The OAuth2 token was refused or could not be refreshed: {login_hint(target.provider)}.'
 		return fail(f'{escape(model)}: {message}', hint)
 	console.print(f'[bold green]✓[/] {escape(model)} replied.')
 	return True

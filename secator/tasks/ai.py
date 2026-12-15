@@ -102,12 +102,12 @@ class ai(PythonRunner):
 		"max_workers": {"type": int, "default": 3, "internal": True, "help": "Max concurrent tasks for batch execution"},
 		"resume": {"is_flag": True, "default": False, "help": "Resume a previous AI session"},
 		# Local terminal flows (`local_flags`), run by the CLI before any runner.
-		"setup": {"is_flag": True, "default": False, "help": "Run the interactive AI setup wizard (provider, key, model), then exit"},  # noqa: E501
+		"setup": {"is_flag": True, "default": False, "help": "Run the interactive AI setup wizard (provider, key, model, named providers), then exit"},  # noqa: E501
 		"test": {"is_flag": True, "default": False, "help": "Check that the configured model replies, then exit (non-zero on failure)"},  # noqa: E501
 		# Listings: a bare flag lists them all, a value shows one mode / the models of one provider.
 		"modes": {"type": str, "default": "", "is_flag": False, "flag_value": "all", "help": "List the AI modes, or show one with its tools, then exit"},  # noqa: E501
-		"providers": {"is_flag": True, "default": False, "help": "List the AI providers, then exit"},
-		"models": {"type": str, "default": "", "is_flag": False, "flag_value": "all", "help": "List the models of the configured provider, or of the one given, then exit"},  # noqa: E501
+		"providers": {"is_flag": True, "default": False, "help": "List the configured AI providers and those the setup offers, then exit"},  # noqa: E501
+		"models": {"type": str, "default": "", "is_flag": False, "flag_value": "all", "help": "List the models of the default provider, or of the one given, then exit"},  # noqa: E501
 		"show_map": {
 			"is_flag": True, "default": False,
 			"help": "Print the placeholder -> real value map and exit (shows real values; never saved to a report)"},

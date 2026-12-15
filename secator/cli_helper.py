@@ -280,6 +280,9 @@ def register_runner(cli_endpoint, config):
 		inputs = opts.pop('inputs')
 		is_ai = getattr(config, 'name', '') == 'ai'
 		ai_task = is_ai and cli_endpoint.name == 'task'  # not the `ai` scan
+		if ai_task:  # once, on a config file still using the single-provider keys
+			from secator.ai.providers import migrate_legacy_config
+			migrate_legacy_config()
 		# The ai task's `local_flags` (setup wizard, model check, listings) run here: no runner, no worker.
 		if ai_task and any(opts.get(flag) for flag in task_cls.local_flags):
 			if not ADDONS_ENABLED['ai']:

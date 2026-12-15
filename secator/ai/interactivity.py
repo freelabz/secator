@@ -189,16 +189,23 @@ class Cli(Frontend):
 
 	def __init__(self):
 		self._warned = set()
+		self._model = ""  # picked with /model: applied before the next call
 
 	def ask(self, prompt):
 		yield from ()
 		if prompt.kind == "permission":
 			return Answer(self._permission(prompt))
 		run = self.run
-		picked = prompt_user(
-			run.history, max_iterations=run.budget.limit, choices=prompt.choices, mode=run.mode, model=run.model)
-		if picked is None:
-			return None
+		while True:
+			picked = prompt_user(
+				run.history, max_iterations=run.budget.limit, choices=prompt.choices, mode=run.mode,
+				model=self._model or run.model)
+			if picked is None:
+				return None
+			text = str(picked.get("answer") or "")
+			if text.split(None, 1)[:1] != ["/model"]:
+				break
+			self._model = pick_model(text[len("/model"):].strip(), self._model or run.model) or self._model
 		return Answer(picked.get("answer", ""), picked.get("extra_iters", 1), picked.get("switch_mode") or "",
 		              compact=bool(picked.get("compact")))
 
@@ -214,7 +221,11 @@ class Cli(Frontend):
 			self.run.permission_engine, prompt.ptype, prompt.value, question=prompt.question, command=prompt.command)
 
 	def control(self):
-		"""Offer a compaction when the context passes half, then three quarters, of the window."""
+		"""The model picked with /model; offer a compaction when the context passes half, then three quarters, of the
+		window."""
+		if self._model:
+			model, self._model = self._model, ""
+			return {"model": model}
 		run = self.run
 		usable = get_context_window(run.model) - OUTPUT_TOKEN_RESERVATION
 		if not run.context_warnings or usable <= 0:
@@ -536,6 +547,8 @@ def prompt_user(history, max_iterations=10, choices=None, mode="chat", *, model)
 	if picked is None:
 		return None
 	index, value = picked
+	if str(value or "").strip().startswith("/model"):  # a command typed in any answer field, not an answer
+		return {"answer": str(value).strip()}
 	action = "all_choices" if isinstance(index, list) else options[index].get("action")
 	selected = [options[i]["label"] for i in index if options[i].get("selectable")] if isinstance(index, list) \
 		else choices
@@ -554,3 +567,59 @@ def prompt_user(history, max_iterations=10, choices=None, mode="chat", *, model)
 	if action == "compact":
 		return {"compact": True}
 	return None
+
+
+def pick_model(arg, current):
+	"""``/model [provider[/model]]`` in the terminal: the reference picked (menus for the missing parts), or ''.
+
+	Esc on the models goes back to the providers (when they were shown), Esc on the providers cancels. A provider
+	that cannot be called now (not logged in, no key) is reported with how to fix it, and not picked.
+	"""
+	from secator.ai.providers import configured_providers, list_models, ref_of, resolve_model, split_ref
+	from secator.rich import InteractiveMenu
+	providers = configured_providers()
+	pid, sep, model = arg.partition("/")
+	if arg and pid not in providers:  # a model of the default provider
+		pid, model = split_ref(arg)
+		pid = pid or "default"
+	current_pid, current_model = split_ref(current)
+	current_pid = current_pid or "default"
+	ask_provider, ids = not pid, list(providers)
+	while True:
+		if ask_provider:
+			picked = InteractiveMenu("Provider", [{
+				"label": f"{i}{' (current)' if i == current_pid else ''}",
+				"description": f"{info['type']} · {info['auth']} · {info['status']}"} for i, info in providers.items()],
+				selected=ids.index(pid or current_pid) if (pid or current_pid) in ids else 0).show()
+			if picked is None:
+				return ""
+			pid = ids[picked[0]]
+		info = providers.get(pid)
+		if info is None or info["hint"]:
+			console.print(Warning(message=info["hint"] if info else f"Unknown provider {pid!r}: see `secator ai --providers`."))
+			if not ask_provider:
+				return ""
+			continue
+		if model:
+			break
+		models, _ = list_models(pid)
+		if not models:
+			console.print(Warning(message=f"No models listed for {pid!r}: use /model {pid}/<model>."))
+			return ""
+		cur = current_model if pid == current_pid else info["default"]
+		picked = InteractiveMenu(f"Model ({pid})", [{
+			"label": m + (" (current)" if pid == current_pid and m == current_model else "")
+			+ (" (default)" if m == info["default"] else "")} for m in models],
+			selected=models.index(cur) if cur in models else 0).show()
+		if picked is not None:
+			model = models[picked[0]]
+			break
+		if not ask_provider:
+			return ""
+	ref = ref_of(pid, model)
+	problem = resolve_model(ref).problem
+	if problem:
+		console.print(Warning(message=problem))
+		return ""
+	console.print(Info(message=f"Model: {ref}"))
+	return ref
