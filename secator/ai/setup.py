@@ -6,7 +6,8 @@ import re
 from rich.markup import escape
 
 from secator.ai.endpoint import OAuth2TokenCache, _normalize_api_base, _ssl_verify
-from secator.ai.llm import _model_info, call_llm
+from secator.ai.check import ping_model
+from secator.ai.llm import _model_info
 from secator.config import CONFIG, mask_secret, mask_url
 from secator.rich import console, maybe_status
 
@@ -673,7 +674,6 @@ def _step_intent(state, saved):
 
 def _step_save(state, saved):
 	"""Verify what changed, then save it; on failure the saved setup is kept."""
-	import litellm
 	cred = state['cred']
 	oauth2 = cred['method'] == 'oauth2'
 	# OAuth2 keeps the saved API key until the user confirms its removal below.
@@ -700,16 +700,12 @@ def _step_save(state, saved):
 	for m in checks if not failed else []:
 		console.print(f"  [dim]Checking {escape(m)}…[/]")
 		try:
-			with console.capture():  # call_llm's own retry / auth logs would bury the result
-				call_llm([{"role": "user", "content": "Reply with only: OK"}], m, temperature=0,
-				         api_base=state['base'], api_key=token, purpose='setup check')
+			ping_model(m, api_base=state['base'], api_key=token)
 			console.print(f"  [green]✓ {escape(m)} replied.[/]")
 		except Exception as e:  # noqa: BLE001 - explained to the user, who decides
 			failed.append(m)
 			back_to = back_to or (_step_model if m == model else _step_intent)
 			console.print(f"  [red]✗ {escape(m)}: {_explain_error(e, state, token, cred['client_secret'])}[/]")
-		finally:
-			litellm.api_key = None  # the setup token / key must not linger in the process
 	if failed:
 		console.print("  [yellow]Your saved setup is unchanged.[/]")
 		if _yes('Pick something else?', default=True):

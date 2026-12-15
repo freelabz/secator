@@ -9,7 +9,6 @@ from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import create_frontend
 from secator.ai.prompts import MODES, normalize_mode, system_prompt
 from secator.ai.session import show_session_picker
-from secator.ai.setup import setup_ai
 from secator.ai.tools.base import USAGE_COUNTERS
 from secator.config import CONFIG
 from secator.decorators import task
@@ -100,6 +99,9 @@ class ai(PythonRunner):
 			"help": "Mark as subagent (suppresses interactive prompts and progress display)"},
 		"max_workers": {"type": int, "default": 3, "internal": True, "help": "Max concurrent tasks for batch execution"},
 		"resume": {"is_flag": True, "default": False, "help": "Resume a previous AI session"},
+		# Local terminal flows, run by the CLI before any runner (see cli_helper).
+		"setup": {"is_flag": True, "default": False, "help": "Run the interactive AI setup wizard (provider, key, model), then exit"},  # noqa: E501
+		"test": {"is_flag": True, "default": False, "help": "Check that the configured model replies, then exit (non-zero on failure)"},  # noqa: E501
 		"show_map": {
 			"is_flag": True, "default": False,
 			"help": "Print the placeholder -> real value map and exit (shows real values; never saved to a report)"},
@@ -164,12 +166,6 @@ class ai(PythonRunner):
 			table.add_row(Text(ph), ph_type, Text(value))  # literal: a stored value may hold markup
 		console.print(table)
 
-	@classmethod
-	def requires_local_execution(cls, inputs, run_opts):
-		"""`ai setup` runs an interactive setup wizard and must never be dispatched to a worker."""
-		# inputs may be the raw string 'setup' (single input) or a ['setup'] list
-		return inputs == 'setup' or inputs == ['setup']
-
 	@property
 	def errors(self):
 		"""Errors of the run itself: a tool's failure is the result of its call, the conversation goes on."""
@@ -180,8 +176,8 @@ class ai(PythonRunner):
 		if not ADDONS_ENABLED['ai']:
 			yield Error(message='Missing ai addon: please run "secator install addons ai".')
 			return
-		if self.inputs == ['setup']:
-			setup_ai()
+		if self.run_opts.get("setup") or self.run_opts.get("test"):  # terminal flows: the CLI runs them, never a runner
+			yield Error(message='--setup and --test run in a terminal: use `secator ai setup` or `secator ai test`.')
 			return
 		ctx, credential_error = self._wire()
 		if normalize_mode(ctx.model) in MODES:
@@ -197,7 +193,7 @@ class ai(PythonRunner):
 		if not ctx.subagent and (config.oauth2_client_id or config.oauth2_client_secret) and not config.oauth2_endpoint:
 			yield Warning(message=(
 				'OAuth2 client credentials are set but addons.ai.oauth2_endpoint is empty, so OAuth2 is skipped. '
-				'Set the token URL: `secator config set addons.ai.oauth2_endpoint <url>` or `secator x ai setup`.'))
+				'Set the token URL: `secator config set addons.ai.oauth2_endpoint <url>` or `secator ai setup`.'))
 		if not ctx.model:
 			yield Error(message='No AI model configured. Run `secator ai setup` or set `addons.ai.default_model`.')
 			return

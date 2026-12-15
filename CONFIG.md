@@ -655,7 +655,7 @@ is logged at debug level (`SECATOR_DEBUG=hooks.celery_events`) and never fails t
 **Custom provider / OpenAI-compatible gateway.** Any OpenAI-compatible endpoint (a
 gateway/router, a self-hosted server, etc.) works by setting `addons.ai.api_base` +
 `addons.ai.api_key` and using an `openai/<model-id>` model name — LiteLLM then routes
-the OpenAI wire format to your base. `secator x ai setup` automates this: first **pick a
+the OpenAI wire format to your base. `secator ai setup` automates this: first **pick a
 provider** — any LiteLLM provider (on its default base), a **named gateway** from the
 registry, or a **custom base** (enter a URL). A known provider lists just its models; a
 gateway/custom base lists the endpoint's live models from `GET <api_base>/models` (falling
