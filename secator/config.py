@@ -650,6 +650,7 @@ class ApiAddon(StrictModel):
 	workspace_delete_endpoint: str = 'workspace/{workspace_id}'
 	runners_list_endpoint: str = 'runners/any'
 	runner_delete_endpoint: str = 'runner/{runner_id}?type={runner_type}'
+	runner_stop_endpoint: str = 'runner/{runner_id}/stop?type={runner_type}'
 
 
 class Addons(StrictModel):
