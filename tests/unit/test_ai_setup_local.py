@@ -1,6 +1,6 @@
 # tests/unit/test_ai_setup_local.py
 
-"""Tests ensuring `secator x ai --setup` always runs locally, never on a worker."""
+"""Tests ensuring `secator x ai setup` always runs locally, never on a worker."""
 
 import unittest
 from contextlib import ExitStack
@@ -17,9 +17,22 @@ class TestRequiresLocalExecution(unittest.TestCase):
 		self.assertFalse(Runner.requires_local_execution('setup', {}))
 		self.assertFalse(Runner.requires_local_execution(['setup'], {}))
 
+	def test_ai_setup_string(self):
+		from secator.tasks.ai import ai
+		self.assertTrue(ai.requires_local_execution('setup', {}))
+
+	def test_ai_setup_list(self):
+		from secator.tasks.ai import ai
+		self.assertTrue(ai.requires_local_execution(['setup'], {}))
+
+	def test_ai_non_setup(self):
+		from secator.tasks.ai import ai
+		self.assertFalse(ai.requires_local_execution('example.com', {}))
+		self.assertFalse(ai.requires_local_execution([], {}))
+
 
 class TestAiSetupForcesSync(unittest.TestCase):
-	"""End-to-end: `x ai --setup` runs the wizard in this process even when a worker is alive."""
+	"""End-to-end: `x ai setup` runs sync even when a worker is alive."""
 
 	def _run_with_worker_alive(self, inputs):
 		"""Invoke `secator x <inputs>` with a worker mocked alive, capturing the runner's sync opt.
@@ -46,20 +59,10 @@ class TestAiSetupForcesSync(unittest.TestCase):
 			result = CliRunner().invoke(cli, ['x'] + inputs)
 		return result, captured
 
-	def test_ai_setup_runs_locally_despite_worker(self):
-		with mock.patch('secator.ai.setup.setup_ai') as wizard:
-			result, captured = self._run_with_worker_alive(['ai', '--setup'])
+	def test_ai_setup_runs_sync_despite_worker(self):
+		result, captured = self._run_with_worker_alive(['ai', 'setup'])
 		self.assertIsNone(result.exception, str(result.exception))
-		wizard.assert_called_once_with()
-		self.assertEqual(captured, {}, 'ai --setup must never build a runner')
-
-	def test_deprecated_positional_setup_still_runs_the_wizard(self):
-		with mock.patch('secator.ai.setup.setup_ai') as wizard:
-			result, captured = self._run_with_worker_alive(['ai', 'setup'])
-		self.assertIsNone(result.exception, str(result.exception))
-		wizard.assert_called_once_with()
-		self.assertEqual(captured, {})
-		self.assertIn('deprecated', result.output)
+		self.assertTrue(captured.get('sync'), 'ai setup must run sync (locally), not on a worker')
 
 	def test_ai_with_target_dispatches_to_worker(self):
 		"""Sanity check: a normal ai invocation is still dispatched to the worker (sync=False)."""
