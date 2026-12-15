@@ -983,12 +983,43 @@ def workspace_summary(workspace_opt, driver, template_path):
 			raise click.UsageError(f'Could not read --template "{template_path}": {e}')
 	else:
 		template_str = DEFAULT_SUMMARY_TEMPLATE
+	console.print(_render_summary(engine, workspace_name, template_str))
 
+
+def _render_summary(engine, workspace_name, template_str=DEFAULT_SUMMARY_TEMPLATE):
+	"""Render a summary template against the workspace (rich markup)."""
 	def _query(type_or_expr, **kwargs):
 		return _summary_query(engine, type_or_expr, **kwargs)
 
-	rendered = Template(template_str).render(workspace=workspace_name, query=_query, q=_query)
-	console.print(rendered)
+	return Template(template_str).render(workspace=workspace_name, query=_query, q=_query)
+
+
+@workspace.command('manage')
+@click.option('-w', '-ws', '--workspace', 'workspace_opt', type=str, default=None, help='Workspace name (default: current)')  # noqa: E501
+@click.option('--driver', '-driver', type=click.Choice(['local', 'mongodb', 'api', 'sqlite']), default=None, help='Query backend driver')  # noqa: E501
+@click.option('--action', type=click.Choice(['summary', 'tag-duplicates']), default=None, help='Run one action and exit, without the interactive menu')  # noqa: E501
+def workspace_manage(workspace_opt, driver, action):
+	"""Manage a workspace interactively: summarize it, tag duplicate findings, search and edit findings
+	(false positive, acknowledged, vulnerability status, tags, notes) and search and delete runners.
+	"""
+	from secator.workspace_manage import WorkspaceManager
+	engine, workspace_name = _summary_query_engine(workspace_opt, driver)
+	manager = WorkspaceManager(engine, QueryEngine.resolve_backend(driver), workspace_name)
+	if action == 'summary':
+		console.print(_render_summary(engine, workspace_name))
+	elif action == 'tag-duplicates':
+		try:
+			count = manager.tag_duplicates()
+		except RuntimeError as e:
+			raise click.ClickException(str(e))
+		console.print(Info(message=f'Tagged {count} new duplicate finding(s) in workspace [bold]{workspace_name}[/].'))
+	else:
+		try:
+			from secator.tui.workspace import WorkspaceManageApp
+		except ImportError:
+			raise click.ClickException(
+				'The interactive menu needs textual (`pip install textual`). Use --action to run an action without it.')
+		WorkspaceManageApp(manager, summary=lambda *args, **kwargs: _summary_query(engine, *args, **kwargs)).run()
 
 
 @workspace.command('migrate')
@@ -2002,7 +2033,7 @@ def _resolve_runner_db_id(report_folder, runner_type_singular):
 
 
 def _delete_one_report(workspace_name, runner_type_plural, runner_type_singular, runner_number, runner_db_id, driver):
-	"""Perform the actual deletion for a single runner reference."""
+	"""Perform the actual deletion for a single runner reference. Returns False when a deletion failed."""
 	report_folder = Path(CONFIG.dirs.reports) / get_workspace_folder_name(workspace_name) / runner_type_plural / runner_number  # noqa: E501
 
 	# 1. Remove report folder (local driver only; api/mongodb delete from the backend)
@@ -2031,6 +2062,7 @@ def _delete_one_report(workspace_name, runner_type_plural, runner_type_singular,
 				console.print(Info(message=f'Deleted {runner_type_singular} document from MongoDB'))
 		except Exception as e:
 			console.print(Error(message=f'MongoDB deletion failed: {e}'))
+			return False
 
 	# 3. API backend
 	elif driver == 'api' and runner_db_id:
@@ -2042,6 +2074,7 @@ def _delete_one_report(workspace_name, runner_type_plural, runner_type_singular,
 			console.print(Info(message=f'Deleted {runner_type_singular} from API'))
 		except Exception as e:
 			console.print(Error(message=f'API deletion failed: {e}'))
+			return False
 
 	# 4. SQLite backend
 	elif driver == 'sqlite' and runner_db_id:
@@ -2060,6 +2093,8 @@ def _delete_one_report(workspace_name, runner_type_plural, runner_type_singular,
 			conn.commit()
 		except Exception as e:
 			console.print(Error(message=f'SQLite deletion failed: {e}'))
+			return False
+	return True
 
 
 @report.command(name='delete', aliases=['rm', 'remove'])
