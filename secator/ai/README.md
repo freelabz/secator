@@ -188,8 +188,12 @@ register_ai_tool(LabelHost)
 - `timeout = <seconds>` on the tool bounds one call; none by default.
 - To run a secator task from a tool, use `secator.ai.actions.run_task_from_tool`: the task goes
   through the same permission checks as a model call.
-- A tool is offered in a mode when the mode's `tools` patterns match it, or when the run names it
-  in `extra_tools`.
+- A tool file in the templates dir or in `SECATOR_AI_TOOLS_DIRS` is loaded on its own, but the model
+  is offered it only when it is named in `extra_tools`: a mode's `tools` patterns never match an
+  external tool, not even `*`. Name it for every run with
+  `secator config set addons.ai.extra_tools "label_host"` (or `SECATOR_ADDONS_AI_EXTRA_TOOLS`), or
+  for one run with the `ai` task's `extra_tools` option. Names and globs (`myapi_*`) work; a mode
+  still excludes a tool with `tools: ["!label_host"]`.
 
 ## Writing a front end
 
