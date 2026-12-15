@@ -77,7 +77,7 @@ def catalog():
 			'name': e.get('name') or product.replace('_', ' '),
 			'common': bool(e.get('common')),
 			'requires_version': bool(e.get('requires_version')),
-			'versionless_aliases': {clean(a) for a in e.get('versionless_aliases') or []},
+			'versionless_aliases': {_strip_noise(clean(a), rules['noise_words']) for a in e.get('versionless_aliases') or []},
 		}
 		entries[key] = entry
 		names = set(e.get('aliases') or [])
@@ -183,7 +183,8 @@ def normalize_technology(product, version=None, vendor=None, cpes=None):
 	key, method = lookup(product, vendor, cpes)
 	if key:
 		e = entry(key)
-		if clean(raw_name) in e['versionless_aliases']:  # the number is not the product release
+		name = _strip_noise(clean(raw_name), catalog()['rules']['noise_words'])
+		if name in e['versionless_aliases']:  # the number is not the product release
 			version = embedded = None
 		version = version or embedded
 		return {'product': e['name'], 'version': version, 'vendor': e['vendor'], 'key': key, 'method': method}
