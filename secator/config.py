@@ -795,10 +795,11 @@ class Config(DotMap):
 
 		# Traverse to the second last key to handle the setting correctly
 		target = self
-		partial = self._partial
+		partial = self._partial if set_partial else None  # never traversed otherwise: a DotMap creates what it is asked for
 		for part in self._keymap[map_key][:-1]:
 			target = target[part]
-			partial = partial[part]
+			if partial is not None:
+				partial = partial[part]
 
 		# Set the value on the final part of the path
 		final_key = self._keymap[map_key][-1]

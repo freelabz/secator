@@ -111,6 +111,21 @@ def test_live_models_marked_current_and_default():
 	run(body)
 
 
+def test_a_filtered_provider_opens_on_its_current_model_and_esc_keeps_it_highlighted():
+	async def body(app, pilot):
+		app._meta["model"] = "tok/claude-y"
+		await send(pilot, app, "/model")
+		await type_filter(pilot, "tok")
+		await pilot.press("enter")
+		await pilot.pause(0.3)
+		ol = app.query_one("#picker-list", OptionList)
+		assert options(app) == ['claude-x', 'claude-y'] and ol.highlighted == 1
+		await pilot.press("escape")
+		await pilot.pause(0.1)
+		assert options(app)[ol.highlighted] == 'tok'
+	run(body)
+
+
 def test_esc_steps_back_then_closes():
 	async def body(app, pilot):
 		await send(pilot, app, "/model")

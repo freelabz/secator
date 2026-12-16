@@ -280,7 +280,9 @@ def register_runner(cli_endpoint, config):
 		inputs = opts.pop('inputs')
 		is_ai = getattr(config, 'name', '') == 'ai'
 		ai_task = is_ai and cli_endpoint.name == 'task'  # not the `ai` scan
-		if ai_task:  # once, on a config file still using the single-provider keys
+		# Once, on a config file still using the single-provider keys; never under a run's own --api-base / --api-key,
+		# which a bare model would no longer reach once the default provider serves it.
+		if ai_task and all(ctx.get_parameter_source(k) in (None, ParameterSource.DEFAULT) for k in ('api_base', 'api_key')):
 			from secator.ai.providers import migrate_legacy_config
 			migrate_legacy_config()
 		# The ai task's `local_flags` (setup wizard, model check, listings) run here: no runner, no worker.

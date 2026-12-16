@@ -5,7 +5,7 @@ from rich.markup import escape
 
 from secator.ai.llm import call_llm
 from secator.ai.providers import login_hint, resolve_model
-from secator.config import CONFIG, mask_secret, mask_url
+from secator.config import CONFIG, SECRET_MASK, is_secret_key, mask_secret, mask_url
 from secator.rich import console
 
 # Reply.stop values that mean the model never answered (a refusal or a content block is an answer).
@@ -13,6 +13,9 @@ _FAILED = ('auth', 'rate_limit', 'connection', 'unavailable', 'overflow', 'error
 _UNKNOWN_MODEL_RE = re.compile(
 	r'NotFoundError|model_not_found|LLM Provider NOT provided|does not exist|not found|invalid model', re.I)
 _SETUP_HINT = 'Run `secator ai --setup` to pick another provider or model.'
+# A credential in any URL of an error, whole or path and query only: userinfo, secret-named query parameters.
+_USERINFO_RE = re.compile(r'://[^/\s@]+@')
+_QUERY_PARAM_RE = re.compile(r'([?&])([^=&#\s]+)=([^&#\s]+)')
 
 
 class PingFailed(Exception):
@@ -41,10 +44,8 @@ def ping_model(model, api_base=None, api_key=None, resolve=True):
 
 def explain_failure(error, api_base=None, *secrets):
 	"""``(message, hint)`` for a failed ping: what went wrong in one line, and how to fix it."""
-	text = str(error)
-	for url in (api_base, CONFIG.addons.ai.oauth2_endpoint):  # a URL in the error may carry a credential
-		if url:
-			text = text.replace(url, mask_url(url))
+	text = _USERINFO_RE.sub(f'://{SECRET_MASK}@', str(error))
+	text = _QUERY_PARAM_RE.sub(lambda m: f'{m[1]}{m[2]}={SECRET_MASK}' if is_secret_key(m[2]) else m[0], text)
 	for secret in secrets:
 		if secret:
 			text = text.replace(secret, mask_secret(secret))

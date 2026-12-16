@@ -319,6 +319,27 @@ class TestCommands:
 		check.assert_called_once_with('tok/claude-x', '', '')
 		assert not captured
 
+	@pytest.mark.parametrize('default_model, models, default', [
+		('default/openai/gpt-x', ['openai/gpt-x'], 'openai/gpt-x'),  # its own id, listed once without the prefix
+		('tok/claude-x', [], ''),  # a named provider's model: listed under it, not as the settings default
+	])
+	def test_the_settings_row_lists_its_own_model_ids(self, default_model, models, default):
+		with ai_config(TWO), patch.dict(CONFIG.addons.ai, {'default_model': default_model, 'intent_model': '',
+		                                                    'fallback_model': ''}):
+			info = providers.configured_providers()[providers.SETTINGS_ID]
+		assert (info['models'], info['default']) == (models, default)
+
+	def test_setup_sends_the_no_auth_placeholder_for_an_auth_none_provider(self):
+		from secator.ai import setup
+		assert setup._bearer({'cred': setup._blank_cred('none')}) == providers.NO_AUTH_KEY
+
+	def test_setup_starts_from_the_provider_route(self):
+		from secator.ai import setup
+		local = {'local': {'type': 'ollama_chat', 'default_model': 'llama3.2'}}
+		with ai_config(local, 'local'), patch.dict(CONFIG.addons.ai, {'default_model': 'local/llama3.2'}):
+			saved = setup._saved_setup()
+		assert (saved['route'], saved['model']) == ('ollama_chat', 'llama3.2')
+
 	def test_a_local_flag_migrates_the_legacy_config_first(self):
 		from click.testing import CliRunner
 		from secator.cli import cli
@@ -327,6 +348,15 @@ class TestCommands:
 		assert result.exit_code == 0, result.output
 		migrate.assert_called_once_with()
 		wizard.assert_called_once_with()
+
+	def test_a_run_with_its_own_endpoint_is_not_migrated(self):
+		from click.testing import CliRunner
+		from secator.cli import cli
+		with patch('secator.ai.providers.migrate_legacy_config') as migrate, patch('secator.ai.check.check_ai') as check:
+			result = CliRunner().invoke(cli, ['-q', 'ai', '--test', '--api-base', GW, '--api-key', 'sk-run-key-0123'])
+		assert result.exit_code in (0, 1), result.output
+		check.assert_called_once()
+		migrate.assert_not_called()
 
 	def test_providers_flag_lists_the_configured_ones_then_the_catalog(self):
 		from tests.unit.test_ai_cli import listing
@@ -500,6 +530,7 @@ class TestEnvVars:
 		_, config = self._config(tmp_path, {'WORK_AUTH': 'basic', 'NEW_AUTH': 'basic'}, data)
 		assert config.addons.ai.providers.work.auth == 'none'
 		assert 'new' not in config.addons.ai.providers  # not created by a rejected value
+		assert 'new' not in config._partial.addons.ai.providers  # nor in what a later save writes
 
 	def test_providers_from_field_vars_are_not_migrated(self, tmp_path):
 		path, config = self._config(tmp_path, self.WORK, TestLegacy.LEGACY_FILE)

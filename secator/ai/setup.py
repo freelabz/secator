@@ -582,6 +582,9 @@ def _ask_oauth2(state, cred):
 def _bearer(state):
 	"""What authenticates the calls: the API key, or an OAuth2 access token fetched once."""
 	cred = state['cred']
+	if cred['method'] == 'none':  # a placeholder, as at runtime: no ambient env key reaches the base
+		from secator.ai.providers import NO_AUTH_KEY
+		return NO_AUTH_KEY
 	if cred['method'] != 'oauth2':
 		return cred['api_key']
 	if not state.get('token'):
@@ -693,7 +696,9 @@ def _step_save(state, saved):
 	model = saved['model'] if same and _same_model(state['model'], saved['model']) else state['model']
 	intent = saved['intent'] if same and _same_model(state['intent'], saved['intent']) else state['intent']
 	roles = ((model, saved['model']), (intent, saved['intent']))
-	checks = list(dict.fromkeys(new for new, old in roles if new and (auth_changed or new != old)))
+	from secator.ai.providers import split_ref
+	others = [m for m, _ in roles if m and split_ref(m)[0] not in ('', pid)]  # another provider's: not these settings
+	checks = list(dict.fromkeys(new for new, old in roles if new and new not in others and (auth_changed or new != old)))
 	if not checks:
 		console.print("\n  [green]✓ Nothing changed.[/]")
 		return None
@@ -732,7 +737,7 @@ def _step_save(state, saved):
 			return None
 		values['api_key'] = ''
 	if pid:  # the default provider's entry: a new target's model ids keep their route, so its type is left empty
-		from secator.ai.providers import ref_of, split_ref
+		from secator.ai.providers import ref_of
 		entry = {k: v for k, v in dict(CONFIG.addons.ai.providers[pid]).items() if k not in values}
 		auth = {'oauth2': 'oauth2', 'none': 'none'}.get(cred['method'], 'token')
 		entry.update(values, type=entry.get('type', '') if same else '', auth=auth, default_model=model)
@@ -785,15 +790,16 @@ def _quick_settings():
 def _saved_setup():
 	"""The saved AI setup, as the wizard state it starts from."""
 	import litellm
-	from secator.ai.providers import split_ref
+	from secator.ai.providers import provider as entry_of, provider_route, split_ref
 	ai = CONFIG.addons.ai
 	pid, src = _quick_settings()
 
 	def own(ref):  # a model of the edited provider, without its provider id
 		return split_ref(ref)[1] if ref and split_ref(ref)[0] == pid else ref or ''
 	model = own(ai.default_model)
+	route = provider_route(entry_of(pid))[0] if pid else ''  # the provider's own route, as at runtime
 	try:
-		route = litellm.get_llm_provider(model)[1] if model else ''
+		route = route or (litellm.get_llm_provider(model)[1] if model else '')
 	except Exception:  # noqa: BLE001 - unknown model: no saved provider to match
 		route = model.split('/')[0] if '/' in model else ''
 	saved = {'model': model, 'intent': own(ai.intent_model), 'route': route, 'base': src['api_base'].rstrip('/')}

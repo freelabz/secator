@@ -226,6 +226,15 @@ class TestCheckAi:
 		assert ok is False
 		assert 'disposable-token-0123456789' not in text
 
+	@pytest.mark.parametrize('error', [
+		'401 Client Error: Unauthorized for url: /oauth2/token?client_secret=disposable-secret-0123&scope=x',
+		'Connection refused: https://user:disposable-secret-0123@llm.example/v1/models',
+	])
+	def test_a_credential_in_any_url_of_the_error_is_masked(self, error):
+		from secator.ai.check import explain_failure
+		message, _ = explain_failure(Exception(error))
+		assert 'disposable-secret-0123' not in message and ('scope=x' in message or 'llm.example' in message)
+
 	def test_no_model(self, ai_config):
 		with mock.patch.dict(CONFIG.addons.ai, {'default_model': ''}):
 			ok, llm, text = check(None)

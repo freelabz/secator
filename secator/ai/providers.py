@@ -178,14 +178,15 @@ def configured_providers():
 	if SETTINGS_ID not in out:
 		oauth2 = bool(ai.oauth2_endpoint and ai.api_base and not ai.api_key)
 		refs = dict.fromkeys((ai.default_model, ai.intent_model, ai.fallback_model))
-		models = [m for m in refs if m and not split_ref(m)[0]]  # those of a named provider are listed under it
+		# Their own model ids (`default/<model>` without its prefix); those of a named provider are listed under it.
+		models = [split_ref(m)[1] for m in refs if m and not split_ref(m)[0]]
+		default = split_ref(ai.default_model)[1] if ai.default_model and not split_ref(ai.default_model)[0] else ''
 		route = _route_of(ai.default_model)
 		missing = [] if ai.api_key or ai.api_base or not ai.default_model else _missing_env(ai.default_model)
 		# No hint (that blocks a pick): a run may bring its own key (--api-key); the agent checks the switch.
 		out[SETTINGS_ID] = {
 			'type': route or ('openai' if ai.api_base else '-'), 'auth': 'oauth2' if oauth2 else 'token',
-			'status': 'missing key' if missing else 'ready', 'hint': '', 'default': ai.default_model,
-			'models': models}
+			'status': 'missing key' if missing else 'ready', 'hint': '', 'default': default, 'models': models}
 	return out
 
 
@@ -274,8 +275,8 @@ def migrate_legacy_config(config=CONFIG):
 	if any(f'SECATOR_ADDONS_AI_{key.upper()}' in os.environ for key in LEGACY_KEYS):
 		return None  # environment overrides of these keys: the file is left as is, read as before
 	backup = f'{path}.bak-{time.strftime("%Y%m%d%H%M%S")}'
-	shutil.copy2(path, backup)
-	os.chmod(backup, 0o600)
+	with open(path, 'rb') as src, os.fdopen(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as out:
+		shutil.copyfileobj(src, out)  # created 0600: the secrets are never readable by others
 	for key in LEGACY_KEYS:
 		ai.pop(key, None)
 		config.addons.ai[key] = ''

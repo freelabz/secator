@@ -66,7 +66,7 @@ class ModelPicker(Vertical):
 		self._pid = pid
 		self.query_one("#picker-title", Static).update(Text.from_markup(f"[b #e6c15a]Pick a model of {escape(pid)}[/]"))
 		self._note("[dim]listing models…[/]")
-		self.query_one("#picker-filter", Input).value = ""
+		self._clear_filter()
 		self._all, live = await asyncio.to_thread(self._models, pid)
 		if self._pid != pid:  # went back meanwhile
 			return
@@ -74,6 +74,11 @@ class ModelPicker(Vertical):
 		if not self._all:
 			self._note(f"[dim]no models listed: type /model {escape(pid)}/<model>[/]")
 		self._fill(self._current[1] if pid == self._current[0] else info.get("default") or "")
+
+	def _clear_filter(self) -> None:
+		"""Empty the filter without its change event, which would refill the list and lose the highlight."""
+		with self.prevent(Input.Changed):
+			self.query_one("#picker-filter", Input).value = ""
 
 	def _rows(self) -> list:
 		"""``(id, label)`` of every option of the current step."""
@@ -143,7 +148,7 @@ class ModelPicker(Vertical):
 			event.prevent_default()
 			if self._pid:  # back to the providers, the one just left highlighted
 				pid, self._start = self._pid, ""
-				self.query_one("#picker-filter", Input).value = ""
+				self._clear_filter()
 				self._show_providers(keep=pid)
 			else:
 				self._close()
