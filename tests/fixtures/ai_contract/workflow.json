@@ -127,7 +127,7 @@
    {
     "_type": "ai",
     "ai_type": "tool_result",
-    "content": "[check_background_jobs] 5 result(s)",
+    "content": "[check_background_jobs] 4 result(s)",
     "context": "",
     "extra_data": {
      "runner_id": "<str>",
@@ -136,7 +136,7 @@
     "message": {
      "content": {
       "json": {
-       "count": 5,
+       "count": 4,
        "results": [
         {
          "_type": "ai",
@@ -152,19 +152,7 @@
          "name": "http://127.0.0.1:<PORT>"
         },
         {
-         "_type": "url",
-         "host": "127.0.0.1",
-         "is_false_positive": false,
-         "status_code": 200,
-         "title": "Lab home",
-         "url": "http://127.0.0.1:<PORT>"
-        },
-        {
-         "_type": "technology",
-         "is_false_positive": false,
-         "match": "http://127.0.0.1:<PORT>",
-         "product": "Python",
-         "version": "<PYTHON>"
+         "_type": "job_findings"
         }
        ],
        "status": "success",
