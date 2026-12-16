@@ -23,8 +23,8 @@ class _FakeEngine:
 		self.search_calls = []
 		self.count_calls = 0
 
-	def search(self, query, limit=0, offset=0, scope_only=False, **kwargs):
-		self.search_calls.append({'query': query, 'limit': limit, 'offset': offset, 'scope_only': scope_only})
+	def search(self, query, limit=0, offset=0, **kwargs):
+		self.search_calls.append({'query': query, 'limit': limit, 'offset': offset})
 		items = self.findings
 		if offset:
 			items = items[offset:]
@@ -32,7 +32,7 @@ class _FakeEngine:
 			items = items[:limit]
 		return [dict(f) for f in items]
 
-	def count(self, query, scope_only=False):
+	def count(self, query):
 		self.count_calls += 1
 		return len(self.findings)
 
@@ -92,23 +92,6 @@ class TestPagination(unittest.TestCase):
 		engine = _FakeEngine(findings)
 		out = list(_handle_query({'query': {'_type': 'vulnerability'}, 'limit': 3}, _ctx(engine)))
 		self.assertEqual([o for o in out if isinstance(o, Info)], [])
-
-
-class TestFalsePositives(unittest.TestCase):
-	def test_hidden_by_default(self):
-		engine = _FakeEngine([_vuln('1', 'v1', 'h1')])
-		out = list(_handle_query({'query': {'_type': 'vulnerability'}}, _ctx(engine)))
-		self.assertFalse(engine.search_calls[0]['scope_only'])
-		card = next(o for o in out if getattr(o, 'ai_type', None) == 'query')
-		self.assertNotIn('include_false_positives', card.extra_data)
-
-	def test_include_false_positives_drops_the_filter_and_flags_the_card(self):
-		engine = _FakeEngine([_vuln('1', 'v1', 'h1')])
-		args = {'query': {'_type': 'vulnerability'}, 'include_false_positives': True}
-		out = list(_handle_query(args, _ctx(engine)))
-		self.assertTrue(engine.search_calls[0]['scope_only'])
-		card = next(o for o in out if getattr(o, 'ai_type', None) == 'query')
-		self.assertTrue(card.extra_data['include_false_positives'])
 
 
 class TestGrouping(unittest.TestCase):

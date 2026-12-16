@@ -298,8 +298,6 @@ class QueryWorkspace(BaseTool):
 			"Duplicates (extra copies of a finding, listed in its `_related` and sharing its identity) are "
 			"hidden by default, so a page may hold fewer rows than limit. Notes and updates on the main "
 			"finding cover its duplicates. Set true to list them too."), default=False),
-		"include_false_positives": _param("boolean", (
-			"Findings marked false positive are hidden by default. Set true to list them too."), default=False),
 	}, ["query", "description"])
 
 	def empty_result(self, call):
@@ -326,7 +324,6 @@ class QueryWorkspace(BaseTool):
 		limit = _integer(call.get("limit"), AI_MAX_RESULTS)
 		offset = max(_integer(call.get("offset"), 0), 0)
 		group = bool(call.get("group", False))
-		false_positives = bool(call.get("include_false_positives", False))
 		engine = ctx.get_query_engine()
 		# The local driver answers from this run's own findings; any other needs a workspace to read.
 		is_local = engine.backend.name == "json"
@@ -342,7 +339,7 @@ class QueryWorkspace(BaseTool):
 		described = {"description": description} if description else {}
 		try:
 			shown = json.dumps(query, separators=(',', ':'))
-			results = engine.search(query, limit=limit, offset=offset, scope_only=false_positives)
+			results = engine.search(query, limit=limit, offset=offset)
 			if is_local:  # this driver writes at the end of the run
 				results = _union_live_results(results, ctx.results or [], query, limit)
 			page = len(results)
@@ -353,11 +350,10 @@ class QueryWorkspace(BaseTool):
 				results = group_findings(results, list(group_cls._group_by), group_cls._group_aggregate, with_members=True)
 			elif group:
 				results = [_single_row(result) for result in results]
-			flags = {**({"group": True} if group else {}), **({"include_false_positives": True} if false_positives else {})}
 			yield Ai(content=shown, ai_type="query", extra_data={
-				"results": len(results), "limit": limit, "offset": offset, **flags, **described})
+				"results": len(results), "limit": limit, "offset": offset, **({"group": True} if group else {}), **described})
 			if limit > 0 and page == limit:
-				total = engine.count(query, scope_only=false_positives)
+				total = engine.count(query)
 				if total > offset + page:
 					note = (f"Showing results {offset}-{offset + page} of {total}. "
 					        f"Re-query with offset={offset + limit} for the next page.")

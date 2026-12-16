@@ -306,9 +306,9 @@ class QueryBackend(ABC):
 		for i in range(0, len(results), batch_size):
 			yield results[i:i + batch_size]
 
-	def count(self, query: dict, scope_only: bool = False) -> int:
-		"""Count matching findings with enforced base query (``scope_only``: as in ``search``)."""
-		safe_query = self._merge_query(query, scope_only=scope_only)
+	def count(self, query: dict) -> int:
+		"""Count matching findings with enforced base query."""
+		safe_query = self._merge_query(query)
 		return self._execute_count(safe_query)
 
 	@abstractmethod

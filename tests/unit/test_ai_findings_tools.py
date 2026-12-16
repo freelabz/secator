@@ -103,7 +103,7 @@ class TestHandleQuery(unittest.TestCase):
 		ai_results = [r for r in results if isinstance(r, Ai)]
 		self.assertEqual(len(ai_results), 1)
 		self.assertEqual(ai_results[0].extra_data['results'], 2)
-		mock_engine.search.assert_called_once_with({'port': 80}, limit=10, offset=0, scope_only=False)
+		mock_engine.search.assert_called_once_with({'port': 80}, limit=10, offset=0)
 		self.assertEqual(ai_results[0].content, '{"port":80}')
 
 		# Query results are marked observation-only so the runner doesn't re-report them.
@@ -140,7 +140,7 @@ class TestHandleQuery(unittest.TestCase):
 
 		list(dispatch(Call('query_workspace', {'query': {'_type': 'vulnerability'}}), ctx))
 
-		mock_engine.search.assert_called_once_with({'_type': 'vulnerability'}, limit=100, offset=0, scope_only=False)
+		mock_engine.search.assert_called_once_with({'_type': 'vulnerability'}, limit=100, offset=0)
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')
 	def test_query_hides_flagged_duplicates_unless_asked(self, mock_get_engine):
@@ -176,7 +176,7 @@ class TestHandleQuery(unittest.TestCase):
 
 		self.assertFalse([r for r in results if isinstance(r, Error)], 'stringified query must not error')
 		mock_engine.search.assert_called_once_with(
-			{'_type': 'url', 'verified': True}, limit=100, offset=0, scope_only=False)
+			{'_type': 'url', 'verified': True}, limit=100, offset=0)
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')
 	def test_query_string_with_trailing_junk_is_recovered(self, mock_get_engine):
@@ -190,7 +190,7 @@ class TestHandleQuery(unittest.TestCase):
 
 		self.assertFalse([r for r in results if isinstance(r, Error)])
 		mock_engine.search.assert_called_once_with(
-			{'_type': 'url'}, limit=100, offset=0, scope_only=False)
+			{'_type': 'url'}, limit=100, offset=0)
 
 	def test_query_unparseable_string_returns_clean_error(self):
 		"""A non-JSON string yields an Error the LLM can act on — not a crash."""

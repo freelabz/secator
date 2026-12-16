@@ -676,8 +676,6 @@ class AITUI(TUIApp):
 				bits.append(f"page={(ed.get('offset') or 0) // limit + 1}")
 			if ed.get("group"):
 				bits.append("Grouped")
-			if ed.get("include_false_positives"):
-				bits.append("False positives included")
 			panel = RunnerPanel("query", desc or content, command=content, runner_id=rid,
 			                    meta="  ·  ".join(bits), result_count=ed.get("results", 0))
 		else:
