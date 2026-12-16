@@ -22,13 +22,14 @@ Background: a subagent ALWAYS runs as a background job. You keep working meanwhi
 
 Permissions: the subagent runs non-interactively, so it can't ask the user to approve anything — an action that needs approval is denied there. Declare up front, in `commands`, every shell command it will run with run_shell (plain binary names, e.g. `["nuclei", "curl"]`) and pass every host it will reach in `targets`. The user is asked ONCE, before the spawn, for the ones that need approval; approved, they apply to that subagent only. If the user denies, the subagent is not spawned: do the work another way or ask the user. A subagent stopped early on unapproved actions hands back exactly what was blocked: get it approved, then re-run it declaring those, or do the work yourself.
 
-Put ALL context the subagent needs in `objective` (it only sees what you pass):
-- Full vulnerability details (raw JSON), related findings (raw JSON)
-- Auth credentials, service versions, related vulns, etc.
+Give the subagent ALL the context it needs (it only sees what you pass):
+- The findings it works on (the vulnerability, related findings): their `_uuid`s in `finding_uuids`. Their full records are put in its prompt; never paste finding JSON in `objective`.
+- In `objective`: auth credentials, service versions, what to do, etc.
 
 <example>
 run_subagent(
   objective="Validate and exploit CVE-2021-41773 on 10.0.0.9; record a PoC on the vulnerability.",
+  finding_uuids=["<_uuid of the vulnerability>"],
   targets=["10.0.0.9"],
   commands=["curl", "python3"],
   description="Exploit the Apache path traversal",
