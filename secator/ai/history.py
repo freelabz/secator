@@ -109,9 +109,9 @@ def classify_user_message(content) -> Tuple[str, str]:
 			data = json.loads(stripped)
 		except ValueError:
 			data = None
-		# Only the exact shape of format_continue is internal: other JSON a user pastes stays visible.
-		if (isinstance(data, dict) and set(data) == {"iteration", "max", "instruction"}
-				and isinstance(data["iteration"], int) and isinstance(data["instruction"], str)):
+		# Only the exact shapes of format_continue are internal: other JSON a user pastes stays visible.
+		if (isinstance(data, dict) and set(data) in ({"iteration", "max"}, {"iteration", "max", "instruction"})
+				and isinstance(data["iteration"], int) and isinstance(data.get("instruction", ""), str)):
 			return "internal", ""
 	if stripped.startswith(SUMMARY_PREFIX):
 		return "summary", stripped[len(SUMMARY_PREFIX):].strip()
@@ -191,6 +191,15 @@ class ChatHistory:
 
 	def add_user(self, content: str) -> None:
 		self.messages.append({"role": "user", "content": content})
+
+	def last_instruction(self) -> str:
+		"""The instruction of the latest loop message that carries one, as stored ('' when none is left)."""
+		for msg in reversed(self.messages):
+			if msg["role"] == "user" and classify_user_message(msg.get("content"))[0] == "internal":
+				instruction = json.loads(msg["content"]).get("instruction")
+				if instruction:
+					return instruction
+		return ""
 
 	def add_assistant(self, content: str) -> None:
 		self.messages.append({"role": "assistant", "content": content})

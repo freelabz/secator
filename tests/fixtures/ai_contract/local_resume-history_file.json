@@ -476,7 +476,6 @@
       {
        "content": {
         "continue": {
-         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
          "iteration": 1,
          "max": 21
         }

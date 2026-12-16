@@ -643,6 +643,9 @@ class Agent:
 			instruction = outcome.retry_instruction()
 		else:
 			instruction = load_prompt("constraints/tool_result_analysis.md")
+			# Sent in full once: while it is the last one the history holds, a round only gets its counter.
+			if ctx.encryptor.decrypt(ctx.history.last_instruction()) == instruction:
+				instruction = None
 			if outcome.ran[-1].name == "query_workspace" and budget.grant("query_extension"):
 				budget.extend()
 		if not budget.spent or not outcome.ran:

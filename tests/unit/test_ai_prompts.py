@@ -231,6 +231,7 @@ class TestPrompts(unittest.TestCase):
 		self.assertIn("nmap", result)
 		self.assertIn("success", result)
 		self.assertNotIn("\n", result)
+		self.assertEqual(format_continue(3, 10, None), '{"iteration":3,"max":10}')
 
 	def test_format_tool_result_truncates_max_items(self):
 		items = [{"port": i} for i in range(200)]

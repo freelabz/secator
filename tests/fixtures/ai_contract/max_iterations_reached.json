@@ -646,7 +646,6 @@
       {
        "content": {
         "continue": {
-         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
          "iteration": 2,
          "max": 6
         }
@@ -678,7 +677,6 @@
       {
        "content": {
         "continue": {
-         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
          "iteration": 3,
          "max": 6
         }
@@ -710,7 +708,6 @@
       {
        "content": {
         "continue": {
-         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
          "iteration": 4,
          "max": 6
         }
@@ -742,7 +739,6 @@
       {
        "content": {
         "continue": {
-         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
          "iteration": 5,
          "max": 6
         }

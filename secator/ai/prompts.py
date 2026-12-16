@@ -603,5 +603,7 @@ def first_message(prompt, targets=None) -> str:
 
 
 def format_continue(iteration: int, max_iterations: int, instruction="continue") -> str:
-	"""The control message added after each tool round, as compact JSON."""
-	return json.dumps({"iteration": iteration, "max": max_iterations, "instruction": instruction}, separators=(',', ':'))
+	"""The control message added after each tool round, as compact JSON; without an instruction, the one sent
+	last still holds."""
+	data = {"iteration": iteration, "max": max_iterations, **({"instruction": instruction} if instruction else {})}
+	return json.dumps(data, separators=(',', ':'))
