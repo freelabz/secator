@@ -267,7 +267,10 @@ def _completion(kwargs, on_text):
 		return litellm.completion(**kwargs)
 	chunks, text = [], ""
 	on_text("")   # a retried call writes its reply again from the start
-	for chunk in litellm.completion(**kwargs, stream=True, stream_options={"include_usage": True}):
+	stream = litellm.completion(**kwargs, stream=True, stream_options={"include_usage": True})
+	if not hasattr(stream, "__next__"):   # an endpoint (or stand-in) that answered in one piece
+		return stream
+	for chunk in stream:
 		chunks.append(chunk)
 		delta = chunk.choices[0].delta.content if chunk.choices else None
 		if delta:
