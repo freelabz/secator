@@ -1061,7 +1061,7 @@ class TUIApp(App):
 	def _key_hints(self) -> str:
 		if self._status_text and self._status_spinning:
 			return "esc stop · enter steer"
-		return "↑ recall · ? keys"
+		return "↑ recall · / commands · ? keys"
 
 	@staticmethod
 	def _elapsed_text(seconds: float) -> str:
