@@ -380,7 +380,7 @@ def test_question_mark_in_an_empty_input_shows_the_keys():
 async def _hints_body():
 	app = _app()
 	async with app.run_test(size=(120, 30)) as pilot:
-		hints = app.query_one("#input-placeholder")
+		hints = app.query_one("#key-hints")
 		assert str(hints.render()) == "↑ recall · ? keys"
 		app._set_status("Thinking")
 		await pilot.pause(0.05)
@@ -394,25 +394,38 @@ def test_the_key_hints_follow_what_the_agent_does():
 	_run(_hints_body())
 
 
-async def _hints_hide_on_focus_body():
+async def _hints_row_body():
 	app = _app()
 	async with app.run_test(size=(120, 30)) as pilot:
 		inp = app.query_one("#prompt-input", PromptInput)
-		hints = app.query_one("#input-placeholder")
+		placeholder, hints = app.query_one("#input-placeholder"), app.query_one("#key-hints")
 		inp.blur()
 		await pilot.pause(0.05)
-		assert hints.display and hints.region.y == inp.region.y   # one row: the hints stand in for the empty input
+		assert str(placeholder.render()) == "Message…" and placeholder.visible
+		assert placeholder.region.y == hints.region.y == inp.region.y   # one row over the empty input
+		assert hints.region.right == inp.region.right and hints.region.height == 1   # pinned right, no wrap
+		right = hints.region
 		inp.focus()
 		await pilot.pause(0.05)
-		assert not hints.display                                   # gone once the input has the focus
+		assert not placeholder.visible and hints.region == right       # the keys stay put on focus
 		await pilot.press("h", "i")
-		inp.blur()
 		await pilot.pause(0.05)
-		assert inp.text == "hi" and not hints.display              # typed text is never covered
+		assert inp.text == "hi" and not app.query_one("#input-hint-row").display   # typed text is never covered
 
 
-def test_the_key_hints_show_on_the_empty_input_and_hide_on_focus():
-	_run(_hints_hide_on_focus_body())
+def test_placeholder_left_and_key_hints_pinned_right():
+	_run(_hints_row_body())
+
+
+async def _hints_narrow_body():
+	app = _app()
+	async with app.run_test(size=(30, 30)) as pilot:
+		await pilot.pause(0.05)
+		assert app.query_one("#key-hints").region.height == 1   # a narrow terminal clips, never wraps
+
+
+def test_key_hints_never_wrap_when_narrow():
+	_run(_hints_narrow_body())
 
 
 async def _compact_body():

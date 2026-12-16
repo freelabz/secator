@@ -219,14 +219,14 @@ class TUIApp(App):
 	   text-style: none kills the theme's default `reverse`, which would otherwise swap these
 	   and render a near-black block (what made the cursor look black). */
 	#prompt-input .text-area--cursor { background: #e6ecf5; color: #11141b; text-style: none; }
-	/* the placeholder: the keys that matter right now (while the agent works, or while it waits
-	   for a message), on the input row while it is empty and unfocused. The faintest grey that keeps
-	   a 3:1 contrast on a dark background: a terminal that enforces a minimum contrast turns any
-	   fainter text (or `dim` text) bright white. */
-	#input-placeholder {
-		layer: hint; width: 1fr; height: 1; padding: 0 1 0 0; color: #666b80;
-		text-wrap: nowrap; text-overflow: ellipsis;
-	}
+	/* over the empty input row: the placeholder on the left (hidden while the input has the focus,
+	   so it never covers the cursor) and the keys that matter right now pinned to the right, on one
+	   line that never wraps. The faintest grey that keeps a 3:1 contrast on a dark background: a
+	   terminal that enforces a minimum contrast turns any fainter text (or `dim` text) bright white. */
+	#input-hint-row { layer: hint; width: 1fr; height: 1; }
+	#input-placeholder, #key-hints { height: 1; color: #666b80; text-wrap: nowrap; }
+	#input-placeholder { width: 1fr; text-overflow: ellipsis; }
+	#key-hints { width: auto; padding: 0 1 0 2; }
 	/* meta bar under the input: dangerous + mode on the left, context % on the right.
 	   a top rule separates it from the input/choice box above (the "bottom delimiter"); the
 	   bar is the very next row under it, with the same 1-column gutter as the prompt. */
@@ -425,7 +425,11 @@ class TUIApp(App):
 			# (shown only while empty — TextArea has no native placeholder)
 			Vertical(
 				PromptInput(id="prompt-input"),
-				Static(self._key_hints(), id="input-placeholder"),
+				Horizontal(
+					Static("Message…", id="input-placeholder"),
+					Static(self._key_hints(), id="key-hints"),
+					id="input-hint-row",
+				),
 				id="input-field",
 			),
 			id="input-box",
@@ -1052,7 +1056,7 @@ class TUIApp(App):
 		self._status_text = text or ""
 		self._status_spinning = bool(spinning) and bool(text)
 		self.query_one("#status", Static).update(self._status_line())
-		self.query_one("#input-placeholder", Static).update(self._key_hints())
+		self.query_one("#key-hints", Static).update(self._key_hints())
 
 	def _key_hints(self) -> str:
 		if self._status_text and self._status_spinning:
@@ -1417,7 +1421,8 @@ class TUIApp(App):
 		# fired on every focus change in the app and interfered with click-to-expand on runners).
 		try:
 			ta = self.query_one("#prompt-input", PromptInput)
-			self.query_one("#input-placeholder").display = (not ta.text) and (not ta.has_focus)
+			self.query_one("#input-hint-row").display = not ta.text
+			self.query_one("#input-placeholder").visible = not ta.has_focus   # keeps its space: the keys stay put
 		except Exception:  # noqa: BLE001
 			pass
 
