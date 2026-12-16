@@ -515,6 +515,9 @@ class AITUI(TUIApp):
 			self._finish_current()
 			sid = ed.get("subagent_session_id")
 			if not sid:
+				# a response item carries this turn's iteration budget (used / limit): feed the meta
+				# bar's "iterations: n/max" segment, for the right view's own counters
+				self._feed_iterations(ed, subagent=ctx.get("subagent"))
 				if ctx.get("subagent"):   # a subagent's own call: its usage so far, on its jobs panel row
 					self._add_subagent_usage(ed)
 				else:   # the usage view reports the main conversation's latest call
@@ -528,6 +531,11 @@ class AITUI(TUIApp):
 			row = self._active_subagents.pop(sid, None)
 			if row is not None:
 				row.mark_done()
+				# a dim handback line in the main conversation, styled like Claude Code's: the
+				# subagent name brighter than the surrounding two-tone grey, elapsed as the cards show it
+				await self._append(Static(Text.from_markup(
+					f"[#6b7187]Background subagent completed · [/][#9aa3b8]{escape(row.label)}[/]"
+					f"[#6b7187] · took {escape(row.elapsed_text())}[/]"), classes="note"))
 			self._running_remove(key=ctx.get("tool_call_id"), sid=sid)   # it ended: out of the jobs panel
 			usage = ed.get("usage") or {}
 			if usage:   # its final totals, for the session totals of the usage view
@@ -637,6 +645,16 @@ class AITUI(TUIApp):
 		usage = self._subagent_usage.setdefault(self._in_subagent, dict.fromkeys(_SUBAGENT_USAGE, 0))
 		for key in _SUBAGENT_USAGE:
 			usage[key] += ed.get(key) or 0
+
+	def _feed_iterations(self, ed: dict, subagent=False) -> None:
+		"""Store the iteration budget (``iteration`` / ``max_iterations``) a response item carries, for
+		the meta bar's iterations segment: on the subagent's own meta while inside one, else the main."""
+		if ed.get("max_iterations") is None:   # not every response reports it (compaction, older sessions)
+			return
+		target = self._subagent_meta.setdefault(self._in_subagent, {}) if (subagent and self._in_subagent) else self._meta
+		target["iteration"] = ed.get("iteration")
+		target["max_iterations"] = ed.get("max_iterations")
+		self._render_meta()
 
 	async def _render_runner(self, at: str, content: str, ed: dict, ctx: dict = None) -> None:
 		"""Mount a runner card (task, workflow, scan, query, shell) or the row that opens a subagent's view."""

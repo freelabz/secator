@@ -320,7 +320,9 @@ async def _danger_body():
 		app._set_meta(True, None, None, 62.0, False, None)
 		await pilot.pause(0.05)
 		assert app.query_one("#input-box").has_class("dangerous")
-		assert "▰▰▰▱▱ 62% context" in str(app.query_one("#meta-right").render())
+		# the smooth block-gradient context bar: 62% of a five-cell bar = three full blocks, a partial
+		# boundary cell, then dim track, followed by the percentage
+		assert "███▏█ 62% context" in str(app.query_one("#meta-right").render())
 		app._set_meta(False, None, None, None, False, None)
 		await pilot.pause(0.05)
 		assert not app.query_one("#input-box").has_class("dangerous")

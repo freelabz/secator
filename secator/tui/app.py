@@ -382,6 +382,8 @@ class TUIApp(App):
 			"ctx_pct": None,
 			"model": None,
 			"workspace": None,
+			"iteration": None,       # current / max iteration of the run, shown before the context % (AI frontend feeds it)
+			"max_iterations": None,
 		}
 		# Pending user-requested control changes (Shift+Tab / Ctrl+T), drained by the
 		# runner via tui_poll_control at its loop boundary and applied to the live run.
@@ -1121,16 +1123,46 @@ class TUIApp(App):
 		"""Thread-safe: the runner reports the resolved session name (e.g. after it loads)."""
 		self.call_from_thread(self._set_session_name, name)
 
-	# ---- meta bar (guardrail setting / mode / context %) ----
-	@staticmethod
-	def _pct_text(pct) -> str:
+	# ---- meta bar (guardrail setting / mode / iterations / context %) ----
+	# eighth-block partials (1/8 .. 7/8, left-aligned) for the sub-cell fill of the context bar's last cell
+	_BAR_EIGHTHS = "▏▎▍▌▋▊▉"
+	_BAR_TRACK = "#3a4150"
+
+	@classmethod
+	def _ctx_bar(cls, pct: int, color: str, cells: int = 5) -> str:
+		"""A smooth block-gradient context bar: ``cells`` solid blocks, the fill in ``color`` over a
+		dim track, with the boundary cell partially filled by an eighth-block for sub-cell resolution
+		(like Claude Code's context meter) instead of the old on/off gauge. Kept to the old five-cell
+		footprint so the meta bar still fits a narrow terminal; the eighth-blocks carry the smoothness."""
+		frac = max(0.0, min(1.0, pct / 100)) * cells
+		full = int(frac)
+		out = f"[{color}]{'█' * full}[/]" if full else ""
+		left = cells - full
+		rem = frac - full
+		if rem > 1e-9 and left > 0:   # the partial boundary cell: fill in colour over the track background
+			out += f"[{color} on {cls._BAR_TRACK}]{cls._BAR_EIGHTHS[min(len(cls._BAR_EIGHTHS) - 1, int(rem * 8))]}[/]"
+			left -= 1
+		if left > 0:               # the unfilled track, as solid dim blocks so the bar reads as one piece
+			out += f"[{cls._BAR_TRACK}]{'█' * left}[/]"
+		return out
+
+	@classmethod
+	def _pct_text(cls, pct) -> str:
 		if pct is None:
 			return "[#6b7187]— context[/]"
 		pct = max(0, min(999, int(round(pct))))
 		# color-code fullness: dim under half, amber past half, red when nearly full
 		color = "#6b7187" if pct < 50 else ("#d7a93b" if pct < 85 else "#ff6b6b")
-		filled = min(5, (pct + 10) // 20)   # a five-cell gauge, one cell per 20%
-		return f"[{color}]{'▰' * filled}[/][#3a4150]{'▱' * (5 - filled)}[/] [{color}]{pct}% context[/]"
+		return f"{cls._ctx_bar(pct, color)} [{color}]{pct}% context[/]"
+
+	@staticmethod
+	def _iters_text(iteration, max_iterations) -> str:
+		"""The 'iterations: n/max' segment shown before the context %, in a calm teal that reads
+		apart from the context %'s grey/amber/red. Empty (hidden) when the budget isn't known yet."""
+		if not max_iterations or iteration is None:
+			return ""
+		# a soft blue, distinct from the context %'s grey/amber/red, and with a light-terminal counterpart
+		return f"[#7aa2d6]iterations: {int(iteration)}/{int(max_iterations)}[/]   [#3a4150]·[/]   "
 
 	@staticmethod
 	def _model_text(model, max_len=32) -> str:
@@ -1170,7 +1202,8 @@ class TUIApp(App):
 			danger = "[#e0b050]▶▶ guardrails enforced[/]"
 			mode_seg = f"[#6b7187]mode:[/] [#7fd1e0]{escape(mode)}[/]"
 			left.update(Text.from_markup(f"{danger}   [#3a4150]·[/]   {mode_seg}{workspace}"))
-			right.update(Text.from_markup(self._pct_text(sm.get("ctx_pct"))))
+			right.update(Text.from_markup(
+				self._iters_text(sm.get("iteration"), sm.get("max_iterations")) + self._pct_text(sm.get("ctx_pct"))))
 			right.tooltip = None
 			return
 		m = self._meta
@@ -1182,7 +1215,10 @@ class TUIApp(App):
 		mode_seg = f"[#6b7187]mode:[/] [#7fd1e0]{escape(mode)}[/]"
 		extra = self._meta_extra()
 		extra = f"   [#3a4150]·[/]   {extra}" if extra else ""
-		right_text = Text.from_markup(self._model_text(m.get("model")) + self._pct_text(m.get("ctx_pct")))
+		right_text = Text.from_markup(
+			self._model_text(m.get("model"))
+			+ self._iters_text(m.get("iteration"), m.get("max_iterations"))
+			+ self._pct_text(m.get("ctx_pct")))
 		# the key hints are dropped when the bar is too narrow to show everything with them
 		for hints in ((" [#5b6070](shift+tab)[/]", " [#5b6070](ctrl+t)[/]"), ("", "")):
 			left_text = Text.from_markup(

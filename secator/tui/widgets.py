@@ -950,10 +950,12 @@ class BlockPanel(Vertical):
 		arrow = "▼" if not self._collapsed else "▶"
 		desc = self.description
 		width = self.app.size.width if self.app else 100
-		budget = max(12, width - 20)
+		budget = max(12, width - 23)   # reserve for the shield + "Blocked " + the arrow
 		if len(desc) > budget:
 			desc = desc[: budget - 1] + "…"
 		t = Text()
+		# a shield before the word, so a guardrail denial reads as a guard stopping the action
+		t.append("🛡 ", style="bold red")
 		t.append("Blocked ", style="bold red")
 		t.append(desc, style="#8a8fa3")
 		t.append(f"  {arrow}", style="#6b7187")
@@ -973,6 +975,23 @@ MARK_STATUS = {
 	"mark_vuln_exploit_failed": "EXPLOIT FAILED", "mark_vuln_false_positive": "FALSE_POSITIVE", "mark_vuln_fixed": "FIXED",
 }
 FINDING_ACTIONS = ("add_finding", "update_finding", "add_vuln_poc", *MARK_STATUS)
+# A finding-action tool -> its diff mark, so the rows read like a unified diff: '+' a finding (or a
+# PoC) added, '-' one removed, '~' one changed in place (an update_finding or a mark_vuln_* status
+# change). `_REMOVED_ACTIONS` names the removal tools so the '-' mark is wired for them; none feed
+# the TUI today, but keeping the diff palette complete means a removal renders correctly if one lands.
+_ADDED_ACTIONS = frozenset({"add_finding", "add_vuln_poc"})
+_REMOVED_ACTIONS = frozenset({"remove_finding", "delete_finding"})
+
+
+def action_mark(tool: str) -> str:
+	"""The diff mark for a finding action: '+' added, '-' removed, '~' changed in place."""
+	if tool in _ADDED_ACTIONS:
+		return "+"
+	if tool in _REMOVED_ACTIONS:
+		return "-"
+	return "~"
+
+
 # extra_data key a mark_vuln_* call keeps its reason in
 _REASON_KEYS = {
 	"mark_vuln_exploit_failed": "exploit_failed_reason", "mark_vuln_false_positive": "false_positive_reason",
@@ -1017,7 +1036,7 @@ def finding_action(tool: str, finding=None, before=None, fields=(), attempt=None
 	if reason:
 		details.append(Static(Text.assemble(("reason: ", "#8a8fa3"), str(reason)), classes="out-line"))
 	row = finding_text(None, finding) if finding.get("_type") else Text(str(label or finding.get("_uuid") or tool))
-	return ActionPanel("+" if tool == "add_finding" else "✎", row, changes, details)
+	return ActionPanel(action_mark(tool), row, changes, details)
 
 
 def _dict(value) -> dict:
@@ -1070,11 +1089,13 @@ class _ActionHead(Static):
 
 
 class ActionPanel(Vertical):
-	"""An AI finding-action row: a mark ('+' added, '✎' changed), the finding as its own one-line rendering, then
-	what changed (' · field: old → new'), on one line ellipsised from the finding. It expands to the whole finding
-	and the text the action recorded (a PoC, a reason) when the row does not show all of it."""
+	"""An AI finding-action row: a diff mark ('+' added, '~' changed, '-' removed), the finding as its own one-line
+	rendering, then what changed (' · field: old → new'), on one line ellipsised from the finding. It expands to the
+	whole finding and the text the action recorded (a PoC, a reason) when the row does not show all of it."""
 
-	MARKS = {"+": "bold #3fb950", "✎": "bold #5995a3"}
+	# the diff palette: green add, amber change, red remove — reads at a glance like a unified diff
+	# (all three have light-terminal counterparts in secator.tui.palette).
+	MARKS = {"+": "bold #3fb950", "~": "bold #d7a93b", "-": "bold #ff6b6b"}
 
 	def __init__(self, mark: str, finding_renderable: Text, changes=(), details=()):
 		super().__init__(classes="runner-panel")
@@ -1459,11 +1480,17 @@ class KeysScreen(ModalScreen):
 
 
 class SubagentRow(Static):
-	"""A clickable 'Running/Ran subagent <label>' row that opens the subagent's own
-	conversation view — clickable the moment it appears. Under it, the start of the objective
-	the subagent was given (its view opens on the whole prompt)."""
+	"""A clickable card that opens a subagent's own conversation view — shaped like the runner/tool
+	cards: a robot-head identity glyph, an animated status slot, the subagent label, a ``(subagent)``
+	kind tag and a ``· open`` affordance (clickable the moment it appears). The status slot shows the
+	shared card spinner WHILE the subagent runs and a green check once it hands back; the 🤖 head stays
+	fixed beside it, since a terminal cell can't rotate the emoji itself. Under the card, the start of
+	the objective the subagent was given (its view opens on the whole prompt)."""
 	OBJECTIVE_LINES = 3
 	OBJECTIVE_CHARS = 300
+	_SPIN = RunnerPanel._SPIN            # same frames as the runner cards, so a running subagent reads alike
+	_RUN_COLOR = "#c2a0ff"               # the subagent accent (matches the jobs-panel glyph)
+	_OK_COLOR = "#3fb950"                # the green check the runner cards settle on
 
 	def __init__(self, label: str, sid: str, objective: str = ""):
 		super().__init__(classes="subagent-row")
@@ -1471,12 +1498,25 @@ class SubagentRow(Static):
 		self.sid = sid
 		self.objective = objective.strip()
 		self.done = False
+		self._started = time.monotonic()   # how long it ran, reported on the handback line
+		self._spin_frame = 0
+		self._spin_timer = None
 		self.update(self._text())
 
+	def _status(self) -> "tuple[str, str]":
+		"""(glyph, style) of the head's status slot: the animated spinner while running, a green check once ended."""
+		if self.done:
+			return "✓", f"bold {self._OK_COLOR}"
+		return self._SPIN[self._spin_frame % len(self._SPIN)], f"bold {self._RUN_COLOR}"
+
 	def _text(self) -> Text:
-		verb = "Ran" if self.done else "Running"
-		text = Text.from_markup(
-			f"[b #9aa3b8]{verb} subagent[/] [#8a8fa3]{escape(self.label)}[/]  [#6b7187]▸ open[/]")
+		glyph, gstyle = self._status()
+		text = Text()
+		text.append("🤖 ", style=self._RUN_COLOR)   # robot-head identity, always present
+		text.append(f"{glyph} ", style=gstyle)
+		text.append(self.label, style="#8a8fa3")
+		text.append(" (subagent)", style="#5b6070")
+		text.append("  · open", style="#6b7187")
 		if self.objective:
 			lines = self.objective.splitlines()
 			brief = "\n".join(lines[:self.OBJECTIVE_LINES])[:self.OBJECTIVE_CHARS]
@@ -1485,9 +1525,34 @@ class SubagentRow(Static):
 			text.append("\n" + "\n".join(f"  {line}" for line in brief.splitlines()), style="#6b7187")
 		return text
 
+	def on_mount(self) -> None:
+		# animate the status spinner while the subagent runs; mark_done() stops it (a row created
+		# already done — e.g. never, but defensively — leaves no repeating timer behind)
+		if not self.done:
+			self._spin_timer = self.set_interval(0.12, self._tick)
+
+	def _tick(self) -> None:
+		if self.done:
+			return
+		self._spin_frame += 1
+		try:
+			# repaint only a row in view: refreshing one scrolled away makes Textual map the whole
+			# conversation to find it (same guard the runner cards use). A glyph swap keeps the width.
+			if self.screen.can_view_partial(self):
+				self.update(self._text(), layout=False)
+		except Exception:  # noqa: BLE001 - not mounted / screen gone during teardown
+			pass
+
 	def mark_done(self) -> None:
 		self.done = True
+		if self._spin_timer is not None:
+			self._spin_timer.stop()   # the slot is now a fixed check, not an animation
+			self._spin_timer = None
 		self.update(self._text())
+
+	def elapsed_text(self) -> str:
+		"""How long the subagent ran, formatted as the cards show it (e.g. '6m43s')."""
+		return _duration(time.monotonic() - self._started)
 
 	def on_click(self) -> None:
 		self.app._open_subview(self.sid)

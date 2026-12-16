@@ -1,5 +1,5 @@
-"""AI finding-action rows: the finding's own one-line rendering, marked '+' (added) or '✎' (changed), then what
-changed, the same live and on a replayed session."""
+"""AI finding-action rows: the finding's own one-line rendering, marked with a diff glyph ('+' added,
+'~' changed, '-' removed), then what changed, the same live and on a replayed session."""
 import asyncio
 import json
 
@@ -9,7 +9,7 @@ pytest.importorskip("textual")
 
 from secator.ai.prompts import format_tool_result  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
-from secator.tui.widgets import ActionPanel  # noqa: E402
+from secator.tui.widgets import ActionPanel, MARK_STATUS, action_mark  # noqa: E402
 
 VULN = {
 	"_type": "vulnerability", "_uuid": "v-1", "name": "Acme RCE", "severity": "critical",
@@ -46,7 +46,7 @@ def test_update_shows_old_to_new():
 	after = {**VULN, "severity": "high"}
 	item = _ai("update_finding", "Updated finding v-1 (severity).", finding=after, previous={"severity": "critical"})
 	(row, panel), = asyncio.run(_live([item]))
-	assert row.startswith("✎ 🚨 [Acme RCE] [high] https://example.com/app"), row
+	assert row.startswith("~ 🚨 [Acme RCE] [high] https://example.com/app"), row
 	assert row.rstrip().endswith("· severity: critical → high"), row
 	assert "Updated" not in row
 
@@ -62,7 +62,7 @@ def test_mark_exploited_shows_the_status_and_expands_to_the_poc():
 	attempt = {"_type": "exploit_attempt", "poc": "curl https://example.com/app", "reason": ""}
 	(row, panel), = asyncio.run(_live([_ai("mark_vuln_exploited", "Marked", finding=after, attempt=attempt,
 	                                      previous_status="")]))
-	assert row.startswith("✎ 🚨 [Acme RCE] [critical]") and "· status → EXPLOITED" in row and "▶" in row, row
+	assert row.startswith("~ 🚨 [Acme RCE] [critical]") and "· status → EXPLOITED" in row and "▶" in row, row
 	assert "Exploited" not in row and panel.expandable
 
 
@@ -76,7 +76,8 @@ def test_mark_false_positive_shows_old_status():
 def test_add_vuln_poc_row():
 	after = {**VULN, "poc": "id\nuid=0(root)"}
 	(row, panel), = asyncio.run(_live([_ai("add_vuln_poc", "Recorded", finding=after)]))
-	assert row.startswith("✎ 🚨 [Acme RCE]") and "· PoC added" in row and panel.expandable, row
+	# a PoC is an addition -> '+', like add_finding (the diff palette: + added, ~ changed, - removed)
+	assert row.startswith("+ 🚨 [Acme RCE]") and "· PoC added" in row and panel.expandable, row
 
 
 def test_long_row_is_ellipsised_and_keeps_its_change():
@@ -126,5 +127,16 @@ def test_replay_renders_like_live():
 	rows = asyncio.run(_replay(messages))
 	assert len(rows) == 3, rows   # the rejected call keeps its tool card
 	assert rows[0].startswith("+ ") and "https://example.com/login" in rows[0], rows
-	assert rows[1].startswith("✎ 🚨 [Acme RCE] [high]") and "· severity: critical → high" in rows[1], rows
+	assert rows[1].startswith("~ 🚨 [Acme RCE] [high]") and "· severity: critical → high" in rows[1], rows
 	assert "· status → EXPLOITED" in rows[2] and "[high]" in rows[2] and "▶" in rows[2], rows
+
+
+def test_action_mark_is_a_diff_glyph():
+	# the diff palette: '+' a finding/PoC added, '~' one changed in place, '-' one removed
+	assert action_mark("add_finding") == "+"
+	assert action_mark("add_vuln_poc") == "+"          # a PoC is an addition, not a change
+	assert action_mark("update_finding") == "~"
+	assert all(action_mark(tool) == "~" for tool in MARK_STATUS)   # every status change is a '~'
+	assert action_mark("remove_finding") == "-" and action_mark("delete_finding") == "-"
+	# each mark has a colour in the panel's diff palette
+	assert set(ActionPanel.MARKS) == {"+", "~", "-"}

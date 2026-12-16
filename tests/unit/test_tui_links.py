@@ -113,7 +113,7 @@ async def _finding_body(monkeypatch):
 		assert opened == ["https://example.com/advisory", "https://example.com/app"]
 
 		long_url = "https://example.com/" + "a" * 150
-		cut = ActionPanel("✎", Text(f"x {long_url}"), [("status", None, "EXPLOITED")])
+		cut = ActionPanel("~", Text(f"x {long_url}"), [("status", None, "EXPLOITED")])
 		await app._convo().mount(cut)
 		await pilot.pause(0.05)
 		assert "…" in cut.query_one(".runner-head").render().plain
