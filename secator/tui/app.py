@@ -98,7 +98,8 @@ class TUIApp(App):
 	.handback-usage { color: #6b7187; margin: 1 0 0 0; }
 	.ai { color: #cdd6e4; }
 	/* the user's messages carry an accent bar, so the turns of a long session are easy to find */
-	.user { color: #7fd1e0; margin: 1 0; border-left: thick #7fd1e0; padding: 0 0 0 1; }
+	/* the user's messages: a slightly raised background (no side bar), behind their `›` marker */
+	.user { color: #7fd1e0; margin: 1 0; background: #262b3a; padding: 0 1; }
 	/* the end of a turn: a rule with its time, duration and cost */
 	.turn-rule { color: #5b6070; border-top: solid #2b3245; margin: 1 0 0 0; text-align: right; height: 2; }
 	.err { color: #ff6b6b; }

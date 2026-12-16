@@ -740,9 +740,16 @@ def usage_text(usage, last_call, subagents, width) -> Text:
 	return out
 
 
+# A plan step's status -> the icon its card shows in front of the step.
+_PLAN_ICONS = {"done": "✓", "in_progress": "◐", "pending": "○", "skipped": "–"}
+
+
 def _entry_field(entry, field):
-	"""One field of a list entry on a tool card: a list joined, a start time as UTC, empty when unset."""
+	"""One field of a list entry on a tool card: a list joined, a start time as UTC, a plan step's status as its
+	icon, empty when unset."""
 	value = entry.get(field)
+	if field == "status" and value in _PLAN_ICONS:
+		return _PLAN_ICONS[value]
 	if field == "start_time":
 		dt = parse_dt(value)
 		return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if dt else ""
@@ -759,8 +766,9 @@ def _tool_card(at, content, ed):
 		title += f" · {cfg['result'].format_map(defaultdict(str, ed)).strip()}"
 	detail = ed.get(key) if key else content
 	if isinstance(detail, list):
+		sep = " " if at == "plan" else " · "   # a plan step reads "<icon> <text>"
 		detail = "\n".join(
-			" · ".join(v for v in (_entry_field(entry, f) for f in fields) if v)
+			sep.join(v for v in (_entry_field(entry, f) for f in fields) if v)
 			for entry in detail if isinstance(entry, dict))
 	# The item of a call that succeeded: its detail (a note body, a fetched page) is shown as is, never read
 	# as a tool result envelope whose `error` key would mark the card failed.

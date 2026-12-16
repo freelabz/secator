@@ -80,7 +80,7 @@ def test_plan_renders_a_tool_card():
 	steps = [{"text": "Map hosts", "status": "done"}, {"text": "Probe web", "status": "in_progress"}]
 	items = _tool_items("update_plan", items=steps)
 	cards = asyncio.run(_render(items))
-	assert cards == [("plan", "Probe web · 1/2 done", True, {}, "done · Map hosts\nin_progress · Probe web")]
+	assert cards == [("plan", "Probe web · 1/2 done", True, {}, "✓ Map hosts\n◐ Probe web")]
 
 
 def test_list_runners_and_note_render_tool_cards():

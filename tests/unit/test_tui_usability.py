@@ -156,6 +156,7 @@ def test_light_palette_swaps_the_dark_theme_colors_only():
 
 def test_the_key_hint_colors_have_light_counterparts():
 	assert {"#666b80", "#5995a3"} <= set(LIGHT)   # the faint grey and the key accent of the input row
+	assert "#262b3a" in LIGHT   # the background of the user's messages
 
 
 # ---- findings panel, lazy card bodies, the reply as it is written, and the look ----
