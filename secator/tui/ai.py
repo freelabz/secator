@@ -25,7 +25,7 @@ from secator.tui.model_view import (
 from secator.tui.render import finding_text, markdown_text, user_markdown
 from secator.tui.widgets import (
 	ActionPanel, ConversationScroll, HandbackPanel, ModelMessagePanel, RunnerPanel, SelectableStatic, SlashCommand,
-	SubagentRow, ToolCallPanel, query_results)
+	SubagentRow, TOOL_VERBS, ToolCallPanel, query_results)
 
 
 def _finding_sig(d: dict) -> tuple:
@@ -762,14 +762,17 @@ def _tool_card(at, content, ed):
 	"""The finished card of a built-in tool's own item, titled like its console card; expanded, what it returned."""
 	cfg, (key, fields) = AI_TYPES[at], _TOOL_CARDS[at]
 	title = str(ed.get(cfg.get("field")) or content)
-	if "result" in cfg:
-		title += f" · {cfg['result'].format_map(defaultdict(str, ed)).strip()}"
+	summary = cfg["result"].format_map(defaultdict(str, ed)).strip() if "result" in cfg else ""
 	detail = ed.get(key) if key else content
 	if isinstance(detail, list):
 		sep = " " if at == "plan" else " · "   # a plan step reads "<icon> <text>"
 		detail = "\n".join(
 			sep.join(v for v in (_entry_field(entry, f) for f in fields) if v)
 			for entry in detail if isinstance(entry, dict))
+	if at in TOOL_VERBS:   # "Fetched web page · <url>": what came back heads the body instead
+		detail = "\n\n".join(part for part in (summary, str(detail or "")) if part)
+	elif summary:
+		title += f" · {summary}"
 	# The item of a call that succeeded: its detail (a note body, a fetched page) is shown as is, never read
 	# as a tool result envelope whose `error` key would mark the card failed.
 	return ToolCallPanel(at, {"description": title}, str(detail or ""), plain=True)

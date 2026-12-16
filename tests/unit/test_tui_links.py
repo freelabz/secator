@@ -14,7 +14,7 @@ from secator.output_types import Vulnerability  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
 from secator.tui.links import target_at  # noqa: E402
 from secator.tui.render import finding_text  # noqa: E402
-from secator.tui.widgets import ActionPanel, LevelLine, SelectableStatic  # noqa: E402
+from secator.tui.widgets import ActionPanel, LevelLine, SelectableStatic, ToolCallPanel  # noqa: E402
 
 
 @pytest.mark.parametrize("text,index,expected", [
@@ -78,6 +78,12 @@ async def _click_body(tmp_path, monkeypatch):
 		assert opened[-1] == "https://example.com/err" and error._collapsed
 		await _click(pilot, error, (14, 0))   # a plain click still unfolds it
 		assert len(opened) == 5 and not error._collapsed
+
+		fetch = ToolCallPanel("fetch_url", {"url": f"{url}/page"}, "page text")
+		await app._convo().mount(fetch)
+		await pilot.pause(0.1)
+		await _click(pilot, fetch, (35, 0), ctrl=True)   # the ellipsised URL of a card title opens whole
+		assert opened[-1] == f"{url}/page" and fetch._collapsed
 
 
 def test_ctrl_click_opens_urls_and_paths(tmp_path, monkeypatch):

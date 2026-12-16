@@ -12,6 +12,7 @@ import time
 from typing import NamedTuple
 
 from rich.markup import escape
+from rich.style import Style
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, HorizontalGroup, Vertical, VerticalScroll
@@ -441,6 +442,9 @@ class RunnerPanel(Vertical):
 	_OK_COLOR = "#3fb950"
 	_FAIL_COLOR = "#ff6b6b"
 
+	# (running, done) verbs of a card titled "<verb> · <rname>", with no "(kind • config)" suffix
+	verbs = None
+
 	def __init__(self, kind: str, rname: str, command: str = "", runner_id: str = "", meta: str = "",
 	             result_count=None, config_name=None):
 		super().__init__(classes="runner-panel")
@@ -514,6 +518,8 @@ class RunnerPanel(Vertical):
 		self._refresh_cmd()
 
 	def _desc(self) -> str:
+		if self.verbs:
+			return f"{self.verbs[self.done]} · {self.rname}"
 		return self.rname or self.command or self.kind
 
 	def _status_icon(self):
@@ -532,6 +538,8 @@ class RunnerPanel(Vertical):
 			# a query shows its result count inline, e.g. "<description> (7 results)"
 			kind = f"  ({self.result_count} results)" if self.result_count is not None else "  (query)"
 			tail = ""
+		elif self.verbs:
+			kind, tail = "", ""
 		else:
 			# runner type + the config used, e.g. "(task • nmap)", so it's clear which ran
 			kind = f" ({self.kind} • {self.config_name})" if self.config_name else f" ({self.kind})"
@@ -548,7 +556,8 @@ class RunnerPanel(Vertical):
 		t = Text()
 		t.append(self.branch, style="#3a4150")
 		t.append(f"{glyph} ", style=gstyle)
-		t.append(desc, style="#8a8fa3")
+		# a verb card's subject (a URL) stays whole for Ctrl+click when the title is ellipsised
+		t.append(desc, style=Style(color="#8a8fa3", link=self.rname if self.verbs else None))
 		t.append(kind, style="#5b6070")
 		t.append(f"  {arrow}", style="#6b7187")
 		if tail:
@@ -750,6 +759,8 @@ _TOOL_KINDS = {
 	"run_task": "task", "run_workflow": "workflow", "run_scan": "scan",
 	"run_shell": "shell", "query_workspace": "query",
 }
+# Tools whose card reads "<verb> · <the argument>": (running verb, done verb, argument).
+TOOL_VERBS = {"fetch_url": ("Fetching web page", "Fetched web page", "url")}
 _REPLAY_RESULT_LINES = 200
 
 
@@ -846,7 +857,8 @@ class ToolCallPanel(RunnerPanel):
 	def __init__(self, name: str, args=None, result=None, plain=False, decrypt=None):
 		args = args if isinstance(args, dict) else {}
 		kind = _TOOL_KINDS.get(name, "tool")
-		desc = str(args.get("description") or "")
+		verbs = TOOL_VERBS.get(name)
+		desc = str(args.get("description") or (verbs and args.get(verbs[2])) or "")
 		command, config_name = "", None
 		if kind == "shell":
 			command = str(args.get("command") or "")
@@ -864,8 +876,10 @@ class ToolCallPanel(RunnerPanel):
 		super().__init__(kind, desc or name, command=command, config_name=config_name,
 		                 result_count=count if kind == "query" else None)
 		self.tool_name = name
+		self.verbs = verbs[:2] if verbs and desc else None
 		self._started = None   # replayed: how long it ran is not known
-		skip = {"description"} | ({"command"} if kind == "shell" else set()) | ({"query"} if kind == "query" else set())
+		skip = {"description", verbs and verbs[2]} | ({"command"} if kind == "shell" else set())
+		skip |= {"query"} if kind == "query" else set()
 		self._args = {k: v for k, v in args.items() if k not in skip}
 		self._result_text = text
 		self._results = query_results(result, decrypt) if kind == "query" else None
