@@ -15,7 +15,7 @@ from secator.ai.history import OUTPUT_TOKEN_RESERVATION, get_context_window, tok
 from secator.ai.prompts import MODES, format_continue, normalize_mode
 from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, read_events, release_turn, save, session_choices,
-	show_session_picker)
+	show_session_picker, shown_history)
 from secator.ai.tools import STOP_TOOL_SCHEMA, STOP_TOOL_SCHEMA_SIMPLE
 from secator.definitions import IN_WORKER, LLM_SPINNER_MESSAGES
 from secator.output_types import Ai, Error, Info, Warning
@@ -115,7 +115,8 @@ class Frontend:
 
 	def save(self):
 		"""Save the conversation where the next run finds it: its history file."""
-		save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events)
+		save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events,
+		     name=self.run.session_name)
 
 	def ask(self, prompt):
 		"""Put ``prompt`` to the user. A generator: yields the items to store, returns an ``Answer`` or None."""
@@ -218,8 +219,8 @@ class Frontend:
 				self.say(Info(message=f"Conversation saved to {commands.export(self.run, arg.lower() or 'md')}"))
 			except OSError as e:
 				self.say(Error(message=f"Export failed: {e}"))
-		elif name == "/name" and arg:
-			self._queued["session_name"] = arg
+		elif name == "/name" and arg:  # given now: the next save keeps it, even when no step follows
+			self.run.session_name = self.run.context["session_name"] = arg
 			self.say(Info(message=f"Session renamed to {arg}"))
 		else:
 			self.say(commands.help_text())
@@ -239,7 +240,6 @@ class Cli(Frontend):
 
 	def __init__(self):
 		self._warned = set()
-		self._queued = {}   # control changes typed as commands, applied at the next step
 
 	def ask(self, prompt):
 		yield from ()
@@ -273,16 +273,15 @@ class Cli(Frontend):
 	def control(self):
 		"""The commands typed since the last step; a compaction offered when the context passes half, then three
 		quarters, of the window."""
-		queued, self._queued = self._queued, {}
 		offer = self._context_offer()
 		if offer is None:
-			return queued
+			return {}
 		threshold, tokens, usable = offer
 		from secator.rich import InteractiveMenu
 		picked = InteractiveMenu(
 			f"Context window {threshold}% full ({tokens}/{usable} tokens).",
 			[{"label": "Continue"}, {"label": "Compact"}]).show()
-		return {**queued, "compact": True} if picked is not None and picked[0] == 1 else queued
+		return {"compact": True} if picked is not None and picked[0] == 1 else {}
 
 
 class Tui(Frontend):
@@ -293,7 +292,8 @@ class Tui(Frontend):
 	def __init__(self):
 		self.events = []   # the notices the run showed, replayed with the conversation on resume
 		self._painted = 0.0
-		self._warned, self._queued = set(), {}
+		self._warned = set()
+		self._app = None
 
 	def partial(self, text):
 		now = time.monotonic()
@@ -303,7 +303,7 @@ class Tui(Frontend):
 		get_tui().tui_partial(text)
 
 	def on_session(self, run):
-		self.run = run
+		self.run, self._app = run, get_tui()   # the app: still there for the save made when it quits
 		get_tui().tui_set_saver(self.save)
 		get_tui().set_findings_source(run.context.get("workspace_id", ""), dict(run.context), run.session_id)
 		get_tui().tui_set_model_source(self._model_view)
@@ -399,7 +399,10 @@ class Tui(Frontend):
 
 	def save(self):
 		if self.run.history.messages:  # none while a resumed session loads: a quit then leaves it as it was
-			save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events)
+			# A rename typed since the last step is not applied to the run yet: it is saved all the same.
+			name = (self._app.tui_pending_control() or {}).get("session_name") if self._app is not None else ""
+			save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events,
+			     name=name or self.run.session_name)
 
 	def shown(self, item):
 		"""Keep the run's notices with the session, at their place in the history: they never reach the model."""
@@ -408,7 +411,10 @@ class Tui(Frontend):
 			self.events.append({"at": len(self.run.history.messages), **item.toDict()})
 
 	def replay(self, saved):
-		get_tui().tui_replay_history(self.run.history.messages, decrypt=self.run.encryptor.decrypt, events=self.events)
+		run = self.run
+		messages, shift = shown_history(run.history.messages, run.get_query_engine(), run.session_id, run.encryptor)
+		events = [{**e, "at": (e.get("at") or 0) + shift} for e in self.events]
+		get_tui().tui_replay_history(messages, decrypt=self.run.encryptor.decrypt, events=events)
 
 	# The status line's verb while the model works: one per turn, so the line stays calm.
 	VERBS = ("Thinking", "Hacking the mainframe", "Connecting the dots", "Reading between the lines")

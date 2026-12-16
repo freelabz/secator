@@ -11,7 +11,7 @@ from pathlib import Path
 
 from secator.ai import compat
 from secator.ai.encryption import NullEncryptor
-from secator.ai.history import ChatHistory
+from secator.ai.history import ChatHistory, classify_user_message
 from secator.ai.prompts import MODES, normalize_mode
 from secator.config import CONFIG
 from secator.output_types import Ai, Warning
@@ -63,23 +63,27 @@ def _atomic_write_json(path, obj):
 		raise
 
 
-def save(history, reports_folder, session_id=None, events=None):
-	"""Save the history, the session id its store docs carry, and the ``events`` shown with it, to the reports folder."""
+def save(history, reports_folder, session_id=None, events=None, name=''):
+	"""Save the history, the session id its store docs carry, the session ``name`` and the ``events`` shown with it,
+	to the reports folder."""
 	history_path = Path(reports_folder) / 'history.json'
 	try:
 		with _SAVE_LOCK:
-			_save(history_path, history, session_id, events)
+			_save(history_path, history, session_id, events, name)
 	except (OSError, TypeError, ValueError) as e:
 		console.print(Warning(message=f'Failed to save history: {e}'))
 
 
-def _save(history_path, history, session_id, events):
+def _save(history_path, history, session_id, events, name):
 	_atomic_write_json(history_path, history.messages)
 	if events is not None:
 		_atomic_write_json(history_path.parent / EVENTS_FILE, events)
 	session_path = history_path.parent / SESSION_FILE
-	if session_id and _as_dict(_read_json(session_path)).get('session_id') != session_id:
-		_atomic_write_json(session_path, {'session_id': session_id})
+	saved = _as_dict(_read_json(session_path))
+	info = {'session_id': session_id or saved.get('session_id'), 'name': name or saved.get('name')}
+	info = {key: value for key, value in info.items() if value}
+	if info and info != saved:
+		_atomic_write_json(session_path, info)
 
 
 def pii_map_update(engine, session_id, encryptor):
@@ -188,17 +192,47 @@ def _transcript(docs, encryptor):
 	def turns(part):
 		return [dict(msg) for doc, msg in part if doc.get("ai_type") != "chat_compacted"]
 
+	at = _summarized(entries)
+	if at is None:
+		return turns(entries)
+	cut, start = at
+	first_user = [m for m in turns(entries[:start]) if m["role"] == "user"][:1]
+	return first_user + [dict(entries[cut][1])] + turns(entries[start:cut]) + turns(entries[cut + 1:])
+
+
+def _summarized(entries):
+	"""``(cut, start)`` of the last compaction that made a summary: its entry, and the first entry it kept as it
+	was. None when no compaction made one."""
 	cut = next((i for i in range(len(entries) - 1, -1, -1) if entries[i][0].get("ai_type") == "chat_compacted"
 	            and "kept_from" in (entries[i][0].get("extra_data") or {})), None)
 	if cut is None:
-		return turns(entries)
-	before, kept = turns(entries[:cut]), entries[cut][0]["extra_data"]["kept_from"]
-	start = len(before)
+		return None
+	start, kept = cut, entries[cut][0]["extra_data"]["kept_from"]
 	while kept > 0 and start > 0:  # `kept_from` counts the assistant and tool messages kept before the summary
 		start -= 1
-		kept -= before[start]["role"] in ("assistant", "tool")
-	first_user = [m for m in before[:start] if m["role"] == "user"][:1]
-	return first_user + [dict(entries[cut][1])] + before[start:] + turns(entries[cut + 1:])
+		kept -= entries[start][1]["role"] in ("assistant", "tool")
+	return cut, start
+
+
+def shown_history(messages, engine, session_id, encryptor=NullEncryptor()):
+	"""``(messages, shift)`` to show for a resumed ``messages``: the stored turns its last summary stands for, then
+	the summary and what follows it; ``shift`` is how far the messages kept moved. The model keeps the summary only:
+	this is for display."""
+	at = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"
+	           and classify_user_message(messages[i].get("content") or "")[0] == "summary"), None)
+	if at is None or not session_id:
+		return messages, 0
+	try:
+		docs = sorted(_search(engine, _query(session_id), include_internal=True), key=_order)
+	except StoreError:  # the history is shown as it is
+		return messages, 0
+	docs = [d for d in docs if not (d.get("_context") or {}).get("subagent") and d.get("ai_type") != "turn_completed"]
+	entries = _entries(docs, encryptor)
+	cut = _summarized(entries)
+	earlier = [dict(msg) for _, msg in entries[:cut[1]]] if cut else []
+	if not earlier:
+		return messages, 0
+	return earlier + list(messages[at:]), len(earlier) - at
 
 
 def _answered_tail(docs):
@@ -338,16 +372,18 @@ def _load_session(history_path, mtime):
 	prompt = first.get('content') or _as_dict(info.get('run_opts')).get('prompt') \
 		or next((m.get('content') or '' for m in turns if m.get('role') == 'user'), '')
 	targets = info.get('targets')
+	saved = _as_dict(_read_json(folder / SESSION_FILE))
 	return {
 		'folder': str(folder),
 		'history_path': str(history_path),
 		'report_path': str(report_path) if report_path else '',
-		'name': first_context.get('session_name', '') or first_context.get('name', ''),
+		# The latest name the session was given: saved with its history, as it can be given after its last item.
+		'name': saved.get('name') or first_context.get('session_name', '') or first_context.get('name', ''),
 		'prompt': prompt if isinstance(prompt, str) else '',
 		'session_id': session_id,
 		# The id its store docs carry: from the report, else from the file saved next to the history.
 		'store_session_id': (session_id or _as_dict(info.get('context')).get('session_id')
-		                     or _as_dict(_read_json(folder / SESSION_FILE)).get('session_id') or ''),
+		                     or saved.get('session_id') or ''),
 		'targets': targets if isinstance(targets, list) and all(isinstance(t, str) for t in targets) else [],
 		'timestamp': info.get('end_time') or info.get('start_time') or 0,
 		'mtime': mtime,

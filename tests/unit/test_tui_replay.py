@@ -22,7 +22,7 @@ from secator.ai.history import ChatHistory, classify_user_message  # noqa: E402
 from secator.ai.prompts import format_continue, format_tool_result  # noqa: E402
 from secator.ai.session import save  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
-from secator.tui.widgets import ToolCallPanel  # noqa: E402
+from secator.tui.widgets import LevelLine, ToolCallPanel  # noqa: E402
 
 CONTINUE = "<tool_result_analysis>\nAnalyze the tool results, make a brief summary...\n</tool_result_analysis>"
 
@@ -305,3 +305,24 @@ async def _replay_rejected_stop_body():
 
 def test_replay_keeps_a_rejected_stop_as_its_card():
 	asyncio.run(_replay_rejected_stop_body())
+
+
+async def _replay_summary_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		base = len(app._convo().children)
+		await app._replay_history([
+			{"role": "user", "content": "scan example.com"},
+			{"role": "user", "content": "Summary of previous iterations:\n\nPort 80 is open on example.com."},
+			{"role": "user", "content": "go on"}])
+		await pilot.pause(0.05)
+		marker = next(w for w in list(app._convo().children)[base:] if isinstance(w, LevelLine))
+		# the summary folds under the marker: shown on a click
+		assert "earlier conversation summarized" in str(marker.render()) and "Port 80" not in str(marker.render())
+		marker.toggle()
+		assert "Port 80 is open on example.com." in str(marker.render())
+
+
+def test_replay_folds_the_summary_under_its_marker():
+	asyncio.run(_replay_summary_body())

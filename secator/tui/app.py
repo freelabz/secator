@@ -1240,6 +1240,11 @@ class TUIApp(App):
 			out, self._control = self._control, {}
 		return out
 
+	def tui_pending_control(self) -> dict:
+		"""Thread-safe: the user control changes the runner has not polled yet, left for it."""
+		with self._control_lock:
+			return dict(self._control)
+
 	def on_prompt_input_cycle_dangerous(self, event) -> None:
 		# Shift+Tab: flip the guardrail setting. Optimistic UI + a queued control change the
 		# runner applies at its next loop boundary (and confirms via tui_set_meta).
@@ -1791,9 +1796,9 @@ class TUIApp(App):
 				kind, text = classify_user_message(content)
 				if kind == "internal":
 					continue
-				if kind == "summary":
-					widgets.append(Static(Text.from_markup(
-						"[dim]↻ earlier conversation summarized[/]"), classes="note"))
+				if kind == "summary":   # what the summary says folds under it
+					widgets.append(LevelLine(Text.from_markup("[dim]↻ earlier conversation summarized[/]"),
+					                         show(text), classes="note", label="summary"))
 					continue
 				if text.strip():
 					self._sent.append(show(text.strip()))   # recalled with up, like the messages sent now

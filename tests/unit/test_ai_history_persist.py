@@ -105,6 +105,20 @@ class TestSaveHistoryAtomic(unittest.TestCase):
 			save(h, tmp)
 			self.assertEqual(json.loads((Path(tmp) / "history.json").read_text()), [{"role": "user", "content": "b"}])
 
+	def test_latest_name_is_the_one_listed(self):
+		"""A session renamed after its first message is listed under its latest name."""
+		with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(CONFIG.dirs, {"reports": Path(tmp)}):
+			folder = Path(tmp) / "default" / "tasks" / "1"
+			h = ChatHistory()
+			h.messages = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]
+			folder.mkdir(parents=True)
+			(folder / "report.json").write_text(json.dumps({"info": {}, "results": {"ai": [
+				{"ai_type": "prompt", "content": "hello", "_context": {"session_id": "s1", "session_name": "hello"}}]}}))
+			save(h, folder, session_id="s1", name="Acme recon")
+			self.assertEqual((list_sessions()[0]["name"], list_sessions()[0]["prompt"]), ("Acme recon", "hello"))
+			save(h, folder, session_id="s1")   # a save without a name keeps the one saved
+			self.assertEqual(json.loads((folder / "session.json").read_text()), {"session_id": "s1", "name": "Acme recon"})
+
 
 @unittest.skipUnless(HAS_AI, "ai addon not installed")
 class TestKilledSessionResume(unittest.TestCase):

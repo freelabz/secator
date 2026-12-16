@@ -1149,14 +1149,16 @@ class ActionPanel(Vertical):
 
 class LevelLine(Static):
 	"""An info / warning / error line. An error's traceback stays folded under a dim
-	'show traceback' toggle (click, or Enter when focused)."""
+	'show traceback' toggle (click, or Enter when focused); ``label`` names another folded text."""
 
 	BINDINGS = [("enter", "toggle", "Toggle traceback")]
 
-	def __init__(self, line: Text, traceback: str = "", title: str = "", classes: str = "out-line"):
+	def __init__(self, line: Text, traceback: str = "", title: str = "", classes: str = "out-line",
+	             label: str = "traceback"):
 		self._line = line
 		self.traceback = traceback or ""
 		self.tb_title = title or ""
+		self.label = label
 		self._collapsed = True
 		super().__init__(self._content(), classes=f"{classes} level-line")
 		self.can_focus = bool(self.traceback)
@@ -1165,7 +1167,7 @@ class LevelLine(Static):
 		t = self._line.copy()
 		if not self.traceback:
 			return t
-		label = "show traceback" if self._collapsed else "hide traceback"
+		label = f"{'show' if self._collapsed else 'hide'} {self.label}"
 		t.append(f"  {'▶' if self._collapsed else '▼'} {label}", style="#6b7187")
 		if not self._collapsed:
 			tb = f"{self.tb_title}:\n{self.traceback}" if self.tb_title else self.traceback

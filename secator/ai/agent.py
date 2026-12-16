@@ -249,8 +249,10 @@ class Agent:
 		ctx.session_name = ctx.context["session_name"] = saved["name"]
 		ctx.workspace = saved["folder"]
 		ctx.relocate(saved["folder"])
-		if saved["session_id"]:
-			ctx.session_id = ctx.context["session_id"] = saved["session_id"]
+		# The id its store docs carry: what this run adds joins them, and a later resume shows them all.
+		session_id = saved["session_id"] or saved.get("store_session_id")
+		if session_id:
+			ctx.session_id = ctx.context["session_id"] = session_id
 			self.frontend.on_session(ctx)
 		with self.frontend.status("[bold orange3]Loading session…[/]"):
 			session = self.frontend.load(saved)

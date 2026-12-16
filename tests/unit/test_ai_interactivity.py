@@ -128,6 +128,9 @@ class FakeTui:
 		control, self.control = self.control, None
 		return control
 
+	def tui_pending_control(self):
+		return dict(self.control or {})
+
 	def tui_replay_history(self, messages, decrypt=None, events=()):
 		self.calls.append(("replay", messages, decrypt, events))
 
@@ -589,6 +592,39 @@ def test_tui_replay_shows_the_history_of_the_run_with_its_notices(tui, tmp_path)
 		(1, "warning", "LLM call failed (attempt 1/3)")]
 
 
+def test_tui_replay_shows_the_turns_a_summary_stands_for(tui):
+	"""The model resumes from the summary; the user sees the stored turns it stands for before it."""
+	store, summary = Store(), "Summary of previous iterations:\n\nscanned"
+	for ai_type, message in (("prompt", {"role": "user", "content": "scan example.com"}),
+	                         ("response", {"role": "assistant", "content": "port 80 is open"}),
+	                         ("prompt", {"role": "user", "content": "and 192.0.2.1?"}),
+	                         ("chat_compacted", {"role": "user", "content": summary})):
+		store.add(ai_type, "", message=message, extra_data={"kept_from": 0} if ai_type == "chat_compacted" else {})
+	frontend = Tui()
+	history = ChatHistory(messages=[
+		{"role": "system", "content": "sys"}, {"role": "user", "content": "scan example.com"},
+		{"role": "user", "content": summary}, {"role": "user", "content": "go on"}])
+	make_run(frontend, store, history=history)
+	frontend.events = [{"at": 3, "_type": "info", "message": "Using model: x"}]
+	frontend.replay({"name": "saved"})
+	_, messages, _, events = tui.calls[-1]
+	assert [m["content"] for m in messages] == [
+		"scan example.com", "port 80 is open", "and 192.0.2.1?", summary, "go on"]
+	assert [e["at"] for e in events] == [4]   # still before "go on"
+
+
+def test_tui_saves_a_rename_the_run_has_not_taken_yet(tui, tmp_path):
+	"""A rename typed at the prompt is applied at the next step: a quit before it still keeps it."""
+	frontend = Tui()
+	make_run(frontend, history=history_of(10), workspace=str(tmp_path), session_name="hello")
+	tui.control = {"session_name": "Acme recon"}
+	tui.save()
+	assert json.loads((tmp_path / "session.json").read_text()) == {"session_id": SESSION, "name": "Acme recon"}
+	tui.control = None
+	tui.save()
+	assert json.loads((tmp_path / "session.json").read_text())["name"] == "hello"
+
+
 def test_tui_keeps_the_runs_notices_out_of_the_history(tui, tmp_path):
 	"""Notices are saved next to the history, at the number of messages before them; the model never gets them.
 	A compaction summarises the turns they were shown among: they go with them."""
@@ -1010,8 +1046,7 @@ def test_cli_commands_carried_out_ask_again():
 		assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("go on"))
 	out = "\n".join(getattr(item, "message", item) for item in said)
 	assert "/compact" in out and "/export" in out and "nightly recon" in out
-	assert frontend.control() == {"session_name": "nightly recon"}
-	assert frontend.control() == {}   # taken once
+	assert frontend.run.session_name == frontend.run.context["session_name"] == "nightly recon"
 
 
 def test_tui_context_offer_is_a_note_not_a_question(tui):
