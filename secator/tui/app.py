@@ -207,7 +207,7 @@ class TUIApp(App):
 	/* layered field: the input and the placeholder occupy the same space; placeholder on top */
 	#input-field { width: 1fr; height: auto; layers: field hint; }
 	#prompt-input {
-		layer: field; width: 1fr; height: auto; max-height: 8;
+		width: 1fr; height: auto; max-height: 8;
 		border: none; background: transparent; color: #e6ecf5; padding: 0 1 0 0;
 	}
 	#prompt-input:focus { border: none; background: transparent; }
@@ -219,13 +219,14 @@ class TUIApp(App):
 	   text-style: none kills the theme's default `reverse`, which would otherwise swap these
 	   and render a near-black block (what made the cursor look black). */
 	#prompt-input .text-area--cursor { background: #e6ecf5; color: #11141b; text-style: none; }
-	/* over the empty input row: the placeholder on the left (hidden while the input has the focus,
-	   so it never covers the cursor) and the keys that matter right now pinned to the right, on one
-	   line that never wraps. The faintest grey that keeps a 3:1 contrast on a dark background: a
-	   terminal that enforces a minimum contrast turns any fainter text (or `dim` text) bright white. */
-	#input-hint-row { layer: hint; width: 1fr; height: 1; }
+	/* the empty input row: the placeholder overlaid on the left (only as wide as its text, hidden
+	   while the input has the focus, so it never covers the cursor) and, BESIDE the input (never over
+	   it), the keys that matter right now pinned to the right on one line that never wraps. The
+	   faintest grey that keeps a 3:1 contrast on a dark background: a terminal that enforces a minimum
+	   contrast turns any fainter text (or `dim` text) bright white. */
+	#input-row { layer: field; width: 1fr; height: auto; }
 	#input-placeholder, #key-hints { height: 1; color: #666b80; text-wrap: nowrap; }
-	#input-placeholder { width: 1fr; text-overflow: ellipsis; }
+	#input-placeholder { layer: hint; width: auto; }
 	#key-hints { width: auto; padding: 0 1 0 2; }
 	/* meta bar under the input: dangerous + mode on the left, context % on the right.
 	   a top rule separates it from the input/choice box above (the "bottom delimiter"); the
@@ -424,12 +425,8 @@ class TUIApp(App):
 			# a layered field: the multi-line input, with the placeholder overlaid on top of it
 			# (shown only while empty — TextArea has no native placeholder)
 			Vertical(
-				PromptInput(id="prompt-input"),
-				Horizontal(
-					Static("Message…", id="input-placeholder"),
-					Static(self._key_hints(), id="key-hints"),
-					id="input-hint-row",
-				),
+				Horizontal(PromptInput(id="prompt-input"), Static(self._key_hints(), id="key-hints"), id="input-row"),
+				Static("Message…", id="input-placeholder"),
 				id="input-field",
 			),
 			id="input-box",
@@ -1427,8 +1424,8 @@ class TUIApp(App):
 		# fired on every focus change in the app and interfered with click-to-expand on runners).
 		try:
 			ta = self.query_one("#prompt-input", PromptInput)
-			self.query_one("#input-hint-row").display = not ta.text
-			self.query_one("#input-placeholder").visible = not ta.has_focus   # keeps its space: the keys stay put
+			self.query_one("#input-placeholder").display = (not ta.text) and (not ta.has_focus)
+			self.query_one("#key-hints").display = not ta.text   # typing gives the input the whole row
 		except Exception:  # noqa: BLE001
 			pass
 

@@ -407,16 +407,18 @@ async def _hints_row_body():
 		placeholder, hints = app.query_one("#input-placeholder"), app.query_one("#key-hints")
 		inp.blur()
 		await pilot.pause(0.05)
-		assert str(placeholder.render()) == "Message…" and placeholder.visible
-		assert placeholder.region.y == hints.region.y == inp.region.y   # one row over the empty input
-		assert hints.region.right == inp.region.right and hints.region.height == 1   # pinned right, no wrap
+		assert str(placeholder.render()) == "Message…" and placeholder.display
+		assert placeholder.region.y == hints.region.y == inp.region.y   # one row
+		assert not placeholder.region.overlaps(hints.region)            # the placeholder never hides the keys
+		assert hints.region.right == app.query_one("#input-box").region.right and hints.region.height == 1
 		right = hints.region
 		inp.focus()
 		await pilot.pause(0.05)
-		assert not placeholder.visible and hints.region == right       # the keys stay put on focus
+		assert not placeholder.display and hints.region == right       # the keys stay put on focus
+		assert not hints.region.overlaps(inp.region)                    # beside the input: the cursor shows
 		await pilot.press("h", "i")
 		await pilot.pause(0.05)
-		assert inp.text == "hi" and not app.query_one("#input-hint-row").display   # typed text is never covered
+		assert inp.text == "hi" and not hints.display                  # typing gives the input the whole row
 
 
 def test_placeholder_left_and_key_hints_pinned_right():
