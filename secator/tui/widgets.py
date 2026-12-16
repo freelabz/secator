@@ -895,6 +895,59 @@ class ActionPanel(Vertical):
 		self.query_one(".runner-head", _ActionHead).update(self._header())
 
 
+class RunGroup(Static):
+	"""A one-line 'Ran N commands' row folding a run of runner cards the model ran without
+	narrating between them. A mounted widget cannot move to another parent, so the cards stay
+	where they streamed live: the row is mounted above the first one and hides or shows them.
+	Folded on mount; click (or Enter when focused) toggles it."""
+
+	BINDINGS = [("enter", "toggle", "Toggle commands")]
+
+	def __init__(self, cards: list):
+		super().__init__(classes="run-group")
+		self.cards = list(cards)
+		self._collapsed = True
+		self.can_focus = True
+
+	def _text(self) -> Text:
+		failed = sum(1 for card in self.cards if card.failed)
+		t = Text()
+		t.append("Ran ", style="bold #9aa3b8")
+		t.append(f"{len(self.cards)} commands", style="#8a8fa3")
+		if failed:
+			t.append(f"  ·  {failed} failed", style="#d98a7a")
+		t.append(f"  {'▶' if self._collapsed else '▼'}", style="#6b7187")
+		return t
+
+	def on_mount(self) -> None:
+		for card in self.cards:
+			card.add_class("run-member")   # indented under the row when unfolded
+		self._apply()
+
+	def _apply(self) -> None:
+		for card in self.cards:
+			card.display = not self._collapsed
+		self.update(self._text())
+
+	def toggle(self) -> None:
+		_hold_scroll(self)
+		self._collapsed = not self._collapsed
+		self._apply()
+
+	def set_collapsed(self, collapsed: bool) -> None:
+		if self._collapsed != collapsed:
+			self.toggle()
+
+	def action_toggle(self) -> None:
+		self.toggle()
+
+	def focus_on_click(self) -> bool:
+		return False   # a click toggles but leaves focus in the prompt; Tab + Enter still work
+
+	def on_click(self) -> None:
+		self.toggle()
+
+
 class LevelLine(Static):
 	"""An info / warning / error line. An error's traceback stays folded under a dim
 	'show traceback' toggle (click, or Enter when focused)."""
