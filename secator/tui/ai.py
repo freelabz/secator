@@ -239,7 +239,9 @@ class AITUI(TUIApp):
 			self.query_one("#model-banner", Static).update(banner)
 		self._mv_sigs = sigs
 		entries = model_view_entries(messages if rewritten else messages[n:])
-		await view.mount_all([ModelMessagePanel(e["role"], e["label"], e["body"], e["collapsed"]) for e in entries])
+		await view.mount_all([
+			ModelMessagePanel(e["role"], e["label"], e["body"], e["collapsed"], e.get("json", False))
+			for e in entries])
 		if full or at_end:
 			view.scroll_end(animate=False)
 

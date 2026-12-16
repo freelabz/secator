@@ -19,10 +19,13 @@ from __future__ import annotations
 import hashlib
 import json
 
+from rich.highlighter import JSONHighlighter
 from rich.text import Text
 
 from secator.ai.encryption import _PLACEHOLDER_RE, find_placeholders
 from secator.ai.history import classify_user_message
+
+_JSON_HIGHLIGHTER = JSONHighlighter()
 
 # Style of a placeholder inside a model-view message (the encrypted value as sent).
 PLACEHOLDER_STYLE = "bold #c2a0ff"
@@ -34,12 +37,34 @@ MODEL_VIEW_ON = "Model view on: showing what the model receives"
 MODEL_VIEW_OFF = "Model view off"
 
 
-def highlight_placeholders(text: str, style: str = "") -> Text:
-	"""``text`` as a Rich ``Text`` (no markup parsing) with every placeholder highlighted."""
+def highlight_placeholders(text: str, style: str = "", json_syntax: bool = False) -> Text:
+	"""``text`` as a Rich ``Text`` (no markup parsing) with every placeholder highlighted.
+
+	With ``json_syntax`` the keys, strings, numbers and punctuation are coloured like ``jq``
+	first, so a reflowed tool result reads as JSON; placeholders are styled last and win."""
 	out = Text(text or "", style=style)
+	if json_syntax:
+		_JSON_HIGHLIGHTER.highlight(out)
 	for m in _PLACEHOLDER_RE.finditer(text or ""):
 		out.stylize(PLACEHOLDER_STYLE, m.start(), m.end())
 	return out
+
+
+def _as_pretty_json(text: str) -> "str | None":
+	"""``text`` reflowed with two-space indent if it is a JSON object or array, else ``None``.
+
+	Placeholders (``[TYPE:hash]``) live inside string values, so the text still parses and the
+	reflow keeps them verbatim."""
+	stripped = (text or "").strip()
+	if not stripped or stripped[0] not in "{[":
+		return None
+	try:
+		parsed = json.loads(stripped)
+	except ValueError:
+		return None
+	if not isinstance(parsed, (dict, list)):
+		return None
+	return json.dumps(parsed, ensure_ascii=False, indent=2, default=str)
 
 
 def _content_text(content) -> str:
@@ -91,23 +116,27 @@ def model_view_entries(messages) -> list:
 		if role == "system":
 			entries.append({
 				"role": "system", "label": f"system prompt · {len(body):,} chars",
-				"body": body, "collapsed": True})
+				"body": body, "collapsed": True, "json": False})
 		elif role == "user":
 			kind, _ = classify_user_message(body)
 			label = {
 				"internal": "user · loop instruction",
 				"summary": "user · summary of earlier turns",
 			}.get(kind, "user")
-			entries.append({"role": "user", "label": label, "body": body, "collapsed": False})
+			entries.append({"role": "user", "label": label, "body": body, "collapsed": False, "json": False})
 		elif role == "assistant":
 			if body.strip():
-				entries.append({"role": "assistant", "label": "assistant", "body": body, "collapsed": False})
+				entries.append({
+					"role": "assistant", "label": "assistant", "body": body, "collapsed": False, "json": False})
 			for tc in m.get("tool_calls") or []:
 				name, args = _tool_call_text(tc)
 				cid = tc.get("id") if isinstance(tc, dict) else ""
 				label = f"tool call · {name}" + (f" · {cid}" if cid else "")
-				entries.append({"role": "tool_call", "label": label, "body": args, "collapsed": False})
+				entries.append({"role": "tool_call", "label": label, "body": args, "collapsed": False, "json": True})
 		elif role == "tool":
+			pretty = _as_pretty_json(body)   # reflow a minified JSON result so it reads like jq
+			if pretty is not None:
+				body = pretty
 			name = m.get("name") or ""
 			cid = m.get("tool_call_id") or ""
 			lines = body.count("\n") + 1 if body else 0
@@ -115,9 +144,12 @@ def model_view_entries(messages) -> list:
 			collapsed = lines > COLLAPSE_LINES or len(body) > COLLAPSE_CHARS
 			if collapsed:
 				label += f" · {lines} lines" if lines > COLLAPSE_LINES else f" · {len(body):,} chars"
-			entries.append({"role": "tool", "label": label, "body": body, "collapsed": collapsed})
+			entries.append({
+				"role": "tool", "label": label, "body": body, "collapsed": collapsed, "json": pretty is not None})
 		else:
-			entries.append({"role": role or "message", "label": role or "message", "body": body, "collapsed": False})
+			entries.append({
+				"role": role or "message", "label": role or "message", "body": body,
+				"collapsed": False, "json": False})
 	return entries
 
 
