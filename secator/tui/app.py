@@ -221,8 +221,9 @@ class TUIApp(App):
 	#prompt-input .text-area--cursor { background: #e6ecf5; color: #11141b; text-style: none; }
 	#input-placeholder { layer: hint; width: 1fr; height: 1; padding: 0 1 0 0; }
 	/* the keys that matter right now: while the agent works, or while it waits for a message.
-	   On the input's layer, so it stacks under the input instead of covering what is typed. */
-	#key-hints { layer: field; height: 1; color: #5b6070; text-wrap: nowrap; text-overflow: ellipsis; }
+	   Overlaid on the input row like the placeholder, but while the input is focused and empty:
+	   two columns in, so the cursor stays visible, and hidden as soon as something is typed. */
+	#key-hints { layer: hint; height: 1; padding: 0 0 0 2; color: #5b6070; text-wrap: nowrap; text-overflow: ellipsis; }
 	/* meta bar under the input: dangerous + mode on the left, context % on the right.
 	   a top rule separates it from the input/choice box above (the "bottom delimiter"); the
 	   bar is the very next row under it, with the same 1-column gutter as the prompt. */
@@ -1419,6 +1420,7 @@ class TUIApp(App):
 		try:
 			ta = self.query_one("#prompt-input", PromptInput)
 			self.query_one("#input-placeholder").display = (not ta.text) and (not ta.has_focus)
+			self.query_one("#key-hints").display = (not ta.text) and ta.has_focus
 		except Exception:  # noqa: BLE001
 			pass
 

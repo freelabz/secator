@@ -36,9 +36,8 @@ async def _layout_body(width, text=""):
 		meta_y, meta_h = rows["#meta-bar"]
 		assert box_y == status_y + 1                      # top rule right under the status line
 		assert (prompt_y, prompt_h) == (box_y + 1, lines)  # prompt line(s) right under the top rule
-		assert box_h == 1 + lines + 1                     # rule + prompt + key hints, no padding rows
-		assert app.query_one("#key-hints").region.y == prompt_y + lines  # the hints right under the prompt
-		assert meta_y == box_y + box_h                    # bottom rule right under the hints
+		assert box_h == 1 + lines                         # rule + prompt, no padding rows
+		assert meta_y == box_y + box_h                    # bottom rule right under the prompt
 		assert meta_h == 2                                # bottom rule + the bar, no blank row
 		assert meta_y + meta_h == app.size.height         # the bar is the last row
 		# both rules span the full width
@@ -73,7 +72,7 @@ async def _resize_body():
 		await pilot.pause(0.1)
 		box = app.query_one("#input-box").region
 		meta = app.query_one("#meta-bar").region
-		assert box.height == 3 and meta.y == box.bottom and meta.height == 2   # rule + prompt + key hints
+		assert box.height == 2 and meta.y == box.bottom and meta.height == 2
 		assert meta.width == 80 and meta.y + meta.height == 24
 
 
