@@ -640,8 +640,8 @@ is logged at debug level (`SECATOR_DEBUG=hooks.celery_events`) and never fails t
 | `addons.ai.oauth2_client_id` | `string` | `''` | OAuth2 client id (sent with HTTP Basic auth, form-encoded per RFC 6749) |
 | `addons.ai.oauth2_client_secret` | `string` | `''` | OAuth2 client secret |
 | `addons.ai.oauth2_scope` | `string` | `''` | Optional OAuth2 scope |
-| `addons.ai.default_model` | `string` | `claude-sonnet-4-6` | Default AI model |
-| `addons.ai.intent_model` | `string` | `claude-haiku-4-5` | Lightweight intent-detection model |
+| `addons.ai.default_model` | `string` | `''` | Default AI model. Empty until set: `secator ai --setup` picks it (an interactive `secator ai` run starts the setup when it is empty) |
+| `addons.ai.intent_model` | `string` | `''` | Lightweight intent-detection model (empty: the default model) |
 | `addons.ai.temperature` | `float` | `0.7` | Sampling temperature |
 | `addons.ai.max_tokens_total` | `int` | `100000` | Max tokens per session |
 | `addons.ai.user_response_timeout` | `int` | `600` | User interaction timeout (s) |
@@ -655,7 +655,7 @@ is logged at debug level (`SECATOR_DEBUG=hooks.celery_events`) and never fails t
 **Custom provider / OpenAI-compatible gateway.** Any OpenAI-compatible endpoint (a
 gateway/router, a self-hosted server, etc.) works by setting `addons.ai.api_base` +
 `addons.ai.api_key` and using an `openai/<model-id>` model name — LiteLLM then routes
-the OpenAI wire format to your base. `secator x ai setup` automates this: first **pick a
+the OpenAI wire format to your base. `secator ai --setup` automates this: first **pick a
 provider** — any LiteLLM provider (on its default base), a **named gateway** from the
 registry, or a **custom base** (enter a URL). A known provider lists just its models; a
 gateway/custom base lists the endpoint's live models from `GET <api_base>/models` (falling

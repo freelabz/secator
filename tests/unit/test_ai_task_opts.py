@@ -63,6 +63,13 @@ OPTS = [
 	('subagent', {**FLAG, 'internal': True}, 'Mark as subagent (suppresses interactive prompts and progress display)'),
 	('max_workers', {'type': int, 'default': 3, 'internal': True}, 'Max concurrent tasks for batch execution'),
 	('resume', FLAG, 'Resume a previous AI session'),
+	('setup', FLAG, 'Run the interactive AI setup wizard (provider, key, model), then exit'),
+	('test', FLAG, 'Check that the configured model replies, then exit (non-zero on failure)'),
+	('modes', {'type': str, 'default': '', 'is_flag': False, 'flag_value': 'all'},
+	 'List the AI modes, or show one with its tools, then exit'),
+	('providers', FLAG, 'List the AI providers, then exit'),
+	('models', {'type': str, 'default': '', 'is_flag': False, 'flag_value': 'all'},
+	 'List the models of the configured provider, or of the one given, then exit'),
 	('show_map', FLAG,
 	 'Print the placeholder -> real value map and exit (shows real values; never saved to a report)'),
 	('context_warnings', {'is_flag': True, 'default': True}, 'Show context window usage warnings at 50%/75%'),
@@ -124,8 +131,8 @@ def wire(task):
 
 class TestOptions:
 
-	def test_the_29_options_in_order(self):
-		assert list(ai.opts) == [name for name, _, _ in OPTS] and len(OPTS) == 29
+	def test_the_34_options_in_order(self):
+		assert list(ai.opts) == [name for name, _, _ in OPTS] and len(OPTS) == 34
 
 	@pytest.mark.parametrize('name, definition, text', OPTS, ids=[name for name, _, _ in OPTS])
 	def test_option(self, name, definition, text):
@@ -137,10 +144,6 @@ class TestOptions:
 	def test_configured_key_is_never_an_option_default(self):
 		with mock.patch.dict(CONFIG.addons.ai, {'api_key': 'CONFIGURED'}):
 			assert ai.opts['api_key']['default'] == ''
-
-	@pytest.mark.parametrize('inputs, local', [('setup', True), (['setup'], True), (['example.com'], False), ([], False)])
-	def test_setup_never_leaves_the_machine(self, inputs, local):
-		assert ai.requires_local_execution(inputs, {}) is local
 
 	def test_task_is_never_redelivered(self):
 		assert ai.max_retries == 0
@@ -292,6 +295,9 @@ class TestWire:
 		assert run.permission_engine.targets == ['example.com'] and run.permission_engine.workspace == str(tmp_path)
 		assert run.results == [] and run.aborted() is False
 
+	def test_no_intent_model_is_the_model(self, make_task):
+		assert wire(make_task(model='some-model', intent_model='')).intent_model == 'some-model'
+
 	@pytest.mark.parametrize('opts, expected', [
 		({'max_iterations': 0}, ('limit', CEILING)),
 		({'async_tasks': True}, ('sync', False)),
@@ -336,11 +342,13 @@ class TestYielder:
 			items = list(make_task(prompt='hi').yielder())
 		assert notices(items) == [('Error', 'Missing ai addon: please run "secator install addons ai".')]
 
-	def test_setup_runs_the_wizard_and_nothing_else(self, make_task, monkeypatch):
-		wizard = mock.Mock()
-		monkeypatch.setattr(task_module, 'setup_ai', wizard)
-		assert list(make_task(inputs=['setup']).yielder()) == []
-		wizard.assert_called_once_with()
+	@pytest.mark.parametrize('flag, value', [
+		('setup', True), ('test', True), ('modes', 'all'), ('providers', True), ('models', 'anthropic')])
+	def test_terminal_flags_never_start_a_run(self, make_task, flag, value):
+		# The CLI runs them before any runner: a runner given one (e.g. on a worker) refuses it.
+		items = list(make_task(prompt='hi', **{flag: value}).yielder())
+		assert notices(items) == [('Error', (
+			'--setup, --test, --modes, --providers, --models run in a terminal: use `secator ai --<flag>`.'))]
 
 	def test_credentials_that_cannot_be_used(self, make_task):
 		config = {'api_key': 'CONFIGURED', 'custom_disallow_config_token': True}
@@ -351,7 +359,7 @@ class TestYielder:
 	def test_no_model(self, make_task):
 		items = list(make_task(prompt='hi', model='').yielder())
 		assert notices(items) == [
-			('Error', 'No AI model configured. Run `secator ai setup` or set `addons.ai.default_model`.')]
+			('Error', 'No AI model configured. Run `secator ai --setup` or set `addons.ai.default_model`.')]
 
 	def test_mode_name_given_as_the_model(self, make_task):
 		config = {'api_key': 'CONFIGURED', 'custom_disallow_config_token': True}
