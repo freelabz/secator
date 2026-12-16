@@ -394,6 +394,21 @@ def test_the_key_hints_follow_what_the_agent_does():
 	_run(_hints_body())
 
 
+async def _hints_below_input_body():
+	app = _app()
+	async with app.run_test(size=(120, 30)) as pilot:
+		inp = app.query_one("#prompt-input", PromptInput)
+		inp.focus()
+		await pilot.press("h", "i")
+		hints = app.query_one("#key-hints").region
+		assert inp.text == "hi"
+		assert hints.y > inp.region.y and not hints.overlaps(inp.region)
+
+
+def test_the_key_hints_sit_under_the_input_not_over_it():
+	_run(_hints_below_input_body())
+
+
 async def _compact_body():
 	app = _app()
 	async with app.run_test(size=(100, 30)) as pilot:

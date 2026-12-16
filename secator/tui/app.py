@@ -220,8 +220,9 @@ class TUIApp(App):
 	   and render a near-black block (what made the cursor look black). */
 	#prompt-input .text-area--cursor { background: #e6ecf5; color: #11141b; text-style: none; }
 	#input-placeholder { layer: hint; width: 1fr; height: 1; padding: 0 1 0 0; }
-	/* the keys that matter right now: while the agent works, or while it waits for a message */
-	#key-hints { height: 1; color: #5b6070; text-wrap: nowrap; text-overflow: ellipsis; }
+	/* the keys that matter right now: while the agent works, or while it waits for a message.
+	   On the input's layer, so it stacks under the input instead of covering what is typed. */
+	#key-hints { layer: field; height: 1; color: #5b6070; text-wrap: nowrap; text-overflow: ellipsis; }
 	/* meta bar under the input: dangerous + mode on the left, context % on the right.
 	   a top rule separates it from the input/choice box above (the "bottom delimiter"); the
 	   bar is the very next row under it, with the same 1-column gutter as the prompt. */
