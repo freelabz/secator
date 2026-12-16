@@ -135,7 +135,7 @@ def test_scope_sent_when_set(oauth2):
 def test_token_only_for_configured_base_without_key(oauth2, api_base, api_key):
 	_call(api_base=api_base, api_key=api_key)
 	oauth2.post.assert_not_called()
-	assert 'api_key' not in oauth2.completion.call_args.kwargs
+	assert oauth2.completion.call_args.kwargs.get('api_key') == api_key  # no token: the caller's key, if any
 
 
 def test_http_token_endpoint_rejected(oauth2):
