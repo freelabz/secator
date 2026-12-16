@@ -70,6 +70,9 @@ def test_tui_status_line_keeps_one_short_verb_per_turn(monkeypatch):
 		def tui_set_status(self, text):
 			shown.append(text)
 
+		def tui_set_meta(self, **meta):
+			pass
+
 		def tui_ask_user(self, *args, **kwargs):
 			return {"answer": "go"}
 
@@ -248,6 +251,9 @@ def test_permission_prompt_keeps_the_turn_verb(monkeypatch):
 
 	class App:
 		def tui_set_status(self, text):
+			pass
+
+		def tui_set_meta(self, **meta):
 			pass
 
 		def tui_ask_user(self, *args, **kwargs):

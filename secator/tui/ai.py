@@ -279,12 +279,12 @@ class AITUI(TUIApp):
 		if not on:
 			await self._append_note(Text(f"◉ {MODEL_VIEW_OFF}", style="#6b7187"))
 
-	def _show_prompt(self, question, pending, multiple=False, command="", solo=False) -> None:
+	def _show_prompt(self, question, pending, multiple=False, command="", solo=False, ask_type="") -> None:
 		# A choice list or an approval needs the conversation's context (the reply explaining
 		# it renders there): leave the model view so the question isn't answered blind.
 		if self._model_view_on and (pending[3] == "permission" or pending[2]):
 			self.call_later(self._set_model_view, False)
-		super()._show_prompt(question, pending, multiple, command, solo)
+		super()._show_prompt(question, pending, multiple, command, solo, ask_type)
 
 	def _meta_extra(self) -> str:
 		return "[b #c2a0ff]◉ model view[/] [#5b6070](/model-view)[/]" if self._model_view_on else ""
@@ -484,6 +484,7 @@ class AITUI(TUIApp):
 					self._add_subagent_usage(ed)
 				else:   # the usage view reports the main conversation's latest call
 					self._last_call = {k: ed.get(k) or 0 for k in ("prompt_tokens", "cached_tokens", "cache_write_tokens")}
+					self._drop_partial()   # the reply as it was written gives way to the full one
 				await self._append(SelectableStatic(markdown_text(content), classes="ai"))
 				return
 			# A subagent's handback carries its own session id: mark that row "Ran" (parallel

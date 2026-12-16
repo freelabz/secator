@@ -424,15 +424,19 @@ class Agent:
 
 	def model(self):
 		ctx = self.ctx
+		if self.frontend.interrupted(clear=True):  # also after a fallback or an overflow, which call again directly
+			yield Info(message=STOPPED_BY_USER)
+			return State.SETTLE
 		model = ctx.active_model
 		messages = self._with_jobs(ctx.history.to_messages(ctx.window))
 		by_role = ctx.history.count_tokens_by_role(model)
 		status = format_llm_status(
 			by_role["total"], get_context_window(model), by_role, model=model, fallback=bool(ctx.model_override))
 		with self.frontend.status(status, "Thinking"):
+			stream = self.frontend.partial if self.frontend.streams and CONFIG.addons.ai.stream else None
 			reply = call_llm(
 				messages, model, ctx.temperature, ctx.api_base, ctx.api_key, tools=ctx.schemas, wait=self.pause,
-				notify=self.frontend.say)
+				notify=self.frontend.say, on_text=stream)
 		self.account(reply.usage)
 		return (yield from self.replies[reply.stop](reply))
 

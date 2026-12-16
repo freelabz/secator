@@ -136,6 +136,27 @@ def message_text(item, d: dict, show_source: bool = True) -> Text:
 	return text
 
 
+# severity of a finding -> (rank in the findings panel, the color secator's console shows it in)
+SEVERITIES = {
+	"critical": (0, "bold red"), "high": (1, "red"), "medium": (2, "yellow"), "low": (3, "green"),
+	"info": (4, "magenta"), "unknown": (5, "dim magenta"),
+}
+
+
+def severity_rank(severity: str) -> int:
+	"""Where a finding of this severity sorts: worst first, findings without one (ports, URLs) last."""
+	return SEVERITIES.get(severity, (len(SEVERITIES), ""))[0]
+
+
+def severity_strip(counts) -> Text:
+	"""``● 2 critical  ● 5 high …``: the findings by severity, worst first; empty when none has one."""
+	strip = Text()
+	for severity, (_, color) in SEVERITIES.items():
+		if counts.get(severity):
+			strip.append("  " if strip else "").append("● ", style=color).append(f"{counts[severity]} {severity}", style=color)
+	return strip
+
+
 def finding_markup(d: dict) -> str:
 	"""Compact fallback markup when an OutputType can't be rehydrated/rendered."""
 	t = d.get("_type", "")

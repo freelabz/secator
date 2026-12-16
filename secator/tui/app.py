@@ -15,6 +15,7 @@ import asyncio
 import json
 import threading
 import time
+from collections import Counter
 
 from rich.markup import escape
 from rich.text import Text
@@ -27,7 +28,7 @@ from textual.widgets.option_list import Option
 
 from secator.ai.interactivity import DISMISS_ANSWER
 from secator.tui.palette import LightPalette, light_terminal
-from secator.tui.render import finding_text, message_text, user_markdown
+from secator.tui.render import finding_text, message_text, severity_rank, severity_strip, user_markdown
 from secator.tui.widgets import (
 	BackBar, BlockPanel, ChoicePrompt, ContextMeter, ConversationScroll, Grip, LevelLine, MetaBar, PermissionPrompt,
 	PromptInput, RunnerPanel, RunningStrip, SelectableStatic, StatusLine, SlashCommand, slash_command_help, slash_help)
@@ -39,6 +40,20 @@ def _level_line(item, d, own):
 	tb, tb_title = (str(d.get("traceback") or ""), str(d.get("traceback_title") or "")) if t == "error" else ("", "")
 	return LevelLine(message_text(item, d, show_source=not own), tb, tb_title,
 	                 classes=("err" if t == "error" else "ai") if own else "out-line")
+
+
+def turn_rule(seconds, cost) -> Text:
+	"""``14:02 · 1m12s · $0.04``: when a turn ended, how long it took and what it cost."""
+	minutes, secs = divmod(max(0, int(seconds)), 60)
+	parts = [time.strftime("%H:%M"), f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"]
+	if cost > 0:
+		parts.append(f"${cost:.3f}" if cost < 0.01 else f"${cost:.2f}")
+	return Text(" · ".join(parts))
+
+
+FINDINGS_CAP = 5000   # rows of the findings panel
+FINDINGS_LATE = 60    # seconds back each refresh reads again, for a finding stored after a newer one
+FINDINGS_REDRAW = 0.3   # seconds a burst of findings has to arrive before the list is redrawn
 
 
 def _plain(widget):
@@ -81,14 +96,17 @@ class TUIApp(App):
 	.handback-title { margin: 0 0 1 0; }
 	.handback-usage { color: #6b7187; margin: 1 0 0 0; }
 	.ai { color: #cdd6e4; }
-	.user { color: #7fd1e0; margin: 1 0; }
+	/* the user's messages carry an accent bar, so the turns of a long session are easy to find */
+	.user { color: #7fd1e0; margin: 1 0; border-left: thick #7fd1e0; padding: 0 0 0 1; }
+	/* the end of a turn: a rule with its time, duration and cost */
+	.turn-rule { color: #5b6070; border-top: solid #2b3245; margin: 1 0 0 0; text-align: right; height: 2; }
 	.err { color: #ff6b6b; }
 	.action { margin: 1 0; }
 	.note { margin: 1 0; }
 
 	/* Claude-like runner entry: dim one-line header, arrow right after the text */
 	.runner-panel { margin: 1 0; height: auto; }
-	.runner-head { height: 1; width: auto; }
+	.runner-head { height: 1; width: auto; }   /* its text is padded to the card width: the count and duration sit at the right end */
 	.runner-head:hover { text-style: bold; }
 	/* expanded content: a left rule (indent), not a box — stays integrated.
 	   a little vertical breathing room above/below so it reads as relaxed, not cramped. */
@@ -135,7 +153,7 @@ class TUIApp(App):
 	#findings-grip { width: 1; height: 1fr; background: #2b3245; color: #6b7187; }
 	#findings-grip:hover { background: #3d6fb4; }
 	#findings-body { width: 1fr; padding: 0 1; }
-	#findings-title { height: 1; color: #c2a0ff; margin: 0 0 1 0; }
+	#findings-title { height: auto; color: #c2a0ff; margin: 0 0 1 0; }
 	#findings-list { height: 1fr; background: transparent; border: none; padding: 0; }
 	#findings-list > .option-list--option-highlighted { background: #171a24; }
 
@@ -167,6 +185,9 @@ class TUIApp(App):
 	}
 	/* the top rule lights up in the accent colour while the prompt has focus */
 	#choice-host:focus-within { border-top: solid #7fd1e0; }
+	/* guardrails bypassed: the input and choice boxes are framed in red, whatever has the focus */
+	#input-box.dangerous, #choice-host.dangerous, #choice-host.dangerous:focus-within { border-top: heavy #ff6b6b; }
+	#input-box.dangerous #input-caret { color: #ff6b6b; }
 	.choice-box { height: auto; }
 	.choice-foot { height: auto; }
 	.choice-hint { color: #6b7187; width: 1fr; }
@@ -177,6 +198,9 @@ class TUIApp(App):
 	.choice-dismiss:hover { color: #cdd6e4; text-style: bold; }
 	/* the command/target a permission ask is about, shown above the Approve/Deny list */
 	.perm-cmd { color: #7b8296; margin: 0 0 1 0; height: auto; }
+	/* an approval is the one moment the user must act: an amber card, not one more question */
+	.perm-card { border: round #e0b050; padding: 0 1; margin: 0 0 1 0; }
+	.perm-tag { height: 1; margin: 0 0 1 0; }
 	#input-caret { width: 3; height: 1; color: #7fd1e0; text-style: bold; content-align: center top; }
 	/* layered field: the input and the placeholder occupy the same space; placeholder on top */
 	#input-field { width: 1fr; height: auto; layers: field hint; }
@@ -309,6 +333,11 @@ class TUIApp(App):
 		self._findings_src = None   # (workspace_id, context, session_id) for lazy querying
 		self._findings_loading = False
 		self._findings_seen: set = set()   # finding _uuids already shown (incremental refresh)
+		self._findings_rows: list = []     # (severity rank, arrival, text) of the findings panel, sorted
+		self._findings_severities = Counter()   # findings in the panel by severity
+		self._findings_since = None        # newest _timestamp read from the store; None before the first load
+		self._findings_total = 0           # findings the store counted at the first load
+		self._findings_redraw = False      # a redraw of the findings list is queued
 		self._line_buffers: dict = {}      # source -> {cmd, lines} buffered until its card renders
 		self._pending_output: dict = {}    # (source, rid) -> {cmd, lines} not yet flushed to the display
 		self._output_lock = threading.Lock()
@@ -343,7 +372,10 @@ class TUIApp(App):
 		self._sent: list[str] = []   # messages the user sent, recalled with up / down in the input
 		self._recall_at = None       # index in _sent being shown, None when not recalling
 		self._draft = ""             # the input as it was before recalling
-		self._find = ("", None)      # last /find text and the widget it matched
+		self._find = ("", None)      # last /find text and the (widget, line) it went to
+		self._partial = None         # the model's reply while it is written (see tui_partial)
+		self._turn_started = time.monotonic() if self._initial_prompt else None   # when the running turn began
+		self._cost = self._turn_cost = 0.0   # the run's cost so far, and when the running turn began
 		from secator.config import CONFIG
 		self._bell = CONFIG.addons.ai.tui_bell
 		if light_terminal(CONFIG.addons.ai.tui_theme):
@@ -906,17 +938,54 @@ class TUIApp(App):
 			pass
 
 	def _set_findings_title(self, total, note: str = "") -> None:
-		label = "Findings" if total is None else f"Findings ({total})"
+		label = Text("Findings" if total is None else f"Findings ({total})")
 		if note:
-			label += f"  [dim]{escape(note)}[/]"
-		self.query_one("#findings-title", Static).update(Text.from_markup(label))
+			label.append(f"  {note}", style="dim")
+		strip = severity_strip(self._findings_severities)
+		if strip:
+			label.append("\n").append_text(strip)
+		self.query_one("#findings-title", Static).update(label)
 
-	def _add_finding_options(self, options) -> None:
-		self.query_one("#findings-list", OptionList).add_options(options)
+	def _add_finding_rows(self, rows, total=None) -> None:
+		"""Add (doc, text) rows not shown yet to the findings panel: the list stays sorted, worst severity first."""
+		added = False
+		for d, text in rows:
+			uid = d.get("_uuid")
+			if uid and uid in self._findings_seen:
+				continue
+			if uid:
+				self._findings_seen.add(uid)
+			if len(self._findings_rows) >= FINDINGS_CAP:
+				continue
+			severity = str(d.get("severity") or "").lower()
+			self._findings_severities[severity] += 1
+			self._findings_rows.append((severity_rank(severity), len(self._findings_rows), text))
+			added = True
+		self._findings_total = max(total or 0, self._findings_total)
+		if not self._findings_redraw:   # a burst of findings redraws the list once
+			self._findings_redraw = True
+			self.set_timer(FINDINGS_REDRAW if added else 0, self._redraw_findings)
+
+	def _redraw_findings(self) -> None:
+		self._findings_redraw = False
+		self._findings_rows.sort(key=lambda row: row[:2])
+		try:
+			found = self.query_one("#findings-list", OptionList)
+		except Exception:  # noqa: BLE001 - the app is shutting down
+			return
+		if found.option_count != len(self._findings_rows):
+			highlighted = found.highlighted
+			found.clear_options()
+			found.add_options([Option(text) for _, _, text in self._findings_rows])
+			found.highlighted = highlighted
+		count = len(self._findings_rows)
+		note = f"showing first {count}" if count >= FINDINGS_CAP else ""
+		self._set_findings_title(max(self._findings_total, count), note=note)
 
 	def _load_findings(self) -> None:
-		# runs off the UI thread: build a workspace-scoped engine and stream findings
-		# for this session in batches (never materializes all N at once).
+		# runs off the UI thread: read the findings of this session the panel does not have yet, in batches.
+		# Only the first load reads them all: each refresh then reads what was stored since the newest one
+		# shown (a window back, for a finding stored late), and the findings the run shows arrive live.
 		wsid, context, sid = self._findings_src
 		try:
 			from secator.query import QueryEngine
@@ -926,24 +995,22 @@ class TUIApp(App):
 			# error, stat and other execution types aren't findings and never match)
 			types = [c.get_name() for c in FINDING_TYPES if c.get_name() != "ai"]
 			query = {"_context.session_id": sid, "_type": {"$in": types}}
-			total = engine.count(query)
-			self.call_from_thread(self._set_findings_title, total)
-			n = len(self._findings_seen)
+			since, total = self._findings_since, None
+			if since is None:
+				total = engine.count(query)
+			else:
+				query["_timestamp"] = {"$gt": since - FINDINGS_LATE}
 			for batch in engine.iterate(query, batch_size=200):
-				opts = []
-				for d in batch:
-					uid = d.get("_uuid")
-					if uid is not None and uid in self._findings_seen:
-						continue   # incremental: only add findings we haven't shown yet
-					if uid is not None:
-						self._findings_seen.add(uid)
-					opts.append(Option(finding_text(None, d)))
-					n += 1
-				if opts:
-					self.call_from_thread(self._add_finding_options, opts)
-				if n >= 5000:   # safety cap on mounted rows
-					self.call_from_thread(self._set_findings_title, total, note=f"showing first {n}")
-					break
+				fresh = [d for d in batch if not d.get("_uuid") or d["_uuid"] not in self._findings_seen]
+				stamps = [d.get("_timestamp") for d in batch if isinstance(d.get("_timestamp"), (int, float))]
+				if stamps:
+					self._findings_since = max(stamps + ([self._findings_since] if self._findings_since else []))
+				if fresh:
+					self.call_from_thread(self._add_finding_rows, [(d, finding_text(None, d)) for d in fresh], total)
+			if self._findings_since is None:
+				self._findings_since = 0.0   # nothing stored yet: the next refresh reads only what comes
+			if total is not None:
+				self.call_from_thread(self._add_finding_rows, [], total)
 		except Exception as e:  # noqa: BLE001
 			self.call_from_thread(self._set_findings_title, None, note=f"error: {e}")
 		finally:
@@ -1017,7 +1084,8 @@ class TUIApp(App):
 		pct = max(0, min(999, int(round(pct))))
 		# color-code fullness: dim under half, amber past half, red when nearly full
 		color = "#6b7187" if pct < 50 else ("#d7a93b" if pct < 85 else "#ff6b6b")
-		return f"[{color}]{pct}% context[/]"
+		filled = min(5, (pct + 10) // 20)   # a five-cell gauge, one cell per 20%
+		return f"[{color}]{'▰' * filled}[/][#3a4150]{'▱' * (5 - filled)}[/] [{color}]{pct}% context[/]"
 
 	@staticmethod
 	def _model_text(model, max_len=32) -> str:
@@ -1080,18 +1148,23 @@ class TUIApp(App):
 		left.update(left_text)
 		right.update(right_text)
 		right.tooltip = Text(m["model"]) if m.get("model") else None
+		for box in ("#input-box", "#choice-host"):   # a session that bypasses its guardrails is framed in red
+			self.query_one(box).set_class(bool(m.get("dangerous")), "dangerous")
 
 	def _meta_extra(self) -> str:
 		"""Extra markup appended to the main meta bar (frontend-specific indicators)."""
 		return ""
 
 	def tui_set_meta(self, dangerous=None, mode=None, mode_is_auto=None, ctx_pct=None,
-	                 is_subagent=False, sid=None, model=None, workspace=None) -> None:
-		"""Thread-safe: the runner reports its live guardrail/mode/context/model/workspace state."""
+	                 is_subagent=False, sid=None, model=None, workspace=None, cost=None) -> None:
+		"""Thread-safe: the runner reports its live guardrail/mode/context/model/workspace state, and its cost."""
 		self.call_from_thread(
-			self._set_meta, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model, workspace)
+			self._set_meta, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model, workspace, cost)
 
-	def _set_meta(self, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model=None, workspace=None) -> None:
+	def _set_meta(self, dangerous, mode, mode_is_auto, ctx_pct, is_subagent, sid, model=None, workspace=None,
+	              cost=None) -> None:
+		if cost is not None:
+			self._cost = float(cost or 0)
 		if is_subagent and sid:
 			sm = self._subagent_meta.setdefault(sid, {})
 			if mode is not None:
@@ -1243,6 +1316,8 @@ class TUIApp(App):
 		# query panel gets it directly; in a parallel batch it's buffered by _source until
 		# that task's card renders (otherwise it would cross-wire to a stale _current).
 		renderable = finding_text(item, d)
+		if self._findings_since is not None:   # the panel was loaded: it gets the finding now, not at its next read
+			self._add_finding_rows([(d, renderable)])
 		src = d.get("_source") or ""
 		container = self._container_for(d)
 		if container is not None:
@@ -1431,23 +1506,37 @@ class TUIApp(App):
 		if not query:
 			await self._append_note(Text.from_markup("[#6b7187]usage: /find <text>[/]"))
 			return
-		needle = query.casefold()
-		hits = [w for w in self._active_view().query(Static) if needle in _plain(w).casefold()]
+		needle, view = query.casefold(), self._active_view()
+		for panel in view.query(RunnerPanel):   # what a folded card holds is searched too
+			if panel._raw_static is not None and needle in panel._raw_text.plain.casefold():
+				panel._raw_static.update(panel._raw_text)   # hidden raw output is repainted only on reveal
+			if any(needle in _plain(w).casefold() for w in panel.pending_widgets()):
+				mounting = panel.flush_pending()
+				if mounting is not None:
+					await mounting
+		hits = [(w, i) for w in view.query(Static) for i, line in enumerate(_plain(w).splitlines())
+		        if needle in line.casefold()]
 		if not hits:
 			self._find = (query, None)
 			self.notify(f"No match for {query!r}", timeout=3)
 			return
 		hits.reverse()   # latest first
 		at = (hits.index(last) + 1) % len(hits) if last in hits else 0
-		hit = hits[at]
+		hit, line = hits[at]
 		if last is not None:
-			last.remove_class("find-hit")
+			last[0].remove_class("find-hit")
 		hit.add_class("find-hit")
-		self._find = (query, hit)
-		for node in hit.ancestors:   # unfold the cards around it
+		self._find = (query, (hit, line))
+		for node in hit.ancestors:   # unfold the cards around it, and the raw output it is in
 			if getattr(node, "_collapsed", False) and hasattr(node, "toggle"):
 				node.toggle()
-		self.call_after_refresh(hit.scroll_visible, animate=False, top=True)
+			if isinstance(node, RunnerPanel) and node._raw_collapsed and hit is node._raw_static:
+				node.toggle_raw()
+
+		def scroll():
+			view.scroll_to_widget(hit, top=True, animate=False)
+			view.scroll_relative(y=line, animate=False)
+		self.call_after_refresh(scroll)
 		self.notify(f"{query!r}: match {at + 1} of {len(hits)}", timeout=3)
 
 	async def _handle_name_command(self, text: str) -> None:
@@ -1498,11 +1587,11 @@ class TUIApp(App):
 		self._restore_input()
 		self._resolve_pending(value)
 
-	def _show_permission(self, question, command) -> None:
+	def _show_permission(self, question, command, ask_type="") -> None:
 		"""Replace the input row with an Approve/Deny box (same slot as the choice box)."""
 		host = self.query_one("#choice-host", Vertical)
 		host.remove_children()
-		self._active_permission = PermissionPrompt(question, self._resolve_permission, command=command)
+		self._active_permission = PermissionPrompt(question, self._resolve_permission, command=command, kind=ask_type)
 		host.mount(self._active_permission)
 		self.query_one("#input-box").display = False
 		host.display = True
@@ -1588,11 +1677,11 @@ class TUIApp(App):
 		for m in messages:
 			if isinstance(m, dict) and m.get("role") == "tool" and m.get("tool_call_id"):
 				results[m["tool_call_id"]] = m.get("content")
-		convo = self._convo()
+		convo, widgets = self._convo(), []   # mounted in one go: one layout pass for the whole session
 		events = sorted(events, key=lambda e: e.get("at") or 0)
 		for i, m in enumerate([*messages, None]):
 			while events and (m is None or (events[0].get("at") or 0) <= i):
-				await convo.mount(_level_line(events[0], events.pop(0), own=True))
+				widgets.append(_level_line(events[0], events.pop(0), own=True))
 			if not isinstance(m, dict):
 				continue
 			role, content = m.get("role"), (m.get("content") or "")
@@ -1602,15 +1691,15 @@ class TUIApp(App):
 				if kind == "internal":
 					continue
 				if kind == "summary":
-					await convo.mount(Static(Text.from_markup(
+					widgets.append(Static(Text.from_markup(
 						"[dim]↻ earlier conversation summarized[/]"), classes="note"))
 					continue
 				if text.strip():
 					self._sent.append(show(text.strip()))   # recalled with up, like the messages sent now
-					await convo.mount(SelectableStatic(user_markdown(show(text.strip())), classes="user"))
+					widgets.append(SelectableStatic(user_markdown(show(text.strip())), classes="user"))
 			elif role == "assistant":
 				if content:
-					await convo.mount(SelectableStatic(markdown_text(show(content)), classes="ai"))
+					widgets.append(SelectableStatic(markdown_text(show(content)), classes="ai"))
 				for tc in (m.get("tool_calls") or []):
 					fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
 					name = fn.get("name") or "tool"
@@ -1625,14 +1714,16 @@ class TUIApp(App):
 					if name == "stop" and isinstance(args, dict) and not _rejected(result):
 						reason = str(args.get("reason") or "").strip()
 						if reason:
-							await convo.mount(SelectableStatic(markdown_text(show(reason)), classes="ai"))
+							widgets.append(SelectableStatic(markdown_text(show(reason)), classes="ai"))
 						continue
 					if decrypt and isinstance(args, dict):
 						try:
 							args = json.loads(show(json.dumps(args)))
 						except ValueError:
 							pass
-					await convo.mount(ToolCallPanel(str(name), args, result, decrypt=show))
+					widgets.append(ToolCallPanel(str(name), args, result, decrypt=show))
+		if widgets:
+			await convo.mount_all(widgets)
 		convo.scroll_end(animate=False)
 
 	def on_key(self, event) -> None:
@@ -1664,6 +1755,25 @@ class TUIApp(App):
 		return (self._pending_ask is None and self._status_spinning and not self._awaiting_first_prompt
 		        and not self._interrupt.is_set())
 
+	def tui_partial(self, text: str) -> None:
+		"""Called by the runner while the model writes its reply: show it so far (plain text, the full
+		reply replaces it as Markdown). Empty: drop it (a retried call starts over)."""
+		self.call_from_thread(self._show_partial, text)
+
+	async def _show_partial(self, text: str) -> None:
+		if not text:
+			self._drop_partial()
+		elif self._partial is None:
+			self._partial = Static(Text(text), classes="ai partial")
+			await self._convo().mount(self._partial)
+		else:
+			self._partial.update(Text(text))
+
+	def _drop_partial(self) -> None:
+		if self._partial is not None:
+			self._partial.remove()
+			self._partial = None
+
 	def tui_interrupted(self, clear: bool = False) -> bool:
 		"""Called by the runner: whether the user asked to stop the turn; ``clear`` takes the request."""
 		stopped = self._interrupt.is_set()
@@ -1678,6 +1788,8 @@ class TUIApp(App):
 			return
 		ev, holder, choices, ptype = pend
 		holder["value"] = value
+		if ptype != "permission":   # an answer starts a turn; an approval goes on with the one running
+			self._turn_started, self._turn_cost = time.monotonic(), self._cost
 		self._pending_ask = None
 		self._active_choice = None
 		self._set_status("", False)
@@ -1720,18 +1832,22 @@ class TUIApp(App):
 		holder: dict = {}
 		self.call_from_thread(
 			self._show_prompt, question, (ev, holder, list(choices or []), prompt_type), bool(multiple),
-			command or "", bool(context.get("solo", False)))
+			command or "", bool(context.get("solo", False)), str(context.get("ask_type") or ""))
 		while not ev.wait(None if poll is None else 1):
 			poll()
 		return {"answer": holder.get("value")}
 
-	def _show_prompt(self, question, pending, multiple=False, command="", solo=False) -> None:
+	def _show_prompt(self, question, pending, multiple=False, command="", solo=False, ask_type="") -> None:
 		self._pending_ask = pending
 		self._interrupt.clear()   # a stop asked for now has nothing left to stop
+		self._drop_partial()      # a reply that never came (a refusal, a failure) is not left half written
 		choices, ptype = pending[2], pending[3]
-		worked = time.monotonic() - self._status_since if self._status_spinning else 0
+		worked = time.monotonic() - self._turn_started if self._turn_started is not None else 0
 		if self._bell and not self._awaiting_first_prompt and (ptype == "permission" or worked >= self.BELL_AFTER):
 			self.bell()   # the user may be in another window: an approval, or a long turn that ended
+		if ptype != "permission" and self._turn_started is not None:
+			self._convo().mount(Static(turn_rule(worked, self._cost - self._turn_cost), classes="turn-rule"))
+			self._turn_started = None
 		self._set_status("", False)   # nothing is running while we wait for the user
 		# First ask after startup: if the user already typed a prompt while the runner was
 		# building, answer with it immediately instead of waiting (and stop holding prefill).
@@ -1744,7 +1860,7 @@ class TUIApp(App):
 		if ptype == "permission":
 			# Approve / Approve all / Deny — REPLACES the input box (same slot as the choice
 			# box), showing the command/target that needs approval so it isn't decided blind.
-			self._show_permission(question, command)
+			self._show_permission(question, command, ask_type)
 		elif choices:
 			# the choice box REPLACES the input row (same slot) until the user acts on it
 			self._show_choices(choices, multiple, solo=solo)

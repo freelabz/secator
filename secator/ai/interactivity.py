@@ -88,6 +88,7 @@ class Frontend:
 	local = False          # on the user's own machine: what the run writes there, the user can open
 	owns_display = False   # draws the items itself: the runner prints nothing
 	interruptible = False  # the user can stop a turn: every tool call runs where its wait can end
+	streams = False        # shows the model's reply as it is written (see ``partial``)
 	run = None
 	events = None          # the notices saved with the session; None leaves the saved ones as they are
 
@@ -131,6 +132,9 @@ class Frontend:
 	def interrupted(self, clear=False):
 		"""Whether the user asked to stop the turn; ``clear`` takes the request."""
 		return False
+
+	def partial(self, text):
+		"""The model's reply so far, while it is written; display only (the full reply comes as an item)."""
 
 	def adopt(self, doc):
 		"""Take the ``stopped`` item of a `stop` call as this front end's own prompt."""
@@ -238,10 +242,19 @@ class Cli(Frontend):
 
 class Tui(Frontend):
 	"""The full-screen terminal application: it draws the items, takes the input and holds the controls."""
-	interactive = local = owns_display = interruptible = True
+	interactive = local = owns_display = interruptible = streams = True
+	PARTIAL_EVERY = 0.05   # seconds between two repaints of a reply being written
 
 	def __init__(self):
 		self.events = []   # the notices the run showed, replayed with the conversation on resume
+		self._painted = 0.0
+
+	def partial(self, text):
+		now = time.monotonic()
+		if text and now - self._painted < self.PARTIAL_EVERY:   # the next chunk repaints it
+			return
+		self._painted = now
+		get_tui().tui_partial(text)
 
 	def on_session(self, run):
 		self.run = run
@@ -268,9 +281,11 @@ class Tui(Frontend):
 		yield from ()
 		if prompt.kind != "permission":  # an approval asked mid-turn keeps the turn's verb
 			self._verb = ""  # a new turn, a new verb
+			if self.run is not None:   # for the turn's cost
+				get_tui().tui_set_meta(cost=self.run.context.get("ai_cost") or 0)
 		picked = get_tui().tui_ask_user(
 			prompt.question, prompt.choices, prompt.kind, multiple=prompt.multiple,
-			command=prompt.command or prompt.value, solo=prompt.solo,
+			command=prompt.command or prompt.value, solo=prompt.solo, ask_type=prompt.ptype,
 			poll=self._drain_jobs if prompt.kind == "stopped" else None)
 		text = (picked or {}).get("answer")
 		if text is None:

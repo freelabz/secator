@@ -139,6 +139,9 @@ async def _replay_decrypt_body():
 		await app._replay_history(msgs, decrypt=lambda t: t.replace("[HOST:0123456789ab]", "real.example.com"))
 		await pilot.pause(0.05)
 		panel = app._convo().query_one(ToolCallPanel)
+		assert not panel.query(".runner-out Static")   # a folded card's body is mounted when it is unfolded
+		panel.toggle()
+		await pilot.pause(0.05)
 		body = [str(s.render()) for s in panel.query(".runner-out Static")]
 		assert body == ['args: {"url": "http://real.example.com"}', "page of real.example.com"]
 		assert _texts(app)[-2] == ("user", "› look at real.example.com")
@@ -178,7 +181,7 @@ async def _replay_selectable_body():
 
 		with mock.patch.object(app, "copy_to_clipboard") as copy, mock.patch.object(app, "notify"):
 			await drag(reply, (14, 0))
-			await drag(bubble, (6, 0))
+			await drag(bubble, (8, 0))   # past the accent bar and its padding
 			await drag(result, (7, 0))
 		copied = [c.args[0] for c in copy.call_args_list]
 		assert len(copied) == 3, copied

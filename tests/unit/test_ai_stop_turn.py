@@ -13,10 +13,13 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai import agent as agent_module
 	from secator.ai.agent import State
 	from secator.ai.interactivity import Frontend
+	from secator.ai.llm import Reply, call_llm
+	from secator.config import CONFIG
 	from secator.ai.tools.base import Call
 	from secator.ai.tools.pipeline import STOPPED_BY_USER, Outcome
 	from secator.output_types import Warning
-	from tests.unit.test_ai_agent import Script, batch, make_run, notices, result, started, step, tool_call
+	from tests.unit.test_ai_agent import (  # noqa: F401 - llm and pauses are fixtures
+		MODEL, USAGE, Script, batch, llm, make_run, notices, pauses, result, started, step, tool_call)
 	from tests.unit.test_ai_pipeline import Echo, Silent, context, register, run, tool_call as pipeline_call  # noqa: F401
 
 	class Stoppable(Frontend):
@@ -95,3 +98,76 @@ class TestPipeline:
 			('Warning', f'silent_test: {STOPPED_BY_USER}')]
 		assert STOPPED_BY_USER in outcome.results[0].content
 		child.stop_process.assert_called_once()
+
+
+class TestModelCall:
+
+	def test_a_stop_is_read_before_any_model_call(self, tmp_path, llm):  # noqa: F811
+		"""A fallback or an overflow calls the model again without going through prepare: the stop is read there too."""
+		frontend = StoppingScript()
+		run = make_run(tmp_path, frontend, announced=True)
+		run.history.add_user('scan it')
+		items, state = step(started(run), State.MODEL)
+		assert (state, notices(items), llm.calls) == (State.SETTLE, [('Info', STOPPED_BY_USER)], [])
+
+	@pytest.mark.parametrize('streams, enabled, expected', [
+		(True, True, True), (True, False, False), (False, True, False)])
+	def test_the_reply_is_streamed_to_a_front_end_that_shows_it(
+			self, tmp_path, llm, monkeypatch, streams, enabled, expected):  # noqa: F811
+		frontend = Script()
+		frontend.streams, written = streams, []
+		frontend.partial = written.append
+		monkeypatch.setattr(CONFIG.addons.ai, 'stream', enabled)
+		run = make_run(tmp_path, frontend, announced=True)
+		run.history.add_user('hi')
+		llm.replies = [Reply(content='hello', model=MODEL, usage=USAGE, stop='end')]
+		step(started(run), State.MODEL)
+		on_text = llm.calls[0].on_text
+		assert (on_text is not None) is expected
+		if expected:
+			on_text('hel')
+			assert written == ['hel']
+
+
+MOCK = "a streamed reply from the mock model"
+
+
+class TestStreaming:
+
+	@pytest.fixture(autouse=True)
+	def mock_model(self, monkeypatch):
+		"""litellm answers every call with MOCK, streamed or not, without a network call."""
+		import litellm
+		real = litellm.completion
+		monkeypatch.setattr(litellm, 'completion', lambda **kwargs: real(**kwargs, mock_response=MOCK))
+
+	def test_a_streamed_reply_is_the_same_reply(self):
+		"""``on_text`` sees the reply grow; the chunks are built into the reply a plain call returns."""
+		seen = []
+		reply = call_llm([{'role': 'user', 'content': 'hi'}], 'gpt-4o-mini', on_text=seen.append,
+		                 api_key='sk-test', wait=lambda s: None)
+		plain = call_llm([{'role': 'user', 'content': 'hi'}], 'gpt-4o-mini', api_key='sk-test', wait=lambda s: None)
+		assert seen[0] == '' and seen[-1] == reply.content == plain.content == MOCK
+		assert all(len(a) <= len(b) for a, b in zip(seen, seen[1:])) and len(seen) > 2
+		assert reply.stop == 'end' and reply.usage['tokens'] > 0
+
+
+class TestQueuedCalls:
+
+	def test_a_call_waiting_for_a_worker_never_starts_once_the_turn_is_stopped(self, register, monkeypatch):  # noqa: F811
+		monkeypatch.setattr('secator.ai.tools.pipeline._POLL', 0.01)
+		silent = register(Silent)
+		started_calls = []
+		real_run = Silent.run
+
+		def run_and_record(self, call, ctx):
+			started_calls.append(call.id)
+			yield from real_run(self, call, ctx)
+		monkeypatch.setattr(Silent, 'run', run_and_record)
+		backend = Stoppable(when=lambda: silent.started.is_set())
+		ctx = context(backend=backend, max_workers=1)   # c2 waits for c1's worker
+		items, outcome = run([pipeline_call('c1', 'silent_test', '{}'), pipeline_call('c2', 'silent_test', '{}')], ctx)
+		silent.release.set()
+		time.sleep(0.2)
+		assert started_calls == ['c1']
+		assert [STOPPED_BY_USER in r.content for r in outcome.results] == [True, True]

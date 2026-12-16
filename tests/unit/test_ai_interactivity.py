@@ -460,7 +460,7 @@ def test_tui_stopped_prompt(tui, picked, answer):
 	tui.answers = [picked]
 	prompt = Prompt("stopped", "What next?", ["A", "B"], multiple=True, solo=True)
 	assert drive(frontend.ask(prompt)) == ([], answer)
-	assert tui.calls[-1] == ("ask", "What next?", ["A", "B"], "stopped", True, "", {"solo": True})
+	assert tui.calls[-1] == ("ask", "What next?", ["A", "B"], "stopped", True, "", {"solo": True, "ask_type": ""})
 
 
 @pytest.mark.parametrize("text", ["/fallback", "/retry-fallback"])
@@ -485,7 +485,8 @@ def test_tui_permission_prompt_grants_what_the_answer_allows(tui, picked, answer
 	prompt = Prompt("permission", "Shell `nmap -sV` requires approval", ANSWERS, ptype="shell", value="nmap -sV")
 	assert drive(frontend.ask(prompt)) == ([], Answer(answer))
 	# the value stands in for the call when the prompt names none
-	assert tui.calls[-1] == ("ask", prompt.question, ANSWERS, "permission", False, "nmap -sV", {"solo": False})
+	assert tui.calls[-1] == (
+		"ask", prompt.question, ANSWERS, "permission", False, "nmap -sV", {"solo": False, "ask_type": prompt.ptype})
 	assert [(rule.ptype, rule.pattern) for rule in run.permission_engine.runtime_allow] == rules
 	assert run.permission_engine.approved_shell_commands == ({"nmap -sV"} if answer == "allow" else set())
 	assert (run.permission_engine.check_value("shell", "nmap").decision == "allow") is name_allowed

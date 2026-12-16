@@ -1,6 +1,7 @@
 """The ai TUI: Esc stops a turn, up / down recall sent messages, /find, the bell, and the light palette."""
 import asyncio
 import threading
+import time
 
 import pytest
 
@@ -8,6 +9,7 @@ pytest.importorskip("textual")
 
 from rich.segment import Segment  # noqa: E402
 from rich.style import Style  # noqa: E402
+from rich.text import Text  # noqa: E402
 from textual.color import Color  # noqa: E402
 from textual.widgets import Static  # noqa: E402
 
@@ -75,26 +77,37 @@ async def _find_body():
 	async with app.run_test(size=(100, 30)) as pilot:
 		convo = app._convo()
 		panel = RunnerPanel("task", "httpx")
-		await convo.mount(Static("the first admin panel", classes="ai"))
+		await convo.mount(Static("the first admin panel\nunrelated\nsecond admin line", classes="ai"))
 		await convo.mount(panel)
-		await panel.query_one(".runner-out").mount(Static("found admin login", classes="out-line"))
+		await pilot.pause(0.05)
+		panel.add_finding(Text("found admin login"))   # folded card: kept aside, not mounted
+		panel.add_raw("raw admin banner")
 		await convo.mount(Static("unrelated line", classes="ai"))
 		await pilot.pause(0.05)
-		assert panel._collapsed
-		await app._slash_find("/find ADMIN")   # latest match first, inside a folded card: unfolded
-		query, hit = app._find
-		assert (query, str(hit.render())) == ("ADMIN", "found admin login") and hit.has_class("find-hit")
-		assert not panel._collapsed
-		await app._slash_find("/find")   # the next older match
-		_, older = app._find
-		assert str(older.render()) == "the first admin panel" and not hit.has_class("find-hit")
-		await app._slash_find("/find")   # wraps around
-		assert app._find[1] is hit
+		assert panel._collapsed and len(panel.pending_widgets()) == 1
+
+		async def find(text):
+			await app._slash_find(text)
+			await pilot.pause(0.05)
+			query, (hit, line) = app._find
+			return str(hit.render()).splitlines()[line], hit
+
+		line, found = await find("/find ADMIN")   # latest first: the folded card's line, mounted and unfolded
+		assert line == "found admin login" and not panel._collapsed and panel._raw_collapsed
+		assert found.has_class("find-hit")
+		line, _ = await find("/find")   # the raw output above it in the card: revealed
+		assert line == "raw admin banner" and not panel._raw_collapsed and not found.has_class("find-hit")
+		line, _ = await find("/find")   # several lines of one reply: each is a match
+		assert line == "second admin line"
+		line, _ = await find("/find")
+		assert line == "the first admin panel"
+		line, _ = await find("/find")   # wraps around
+		assert line == "found admin login"
 		await app._slash_find("/find nothing-like-this")
 		assert app._find == ("nothing-like-this", None)
 
 
-def test_find_goes_to_the_latest_match_and_unfolds_its_card():
+def test_find_goes_line_by_line_and_unfolds_what_it_is_in():
 	_run(_find_body())
 
 
@@ -105,7 +118,7 @@ async def _bell_body(ptype, worked, expected):
 	async with app.run_test(size=(100, 30)):
 		app._awaiting_first_prompt = False
 		app._set_status("Thinking")
-		app._status_since -= worked
+		app._turn_started = time.monotonic() - worked
 		app._show_prompt("?", (threading.Event(), {}, [], ptype))
 		assert bool(rings) is expected
 
@@ -135,3 +148,179 @@ def test_light_palette_swaps_the_dark_theme_colors_only():
 	], Color(255, 255, 255))
 	assert out[0].style.color.triplet.hex == LIGHT["#6b7187"] and out[0].style.bgcolor.triplet.hex == LIGHT["#171a24"]
 	assert out[1].style.color.triplet.hex == "#123456" and out[2].style is None
+
+
+# ---- findings panel, lazy card bodies, the reply as it is written, and the look ----
+
+class _Store:
+	"""A findings store: counts the rows each read returns."""
+
+	def __init__(self, docs):
+		self.docs, self.read = docs, 0
+
+	def count(self, query):
+		return len(self.docs)
+
+	def iterate(self, query, batch_size=200):
+		since = (query.get("_timestamp") or {}).get("$gt")
+		rows = [d for d in self.docs if since is None or d["_timestamp"] > since]
+		self.read += len(rows)
+		yield rows
+
+
+def _finding(i, severity, stamp):
+	return {"_type": "vulnerability", "_uuid": f"u{i}", "name": f"vuln {i}", "severity": severity,
+	        "matched_at": f"http://h{i}.example.test", "_timestamp": stamp, "_context": {"session_id": "s"}}
+
+
+async def _findings_body():
+	from unittest import mock
+	from textual.widgets import OptionList
+	from secator.tui.app import FINDINGS_LATE
+	app = _app()
+	async with app.run_test(size=(140, 40)) as pilot:
+		store = _Store([_finding(1, "low", 1000), _finding(2, "critical", 1001), _finding(3, "high", 1002)])
+		app._findings_src = ("ws", {}, "s")
+		with mock.patch("secator.query.QueryEngine", lambda *a, **k: store):
+			await asyncio.to_thread(app._load_findings)
+			await pilot.pause(0.5)
+			found = app.query_one("#findings-list", OptionList)
+			names = [str(found.get_option_at_index(i).prompt) for i in range(found.option_count)]
+			assert [n.split("vuln ")[1][0] for n in names] == ["2", "3", "1"]   # worst first
+			title = str(app.query_one("#findings-title").render())
+			assert "Findings (3)" in title and "1 critical" in title and "1 high" in title
+			store.read = 0
+			await asyncio.to_thread(app._load_findings)   # nothing new: only the late window is read again
+			assert store.read == 3 and app._findings_since == 1002
+			store.docs = [_finding(i, "info", 1002 + FINDINGS_LATE + i) for i in range(4, 6)] + store.docs
+			store.read = 0
+			await asyncio.to_thread(app._load_findings)
+			await pilot.pause(0.5)
+			assert store.read == 5 and found.option_count == 5   # the two new ones, and the window back
+		app._add_finding_rows([(_finding(9, "medium", 5000), Text("vuln 9"))])   # a finding the run shows: at once
+		app._add_finding_rows([(_finding(9, "medium", 5000), Text("vuln 9"))])   # shown twice: one row
+		await pilot.pause(0.5)
+		assert found.option_count == 6 and str(found.get_option_at_index(2).prompt) == "vuln 9"
+
+
+def test_findings_panel_reads_only_new_rows_and_sorts_by_severity():
+	_run(_findings_body())
+
+
+async def _lazy_body():
+	app = _app()
+	async with app.run_test(size=(100, 30)) as pilot:
+		panel = RunnerPanel("task", "httpx")
+		await app._convo().mount(panel)
+		await pilot.pause(0.05)
+		for i in range(50):
+			panel.add_finding(Text(f"line {i}"))
+		await pilot.pause(0.05)
+		assert len(panel.pending_widgets()) == 50 and not panel.query(".out-line")
+		panel.toggle()
+		await pilot.pause(0.1)
+		assert not panel.pending_widgets() and len(panel.query(".out-line")) == 50
+
+
+def test_a_folded_card_mounts_its_lines_when_first_unfolded():
+	_run(_lazy_body())
+
+
+async def _partial_body():
+	app = _app()
+	async with app.run_test(size=(100, 30)) as pilot:
+		app._awaiting_first_prompt = False
+		await app._show_partial("Hel")
+		await app._show_partial("Hello wor")
+		await pilot.pause(0.05)
+		[live] = app.query(".partial")
+		assert str(live.render()) == "Hello wor"
+		await app._render_ai({"_type": "ai", "ai_type": "response", "content": "Hello **world**", "_uuid": "r1"})
+		await pilot.pause(0.05)
+		assert not app.query(".partial") and app._partial is None
+		await app._show_partial("half a reply")   # a turn that ends without its reply does not keep it
+		app._show_prompt("next?", (threading.Event(), {}, [], "stopped"))
+		await pilot.pause(0.05)
+		assert not app.query(".partial")
+
+
+def test_the_reply_shows_as_it_is_written_and_gives_way_to_the_full_one():
+	_run(_partial_body())
+
+
+async def _permission_card_body():
+	from secator.tui.widgets import PermissionPrompt
+	app = _app()
+	async with app.run_test(size=(100, 30)) as pilot:
+		app._awaiting_first_prompt = False
+		app._show_prompt("Run this?", (threading.Event(), {}, [], "permission"), command="nmap -sV 10.0.0.1",
+		                 ask_type="shell")
+		await pilot.pause(0.1)
+		card = app.query_one(PermissionPrompt)
+		assert card.has_class("perm-card")
+		assert str(card.query_one(".perm-tag").render()).strip() == "SHELL COMMAND"
+		cmd = card.query_one(".perm-cmd").render()
+		assert "nmap -sV" in str(cmd) and len({span.style for span in cmd.spans}) > 1   # highlighted
+
+
+def test_an_approval_is_a_card_tagged_with_what_it_is_for():
+	_run(_permission_card_body())
+
+
+async def _turn_rule_body():
+	app = _app()
+	async with app.run_test(size=(100, 30)) as pilot:
+		app._awaiting_first_prompt = False
+		app._set_meta(None, None, None, None, False, None, cost=0.10)
+		app._turn_started, app._turn_cost = time.monotonic() - 72, 0.04
+		app._show_prompt("?", (threading.Event(), {}, [], "permission"))   # an approval: the turn goes on
+		assert not app.query(".turn-rule")
+		app._show_prompt("?", (threading.Event(), {}, [], "stopped"))
+		await pilot.pause(0.05)
+		[rule] = app.query(".turn-rule")
+		assert str(rule.render()).endswith("· 1m12s · $0.06")
+
+
+def test_a_rule_closes_each_turn_with_its_duration_and_cost():
+	_run(_turn_rule_body())
+
+
+async def _tree_body():
+	app = _app()
+	async with app.run_test(size=(120, 30)) as pilot:
+		wf = RunnerPanel("workflow", "url_crawl")
+		await app._convo().mount(wf)
+		for name in ("httpx", "katana", "nuclei"):
+			await wf.subpanel(name)
+		await pilot.pause(0.1)
+		heads = [str(sp._header()) for sp in wf.subpanels.values()]
+		assert [h[:3] for h in heads] == ["├─ ", "├─ ", "└─ "]
+		sp = wf.subpanels["nuclei"]
+		sp.count = 7
+		head = str(sp._header())
+		assert head.rstrip().endswith("7 findings · 0s") and len(head) >= sp.size.width - 1   # at the right end
+
+
+def test_child_cards_hang_on_tree_branches_with_count_and_duration_on_the_right():
+	_run(_tree_body())
+
+
+async def _danger_body():
+	app = _app()
+	async with app.run_test(size=(140, 30)) as pilot:
+		app._set_meta(True, None, None, 62.0, False, None)
+		await pilot.pause(0.05)
+		assert app.query_one("#input-box").has_class("dangerous")
+		assert "▰▰▰▱▱ 62% context" in str(app.query_one("#meta-right").render())
+		app._set_meta(False, None, None, None, False, None)
+		await pilot.pause(0.05)
+		assert not app.query_one("#input-box").has_class("dangerous")
+
+
+def test_bypassed_guardrails_frame_the_input_in_red_and_the_context_has_a_gauge():
+	_run(_danger_body())
+
+
+def test_every_new_colour_has_a_light_counterpart():
+	from secator.tui.render import SEVERITIES
+	assert {color for _, color in SEVERITIES.values() if color.startswith("#")} <= set(LIGHT)

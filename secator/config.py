@@ -493,6 +493,8 @@ class AiAddon(StrictModel):
 	# `tools: ["!name"]`. Set with `secator config set addons.ai.extra_tools "sysreptor_*"`
 	# (a comma-separated value sets several). Env: SECATOR_ADDONS_AI_EXTRA_TOOLS.
 	extra_tools: List[str] = []
+	# Show the model's reply as it is written (streamed). Off for an endpoint that does not stream.
+	stream: bool = True
 	# TUI: ring the terminal bell when an approval is asked, or when a turn of 10 s or more ends.
 	tui_bell: bool = True
 	# TUI colors: 'dark', 'light', or 'auto' (light when the terminal's COLORFGBG says its background is white).

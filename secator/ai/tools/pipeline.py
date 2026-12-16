@@ -347,7 +347,7 @@ def _run_pool(calls, ctx):
 	panel = None if live or ctx.subagent else batch_progress()
 	kept, results, stopped = {id(call): [] for call in calls}, queue.Queue(), threading.Event()
 	deadlines = {id(call): time.monotonic() + tool.timeout for call in calls if (tool := lookup(call.name)).timeout}
-	waiting, abandoned, halted = {id(call) for call in calls}, False, False
+	waiting, abandoned, halted, futures = {id(call) for call in calls}, False, False, {}
 	# The calls of a batch run quietly, under the cap on subagents of one turn. Set on the run itself, which
 	# waits here meanwhile: a copy would lose what a tool leaves on it.
 	flags = ctx.silent, ctx.in_batch
@@ -356,6 +356,9 @@ def _run_pool(calls, ctx):
 		ctx.context["ai_subagent_turn_count"] = 0
 
 	def work(call):
+		if stopped.is_set():  # the turn was stopped while this call waited for a worker: it never starts
+			results.put((call, _DONE))
+			return
 		items = _run(call, ctx)
 		try:
 			for item in items:
@@ -379,8 +382,10 @@ def _run_pool(calls, ctx):
 
 	def interrupt():
 		"""Answer the calls still running: the user stopped the turn. Their threads may never return."""
+		stopped.set()  # a call still queued for a worker does not start
 		running = [c for c in calls if id(c) in waiting]
 		for call in running:  # answered first: what a stopped child still sends after this is not read
+			futures[id(call)].cancel()
 			deadlines.pop(id(call), None)
 			results.put((call, Warning(message=f"{call.name}: {STOPPED_BY_USER}", _context=result_context(call, ctx))))
 			results.put((call, _DONE))
@@ -398,7 +403,7 @@ def _run_pool(calls, ctx):
 	try:
 		with panel or nullcontext():
 			for call in calls:
-				pool.submit(work, call)
+				futures[id(call)] = pool.submit(work, call)
 			while waiting:
 				if ctx.aborted():
 					raise Aborted()
@@ -424,7 +429,8 @@ def _run_pool(calls, ctx):
 					kept[id(call)].append(item)
 	finally:
 		stopped.set()  # the threads stop at their next item
-		pool.shutdown(wait=not (abandoned or ctx.aborted()))  # a thread that may never return is not waited for
+		# a thread that may never return is not waited for; a call still queued is dropped
+		pool.shutdown(wait=not (abandoned or ctx.aborted()), cancel_futures=True)
 		ctx.silent, ctx.in_batch = flags
 	for call in calls:
 		for item in kept[id(call)]:

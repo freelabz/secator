@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import NamedTuple
 
 from rich.markup import escape
@@ -32,6 +33,11 @@ ToggleButton.BUTTON_INNER = "●"
 ToggleButton.BUTTON_RIGHT = ""
 
 
+def _duration(seconds: float) -> str:
+	seconds = max(0, int(seconds))
+	return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m{seconds % 60:02d}s"
+
+
 class SelectableStatic(Static):
 	"""A ``Static`` for a non-text Rich renderable (e.g. the Markdown AI replies) that stays
 	mouse-selectable.
@@ -42,23 +48,29 @@ class SelectableStatic(Static):
 	per width, re-flowed on resize), so it looks the same but can be selected and copied.
 	"""
 
+	# widths kept flattened: opening and closing a side panel switches between two, and each switch would
+	# otherwise re-render every reply of the conversation
+	WIDTHS_KEPT = 4
+
 	def __init__(self, renderable, **kwargs):
 		super().__init__("", **kwargs)
 		self._renderable = renderable
-		self._flat_width = None
-		self._flat = (Text(""), 0)
+		self._flats: dict = {}   # width -> (Text, height), oldest first
 		self._target_width = 0
 
 	def _flatten(self, width: int) -> "tuple[Text, int]":
 		width = max(int(width or 0), 1)
-		if width != self._flat_width:
+		flat = self._flats.pop(width, None)
+		if flat is None:
 			try:
 				console = self.app.console
 			except Exception:  # noqa: BLE001 - not attached to an app (tests)
 				console = None
-			self._flat = flatten_renderable(self._renderable, width, console)
-			self._flat_width = width
-		return self._flat
+			flat = flatten_renderable(self._renderable, width, console)
+			while len(self._flats) >= self.WIDTHS_KEPT:
+				self._flats.pop(next(iter(self._flats)))
+		self._flats[width] = flat   # the most recent last
+		return flat
 
 	def get_content_height(self, container, viewport, width: int) -> int:
 		# The layout hands us the width it will give the content: flatten at that width so
@@ -319,9 +331,10 @@ class PromptInput(TextArea):
 		await super()._on_key(event)
 
 	def _recall(self, older: bool) -> bool:
-		row, last = self.cursor_location[0], self.document.line_count - 1
+		# on the first / last VISUAL row: a long line wraps, and up / down move inside it first
+		edge = self.navigator.is_first_wrapped_line if older else self.navigator.is_last_wrapped_line
 		recall = getattr(self.app, "recall_message", None)
-		if recall is None or row != (0 if older else last):
+		if recall is None or not edge(self.cursor_location):
 			return False
 		text = recall(self.text, older)
 		if text is None:
@@ -444,6 +457,10 @@ class RunnerPanel(Vertical):
 		self._raw_static = None
 		self._cmd_hl = None          # (command, highlighted Text) cache for _cmd_render
 		self.subpanels: dict = {}   # source -> nested RunnerPanel (workflow/scan children)
+		self._pending: list = []    # lines of a folded card, mounted when it is first unfolded
+		self.branch = ""            # a workflow / scan child's tree branch: "├─ ", or "└─ " for its last child
+		self._started, self._ended = time.monotonic(), None   # how long it ran, shown on its header
+		self._head_width = 0
 
 	def compose(self) -> ComposeResult:
 		# Level 1: the header (click to expand). Level 2 (box): the command + secator
@@ -509,20 +526,37 @@ class RunnerPanel(Vertical):
 		else:
 			# runner type + the config used, e.g. "(task • nmap)", so it's clear which ran
 			kind = f" ({self.kind} • {self.config_name})" if self.config_name else f" ({self.kind})"
-			tail = f"  ·  {self.count} findings" if self.count else ""
+			tail = f"{self.count} findings" if self.count else ""
+		if self._started is not None:   # a replayed card does not know how long it ran
+			tail += (" · " if tail else "") + _duration((self._ended or time.monotonic()) - self._started)
 		desc = self._desc()
-		# ellipsise only the description so the icon + type + arrow stay on one line
-		width = self.app.size.width if self.app else 100
-		budget = max(12, width - len(kind) - len(tail) - 10)
-		if len(desc) > budget:
+		# the width the header has (its own once laid out); the count and duration sit at its right end
+		width = self.size.width or ((self.app.size.width if self.app else 100) - 4)
+		fixed = len(self.branch) + 2 + len(kind) + 3 + (len(tail) + 2 if tail else 0)
+		budget = max(12, width - fixed)
+		if len(desc) > budget:   # ellipsise only the description so the rest stays on one line
 			desc = desc[: budget - 1] + "…"
 		t = Text()
+		t.append(self.branch, style="#3a4150")
 		t.append(f"{glyph} ", style=gstyle)
 		t.append(desc, style="#8a8fa3")
 		t.append(kind, style="#5b6070")
-		t.append(tail, style="#6b7187")
 		t.append(f"  {arrow}", style="#6b7187")
+		if tail:
+			t.append(" " * max(2, width - t.cell_len - len(tail)))
+			t.append(tail, style="#6b7187")
 		return t
+
+	def on_resize(self, event) -> None:
+		# the count and duration follow the right edge: the header keeps its one-line size, no relayout
+		if event.size.width != self._head_width:
+			self._head_width = event.size.width
+			if not self.count and self._started is None:   # nothing at the right end: the header is the same
+				return
+			try:
+				self.query_one(".runner-head", Head).update(self._header(), layout=False)
+			except Exception:  # noqa: BLE001 - not composed yet
+				pass
 
 	def on_mount(self) -> None:
 		# animate the spinner while the runner is pending/running; stops at finish(). A panel
@@ -566,8 +600,26 @@ class RunnerPanel(Vertical):
 	def toggle(self) -> None:
 		_hold_scroll(self)
 		self._collapsed = not self._collapsed
+		if not self._collapsed:
+			self.flush_pending()
 		self.query_one(".runner-box", Vertical).display = not self._collapsed
 		self._refresh_head()
+
+	def _out(self, widget) -> None:
+		"""Add a line to the card's body: kept aside while the card is folded, so a long scan mounts only what is
+		looked at (every layout pass walks all mounted widgets)."""
+		if self._collapsed:
+			self._pending.append(widget)
+		else:
+			self.query_one(".runner-out", Vertical).mount(widget)
+
+	def flush_pending(self):
+		"""Mount the lines kept aside, in one go; returns the mount to await, or None."""
+		pending, self._pending = self._pending, []
+		return self.query_one(".runner-out", Vertical).mount_all(pending) if pending else None
+
+	def pending_widgets(self) -> list:
+		return list(self._pending)
 
 	def set_collapsed(self, collapsed: bool) -> None:
 		if self._collapsed != collapsed:
@@ -576,7 +628,7 @@ class RunnerPanel(Vertical):
 	def add_finding(self, renderable) -> None:
 		self._clear_empty_note()
 		self.count += 1
-		self.query_one(".runner-out", Vertical).mount(Static(renderable, classes="out-line"))
+		self._out(Static(renderable, classes="out-line"))
 		self._refresh_head(defer=True)
 
 	def bump(self) -> None:
@@ -592,7 +644,7 @@ class RunnerPanel(Vertical):
 		self.lines += 1
 		if not isinstance(note, Widget):
 			note = Static(note, classes="out-line")
-		self.query_one(".runner-out", Vertical).mount(note)
+		self._out(note)
 
 	def add_output(self, text: str) -> None:
 		# VISIBLE output (e.g. a shell command's stdout — it IS the result, not hidden
@@ -603,7 +655,7 @@ class RunnerPanel(Vertical):
 		self.lines += 1
 		if self.lines == 500:
 			text = "… (output truncated)"
-		self.query_one(".runner-out", Vertical).mount(Static(Text(text), classes="out-raw"))
+		self._out(Static(Text(text), classes="out-raw"))
 
 	async def subpanel(self, source: str) -> "RunnerPanel":
 		# get/create a nested task panel for a workflow/scan child, keyed by task name.
@@ -614,7 +666,14 @@ class RunnerPanel(Vertical):
 			self._clear_empty_note()
 			sp = RunnerPanel("task", source)
 			sp.done = self.done
+			sp.branch = "└─ "   # the last child so far; the one before it now has a sibling below
+			for before in reversed(list(self.subpanels.values())[-1:]):
+				before.branch = "├─ "
+				before._refresh_head(defer=True)
 			self.subpanels[source] = sp
+			waiting = self.flush_pending()   # the lines before it stay before it
+			if waiting is not None:
+				await waiting
 			await self.query_one(".runner-out", Vertical).mount(sp)
 		return sp
 
@@ -652,6 +711,7 @@ class RunnerPanel(Vertical):
 	def _clear_empty_note(self) -> None:
 		# drop the "(no output)" placeholder once ANY real content arrives — it may have been
 		# added by finish() before a buffered command/finding flushed in (parallel-batch race).
+		self._pending = [w for w in self._pending if not w.has_class("empty-note")]
 		try:
 			for n in self.query_one(".runner-out", Vertical).query(".empty-note"):
 				n.remove()
@@ -660,6 +720,7 @@ class RunnerPanel(Vertical):
 
 	def finish(self) -> None:
 		self.done = True
+		self._ended = self._ended or time.monotonic()
 		if self._spin_timer is not None:
 			self._spin_timer.stop()   # stop animating: the icon is now a check/cross
 			self._spin_timer = None
@@ -671,8 +732,7 @@ class RunnerPanel(Vertical):
 		# "(no output)" only when the task produced NOTHING to look at — no findings, no output,
 		# no command (the command itself is a task log, so its presence means there's something)
 		if not self.count and not self.lines and not self.command and not self.subpanels:
-			self.query_one(".runner-out", Vertical).mount(
-				Static(Text.from_markup("[dim i](no output)[/]"), classes="out-line empty-note"))
+			self._out(Static(Text.from_markup("[dim i](no output)[/]"), classes="out-line empty-note"))
 		self._refresh_head()
 
 
@@ -795,6 +855,7 @@ class ToolCallPanel(RunnerPanel):
 		super().__init__(kind, desc or name, command=command, config_name=config_name,
 		                 result_count=count if kind == "query" else None)
 		self.tool_name = name
+		self._started = None   # replayed: how long it ran is not known
 		skip = {"description"} | ({"command"} if kind == "shell" else set()) | ({"query"} if kind == "query" else set())
 		self._args = {k: v for k, v in args.items() if k not in skip}
 		self._result_text = text
@@ -802,17 +863,17 @@ class ToolCallPanel(RunnerPanel):
 		self.failed = failed
 
 	def on_mount(self) -> None:
-		out = self.query_one(".runner-out", Vertical)
+		# the body is kept aside while the card is folded (see _out): a resumed session mounts only headers
 		if self._args:
 			self.lines += 1
-			out.mount(Static(Text("args: " + json.dumps(self._args, ensure_ascii=False, default=str), style="#7b8296"),
+			self._out(Static(Text("args: " + json.dumps(self._args, ensure_ascii=False, default=str), style="#7b8296"),
 			                 classes="out-line tool-args"))
 		if self._results is not None:
 			self.lines += 1
-			out.mount(Static(self._results, classes="out-line tool-result"))
+			self._out(Static(self._results, classes="out-line tool-result"))
 		elif self._result_text:
 			self.lines += 1
-			out.mount(Static(Text(self._result_text), classes="out-raw tool-result"))
+			self._out(Static(Text(self._result_text), classes="out-raw tool-result"))
 		self.finish()   # replayed: already done — no spinner
 
 
@@ -1118,19 +1179,30 @@ class PermissionPrompt(Vertical):
 	shows the command/context that needs approval so the decision isn't made blind."""
 
 	_OPTIONS = [("Approve", "allow"), ("Approve all", "allow_all"), ("Deny", "deny")]
+	# what an approval is for (the permission engine's ptype) -> the tag shown on the card
+	_KINDS = {
+		"shell": "shell command", "target": "target out of scope", "read": "file read", "write": "file write",
+		"subagent": "subagent", "stop_runner": "stop a runner",
+	}
 
-	def __init__(self, question: str, resolve, command: str = ""):
-		super().__init__(classes="choice-box")
+	def __init__(self, question: str, resolve, command: str = "", kind: str = ""):
+		super().__init__(classes="choice-box perm-card")
 		self._question = question
 		self._resolve = resolve
 		self._command = command or ""
+		self._kind = kind or ""
 		self._answered = False
 
 	def compose(self) -> ComposeResult:
+		if self._kind:
+			tag = self._KINDS.get(self._kind, self._kind.replace("_", " "))
+			yield Static(Text(f" {tag.upper()} ", style="bold #11141b on #e0b050"), classes="perm-tag")
 		yield Static(Text.from_markup(f"[b yellow]?[/] {escape(self._question)}"), classes="choice-q")
-		# the command (or target/path) this approval is about — dim, so the user sees what runs
+		# the command (or target/path) this approval is about, so the user sees what runs: a shell
+		# command highlighted like the command line of a task card, anything else dim
 		if self._command:
-			yield Static(Text.from_markup(f"[#7b8296]{escape(self._command)}[/]"), classes="perm-cmd")
+			shown = command_text(self._command) if self._kind == "shell" else Text(self._command, style="#7b8296")
+			yield Static(shown, classes="perm-cmd")
 		yield _ChoiceOptions(*[label for label, _ in self._OPTIONS], classes="choice-list")
 		yield _prompt_hint("↑/↓ to move · enter to select")
 

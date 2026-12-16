@@ -24,6 +24,8 @@ LIGHT = {
 	# borders and highlight backgrounds
 	"#47516b": "#9aa3b8", "#3a4150": "#b8c0cf", "#2b3245": "#c5ccd9", "#23405a": "#d6e4f2",
 	"#20262f": "#eef1f6", "#171a24": "#e8ecf4",
+	# the input cursor: a light block with dark text becomes a dark block with light text
+	"#11141b": "#f5f7fb",
 }
 
 

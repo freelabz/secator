@@ -1171,7 +1171,7 @@ async def _focus_restyle_body():
 			app._finish_current()
 		await pilot.pause(0.05)
 		convo = app._convo()
-		assert sum(1 for _ in convo.walk_children()) > 50
+		assert sum(1 for _ in convo.walk_children()) > 25   # headers only: the folded cards' lines are not mounted
 		restyled = []
 		orig = app.stylesheet.update_nodes
 
