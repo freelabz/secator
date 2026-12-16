@@ -220,10 +220,11 @@ class TUIApp(App):
 	   and render a near-black block (what made the cursor look black). */
 	#prompt-input .text-area--cursor { background: #e6ecf5; color: #11141b; text-style: none; }
 	/* the placeholder: the keys that matter right now (while the agent works, or while it waits
-	   for a message), on the input row while it is empty and unfocused. `dim` on top of the grey,
-	   so it stays faint on a terminal without true colour, where the grey alone rounds up. */
+	   for a message), on the input row while it is empty and unfocused. The faintest grey that keeps
+	   a 3:1 contrast on a dark background: a terminal that enforces a minimum contrast turns any
+	   fainter text (or `dim` text) bright white. */
 	#input-placeholder {
-		layer: hint; width: 1fr; height: 1; padding: 0 1 0 0; color: #5b6070; text-style: dim;
+		layer: hint; width: 1fr; height: 1; padding: 0 1 0 0; color: #666b80;
 		text-wrap: nowrap; text-overflow: ellipsis;
 	}
 	/* meta bar under the input: dangerous + mode on the left, context % on the right.
