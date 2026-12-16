@@ -68,11 +68,17 @@ class TestNormalizeTarget(unittest.TestCase):
 			'smb://user:pw@host:445/share': 'host:445',
 			'//10.0.0.5/c$': '10.0.0.5',
 			'//[::1]/share': '[::1]',
+			# a stray, unbalanced bracket is stripped so the real host reaches the scope check
+			'https://[example.com/api/x': 'https://example.com/api/x',
+			'http://host]/weird': 'http://host/weird',
 			# unchanged forms
 			'host:445': 'host:445',
 			'[::1]:445': '[::1]:445',
 			'example.com': 'example.com',
 			'http://example.com/a': 'http://example.com/a',
+			# a valid [IPv6] authority is balanced: left untouched
+			'https://[2001:db8::1]/path': 'https://[2001:db8::1]/path',
+			'https://[::1]:8080/x': 'https://[::1]:8080/x',
 			'10.0.0.0/8': '10.0.0.0/8',
 			'/etc/passwd': '/etc/passwd',
 		}
