@@ -113,6 +113,8 @@ def classify_user_message(content) -> Tuple[str, str]:
 		if (isinstance(data, dict) and set(data) == {"iteration", "max", "instruction"}
 				and isinstance(data["iteration"], int) and isinstance(data["instruction"], str)):
 			return "internal", ""
+	if stripped.startswith("<background_wake>"):  # a ``wake``: background jobs ended while the run waited
+		return "internal", ""
 	if stripped.startswith(SUMMARY_PREFIX):
 		return "summary", stripped[len(SUMMARY_PREFIX):].strip()
 	return "user", text.removeprefix(STEER_PREFIX)

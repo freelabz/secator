@@ -47,7 +47,8 @@ def _card(label, action, **kwargs):
 
 # ai_type -> how it renders. `action` makes it a one-line card; `finding` shows the finding's name
 # instead of the content, `field` that extra_data value; `style` colors the content; `opts=False` hides
-# the options; `result` is the summary after the card, formatted with extra_data. Unknown types render
+# the options; `result` is the summary after the card, formatted with extra_data; `extra=False` hides the
+# extra_data fields of a type that is not a card. Unknown types render
 # as `TYPE content`.
 AI_TYPES = {
 	'prompt': {'label': '❯', 'color': 'red'},
@@ -73,6 +74,7 @@ AI_TYPES = {
 	'mode_changed': _card('↻', 'Mode'),
 	'model_changed': _card('↻', 'Model', result='from {from} ({reason})'),
 	'note': {'label': 'ℹ', 'color': 'gray42'},
+	'wake': {'label': '⏰ Woken:', 'color': 'gray42', 'extra': False},
 	'add_vuln_poc': _card('💥', 'Add vuln poc'),  # only in older transcripts
 	'shell_output': {'label': '◀', 'color': 'dim white'},
 	'query': _card('🟢', 'Query'),
@@ -137,7 +139,8 @@ class Ai(OutputType):
 		usage = self._usage() if is_turn else ''
 		if usage:
 			suffix += f' [gray42]{usage}[/]'
-		extra = [f'[bold yellow]{_s(k)}[/]: [yellow]{_s(v)}[/]' for k, v in self.extra_data.items() if k not in USAGE_KEYS]
+		extra = [f'[bold yellow]{_s(k)}[/]: [yellow]{_s(v)}[/]' for k, v in self.extra_data.items()
+		         if k not in USAGE_KEYS and cfg.get('extra', True)]
 		if extra:
 			suffix += f'  {", ".join(extra)}'
 		if self.ai_type == 'response' or is_markdown(self.content):

@@ -1623,15 +1623,30 @@ class TUIApp(App):
 		return out
 
 	def tui_ask_user(self, question, choices, prompt_type="stopped", multiple=False, command="", poll=None, **context):
-		"""Wait for the user's answer; ``poll()`` is called every second meanwhile (in this thread)."""
+		"""Wait for the user's answer; ``poll()`` is called every second meanwhile (in this thread).
+
+		A ``poll()`` that returns True takes the turn (``{"woken": True}``) once the input is empty: what the
+		user is typing is never lost, its submit answers the prompt as usual.
+		"""
 		ev = threading.Event()
 		holder: dict = {}
 		self.call_from_thread(
 			self._show_prompt, question, (ev, holder, list(choices or []), prompt_type), bool(multiple),
 			command or "", bool(context.get("solo", False)))
 		while not ev.wait(None if poll is None else 1):
-			poll()
+			if poll() and self.call_from_thread(self._withdraw_idle_prompt, ev):
+				return {"woken": True}
 		return {"answer": holder.get("value")}
+
+	def _withdraw_idle_prompt(self, ev) -> bool:
+		"""Take back the prompt of ``ev`` unless the user is typing an answer; whether it was taken back."""
+		pend = self._pending_ask
+		if pend is None or pend[0] is not ev or self.query_one("#prompt-input", PromptInput).text.strip():
+			return False
+		if self._active_choice is not None:
+			self._restore_input()
+		self._pending_ask = self._active_choice = None
+		return True
 
 	def _show_prompt(self, question, pending, multiple=False, command="", solo=False) -> None:
 		self._pending_ask = pending
