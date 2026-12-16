@@ -336,7 +336,7 @@ def test_fallback_answers_only_an_ended_turn(command):
 	("go on", Answer("go on"))])
 def test_fallback_is_an_answer_of_its_own(monkeypatch, typed, answer):
 	monkeypatch.setattr("secator.ai.interactivity.get_tui", lambda: SimpleNamespace(
-		tui_ask_user=lambda *args, **kwargs: {"answer": typed}))
+		tui_ask_user=lambda *args, **kwargs: {"answer": typed}, tui_set_meta=lambda **meta: None))
 	with pytest.raises(StopIteration) as done:
 		next(Tui().ask(Prompt("stopped", "next?")))
 	assert done.value.value == answer

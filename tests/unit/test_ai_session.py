@@ -343,6 +343,27 @@ class TestLoadCompaction(unittest.TestCase):
 		docs = self._docs(3) + [newer, _assistant(12, "a5")]
 		self.assertEqual(self._texts(docs), ["u1", "newer summary", "a4", "a5"])
 
+	def _shown(self, docs, session_id="s", store=None):
+		from secator.ai.session import shown_history
+		history = [{"role": "system", "content": "sys"}, *_load(docs).history.messages]
+		messages, shift = shown_history(history, store or FakeStore(docs), session_id)
+		summary = self.SUMMARY["content"]
+		return ["SUMMARY" if m["content"] == summary else m["content"] for m in messages], shift
+
+	def test_shown_history_puts_the_summarized_turns_before_the_summary(self):
+		self.assertEqual(self._shown(self._docs(3)), (
+			["u1", "a1", "t1", "u2", "SUMMARY", "a2", "t2", "a3", "u3", "a4"], 2))
+
+	def test_shown_history_is_the_history_without_its_stored_turns(self):
+		history = ["sys", "u1", "SUMMARY", "u3", "a4"]
+		self.assertEqual(self._shown(self._docs(0), session_id=""), (history, 0))
+		self.assertEqual(self._shown(self._docs(0), store=_DownStore()), (history, 0))
+		self.assertEqual(self._shown(self._docs(0), store=FakeStore()), (history, 0))
+
+	def test_shown_history_without_a_summary_is_the_history(self):
+		docs = self._docs(0, extra_data={"kept_from": 0})
+		self.assertEqual(self._shown(docs), (["sys", "u1", "a1", "t1", "u2", "a2", "t2", "a3", "u3", "a4"], 0))
+
 
 class TestLoadEarlierVersions(unittest.TestCase):
 	"""A session whose docs carry no `message` is read as text: its prompts, replies and steers."""

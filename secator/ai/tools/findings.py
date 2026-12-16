@@ -522,8 +522,11 @@ class UpdateFinding(BaseTool):
 			raise ToolError(f"Failed to update finding: {e}")
 		if not updated:
 			raise ToolError(f"No finding updated for _uuid={uuid}.")
+		# The values before the call, so readers of the action can show the change; `finding` is the doc after it.
+		previous = {key: (existing.get("extra_data") or {}).get(key[len("extra_data."):])
+		            if key.startswith("extra_data.") else existing.get(key) for key in sorted(update)}
 		yield Ai(content=f"Updated finding {uuid} ({', '.join(sorted(update))}).", ai_type="update_finding",
-		         extra_data={"finding": updated})
+		         extra_data={"finding": updated, "previous": previous})
 
 
 def _note_stringify(value):

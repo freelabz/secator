@@ -7,6 +7,7 @@ context usage view ranks the history by kind of content, largest first.
 """
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -69,6 +70,9 @@ def test_tui_status_line_keeps_one_short_verb_per_turn(monkeypatch):
 	class App:
 		def tui_set_status(self, text):
 			shown.append(text)
+
+		def tui_set_meta(self, **meta):
+			pass
 
 		def tui_ask_user(self, *args, **kwargs):
 			return {"answer": "go"}
@@ -250,15 +254,20 @@ def test_permission_prompt_keeps_the_turn_verb(monkeypatch):
 		def tui_set_status(self, text):
 			pass
 
+		def tui_set_meta(self, **meta):
+			pass
+
 		def tui_ask_user(self, *args, **kwargs):
 			return {"answer": "deny"}
 
 	monkeypatch.setattr(interactivity, "get_tui", lambda: App())
+	from secator.ai.guardrails.engine import PermissionEngine
 	frontend = Tui()
+	frontend.run = SimpleNamespace(permission_engine=PermissionEngine(config={}))
 	with frontend.status("", "Thinking"):
 		pass
 	verb = frontend._verb
-	list(frontend.ask(Prompt(kind="permission", question="run it?")))
+	list(frontend.ask(Prompt(kind="permission", question="run it?", ptype="subagent")))
 	assert frontend._verb == verb
 
 

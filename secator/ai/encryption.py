@@ -166,6 +166,10 @@ PRIVATE_SUFFIXES = frozenset({
 _PUBLIC_SUFFIXES = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
 
 
+# the patterns of credentials: what an export of a conversation masks
+SECRET_TYPES = ("private_key", "auth_header", "url_password", "token", "kv_password", "kv_secret")
+
+
 def has_host_suffix(name: str) -> bool:
 	"""Whether a dotted name ends in a public suffix or a private-use one, as a host name does."""
 	return name.rsplit('.', 1)[-1].lower() in PRIVATE_SUFFIXES or bool(_PUBLIC_SUFFIXES(name).suffix)
@@ -413,6 +417,12 @@ class SensitiveDataEncryptor:
 		sub_range(last, len(text))
 		return "".join(out)
 
+	def encrypt_secrets(self, text: str) -> str:
+		"""Encrypt only the keys, tokens and passwords of text; hosts, emails and the rest stay readable."""
+		for pii_type in SECRET_TYPES:
+			text = self._sub_outside_placeholders(text, PII_PATTERNS[pii_type], pii_type) if text else text
+		return text
+
 	def encrypt(self, text: str) -> str:
 		"""Encrypt all sensitive data in text."""
 		if not text:
@@ -490,7 +500,7 @@ class NullEncryptor:
 	def encrypt(self, text):
 		return text
 
-	encrypt_known = encrypt_finding = decrypt = encrypt
+	encrypt_known = encrypt_finding = encrypt_secrets = decrypt = encrypt
 
 	def add_hosts(self, targets):
 		pass

@@ -259,7 +259,32 @@ def _accepted_temperature(model, temperature):
 	return temperature if 'temperature' in sent else 1
 
 
-def _complete(kwargs, purpose, use_oauth2, wait, notify):
+def _completion(kwargs, on_text):
+	"""One litellm.completion. With ``on_text``, streamed: ``on_text(text so far)`` as the reply is written, then
+	the chunks are built into the same response a plain call returns (content, tool calls, usage)."""
+	import litellm
+	if on_text is None:
+		return litellm.completion(**kwargs)
+	chunks, text = [], ""
+	on_text("")   # a retried call writes its reply again from the start
+	deadline = time.monotonic() + CONFIG.addons.ai.request_timeout   # the whole call, not each read
+	stream = litellm.completion(**kwargs, stream=True, stream_options={"include_usage": True})
+	if not hasattr(stream, "__next__"):   # an endpoint (or stand-in) that answered in one piece
+		return stream
+	for chunk in stream:
+		if time.monotonic() > deadline:   # a stream that keeps sending: the same failure as a call that hangs
+			raise litellm.Timeout(
+				f"no complete reply within {CONFIG.addons.ai.request_timeout}s", model=kwargs.get("model", ""),
+				llm_provider="")
+		chunks.append(chunk)
+		delta = chunk.choices[0].delta.content if chunk.choices else None
+		if delta:
+			text += delta
+			on_text(text)
+	return litellm.stream_chunk_builder(chunks, messages=kwargs["messages"])
+
+
+def _complete(kwargs, purpose, use_oauth2, wait, notify, on_text=None):
 	"""litellm.completion with retries: transient errors back off, a transcript the endpoint mangles is split."""
 	import litellm
 	model = kwargs["model"]
@@ -270,7 +295,7 @@ def _complete(kwargs, purpose, use_oauth2, wait, notify):
 	for attempt in range(1, MAX_ATTEMPTS + 1):
 		last = attempt == MAX_ATTEMPTS
 		try:
-			return litellm.completion(**kwargs)
+			return _completion(kwargs, on_text)
 		except litellm.BadRequestError as e:
 			# A 400 is not retried, unless splitting the transcript can fix it.
 			if not last and _split_after(e, kwargs):
@@ -347,14 +372,14 @@ def _usage(response, model, messages, content, tool_calls):
 
 def call_llm(messages: List[Dict], model: str, temperature: float = 0.7, api_base: Optional[str] = None,
              api_key: Optional[str] = None, tools: Optional[List[Dict]] = None, purpose: str = 'main',
-             wait=time.sleep, notify=console.print) -> Reply:
+             wait=time.sleep, notify=console.print, on_text=None) -> Reply:
 	"""One model call. Never raises: a failure is a ``Reply`` whose ``stop`` says which.
 
 	``purpose`` names the call in errors; ``wait(seconds)`` is the pause between the retries of a transient error,
-	each announced with ``notify(warning)``.
+	each announced with ``notify(warning)``. With ``on_text``, the reply is streamed: ``on_text(text so far)``.
 	"""
 	try:
-		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify)
+		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify, on_text)
 	except Exception as e:  # noqa: BLE001
 		return _failure(e, model)
 
@@ -409,7 +434,7 @@ def _retry_after(error):
 	return seconds if seconds > 0 else 0  # NaN too
 
 
-def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify):
+def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify, on_text=None):
 	init_llm(api_key=api_key)
 	kwargs = dict(
 		model=model,
@@ -433,7 +458,7 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait,
 	if tools is not None:
 		kwargs["tools"] = tools  # tool_choice left unset: "auto" is the default with tools
 
-	response = _complete(kwargs, purpose, use_oauth2, wait, notify)
+	response = _complete(kwargs, purpose, use_oauth2, wait, notify, on_text)
 	content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
 	usage = _usage(response, model, kwargs["messages"], content, tool_calls)
 	if tools and not tool_calls:

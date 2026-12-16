@@ -822,6 +822,7 @@ class TestItemUpdateHooks(unittest.TestCase):
 		self.assertEqual(doc['extra_data'], {'keep': 1, 'synced_id': 'ext-1'})
 		ai = [o for o in out if isinstance(o, Ai) and o.ai_type == 'update_finding'][0]
 		self.assertEqual(ai.extra_data['finding']['severity_nb'], 1)
+		self.assertEqual(ai.extra_data['previous']['severity'], 'low')   # the value before, for readers of the action
 
 	def test_failing_hook_does_not_fail_update_finding(self):
 		self._add_external_driver(fail=True)

@@ -111,11 +111,12 @@ class TestAiReprSnapshot(unittest.TestCase):
 	def test_every_yielded_ai_type_has_a_renderer(self):
 		"""A new tool or item type fails here until the console and the TUI render it (or hide it on purpose)."""
 		from secator.output_types.ai import AI_TYPES as CONSOLE, HIDDEN_TYPES
-		from secator.tui.ai import _ACTION_VERBS, _NOTICES, _TOOL_CARDS
+		from secator.tui.ai import _NOTICES, _TOOL_CARDS
+		from secator.tui.widgets import FINDING_ACTIONS
 		types = yielded_ai_types()
 		self.assertLessEqual({'plan', 'fetch_url', 'mark_vuln_exploit_in_progress', 'task'}, types)
 		self.assertEqual(sorted(types - set(CONSOLE) - set(HIDDEN_TYPES)), [], 'no console rendering')
-		tui = set(_ACTION_VERBS) | set(_NOTICES) | set(_TOOL_CARDS) | TUI_OTHER_TYPES
+		tui = set(FINDING_ACTIONS) | set(_NOTICES) | set(_TOOL_CARDS) | TUI_OTHER_TYPES
 		self.assertEqual(sorted(types - tui), [], 'no TUI rendering')
 
 	def test_repr_matches_the_snapshot(self):

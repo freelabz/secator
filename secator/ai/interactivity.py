@@ -10,12 +10,13 @@ from typing import Any
 
 from rich.markup import escape
 
-from secator.ai.guardrails.approvals import prompt as permission_menu, rules_for
+from secator.ai import commands
+from secator.ai.guardrails.approvals import choices as approval_choices, prompt as permission_menu, rules_for
 from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, get_context_window, tokens_by_category
 from secator.ai.prompts import MODES, format_continue, normalize_mode
 from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, read_events, release_turn, save, session_choices,
-	show_session_picker)
+	show_session_picker, shown_history)
 from secator.ai.tools import STOP_TOOL_SCHEMA, STOP_TOOL_SCHEMA_SIMPLE
 from secator.definitions import IN_WORKER, LLM_SPINNER_MESSAGES
 from secator.output_types import Ai, Error, Info, Warning
@@ -84,6 +85,9 @@ def approve(engine, ptype, value, broad=False):
 		engine.approved_shell_commands.add(value.strip())
 
 
+DENY = "Deny"
+
+
 class Frontend:
 	"""Nobody to talk to: the base of every front end, and the one of an autonomous run (``Auto``)."""
 	interactive = False    # someone can answer
@@ -91,6 +95,8 @@ class Frontend:
 	local = False          # on the user's own machine: what the run writes there, the user can open
 	owns_display = False   # draws the items itself: the runner prints nothing
 	steer_prefix = STEER_PREFIX   # how a message it hears is put in the conversation
+	interruptible = False  # the user can stop a turn: every tool call runs where its wait can end
+	streams = False        # shows the model's reply as it is written (see ``partial``)
 	run = None
 	events = None          # the notices saved with the session; None leaves the saved ones as they are
 
@@ -113,7 +119,8 @@ class Frontend:
 
 	def save(self):
 		"""Save the conversation where the next run finds it: its history file."""
-		save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events)
+		save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events,
+		     name=self.run.session_name)
 
 	def ask(self, prompt):
 		"""Put ``prompt`` to the user. A generator: yields the items to store, returns an ``Answer`` or None."""
@@ -130,6 +137,13 @@ class Frontend:
 	def control(self):
 		"""Changes the user asked for since the last call: ``mode``, ``dangerous``, ``session_name``, ``compact``."""
 		return {}
+
+	def interrupted(self, clear=False):
+		"""Whether the user asked to stop the turn; ``clear`` takes the request."""
+		return False
+
+	def partial(self, text):
+		"""The model's reply so far, while it is written; display only (the full reply comes as an item)."""
 
 	def adopt(self, doc):
 		"""Take the ``stopped`` item of a `stop` call as this front end's own prompt."""
@@ -179,6 +193,43 @@ class Frontend:
 			return nullcontext()  # the TUI status line is the parent's: a subagent is one of its background jobs
 		return maybe_status(text, spinner="dots")
 
+	def _context_offer(self):
+		"""``(percent, tokens, usable)`` the first time the history passes half, then three quarters, of the
+		window: the moment to offer a compaction. None otherwise."""
+		run = self.run
+		usable = get_context_window(run.model) - OUTPUT_TOKEN_RESERVATION
+		if not run.context_warnings or usable <= 0:
+			return None
+		tokens = run.history.count_tokens(run.model)
+		threshold = next((t for t in (50, 75) if tokens / usable * 100 >= t and t not in self._warned), None)
+		if threshold is None:
+			return None
+		self._warned.add(threshold)
+		return threshold, tokens, usable
+
+	def command(self, text):
+		"""A slash command typed as the answer (see ``commands``): the ``Answer`` it stands for, True when it
+		was carried out here (the user is asked again), None when the text is not a command."""
+		parsed = commands.parse(text)
+		if parsed is None:
+			return None
+		name, arg = parsed
+		if name == "/compact":
+			return Answer("", compact=True)
+		if name == "/fallback":
+			return Answer("", fallback=True)
+		if name == "/export":
+			try:
+				self.say(Info(message=f"Conversation saved to {commands.export(self.run, arg.lower() or 'md')}"))
+			except OSError as e:
+				self.say(Error(message=f"Export failed: {e}"))
+		elif name == "/name" and arg:  # given now: the next save keeps it, even when no step follows
+			self.run.session_name = self.run.context["session_name"] = arg
+			self.say(Info(message=f"Session renamed to {arg}"))
+		else:
+			self.say(commands.help_text())
+		return True
+
 	def _granted(self, prompt, answer):
 		"""The answer to a permission prompt as allow / deny, the rules it grants added to the engine."""
 		if answer.text not in ("allow", "allow_all"):
@@ -225,12 +276,18 @@ class Cli(Frontend):
 		if prompt.kind == "permission":
 			return Answer(self._permission(prompt))
 		run = self.run
-		picked = prompt_user(
-			run.history, max_iterations=run.budget.limit, choices=prompt.choices, mode=run.mode, model=run.model)
-		if picked is None:
-			return None
-		return Answer(picked.get("answer", ""), picked.get("extra_iters", 1), picked.get("switch_mode") or "",
-		              compact=bool(picked.get("compact")))
+		while True:
+			picked = prompt_user(
+				run.history, max_iterations=run.budget.limit, choices=prompt.choices, mode=run.mode, model=run.model)
+			if picked is None:
+				return None
+			text = picked.get("answer", "")
+			done = self.command(text)
+			if done is None:
+				return Answer(text, picked.get("extra_iters", 1), picked.get("switch_mode") or "",
+				              compact=bool(picked.get("compact")))
+			if isinstance(done, Answer):
+				return done
 
 	def _permission(self, prompt):
 		if prompt.ptype in ("stop_runner", "subagent"):  # one-shot yes / no: no rule to grant
@@ -244,16 +301,12 @@ class Cli(Frontend):
 			self.run.permission_engine, prompt.ptype, prompt.value, question=prompt.question, command=prompt.command)
 
 	def control(self):
-		"""Offer a compaction when the context passes half, then three quarters, of the window."""
-		run = self.run
-		usable = get_context_window(run.model) - OUTPUT_TOKEN_RESERVATION
-		if not run.context_warnings or usable <= 0:
+		"""The commands typed since the last step; a compaction offered when the context passes half, then three
+		quarters, of the window."""
+		offer = self._context_offer()
+		if offer is None:
 			return {}
-		tokens = run.history.count_tokens(run.model)
-		threshold = next((t for t in (50, 75) if tokens / usable * 100 >= t and t not in self._warned), None)
-		if threshold is None:
-			return {}
-		self._warned.add(threshold)
+		threshold, tokens, usable = offer
 		from secator.rich import InteractiveMenu
 		picked = InteractiveMenu(
 			f"Context window {threshold}% full ({tokens}/{usable} tokens).",
@@ -263,17 +316,29 @@ class Cli(Frontend):
 
 class Tui(Frontend):
 	"""The full-screen terminal application: it draws the items, takes the input and holds the controls."""
-	interactive = local = owns_display = True
+	interactive = local = owns_display = interruptible = streams = True
+	PARTIAL_EVERY = 0.05   # seconds between two repaints of a reply being written
 
 	def __init__(self):
 		self.events = []   # the notices the run showed, replayed with the conversation on resume
+		self._painted = 0.0
+		self._warned = set()
+		self._app = None
+
+	def partial(self, text):
+		now = time.monotonic()
+		if text and now - self._painted < self.PARTIAL_EVERY:   # the next chunk repaints it
+			return
+		self._painted = now
+		get_tui().tui_partial(text)
 
 	def on_session(self, run):
-		self.run = run
+		self.run, self._app = run, get_tui()   # the app: still there for the save made when it quits
 		get_tui().tui_set_saver(self.save)
 		get_tui().set_findings_source(run.context.get("workspace_id", ""), dict(run.context), run.session_id)
 		get_tui().tui_set_model_source(self._model_view)
 		get_tui().tui_set_usage_source(self._usage)
+		get_tui().tui_set_exporter(lambda fmt: commands.export(self.run, fmt))
 		get_tui().tui_set_decrypt(run.encryptor.decrypt)
 		get_tui().tui_set_meta(workspace=run.workspace_name)
 
@@ -293,18 +358,39 @@ class Tui(Frontend):
 		yield from ()
 		if prompt.kind != "permission":  # an approval asked mid-turn keeps the turn's verb
 			self._verb = ""  # a new turn, a new verb
+			if self.run is not None:   # for the turn's cost
+				get_tui().tui_set_meta(cost=self.run.context.get("ai_cost") or 0)
+		offers = self._offers(prompt) if prompt.kind == "permission" else None
 		picked = get_tui().tui_ask_user(
-			prompt.question, prompt.choices, prompt.kind, multiple=prompt.multiple,
-			command=prompt.command or prompt.value, solo=prompt.solo,
+			prompt.question, [label for label, _ in offers] if offers else prompt.choices, prompt.kind,
+			multiple=prompt.multiple, command=prompt.command or prompt.value, solo=prompt.solo, ask_type=prompt.ptype,
 			poll=(lambda: self._poll(prompt)) if prompt.kind == "stopped" else None)
 		if (picked or {}).get("woken"):
 			return Answer("", woken=True)
 		text = (picked or {}).get("answer")
 		if text is None:
 			return None
-		if prompt.kind == "permission":
-			return self._granted(prompt, Answer(text))
-		return Answer("", fallback=True) if text in ("/fallback", "/retry-fallback") else Answer(text)
+		if offers:
+			at = int(text) if str(text).isdigit() else -1   # the position of the approval picked
+			rules = offers[at][1] if 0 <= at < len(offers) else None
+			if rules is None:   # Deny, Esc, or anything else
+				return Answer("deny")
+			self.run.permission_engine.add_runtime_allow(rules)
+			if prompt.ptype == "shell":
+				self.run.permission_engine.approved_shell_commands.add(prompt.value.strip())
+			return Answer("allow")
+		done = self.command(text)
+		return done if isinstance(done, Answer) else Answer(text)
+
+	# a one-shot ask grants no rule: its single approval is named after what it does
+	_ONE_SHOT = {"stop_runner": "Stop it", "subagent": "Allow this subagent"}
+
+	def _offers(self, prompt):
+		"""The approvals of a permission ask, narrowest first, then Deny: ``[(label, rules or None)]``."""
+		offers = approval_choices(self.run.permission_engine, prompt.ptype, prompt.value)
+		if not offers:
+			offers = [(self._ONE_SHOT.get(prompt.ptype, "Allow once"), [])]
+		return offers + [(DENY, None)]
 
 	def _poll(self, prompt):
 		"""While the user is asked: show what the jobs produce; whether ended jobs may take the turn."""
@@ -323,7 +409,16 @@ class Tui(Frontend):
 		return [Steer(text) for text in get_tui().tui_poll_steers()]
 
 	def control(self):
+		offer = self._context_offer()
+		if offer is not None:   # offered, not asked: the turn goes on, /compact takes it up
+			threshold, tokens, usable = offer
+			get_tui().tui_note(
+				f"Context {threshold}% full ({format_token_count(tokens, compact=True)} of "
+				f"{format_token_count(usable, compact=True)} tokens) · /compact summarizes the conversation so far")
 		return get_tui().tui_poll_control() or {}
+
+	def interrupted(self, clear=False):
+		return get_tui().tui_interrupted(clear)
 
 	def initial_prompt(self):
 		picked = get_tui().tui_ask_user("What do you want to do?", [], "stopped")
@@ -341,7 +436,10 @@ class Tui(Frontend):
 
 	def save(self):
 		if self.run.history.messages:  # none while a resumed session loads: a quit then leaves it as it was
-			save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events)
+			# A rename typed since the last step is not applied to the run yet: it is saved all the same.
+			name = (self._app.tui_pending_control() or {}).get("session_name") if self._app is not None else ""
+			save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events,
+			     name=name or self.run.session_name)
 
 	def shown(self, item):
 		"""Keep the run's notices with the session, at their place in the history: they never reach the model."""
@@ -350,7 +448,10 @@ class Tui(Frontend):
 			self.events.append({"at": len(self.run.history.messages), **item.toDict()})
 
 	def replay(self, saved):
-		get_tui().tui_replay_history(self.run.history.messages, decrypt=self.run.encryptor.decrypt, events=self.events)
+		run = self.run
+		messages, shift = shown_history(run.history.messages, run.get_query_engine(), run.session_id, run.encryptor)
+		events = [{**e, "at": (e.get("at") or 0) + shift} for e in self.events]
+		get_tui().tui_replay_history(messages, decrypt=self.run.encryptor.decrypt, events=events)
 
 	# The status line's verb while the model works: one per turn, so the line stays calm.
 	VERBS = ("Thinking", "Hacking the mainframe", "Connecting the dots", "Reading between the lines")

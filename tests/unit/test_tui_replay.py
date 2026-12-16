@@ -22,7 +22,7 @@ from secator.ai.history import ChatHistory, classify_user_message  # noqa: E402
 from secator.ai.prompts import format_continue, format_tool_result  # noqa: E402
 from secator.ai.session import save  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
-from secator.tui.widgets import ToolCallPanel  # noqa: E402
+from secator.tui.widgets import LevelLine, ToolCallPanel  # noqa: E402
 
 CONTINUE = "<tool_result_analysis>\nAnalyze the tool results, make a brief summary...\n</tool_result_analysis>"
 
@@ -111,8 +111,8 @@ async def _replay_saved_body():
 		await pilot.pause(0.05)
 		assert not fetch._collapsed
 		body = [str(s.render()) for s in fetch.query(".runner-out Static")]
-		# args, then the result linked by tool_call id
-		assert body == ['args: {"url": "http://example.com"}', "Example Domain page text"]
+		# titled by its URL, then the result linked by tool_call id
+		assert fetch.rname == "http://example.com" and body == ["Example Domain page text"]
 		# a query renders like the live query card: description title, query as command, count
 		assert query.kind == "query" and query.rname == "Known URLs" and query.result_count == 2
 		assert '"_type": "url"' in query.command
@@ -139,8 +139,11 @@ async def _replay_decrypt_body():
 		await app._replay_history(msgs, decrypt=lambda t: t.replace("[HOST:0123456789ab]", "real.example.com"))
 		await pilot.pause(0.05)
 		panel = app._convo().query_one(ToolCallPanel)
+		assert not panel.query(".runner-out Static")   # a folded card's body is mounted when it is unfolded
+		panel.toggle()
+		await pilot.pause(0.05)
 		body = [str(s.render()) for s in panel.query(".runner-out Static")]
-		assert body == ['args: {"url": "http://real.example.com"}', "page of real.example.com"]
+		assert panel.rname == "http://real.example.com" and body == ["page of real.example.com"]
 		assert _texts(app)[-2] == ("user", "› look at real.example.com")
 
 
@@ -178,7 +181,7 @@ async def _replay_selectable_body():
 
 		with mock.patch.object(app, "copy_to_clipboard") as copy, mock.patch.object(app, "notify"):
 			await drag(reply, (14, 0))
-			await drag(bubble, (6, 0))
+			await drag(bubble, (8, 0))   # past the accent bar and its padding
 			await drag(result, (7, 0))
 		copied = [c.args[0] for c in copy.call_args_list]
 		assert len(copied) == 3, copied
@@ -302,3 +305,24 @@ async def _replay_rejected_stop_body():
 
 def test_replay_keeps_a_rejected_stop_as_its_card():
 	asyncio.run(_replay_rejected_stop_body())
+
+
+async def _replay_summary_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		base = len(app._convo().children)
+		await app._replay_history([
+			{"role": "user", "content": "scan example.com"},
+			{"role": "user", "content": "Summary of previous iterations:\n\nPort 80 is open on example.com."},
+			{"role": "user", "content": "go on"}])
+		await pilot.pause(0.05)
+		marker = next(w for w in list(app._convo().children)[base:] if isinstance(w, LevelLine))
+		# the summary folds under the marker: shown on a click
+		assert "earlier conversation summarized" in str(marker.render()) and "Port 80" not in str(marker.render())
+		marker.toggle()
+		assert "Port 80 is open on example.com." in str(marker.render())
+
+
+def test_replay_folds_the_summary_under_its_marker():
+	asyncio.run(_replay_summary_body())

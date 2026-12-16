@@ -102,6 +102,12 @@ class FakeTui:
 	def tui_set_usage_source(self, source):
 		self.usage_source = source
 
+	def tui_set_exporter(self, exporter):
+		self.exporter = exporter
+
+	def tui_note(self, text):
+		self.calls.append(("note", text))
+
 	def tui_set_decrypt(self, decrypt, session_id=None):
 		self.decrypt = decrypt
 
@@ -121,6 +127,9 @@ class FakeTui:
 	def tui_poll_control(self):
 		control, self.control = self.control, None
 		return control
+
+	def tui_pending_control(self):
+		return dict(self.control or {})
 
 	def tui_replay_history(self, messages, decrypt=None, events=()):
 		self.calls.append(("replay", messages, decrypt, events))
@@ -460,7 +469,7 @@ def test_tui_stopped_prompt(tui, picked, answer):
 	tui.answers = [picked]
 	prompt = Prompt("stopped", "What next?", ["A", "B"], multiple=True, solo=True)
 	assert drive(frontend.ask(prompt)) == ([], answer)
-	assert tui.calls[-1] == ("ask", "What next?", ["A", "B"], "stopped", True, "", {"solo": True})
+	assert tui.calls[-1] == ("ask", "What next?", ["A", "B"], "stopped", True, "", {"solo": True, "ask_type": ""})
 
 
 @pytest.mark.parametrize("text", ["/fallback", "/retry-fallback"])
@@ -472,23 +481,43 @@ def test_tui_fallback_command_is_a_fallback_answer(tui, text):
 	assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("", fallback=True))
 
 
-@pytest.mark.parametrize("picked, answer, rules, name_allowed", [
-	("allow", "allow", [], False),
-	("allow_all", "allow", [("shell", "nmap")], True),
-	("deny", "deny", [], False),
-	("something else", "deny", [], False),
+SHELL_OFFERS = ["Allow this command", "Allow all 'nmap' commands", "Deny"]
+
+
+@pytest.mark.parametrize("picked, answer, rules, name_allowed", [   # the TUI answers with the position picked
+	("0", "allow", [], False),
+	("1", "allow", [("shell", "nmap")], True),
+	("2", "deny", [], False),
+	("7", "deny", [], False),   # none of the offers
+	("Allow this command", "deny", [], False),   # a label is not an answer: two can read alike
 ])
-def test_tui_permission_prompt_grants_what_the_answer_allows(tui, picked, answer, rules, name_allowed):
+def test_tui_permission_prompt_offers_the_rules_it_grants(tui, picked, answer, rules, name_allowed):
+	"""The TUI is offered the approvals the terminal menu shows, narrowest first, each named after its rule."""
 	frontend = Tui()
 	run = make_run(frontend, permission_engine=PermissionEngine(config={}))
 	tui.answers = [{"answer": picked}]
 	prompt = Prompt("permission", "Shell `nmap -sV` requires approval", ANSWERS, ptype="shell", value="nmap -sV")
 	assert drive(frontend.ask(prompt)) == ([], Answer(answer))
 	# the value stands in for the call when the prompt names none
-	assert tui.calls[-1] == ("ask", prompt.question, ANSWERS, "permission", False, "nmap -sV", {"solo": False})
+	assert tui.calls[-1] == (
+		"ask", prompt.question, SHELL_OFFERS, "permission", False, "nmap -sV", {"solo": False, "ask_type": "shell"})
 	assert [(rule.ptype, rule.pattern) for rule in run.permission_engine.runtime_allow] == rules
 	assert run.permission_engine.approved_shell_commands == ({"nmap -sV"} if answer == "allow" else set())
 	assert (run.permission_engine.check_value("shell", "nmap").decision == "allow") is name_allowed
+
+
+@pytest.mark.parametrize("ptype, offers", [
+	("subagent", ["Allow this subagent", "Deny"]),     # one-shot: no "always", no rule
+	("stop_runner", ["Stop it", "Deny"]),
+	("target", ["Allow example.com:8443 only", "Allow example.com (any port)", "Deny"]),
+])
+def test_tui_permission_offers_by_kind(tui, ptype, offers):
+	frontend = Tui()
+	make_run(frontend, permission_engine=PermissionEngine(config={}))
+	tui.answers = [{"answer": "0"}]
+	value = "example.com:8443" if ptype == "target" else "x"
+	assert drive(frontend.ask(Prompt("permission", "?", ANSWERS, ptype=ptype, value=value))) == ([], Answer("allow"))
+	assert tui.calls[-1][2] == offers
 
 
 def test_tui_end_of_turn_prompt_shows_background_job_items_while_it_waits(tui):
@@ -561,6 +590,39 @@ def test_tui_replay_shows_the_history_of_the_run_with_its_notices(tui, tmp_path)
 	assert tui.calls[-1] == ("replay", run.history.messages, resumed.run.encryptor.decrypt, resumed.events)
 	assert [(e["at"], e["_type"], e["message"]) for e in resumed.events] == [
 		(1, "warning", "LLM call failed (attempt 1/3)")]
+
+
+def test_tui_replay_shows_the_turns_a_summary_stands_for(tui):
+	"""The model resumes from the summary; the user sees the stored turns it stands for before it."""
+	store, summary = Store(), "Summary of previous iterations:\n\nscanned"
+	for ai_type, message in (("prompt", {"role": "user", "content": "scan example.com"}),
+	                         ("response", {"role": "assistant", "content": "port 80 is open"}),
+	                         ("prompt", {"role": "user", "content": "and 192.0.2.1?"}),
+	                         ("chat_compacted", {"role": "user", "content": summary})):
+		store.add(ai_type, "", message=message, extra_data={"kept_from": 0} if ai_type == "chat_compacted" else {})
+	frontend = Tui()
+	history = ChatHistory(messages=[
+		{"role": "system", "content": "sys"}, {"role": "user", "content": "scan example.com"},
+		{"role": "user", "content": summary}, {"role": "user", "content": "go on"}])
+	make_run(frontend, store, history=history)
+	frontend.events = [{"at": 3, "_type": "info", "message": "Using model: x"}]
+	frontend.replay({"name": "saved"})
+	_, messages, _, events = tui.calls[-1]
+	assert [m["content"] for m in messages] == [
+		"scan example.com", "port 80 is open", "and 192.0.2.1?", summary, "go on"]
+	assert [e["at"] for e in events] == [4]   # still before "go on"
+
+
+def test_tui_saves_a_rename_the_run_has_not_taken_yet(tui, tmp_path):
+	"""A rename typed at the prompt is applied at the next step: a quit before it still keeps it."""
+	frontend = Tui()
+	make_run(frontend, history=history_of(10), workspace=str(tmp_path), session_name="hello")
+	tui.control = {"session_name": "Acme recon"}
+	tui.save()
+	assert json.loads((tmp_path / "session.json").read_text()) == {"session_id": SESSION, "name": "Acme recon"}
+	tui.control = None
+	tui.save()
+	assert json.loads((tmp_path / "session.json").read_text())["name"] == "hello"
 
 
 def test_tui_keeps_the_runs_notices_out_of_the_history(tui, tmp_path):
@@ -960,3 +1022,99 @@ def test_wait_on_a_dismissed_or_unanswered_prompt(persistent, answer, state):
 	run = make_run(frontend, Store(), question="Here is my summary.")
 	assert drive(Agent(run).wait()) == ([], state)
 	assert [m for m in run.history.messages if m["role"] == "user"] == []
+
+
+# --- slash commands shared by the front ends ------------------------------------------------------------------
+@pytest.mark.parametrize("typed, answer", [
+	("/compact", Answer("", compact=True)),
+	("/fallback", Answer("", fallback=True)),
+	("/retry-fallback", Answer("", fallback=True)),
+])
+def test_cli_commands_that_stand_for_an_answer(typed, answer):
+	frontend = Cli()
+	make_run(frontend)
+	with patch("secator.ai.interactivity.prompt_user", return_value={"answer": typed}):
+		assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], answer)
+
+
+def test_cli_commands_carried_out_ask_again():
+	frontend, said = Cli(), []
+	frontend.say = said.append
+	make_run(frontend)
+	picks = [{"answer": "/help"}, {"answer": "/name nightly recon"}, {"answer": "go on"}]
+	with patch("secator.ai.interactivity.prompt_user", side_effect=picks):
+		assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("go on"))
+	out = "\n".join(getattr(item, "message", item) for item in said)
+	assert "/compact" in out and "/export" in out and "nightly recon" in out
+	assert frontend.run.session_name == frontend.run.context["session_name"] == "nightly recon"
+
+
+def test_tui_context_offer_is_a_note_not_a_question(tui):
+	frontend = Tui()
+	run = make_run(frontend)
+	tui.control = {"mode": "scan"}
+	with usable_window(1000):
+		run.history = history_of(500)
+		assert frontend.control() == {"mode": "scan"}   # the turn goes on
+		run.history = history_of(600)
+		frontend.control()
+	notes = [call[1] for call in tui.calls if call[0] == "note"]
+	assert len(notes) == 1 and notes[0].startswith("Context 50% full") and "/compact" in notes[0]
+
+
+def test_tui_compact_command_is_a_compaction(tui):
+	frontend = Tui()
+	make_run(frontend)
+	tui.answers = [{"answer": "/compact"}]
+	assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("", compact=True))
+
+
+def test_export_writes_real_values_with_credentials_masked(tmp_path):
+	from secator.ai.commands import export
+	from secator.ai.encryption import SensitiveDataEncryptor
+	encryptor = SensitiveDataEncryptor()
+	hidden = encryptor.encrypt("scanme.example.com")
+	frontend = Cli()
+	run = make_run(frontend, workspace=str(tmp_path), encryptor=encryptor)
+	run.history = ChatHistory(messages=[
+		{"role": "system", "content": "you are a pentester"},
+		{"role": "user", "content": f"check {hidden}"},
+		{"role": "assistant", "content": "Running curl.", "tool_calls": [{"id": "c1", "type": "function", "function": {
+			"name": "run_shell", "arguments": '{"command": "curl -H \'Authorization: Bearer s3cr3tT0kenValue\' x"}'}}]},
+		{"role": "tool", "tool_call_id": "c1", "content": "api_key=AKIAFAKEFAKEFAKE1234 " + "x" * 5000},
+	])
+	text = export(run).read_text()
+	assert "check scanme.example.com" in text and "you are a pentester" not in text
+	assert "s3cr3tT0kenValue" not in text and "AKIAFAKEFAKEFAKE1234" not in text
+	assert "Authorization: Bearer [" in text and "more characters)" in text
+	html = export(run, "html")
+	assert html.name == "session.html" and "<html" in html.read_text().lower()
+
+
+def test_tui_approvals_labelled_alike_grant_the_one_picked(tui, tmp_path):
+	"""A file named like the wording of the folder-wide approval: the first row still grants the file only."""
+	frontend = Tui()
+	run = make_run(frontend, permission_engine=PermissionEngine(config={}))
+	folder = tmp_path / "private"
+	folder.mkdir()
+	path = str(folder / "*, sub-folders included")
+	tui.answers = [{"answer": "0"}]
+	assert drive(frontend.ask(Prompt("permission", "?", ANSWERS, ptype="read", value=path))) == ([], Answer("allow"))
+	labels = tui.calls[-1][2]
+	assert labels[0] == labels[1]   # the two rows read the same
+	assert run.permission_engine.check_value("read", str(folder / "other.txt")).decision != "allow"
+
+
+def test_export_masks_command_line_credentials(tmp_path):
+	from secator.ai.commands import export
+	frontend = Cli()
+	run = make_run(frontend, workspace=str(tmp_path))
+	run.history = ChatHistory(messages=[
+		{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {
+			"name": "run_shell", "arguments": '{"command": "curl -u admin:demo-pass https://example.com"}'}}]},
+		{"role": "tool", "tool_call_id": "c1", "content": "hydra --password 'pass with spaces' ssh://example.com"},
+	])
+	for fmt in ("md", "html"):
+		text = export(run, fmt).read_text()
+		assert "demo-pass" not in text and "pass with spaces" not in text
+		assert "curl -u admin:[SECRET] https://" in text   # the user and the destination stay

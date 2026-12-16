@@ -7,6 +7,7 @@ the subagent drill-in views and the model view.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections import defaultdict
 from dataclasses import dataclass
@@ -22,10 +23,10 @@ from secator.output_types.ai import AI_TYPES
 from secator.tui.app import TUIApp
 from secator.tui.model_view import (
 	MODEL_VIEW_OFF, MODEL_VIEW_ON, message_signature, model_view_entries, model_view_summary)
-from secator.tui.render import finding_text, markdown_text, user_markdown
+from secator.tui.render import markdown_text, user_markdown
 from secator.tui.widgets import (
-	ActionPanel, ConversationScroll, HandbackPanel, ModelMessagePanel, RunnerPanel, SelectableStatic, SlashCommand,
-	SubagentRow, ToolCallPanel, query_results)
+	FINDING_ACTIONS, ConversationScroll, HandbackPanel, ModelMessagePanel, RunnerPanel, SelectableStatic, SlashCommand,
+	SubagentRow, TOOL_VERBS, ToolCallPanel, finding_action, query_results)
 
 
 def _finding_sig(d: dict) -> tuple:
@@ -36,17 +37,8 @@ def _finding_sig(d: dict) -> tuple:
 	)
 
 
-# AI finding-action verbs — rendered as an expandable "<Verb> <finding name>" row (no icon).
-_ACTION_VERBS = {
-	"add_finding": "Added",
-	"update_finding": "Updated",
-	"add_vuln_poc": "Added PoC",
-	"mark_vuln_exploited": "Exploited",
-	"mark_vuln_exploit_in_progress": "Exploiting",
-	"mark_vuln_exploit_failed": "Failed to exploit",
-	"mark_vuln_false_positive": "Marked false positive",
-	"mark_vuln_fixed": "Marked fixed",
-}
+# the fields an update_finding result names: "Updated finding <uuid> (<field>, <field>)."
+_UPDATED_FIELDS = re.compile(r"\(([^()]*)\)\.$")
 
 # A built-in tool's own item -> what its card shows expanded: the extra_data value of that key (the content when
 # empty), for a list these keys of each entry. Its title is the summary of its console card (see AI_TYPES).
@@ -110,6 +102,16 @@ class AITUI(TUIApp):
 			"The fallback stays on for the rest of this turn; your next message goes back to your model. "
 			"Most refusals, content blocks and outages already fail over on their own — this is the manual "
 			"escape hatch for the ones that do not."),
+		"/compact": SlashCommand(
+			"", "summarize the conversation so far to free context",
+			"Replaces the older turns with a summary the model writes (one billed model call); the latest "
+			"turns stay as they are. At the end of a turn it runs at once; while the agent works, at its next "
+			"step. Offered when the context passes 50% and 75% of the window."),
+		"/export": SlashCommand(
+			"[md|html]", "save the conversation as Markdown (default) or HTML, secrets masked",
+			"Writes session.md or session.html to the session's reports folder: every message, tool call "
+			"and tool result (long results cut at 4000 characters), hosts shown as they are, keys, tokens "
+			"and passwords masked."),
 		"/retry-fallback": SlashCommand(
 			"", "re-run the last turn on the fallback model (alias of /fallback)",
 			"Deprecated alias of /fallback.", hidden=True),
@@ -162,6 +164,7 @@ class AITUI(TUIApp):
 		self._model_view_on = False
 		self._mv_sigs: list = []       # signature of each history message rendered, for incremental refresh
 		self._usage_source = None      # callable returning the context use by kind of content (see Tui._usage)
+		self._exporter = None          # callable writing the conversation to a file (see commands.export)
 		self._last_call: dict = {}     # usage of the main conversation's latest model call (its response item)
 		self._subagent_usage: dict = {}   # subagent session id -> _SUBAGENT_USAGE totals of its model calls
 		self._decrypt = None           # the run's decrypt: shows placeholders of model-facing text as real values
@@ -257,6 +260,36 @@ class AITUI(TUIApp):
 			self._restore_input()
 		self._resolve_pending(text)
 
+	async def _slash_compact(self, text: str) -> None:
+		"""`/compact`: compact now at the end of a turn, else at the run's next step."""
+		pend = self._pending_ask
+		if pend is not None and pend[3] == "stopped":
+			if self._active_choice is not None:
+				self._restore_input()
+			self._resolve_pending("/compact")
+			return
+		with self._control_lock:
+			self._control["compact"] = True
+		await self._append_note(Text("Compacting the conversation at the next step.", style="#6b7187"))
+
+	async def _slash_export(self, text: str) -> None:
+		"""`/export [md|html]`: save the conversation, secrets masked, to the session's reports folder."""
+		fmt = (text.split(None, 1)[1:] or ["md"])[0].strip().lower()
+		if self._exporter is None or fmt not in ("md", "html"):
+			await self._append_note(Text(
+				"Nothing to export yet." if self._exporter is None else "Usage: /export [md|html]", style="#6b7187"))
+			return
+		try:
+			path = await asyncio.to_thread(self._exporter, fmt)
+		except OSError as e:
+			await self._append_note(Text(f"Export failed: {e}", style="#ff6b6b"))
+			return
+		await self._append_note(Text(f"Conversation saved to {path}", style="#6b7187"))
+
+	def tui_set_exporter(self, exporter) -> None:
+		"""Register the callable that writes the conversation to a file (any thread)."""
+		self._exporter = exporter
+
 	async def _slash_retry_fallback(self, text: str) -> None:
 		"""Deprecated alias of `/fallback`."""
 		await self._slash_fallback(text)
@@ -280,12 +313,12 @@ class AITUI(TUIApp):
 		if not on:
 			await self._append_note(Text(f"◉ {MODEL_VIEW_OFF}", style="#6b7187"))
 
-	def _show_prompt(self, question, pending, multiple=False, command="", solo=False) -> None:
+	def _show_prompt(self, question, pending, multiple=False, command="", solo=False, ask_type="") -> None:
 		# A choice list or an approval needs the conversation's context (the reply explaining
 		# it renders there): leave the model view so the question isn't answered blind.
 		if self._model_view_on and (pending[3] == "permission" or pending[2]):
 			self.call_later(self._set_model_view, False)
-		super()._show_prompt(question, pending, multiple, command, solo)
+		super()._show_prompt(question, pending, multiple, command, solo, ask_type)
 
 	def _meta_extra(self) -> str:
 		return "[b #c2a0ff]◉ model view[/] [#5b6070](/model-view)[/]" if self._model_view_on else ""
@@ -488,6 +521,7 @@ class AITUI(TUIApp):
 					self._add_subagent_usage(ed)
 				else:   # the usage view reports the main conversation's latest call
 					self._last_call = {k: ed.get(k) or 0 for k in ("prompt_tokens", "cached_tokens", "cache_write_tokens")}
+					self._drop_partial()   # the reply as it was written gives way to the full one
 				await self._append(SelectableStatic(markdown_text(content), classes="ai"))
 				return
 			# A subagent's handback carries its own session id: mark that row "Ran" (parallel
@@ -530,15 +564,20 @@ class AITUI(TUIApp):
 			panel = self._leaf_panels.get(ed.get("runner_id"), self._current)
 			if panel is not None:
 				panel.add_output(content)
-		elif at in _ACTION_VERBS:
-			# A neutral "<Verb> <name>" row that expands to the finding it refers to.
+		elif at in FINDING_ACTIONS:
+			# The finding as its own one-line rendering, marked and followed by what changed.
 			fd = ed.get("finding") or {}
-			name = fd.get("name") or fd.get("id") or fd.get("matched_at") or content
 			if at == "add_finding":
 				# The finding itself is yielded right after: skip its standalone card. It has no
 				# _uuid before it is persisted, so it is matched on a field signature.
 				self._pending_finding_sigs.add(_finding_sig(fd))
-			await self._append(ActionPanel(_ACTION_VERBS[at], name, finding_text(None, fd) if fd else None))
+			previous = ed.get("previous")
+			if isinstance(previous, dict):   # an update: the fields it set, with their values before
+				before, fields = previous, list(previous)
+			else:   # a verdict's status before; an older update names its fields in its content
+				match = _UPDATED_FIELDS.search(content) if at == "update_finding" else None
+				before, fields = {"status": ed.get("previous_status")}, match.group(1).split(", ") if match else []
+			await self._append(finding_action(at, fd, before, fields, ed.get("attempt"), label=content))
 		elif at in _NOTICES:
 			markup, css = _NOTICES[at]
 			await self._append(Static(Text.from_markup(markup.format(escape(content))), classes=css))
@@ -631,12 +670,13 @@ class AITUI(TUIApp):
 			panel.source = "command"   # the unique name of the command task that runs it
 		elif at == "query":
 			bits = []
-			if ed.get("offset"):
-				bits.append(f"skip={ed.get('offset')}")
-			if ed.get("limit") is not None:
-				bits.append(f"limit={ed.get('limit')}")
+			limit = ed.get("limit")
+			if limit is not None:
+				bits.append(f"limit={limit}")
+			if isinstance(limit, int) and limit > 0:
+				bits.append(f"page={(ed.get('offset') or 0) // limit + 1}")
 			if ed.get("group"):
-				bits.append("grouped")
+				bits.append("Grouped")
 			panel = RunnerPanel("query", desc or content, command=content, runner_id=rid,
 			                    meta="  ·  ".join(bits), result_count=ed.get("results", 0))
 		else:
@@ -702,9 +742,16 @@ def usage_text(usage, last_call, subagents, width) -> Text:
 	return out
 
 
+# A plan step's status -> the icon its card shows in front of the step.
+_PLAN_ICONS = {"done": "✓", "in_progress": "◐", "pending": "○", "skipped": "–"}
+
+
 def _entry_field(entry, field):
-	"""One field of a list entry on a tool card: a list joined, a start time as UTC, empty when unset."""
+	"""One field of a list entry on a tool card: a list joined, a start time as UTC, a plan step's status as its
+	icon, empty when unset."""
 	value = entry.get(field)
+	if field == "status" and value in _PLAN_ICONS:
+		return _PLAN_ICONS[value]
 	if field == "start_time":
 		dt = parse_dt(value)
 		return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if dt else ""
@@ -717,13 +764,17 @@ def _tool_card(at, content, ed):
 	"""The finished card of a built-in tool's own item, titled like its console card; expanded, what it returned."""
 	cfg, (key, fields) = AI_TYPES[at], _TOOL_CARDS[at]
 	title = str(ed.get(cfg.get("field")) or content)
-	if "result" in cfg:
-		title += f" · {cfg['result'].format_map(defaultdict(str, ed)).strip()}"
+	summary = cfg["result"].format_map(defaultdict(str, ed)).strip() if "result" in cfg else ""
 	detail = ed.get(key) if key else content
 	if isinstance(detail, list):
+		sep = " " if at == "plan" else " · "   # a plan step reads "<icon> <text>"
 		detail = "\n".join(
-			" · ".join(v for v in (_entry_field(entry, f) for f in fields) if v)
+			sep.join(v for v in (_entry_field(entry, f) for f in fields) if v)
 			for entry in detail if isinstance(entry, dict))
+	if at in TOOL_VERBS:   # "Fetched web page · <url>": what came back heads the body instead
+		detail = "\n\n".join(part for part in (summary, str(detail or "")) if part)
+	elif summary:
+		title += f" · {summary}"
 	# The item of a call that succeeded: its detail (a note body, a fetched page) is shown as is, never read
 	# as a tool result envelope whose `error` key would mark the card failed.
 	return ToolCallPanel(at, {"description": title}, str(detail or ""), plain=True)
