@@ -85,15 +85,30 @@ class TestAiCommand:
 		assert not captured
 
 
+class TestAiScan:
+
+	def test_the_ai_scan_is_not_the_ai_task(self):
+		"""`secator s ai` is a scan named `ai`: no task local flags, no setup gate, the scan runner is built."""
+		import secator.cli_helper as cli_helper
+		from secator.cli import cli
+		built = {}
+		with mock.patch('secator.celery.is_celery_worker_alive', return_value=False), \
+				mock.patch.object(cli_helper.Scan, '__init__', lambda self, *a, **k: built.update(scan=True)), \
+				mock.patch.object(cli_helper.Scan, '__iter__', lambda self: iter([])):
+			result = CliRunner().invoke(cli, ['-q', 's', 'ai', 'example.com', '--sync'])
+		assert result.exception is None or isinstance(result.exception, SystemExit), repr(result.exception)
+		assert built == {'scan': True}
+
+
 class TestUnconfigured:
 	"""No model configured: an interactive terminal is walked through the setup, anything else gets the error."""
 
-	def run(self, setup_returns, tty=True):
+	def run(self, setup_returns, tty=True, setup=None):
 		with ExitStack() as stack:
 			stack.enter_context(mock.patch.dict(CONFIG.addons.ai, {'default_model': ''}))
 			terminal = stack.enter_context(mock.patch('secator.cli_helper.sys', wraps=sys))
 			terminal.stdin.isatty.return_value = terminal.stdout.isatty.return_value = tty
-			wizard = stack.enter_context(mock.patch('secator.ai.setup.setup_ai', return_value=setup_returns))
+			wizard = stack.enter_context(mock.patch('secator.ai.setup.setup_ai', return_value=setup_returns, side_effect=setup))
 			result, captured = invoke(['ai', 'example.com', '-p', 'hi', '--headless', '--model', ''])
 		return result, captured, wizard
 
@@ -102,6 +117,15 @@ class TestUnconfigured:
 		assert result.exit_code == 0, result.output
 		wizard.assert_called_once_with()
 		assert captured['run_opts']['model'] == 'anthropic/m'
+
+	def test_the_run_goes_on_with_the_intent_model_the_setup_saved(self):
+		def setup():
+			CONFIG.addons.ai['intent_model'] = 'anthropic/i'
+			return 'anthropic/m'
+		with mock.patch.dict(CONFIG.addons.ai, {'intent_model': ''}):
+			result, captured, _ = self.run(None, setup=setup)
+		assert result.exit_code == 0, result.output
+		assert captured['run_opts']['intent_model'] == 'anthropic/i'
 
 	def test_a_cancelled_setup_exits(self):
 		result, captured, _ = self.run(None)

@@ -278,8 +278,9 @@ def register_runner(cli_endpoint, config):
 
 		inputs = opts.pop('inputs')
 		is_ai = getattr(config, 'name', '') == 'ai'
+		ai_task = is_ai and cli_endpoint.name == 'task'  # not the `ai` scan
 		# The ai task's `local_flags` (setup wizard, model check, listings) run here: no runner, no worker.
-		if is_ai and any(opts.get(flag) for flag in task_cls.local_flags):
+		if ai_task and any(opts.get(flag) for flag in task_cls.local_flags):
 			if not ADDONS_ENABLED['ai']:
 				console.print('[bold red]Missing ai addon: please run "secator install addons ai".[/]')
 				sys.exit(1)
@@ -303,13 +304,14 @@ def register_runner(cli_endpoint, config):
 			return
 		# No model configured: an interactive terminal is walked through the setup, then the run goes on.
 		from secator.definitions import IN_WORKER
-		unconfigured = is_ai and ADDONS_ENABLED['ai'] and not (opts['model'] or opts['show_prompt'] or opts['show_map'])
+		unconfigured = ai_task and ADDONS_ENABLED['ai'] and not (opts['model'] or opts['show_prompt'] or opts['show_map'])
 		if unconfigured and sys.stdin.isatty() and sys.stdout.isatty() and not IN_WORKER:
 			console.print('[bold orange3]No AI model configured yet: starting `secator ai --setup`.[/]')
 			from secator.ai.setup import setup_ai
 			opts['model'] = setup_ai()
 			if not opts['model']:
 				sys.exit(1)
+			opts['intent_model'] = opts['intent_model'] or CONFIG.addons.ai.intent_model  # saved by the setup
 
 		# Expand input (`ai --show-map` takes none: never wait on stdin for it)
 		inputs = [] if opts.get('show_map', False) else expand_input(inputs, ctx)
