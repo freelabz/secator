@@ -12,12 +12,14 @@ import time
 from typing import NamedTuple
 
 from rich.markup import escape
+from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, HorizontalGroup, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
+from textual.strip import Strip
 from textual.widget import Widget
 from textual.widgets import OptionList, SelectionList, Static, TextArea
 from textual.widgets._toggle_button import ToggleButton
@@ -27,8 +29,8 @@ from secator.ai.interactivity import DISMISS_ANSWER
 from secator.tui.links import TRAILING, URL
 from secator.tui.render import command_text, finding_text, flatten_renderable, markdown_text, rehydrate
 
-# Refine the multi-select checkbox: drop Textual's heavy "▐X▌" bars for a single dot that
-# reads empty/filled purely by colour (styled via the .selection-list--button* classes).
+# Refine the multi-select checkbox: drop Textual's heavy "▐X▌" bars for a single glyph
+# that _ChoiceSelections draws as ✓ (chosen) or ○, coloured via the .selection-list--button* classes.
 # SelectionList references ToggleButton.BUTTON_* directly, so this is set on the class; it's
 # only reached on the (optional) TUI import path, where SelectionList is our only toggle.
 ToggleButton.BUTTON_LEFT = ""
@@ -1226,7 +1228,19 @@ class _ChoiceOptions(_FocusFirstClick, OptionList):
 
 
 class _ChoiceSelections(_FocusFirstClick, SelectionList):
-	pass
+	"""The multi-select list: a ✓ in front of each chosen entry and a ○ in front of the others, so what is
+	selected reads by shape, not only by colour."""
+
+	def render_line(self, y: int) -> Strip:
+		strip = super().render_line(y)
+		segments = []
+		for segment in strip:
+			index = (segment.style.meta or {}).get("option") if segment.style else None
+			if segment.text == ToggleButton.BUTTON_INNER and index is not None:
+				chosen = self.get_option_at_index(index).value in self.selected
+				segment = Segment("✓" if chosen else "○", segment.style, segment.control)
+			segments.append(segment)
+		return Strip(segments, strip.cell_length)
 
 
 def _prompt_hint(focused_hint: str, *extra) -> HorizontalGroup:
