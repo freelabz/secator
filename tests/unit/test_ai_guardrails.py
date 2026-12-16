@@ -1367,6 +1367,24 @@ class TestEdgeCases(unittest.TestCase):
 		resolved = [p for p, _ in paths]
 		self.assertIn("/tmp/subdir/README.md", resolved)
 
+	def test_cd_persists_past_an_intervening_command(self):
+		"""A `cd` must stay in effect for every later `&&` command, not just the first.
+
+		`cd DIR && mkdir -p docs && curl -o docs/x` used to resolve `docs/x` against both the
+		cd target and the real CWD, raising a spurious write approval for a file never written.
+		"""
+		paths = command_paths("cd /tmp/out && mkdir -p docs && curl -sk -o docs/all.csv http://x/a")
+		resolved = [p for p, _ in paths]
+		self.assertIn("/tmp/out/docs/all.csv", resolved)
+		self.assertNotIn(str(__import__('pathlib').Path('docs/all.csv').resolve()), resolved)
+
+	def test_cd_persists_past_several_intervening_commands(self):
+		"""The cd target holds across a whole `&&` chain of non-cd commands."""
+		paths = command_paths("cd /tmp/out && mkdir -p a && mkdir -p b && cat a/README.md")
+		resolved = [p for p, _ in paths]
+		self.assertIn("/tmp/out/a/README.md", resolved)
+		self.assertNotIn(str(__import__('pathlib').Path('a/README.md').resolve()), resolved)
+
 	# --- Path deduplication ---
 
 	def test_duplicate_paths_deduplicated(self):

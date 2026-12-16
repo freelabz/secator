@@ -27,6 +27,7 @@ _DESCRIPTOR_RE = re.compile(r'\d*-?')
 _ARITHMETIC = ('ArithmExp', 'ArithmCmd', 'LetClause', 'CStyleLoop')
 # Builtins that set the variables they are given; the last three may set any.
 _SETTERS = frozenset({'read', 'mapfile', 'readarray', 'getopts', 'printf', 'unset', 'let', 'eval', 'source', '.'})
+_DIR_STACK = frozenset({'pushd', 'popd'})  # change the directory unpredictably: forget where a prior `cd` left us
 _SETS_ANY = frozenset({'eval', 'source', '.'})
 _ANY = object()
 _PLAIN_PARAM = frozenset({'Type', 'Pos', 'End', 'Dollar', 'Rbrace', 'Short', 'Param'})
@@ -345,11 +346,18 @@ class _Reader:
 		variants = [self.words(arg) for arg in args]
 		if math.prod(len(v) for v in variants) > _MAX_VARIANTS:
 			variants = [v if len(v) == 1 else [word(self.raw(arg), '')] for v, arg in zip(variants, args)]
+		before = self.entered
 		self.entered = None
+		moved = False
 		for words in itertools.product(*variants):
 			self.script.commands.append(Command(list(words), assigns, self.cwds))
 			if words[0] == 'cd':
+				moved = True
 				self.cd(words[1:])
+			elif words[0] in _DIR_STACK:
+				moved = True
+		if not moved:  # a command that does not change the directory leaves a prior `cd` in effect
+			self.entered = before
 		if any(name in _SETTERS for name in variants[0]):
 			self.forget(node)
 
