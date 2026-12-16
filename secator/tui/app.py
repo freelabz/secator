@@ -1058,10 +1058,16 @@ class TUIApp(App):
 		self.query_one("#status", Static).update(self._status_line())
 		self.query_one("#key-hints", Static).update(self._key_hints())
 
-	def _key_hints(self) -> str:
+	def _key_hints(self) -> Text:
+		# the keys in a muted accent, their meaning in the grey of the row
 		if self._status_text and self._status_spinning:
-			return "esc stop · enter steer"
-		return "↑ recall · / commands · ? keys"
+			hints = (("esc", " stop"), ("enter", " steer"))
+		else:
+			hints = (("↑", " recall"), ("/", " commands"), ("?", " keys"))
+		text = Text()
+		for i, (key, meaning) in enumerate(hints):
+			text.append(" · " if i else "").append(key, style="#5995a3").append(meaning)
+		return text
 
 	@staticmethod
 	def _elapsed_text(seconds: float) -> str:

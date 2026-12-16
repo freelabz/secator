@@ -382,6 +382,8 @@ async def _hints_body():
 	async with app.run_test(size=(120, 30)) as pilot:
 		hints = app.query_one("#key-hints")
 		assert str(hints.render()) == "↑ recall · / commands · ? keys"
+		keys = app._key_hints()
+		assert [keys.plain[span.start:span.end] for span in keys.spans] == ["↑", "/", "?"]   # the keys stand out
 		app._set_status("Thinking")
 		await pilot.pause(0.05)
 		assert str(hints.render()) == "esc stop · enter steer"
