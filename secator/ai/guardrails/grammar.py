@@ -87,9 +87,10 @@ COMMANDS = {
 		'--write-out --retry --retry-delay --retry-max-time -r --range --limit-rate --max-redirs -U --proxy-user '
 		'--oauth2-bearer --ciphers --local-port -z --time-cond -C --continue-at --request-target --cert-type '
 		'--key-type --pass --proto --proto-default --proto-redir --data-raw --noproxy --tls-max --interface '
-		'--keepalive-time --max-filesize -Y --speed-limit -y --speed-time --aws-sigv4 --mail-from --mail-rcpt',
+		'--keepalive-time --max-filesize -Y --speed-limit -y --speed-time --aws-sigv4 --mail-from --mail-rcpt '
+		'--form-string',
 		atfile='-d --data --data-ascii --data-binary --json -H --header --proxy-header',
-		form='-F --form --form-string --data-urlencode', cookie='-b --cookie',
+		form='-F --form', urlencode='--data-urlencode', cookie='-b --cookie',
 		target='-x --proxy --preproxy --socks4 --socks4a --socks5 --socks5-hostname --url --doh-url',
 		pieces='--resolve --connect-to --dns-servers',
 		read='--cacert --capath -E --cert --key -T --upload-file --netrc-file --crlfile --proxy-cacert --proxy-cert '

