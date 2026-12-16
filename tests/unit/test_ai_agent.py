@@ -950,6 +950,28 @@ class TestModel:
 		assert run.context['ai_tokens'] == 2 * USAGE['tokens']
 		assert [m['role'] for m in run.history.messages] == ['system', 'user', 'assistant']
 
+	@pytest.mark.parametrize('fallback', ['other', ''])
+	def test_a_blocked_message_is_answered_by_the_fallback_then_withheld(self, tmp_path, llm, fallback):
+		run = make_run(tmp_path, Script([Answer('next')], interactive=True), announced=True, fallback_model=fallback)
+		agent = started(run)
+		run.history.add_user('look at example.com')
+		llm.replies = [Reply(stop='blocked', error='flagged', model=MODEL, usage=USAGE)]
+		items, state = step(agent, State.MODEL)
+		assert [(i.ai_type, i.content) for i in items if isinstance(i, Ai) and i.ai_type == 'message_blocked'] == [
+			('message_blocked', 'Withheld from later turns: the provider blocked the last message.')]
+		assert run.history.messages[-1]['_blocked']
+		if fallback:  # the fallback answers the blocked turn as it is
+			llm.replies = [Reply(content='Answered.', model='other', usage=USAGE)]
+			assert step(agent, State.MODEL)[1] is State.SETTLE
+			assert llm.calls[-1].messages[-1]['content'] == 'look at example.com'
+		assert step(agent, State.WAIT)[1] is State.PREPARE
+		llm.replies = [Reply(content='ok', model=MODEL, usage=USAGE)]
+		step(agent, State.MODEL)
+		sent = llm.calls[-1]
+		assert sent.model == MODEL and 'look at example.com' not in json.dumps(sent.messages)
+		assert [m['content'] for m in sent.messages if m['role'] == 'user'] == [
+			'[message withheld: the provider blocked it]', 'next']
+
 	def test_unavailable_with_no_fallback_in_an_interactive_run_asks_instead_of_failing(self, tmp_path, llm):
 		run = make_run(tmp_path, Script(interactive=True), announced=True)
 		agent = started(run)

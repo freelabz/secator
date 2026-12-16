@@ -1534,6 +1534,9 @@ class TUIApp(App):
 					continue
 				if text.strip():
 					await convo.mount(SelectableStatic(user_markdown(show(text.strip())), classes="user"))
+				if m.get("_blocked"):
+					await convo.mount(Static(Text.from_markup(
+						"[orange3]⛔ Withheld from the model: the provider blocked it[/]"), classes="note"))
 			elif role == "assistant":
 				if content:
 					await convo.mount(SelectableStatic(markdown_text(show(content)), classes="ai"))

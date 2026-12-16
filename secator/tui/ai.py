@@ -63,6 +63,7 @@ _NOTICES = {
 	"error": ("[red]✖ {}[/]", "err"),
 	"mode_changed": ("[dim]↻ Switched to [b]{}[/] mode[/]", "note"),
 	"model_changed": ("[dim]↻ Model → [b]{}[/] for this turn[/]", "note"),
+	"message_blocked": ("[orange3]⛔ {}[/]", "note"),
 	"note": ("[dim]{}[/]", "note"),
 	"chat_compacted": ("[dim]{}[/]", "note"),
 }
