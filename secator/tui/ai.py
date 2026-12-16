@@ -109,6 +109,16 @@ class AITUI(TUIApp):
 			"The fallback stays on for the rest of this turn; your next message goes back to your model. "
 			"Most refusals, content blocks and outages already fail over on their own — this is the manual "
 			"escape hatch for the ones that do not."),
+		"/compact": SlashCommand(
+			"", "summarize the conversation so far to free context",
+			"Replaces the older turns with a summary the model writes (one billed model call); the latest "
+			"turns stay as they are. At the end of a turn it runs at once; while the agent works, at its next "
+			"step. Offered when the context passes 50% and 75% of the window."),
+		"/export": SlashCommand(
+			"[md|html]", "save the conversation as Markdown (default) or HTML, secrets masked",
+			"Writes session.md or session.html to the session's reports folder: every message, tool call "
+			"and tool result (long results cut at 4000 characters), hosts shown as they are, keys, tokens "
+			"and passwords masked."),
 		"/retry-fallback": SlashCommand(
 			"", "re-run the last turn on the fallback model (alias of /fallback)",
 			"Deprecated alias of /fallback.", hidden=True),
@@ -161,6 +171,7 @@ class AITUI(TUIApp):
 		self._model_view_on = False
 		self._mv_sigs: list = []       # signature of each history message rendered, for incremental refresh
 		self._usage_source = None      # callable returning the context use by kind of content (see Tui._usage)
+		self._exporter = None          # callable writing the conversation to a file (see commands.export)
 		self._last_call: dict = {}     # usage of the main conversation's latest model call (its response item)
 		self._subagent_usage: dict = {}   # subagent session id -> _SUBAGENT_USAGE totals of its model calls
 		self._decrypt = None           # the run's decrypt: shows placeholders of model-facing text as real values
@@ -255,6 +266,36 @@ class AITUI(TUIApp):
 		if self._active_choice is not None:
 			self._restore_input()
 		self._resolve_pending(text)
+
+	async def _slash_compact(self, text: str) -> None:
+		"""`/compact`: compact now at the end of a turn, else at the run's next step."""
+		pend = self._pending_ask
+		if pend is not None and pend[3] == "stopped":
+			if self._active_choice is not None:
+				self._restore_input()
+			self._resolve_pending("/compact")
+			return
+		with self._control_lock:
+			self._control["compact"] = True
+		await self._append_note(Text("Compacting the conversation at the next step.", style="#6b7187"))
+
+	async def _slash_export(self, text: str) -> None:
+		"""`/export [md|html]`: save the conversation, secrets masked, to the session's reports folder."""
+		fmt = (text.split(None, 1)[1:] or ["md"])[0].strip().lower()
+		if self._exporter is None or fmt not in ("md", "html"):
+			await self._append_note(Text(
+				"Nothing to export yet." if self._exporter is None else "Usage: /export [md|html]", style="#6b7187"))
+			return
+		try:
+			path = await asyncio.to_thread(self._exporter, fmt)
+		except OSError as e:
+			await self._append_note(Text(f"Export failed: {e}", style="#ff6b6b"))
+			return
+		await self._append_note(Text(f"Conversation saved to {path}", style="#6b7187"))
+
+	def tui_set_exporter(self, exporter) -> None:
+		"""Register the callable that writes the conversation to a file (any thread)."""
+		self._exporter = exporter
 
 	async def _slash_retry_fallback(self, text: str) -> None:
 		"""Deprecated alias of `/fallback`."""

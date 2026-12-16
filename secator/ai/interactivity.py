@@ -9,7 +9,8 @@ from typing import Any
 
 from rich.markup import escape
 
-from secator.ai.guardrails.approvals import prompt as permission_menu, rules_for
+from secator.ai import commands
+from secator.ai.guardrails.approvals import choices as approval_choices, prompt as permission_menu, rules_for
 from secator.ai.history import OUTPUT_TOKEN_RESERVATION, get_context_window, tokens_by_category
 from secator.ai.prompts import MODES, format_continue, normalize_mode
 from secator.ai.session import (  # noqa: F401
@@ -79,6 +80,9 @@ def approve(engine, ptype, value, broad=False):
 	engine.add_runtime_allow(rules_for(engine, ptype, value, broad=broad))
 	if ptype == "shell":
 		engine.approved_shell_commands.add(value.strip())
+
+
+DENY = "Deny"
 
 
 class Frontend:
@@ -184,6 +188,43 @@ class Frontend:
 			return nullcontext()  # the TUI status line is the parent's: a subagent is one of its background jobs
 		return maybe_status(text, spinner="dots")
 
+	def _context_offer(self):
+		"""``(percent, tokens, usable)`` the first time the history passes half, then three quarters, of the
+		window: the moment to offer a compaction. None otherwise."""
+		run = self.run
+		usable = get_context_window(run.model) - OUTPUT_TOKEN_RESERVATION
+		if not run.context_warnings or usable <= 0:
+			return None
+		tokens = run.history.count_tokens(run.model)
+		threshold = next((t for t in (50, 75) if tokens / usable * 100 >= t and t not in self._warned), None)
+		if threshold is None:
+			return None
+		self._warned.add(threshold)
+		return threshold, tokens, usable
+
+	def command(self, text):
+		"""A slash command typed as the answer (see ``commands``): the ``Answer`` it stands for, True when it
+		was carried out here (the user is asked again), None when the text is not a command."""
+		parsed = commands.parse(text)
+		if parsed is None:
+			return None
+		name, arg = parsed
+		if name == "/compact":
+			return Answer("", compact=True)
+		if name == "/fallback":
+			return Answer("", fallback=True)
+		if name == "/export":
+			try:
+				self.say(Info(message=f"Conversation saved to {commands.export(self.run, arg.lower() or 'md')}"))
+			except OSError as e:
+				self.say(Error(message=f"Export failed: {e}"))
+		elif name == "/name" and arg:
+			self._queued["session_name"] = arg
+			self.say(Info(message=f"Session renamed to {arg}"))
+		else:
+			self.say(commands.help_text())
+		return True
+
 	def _granted(self, prompt, answer):
 		"""The answer to a permission prompt as allow / deny, the rules it grants added to the engine."""
 		if answer.text not in ("allow", "allow_all"):
@@ -198,18 +239,25 @@ class Cli(Frontend):
 
 	def __init__(self):
 		self._warned = set()
+		self._queued = {}   # control changes typed as commands, applied at the next step
 
 	def ask(self, prompt):
 		yield from ()
 		if prompt.kind == "permission":
 			return Answer(self._permission(prompt))
 		run = self.run
-		picked = prompt_user(
-			run.history, max_iterations=run.budget.limit, choices=prompt.choices, mode=run.mode, model=run.model)
-		if picked is None:
-			return None
-		return Answer(picked.get("answer", ""), picked.get("extra_iters", 1), picked.get("switch_mode") or "",
-		              compact=bool(picked.get("compact")))
+		while True:
+			picked = prompt_user(
+				run.history, max_iterations=run.budget.limit, choices=prompt.choices, mode=run.mode, model=run.model)
+			if picked is None:
+				return None
+			text = picked.get("answer", "")
+			done = self.command(text)
+			if done is None:
+				return Answer(text, picked.get("extra_iters", 1), picked.get("switch_mode") or "",
+				              compact=bool(picked.get("compact")))
+			if isinstance(done, Answer):
+				return done
 
 	def _permission(self, prompt):
 		if prompt.ptype in ("stop_runner", "subagent"):  # one-shot yes / no: no rule to grant
@@ -223,21 +271,18 @@ class Cli(Frontend):
 			self.run.permission_engine, prompt.ptype, prompt.value, question=prompt.question, command=prompt.command)
 
 	def control(self):
-		"""Offer a compaction when the context passes half, then three quarters, of the window."""
-		run = self.run
-		usable = get_context_window(run.model) - OUTPUT_TOKEN_RESERVATION
-		if not run.context_warnings or usable <= 0:
-			return {}
-		tokens = run.history.count_tokens(run.model)
-		threshold = next((t for t in (50, 75) if tokens / usable * 100 >= t and t not in self._warned), None)
-		if threshold is None:
-			return {}
-		self._warned.add(threshold)
+		"""The commands typed since the last step; a compaction offered when the context passes half, then three
+		quarters, of the window."""
+		queued, self._queued = self._queued, {}
+		offer = self._context_offer()
+		if offer is None:
+			return queued
+		threshold, tokens, usable = offer
 		from secator.rich import InteractiveMenu
 		picked = InteractiveMenu(
 			f"Context window {threshold}% full ({tokens}/{usable} tokens).",
 			[{"label": "Continue"}, {"label": "Compact"}]).show()
-		return {"compact": True} if picked is not None and picked[0] == 1 else {}
+		return {**queued, "compact": True} if picked is not None and picked[0] == 1 else queued
 
 
 class Tui(Frontend):
@@ -248,6 +293,7 @@ class Tui(Frontend):
 	def __init__(self):
 		self.events = []   # the notices the run showed, replayed with the conversation on resume
 		self._painted = 0.0
+		self._warned, self._queued = set(), {}
 
 	def partial(self, text):
 		now = time.monotonic()
@@ -262,6 +308,7 @@ class Tui(Frontend):
 		get_tui().set_findings_source(run.context.get("workspace_id", ""), dict(run.context), run.session_id)
 		get_tui().tui_set_model_source(self._model_view)
 		get_tui().tui_set_usage_source(self._usage)
+		get_tui().tui_set_exporter(lambda fmt: commands.export(self.run, fmt))
 		get_tui().tui_set_decrypt(run.encryptor.decrypt)
 		get_tui().tui_set_meta(workspace=run.workspace_name)
 
@@ -283,16 +330,34 @@ class Tui(Frontend):
 			self._verb = ""  # a new turn, a new verb
 			if self.run is not None:   # for the turn's cost
 				get_tui().tui_set_meta(cost=self.run.context.get("ai_cost") or 0)
+		offers = self._offers(prompt) if prompt.kind == "permission" else None
 		picked = get_tui().tui_ask_user(
-			prompt.question, prompt.choices, prompt.kind, multiple=prompt.multiple,
-			command=prompt.command or prompt.value, solo=prompt.solo, ask_type=prompt.ptype,
+			prompt.question, [label for label, _ in offers] if offers else prompt.choices, prompt.kind,
+			multiple=prompt.multiple, command=prompt.command or prompt.value, solo=prompt.solo, ask_type=prompt.ptype,
 			poll=self._drain_jobs if prompt.kind == "stopped" else None)
 		text = (picked or {}).get("answer")
 		if text is None:
 			return None
-		if prompt.kind == "permission":
-			return self._granted(prompt, Answer(text))
-		return Answer("", fallback=True) if text in ("/fallback", "/retry-fallback") else Answer(text)
+		if offers:
+			rules = dict(offers).get(text)
+			if rules is None:   # Deny, Esc, or anything else
+				return Answer("deny")
+			self.run.permission_engine.add_runtime_allow(rules)
+			if prompt.ptype == "shell":
+				self.run.permission_engine.approved_shell_commands.add(prompt.value.strip())
+			return Answer("allow")
+		done = self.command(text)
+		return done if isinstance(done, Answer) else Answer(text)
+
+	# a one-shot ask grants no rule: its single approval is named after what it does
+	_ONE_SHOT = {"stop_runner": "Stop it", "subagent": "Allow this subagent"}
+
+	def _offers(self, prompt):
+		"""The approvals of a permission ask, narrowest first, then Deny: ``[(label, rules or None)]``."""
+		offers = approval_choices(self.run.permission_engine, prompt.ptype, prompt.value)
+		if not offers:
+			offers = [(self._ONE_SHOT.get(prompt.ptype, "Allow once"), [])]
+		return offers + [(DENY, None)]
 
 	def _drain_jobs(self):
 		"""Show what the background jobs produce while the user is asked, not only at the next turn."""
@@ -306,6 +371,12 @@ class Tui(Frontend):
 		return [Steer(text) for text in get_tui().tui_poll_steers()]
 
 	def control(self):
+		offer = self._context_offer()
+		if offer is not None:   # offered, not asked: the turn goes on, /compact takes it up
+			threshold, tokens, usable = offer
+			get_tui().tui_note(
+				f"Context {threshold}% full ({format_token_count(tokens, compact=True)} of "
+				f"{format_token_count(usable, compact=True)} tokens) · /compact summarizes the conversation so far")
 		return get_tui().tui_poll_control() or {}
 
 	def interrupted(self, clear=False):

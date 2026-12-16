@@ -16,6 +16,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, HorizontalGroup, Vertical, VerticalScroll
 from textual.message import Message
+from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import OptionList, SelectionList, Static, TextArea
 from textual.widgets._toggle_button import ToggleButton
@@ -276,6 +277,9 @@ class PromptInput(TextArea):
 	class CycleMode(Message):
 		"""Posted on Ctrl+T — request to cycle the AI mode (auto/scan/chat/exploit)."""
 
+	class ShowKeys(Message):
+		"""Posted on ? in an empty input — request to show the keys and commands."""
+
 	def __init__(self, **kwargs):
 		super().__init__(soft_wrap=True, tab_behavior="focus", show_line_numbers=False, **kwargs)
 
@@ -316,6 +320,11 @@ class PromptInput(TextArea):
 			event.stop()
 			event.prevent_default()
 			self.post_message(self.CycleMode())
+			return
+		if event.character == "?" and not self.text:   # a ? in a message is typed as usual
+			event.stop()
+			event.prevent_default()
+			self.post_message(self.ShowKeys())
 			return
 		# Tab on a lone slash-command prefix completes it (see complete_slash); otherwise Tab
 		# keeps its usual focus behaviour.
@@ -1178,20 +1187,23 @@ class PermissionPrompt(Vertical):
 	the input slot (REPLACES the input box, like ChoicePrompt) so the user must act on it, and
 	shows the command/context that needs approval so the decision isn't made blind."""
 
-	_OPTIONS = [("Approve", "allow"), ("Approve all", "allow_all"), ("Deny", "deny")]
+	_options = [("Approve", "allow"), ("Approve all", "allow_all"), ("Deny", "deny")]
 	# what an approval is for (the permission engine's ptype) -> the tag shown on the card
 	_KINDS = {
 		"shell": "shell command", "target": "target out of scope", "read": "file read", "write": "file write",
 		"subagent": "subagent", "stop_runner": "stop a runner",
 	}
 
-	def __init__(self, question: str, resolve, command: str = "", kind: str = ""):
+	def __init__(self, question: str, resolve, command: str = "", kind: str = "", options=()):
 		super().__init__(classes="choice-box perm-card")
 		self._question = question
 		self._resolve = resolve
 		self._command = command or ""
 		self._kind = kind or ""
 		self._answered = False
+		# the runner's approvals, narrowest first, Deny last (each answers with its label); else the fixed three
+		if options:
+			self._options = [(label, label) for label in options]
 
 	def compose(self) -> ComposeResult:
 		if self._kind:
@@ -1203,8 +1215,8 @@ class PermissionPrompt(Vertical):
 		if self._command:
 			shown = command_text(self._command) if self._kind == "shell" else Text(self._command, style="#7b8296")
 			yield Static(shown, classes="perm-cmd")
-		yield _ChoiceOptions(*[label for label, _ in self._OPTIONS], classes="choice-list")
-		yield _prompt_hint("↑/↓ to move · enter to select")
+		yield _ChoiceOptions(*[label for label, _ in self._options], classes="choice-list")
+		yield _prompt_hint("↑/↓ to move · enter to select · esc to deny")
 
 	def on_mount(self) -> None:
 		# focus after the first refresh so it reliably takes focus from the input box (no mouse)
@@ -1220,8 +1232,46 @@ class PermissionPrompt(Vertical):
 		if self._answered:
 			return
 		self._answered = True
-		label, value = self._OPTIONS[event.option_index]
+		label, value = self._options[event.option_index]
 		self._resolve(value)
+
+	def on_key(self, event) -> None:
+		if event.key == "escape" and not self._answered:   # Esc denies, like the Deny row
+			event.stop()
+			event.prevent_default()
+			self._answered = True
+			self._resolve(self._options[-1][1])
+
+
+class KeysScreen(ModalScreen):
+	"""The keys and commands over the conversation: the arrows and page keys scroll it, any other key or a
+	click closes it."""
+
+	DEFAULT_CSS = """
+	KeysScreen { align: center middle; background: black 50%; }
+	KeysScreen > VerticalScroll {
+		width: 100; max-width: 96%; height: auto; max-height: 90%;
+		border: round #47516b; padding: 1 2; background: #11141b;
+	}
+	"""
+	_SCROLL = ("up", "down", "pageup", "pagedown", "home", "end")
+
+	def __init__(self, body):
+		super().__init__()
+		self._body = body
+
+	def compose(self) -> ComposeResult:
+		with VerticalScroll():
+			yield Static(self._body)
+			yield _prompt_hint("any key to close")
+
+	def on_key(self, event) -> None:
+		if event.key not in self._SCROLL:
+			event.stop()
+			self.dismiss()
+
+	def on_click(self, event) -> None:
+		self.dismiss()
 
 
 class SubagentRow(Static):

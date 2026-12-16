@@ -55,7 +55,6 @@ async def _recall_body():
 		for text in ("scan example.com", "now the ports"):
 			inp.text = text
 			await pilot.press("enter")
-		inp.text = "half typed"
 		await pilot.press("up")
 		assert inp.text == "now the ports"
 		await pilot.press("up")
@@ -64,8 +63,13 @@ async def _recall_body():
 		assert inp.text == "scan example.com"
 		await pilot.press("down")
 		assert inp.text == "now the ports"
-		await pilot.press("down")   # past the newest: the draft is back
-		assert inp.text == "half typed"
+		await pilot.press("down")   # past the newest: the (empty) draft is back
+		assert inp.text == ""
+		inp.text = "EXAMPLE"   # text typed first searches the messages sent
+		await pilot.press("up")
+		assert inp.text == "scan example.com"
+		await pilot.press("down")   # past the newest match: the search text is back
+		assert inp.text == "EXAMPLE"
 
 
 def test_up_and_down_recall_the_messages_sent():
@@ -324,3 +328,84 @@ def test_bypassed_guardrails_frame_the_input_in_red_and_the_context_has_a_gauge(
 def test_every_new_colour_has_a_light_counterpart():
 	from secator.tui.render import SEVERITIES
 	assert {color for _, color in SEVERITIES.values() if color.startswith("#")} <= set(LIGHT)
+
+
+# ---- approvals, keys overlay, key hints, /compact ----
+
+async def _esc_denies_body():
+	app = _app()
+	async with app.run_test(size=(100, 30)) as pilot:
+		app._awaiting_first_prompt = False
+		holder, ev = {}, threading.Event()
+		offers = ["Allow this command", "Allow all 'nmap' commands", "Deny"]
+		app._show_prompt("Run this?", (ev, holder, offers, "permission"), command="nmap -sV x", ask_type="shell")
+		await pilot.pause(0.2)
+		labels = [str(o.prompt) for o in app.query_one(".perm-card .choice-list")._options]
+		assert labels == offers
+		await pilot.press("escape")
+		await pilot.pause(0.05)
+		assert ev.is_set() and holder.get("value") == "Deny"
+
+
+def test_esc_on_an_approval_denies_it():
+	_run(_esc_denies_body())
+
+
+async def _keys_body():
+	from secator.tui.widgets import KeysScreen
+	app = _app()
+	async with app.run_test(size=(110, 40)) as pilot:
+		app._awaiting_first_prompt = False
+		inp = app.query_one("#prompt-input", PromptInput)
+		inp.focus()
+		inp.text = "why"
+		await pilot.press("question_mark")   # inside a message: typed
+		assert "?" in inp.text and not isinstance(app.screen, KeysScreen)
+		inp.text = ""
+		await pilot.press("question_mark")
+		await pilot.pause(0.05)
+		assert isinstance(app.screen, KeysScreen) and inp.text == ""
+		assert "/compact" in str(app.screen.query_one(Static).render())
+		await pilot.press("down")   # scrolls, stays open
+		assert isinstance(app.screen, KeysScreen)
+		await pilot.press("x")
+		await pilot.pause(0.05)
+		assert not isinstance(app.screen, KeysScreen)
+
+
+def test_question_mark_in_an_empty_input_shows_the_keys():
+	_run(_keys_body())
+
+
+async def _hints_body():
+	app = _app()
+	async with app.run_test(size=(120, 30)) as pilot:
+		hints = app.query_one("#key-hints")
+		assert "? keys" in str(hints.render())
+		app._set_status("Thinking")
+		await pilot.pause(0.05)
+		assert str(hints.render()).startswith("esc stop the turn")
+		app._set_status("", False)
+		await pilot.pause(0.05)
+		assert "? keys" in str(hints.render())
+
+
+def test_the_key_hints_follow_what_the_agent_does():
+	_run(_hints_body())
+
+
+async def _compact_body():
+	app = _app()
+	async with app.run_test(size=(100, 30)) as pilot:
+		app._awaiting_first_prompt = False
+		await app._slash_compact("/compact")   # while the agent works: at its next step
+		assert app.tui_poll_control() == {"compact": True}
+		holder, ev = {}, threading.Event()
+		app._show_prompt("What next?", (ev, holder, [], "stopped"))
+		await pilot.pause(0.05)
+		await app._slash_compact("/compact")   # at the end of a turn: the answer
+		assert ev.is_set() and holder.get("value") == "/compact"
+
+
+def test_compact_runs_now_at_the_end_of_a_turn_else_at_the_next_step():
+	_run(_compact_body())

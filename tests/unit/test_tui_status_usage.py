@@ -7,6 +7,7 @@ context usage view ranks the history by kind of content, largest first.
 """
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -260,11 +261,13 @@ def test_permission_prompt_keeps_the_turn_verb(monkeypatch):
 			return {"answer": "deny"}
 
 	monkeypatch.setattr(interactivity, "get_tui", lambda: App())
+	from secator.ai.guardrails.engine import PermissionEngine
 	frontend = Tui()
+	frontend.run = SimpleNamespace(permission_engine=PermissionEngine(config={}))
 	with frontend.status("", "Thinking"):
 		pass
 	verb = frontend._verb
-	list(frontend.ask(Prompt(kind="permission", question="run it?")))
+	list(frontend.ask(Prompt(kind="permission", question="run it?", ptype="subagent")))
 	assert frontend._verb == verb
 
 

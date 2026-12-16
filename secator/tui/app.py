@@ -30,8 +30,9 @@ from secator.ai.interactivity import DISMISS_ANSWER
 from secator.tui.palette import LightPalette, light_terminal
 from secator.tui.render import finding_text, message_text, severity_rank, severity_strip, user_markdown
 from secator.tui.widgets import (
-	BackBar, BlockPanel, ChoicePrompt, ContextMeter, ConversationScroll, Grip, LevelLine, MetaBar, PermissionPrompt,
-	PromptInput, RunnerPanel, RunningStrip, SelectableStatic, StatusLine, SlashCommand, slash_command_help, slash_help)
+	BackBar, BlockPanel, ChoicePrompt, ContextMeter, ConversationScroll, Grip, KeysScreen, LevelLine, MetaBar,
+	PermissionPrompt, PromptInput, RunnerPanel, RunningStrip, SelectableStatic, StatusLine, SlashCommand,
+	slash_command_help, slash_help)
 
 
 def _level_line(item, d, own):
@@ -219,6 +220,8 @@ class TUIApp(App):
 	   and render a near-black block (what made the cursor look black). */
 	#prompt-input .text-area--cursor { background: #e6ecf5; color: #11141b; text-style: none; }
 	#input-placeholder { layer: hint; width: 1fr; height: 1; padding: 0 1 0 0; }
+	/* the keys that matter right now: while the agent works, or while it waits for a message */
+	#key-hints { height: 1; color: #5b6070; text-wrap: nowrap; text-overflow: ellipsis; }
 	/* meta bar under the input: dangerous + mode on the left, context % on the right.
 	   a top rule separates it from the input/choice box above (the "bottom delimiter"); the
 	   bar is the very next row under it, with the same 1-column gutter as the prompt. */
@@ -285,8 +288,10 @@ class TUIApp(App):
 		("down", "scroll to the latest message"),
 		("pageup / pagedown", "scroll the conversation by a page"),
 		("home / end", "first / latest message (when the input is empty)"),
-		("esc", "stop the current turn while the agent works (else back to the choice list)"),
-		("up / down", "recall the messages you sent (on the first / last line of the input)"),
+		("esc", "stop the current turn while the agent works; deny an approval; else back to the choice list"),
+		("up / down", "recall the messages you sent (on the first / last line of the input); text typed first "
+		 "searches them"),
+		("?", "keys and commands (in an empty input)"),
 		("ctrl+c", "copy the selection, else quit"),
 	)
 
@@ -419,6 +424,7 @@ class TUIApp(App):
 						"[#5b6070]Message, or steer a running runner…  (Enter to send · Alt+Enter: newline · /help)[/]"),
 					id="input-placeholder",
 				),
+				Static(self._key_hints(), id="key-hints"),
 				id="input-field",
 			),
 			id="input-box",
@@ -1027,6 +1033,12 @@ class TUIApp(App):
 		self._status_text = text or ""
 		self._status_spinning = bool(spinning) and bool(text)
 		self.query_one("#status", Static).update(self._status_line())
+		self.query_one("#key-hints", Static).update(self._key_hints())
+
+	def _key_hints(self) -> str:
+		if self._status_text and self._status_spinning:
+			return "esc stop the turn · enter steer · ctrl+r jobs · ctrl+f findings"
+		return "↑ recall (type first to search) · / commands · ? keys · ctrl+f findings"
 
 	@staticmethod
 	def _elapsed_text(seconds: float) -> str:
@@ -1205,6 +1217,9 @@ class TUIApp(App):
 		with self._control_lock:
 			self._control["dangerous"] = new
 		self._render_meta()
+
+	def on_prompt_input_show_keys(self, event) -> None:
+		self.push_screen(KeysScreen(slash_help(self.SLASH_COMMANDS, self.KEY_HELP)))
 
 	def on_prompt_input_cycle_mode(self, event) -> None:
 		# Ctrl+T: step through auto -> scan -> chat -> exploit -> auto.
@@ -1468,6 +1483,10 @@ class TUIApp(App):
 	def _help_target(arg: str) -> str:
 		return arg if arg.startswith("/") else f"/{arg}"
 
+	def tui_note(self, text: str) -> None:
+		"""Thread-safe: a notice of the runner the user should see, not part of the conversation."""
+		self.call_from_thread(self._append_note, Text(text, style="#e0b050"))
+
 	async def _append_note(self, renderable) -> None:
 		"""Mount client-command output (/help, /name, ...) in the view the user is looking at
 		— not the last item's write target, which may be a hidden subview."""
@@ -1486,12 +1505,17 @@ class TUIApp(App):
 
 	def recall_message(self, current: str, older: bool):
 		"""The sent message before (``older``) or after the one the input shows, the draft past the newest;
-		None when there is none."""
+		None when there is none. A draft typed before the first recall is a search: only the messages that
+		contain it (case-insensitive) are recalled."""
 		if self._recall_at is None:
 			if not older or not self._sent:
 				return None
 			self._draft, self._recall_at = current, len(self._sent)
-		at = self._recall_at + (-1 if older else 1)
+		needle = self._draft.strip().casefold()
+		step = -1 if older else 1
+		at = self._recall_at + step
+		while 0 <= at < len(self._sent) and needle not in self._sent[at].casefold():
+			at += step
 		if at < 0:
 			return None
 		if at >= len(self._sent):
@@ -1588,11 +1612,12 @@ class TUIApp(App):
 		self._restore_input()
 		self._resolve_pending(value)
 
-	def _show_permission(self, question, command, ask_type="") -> None:
+	def _show_permission(self, question, command, ask_type="", options=()) -> None:
 		"""Replace the input row with an Approve/Deny box (same slot as the choice box)."""
 		host = self.query_one("#choice-host", Vertical)
 		host.remove_children()
-		self._active_permission = PermissionPrompt(question, self._resolve_permission, command=command, kind=ask_type)
+		self._active_permission = PermissionPrompt(
+			question, self._resolve_permission, command=command, kind=ask_type, options=options)
 		host.mount(self._active_permission)
 		self.query_one("#input-box").display = False
 		host.display = True
@@ -1861,7 +1886,7 @@ class TUIApp(App):
 		if ptype == "permission":
 			# Approve / Approve all / Deny — REPLACES the input box (same slot as the choice
 			# box), showing the command/target that needs approval so it isn't decided blind.
-			self._show_permission(question, command, ask_type)
+			self._show_permission(question, command, ask_type, choices)
 		elif choices:
 			# the choice box REPLACES the input row (same slot) until the user acts on it
 			self._show_choices(choices, multiple, solo=solo)

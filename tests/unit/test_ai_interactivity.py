@@ -102,6 +102,12 @@ class FakeTui:
 	def tui_set_usage_source(self, source):
 		self.usage_source = source
 
+	def tui_set_exporter(self, exporter):
+		self.exporter = exporter
+
+	def tui_note(self, text):
+		self.calls.append(("note", text))
+
 	def tui_set_decrypt(self, decrypt, session_id=None):
 		self.decrypt = decrypt
 
@@ -472,13 +478,17 @@ def test_tui_fallback_command_is_a_fallback_answer(tui, text):
 	assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("", fallback=True))
 
 
+SHELL_OFFERS = ["Allow this command", "Allow all 'nmap' commands", "Deny"]
+
+
 @pytest.mark.parametrize("picked, answer, rules, name_allowed", [
-	("allow", "allow", [], False),
-	("allow_all", "allow", [("shell", "nmap")], True),
-	("deny", "deny", [], False),
-	("something else", "deny", [], False),
+	("Allow this command", "allow", [], False),
+	("Allow all 'nmap' commands", "allow", [("shell", "nmap")], True),
+	("Deny", "deny", [], False),
+	("something else", "deny", [], False),   # Esc, or an answer that is none of the offers
 ])
-def test_tui_permission_prompt_grants_what_the_answer_allows(tui, picked, answer, rules, name_allowed):
+def test_tui_permission_prompt_offers_the_rules_it_grants(tui, picked, answer, rules, name_allowed):
+	"""The TUI is offered the approvals the terminal menu shows, narrowest first, each named after its rule."""
 	frontend = Tui()
 	run = make_run(frontend, permission_engine=PermissionEngine(config={}))
 	tui.answers = [{"answer": picked}]
@@ -486,10 +496,24 @@ def test_tui_permission_prompt_grants_what_the_answer_allows(tui, picked, answer
 	assert drive(frontend.ask(prompt)) == ([], Answer(answer))
 	# the value stands in for the call when the prompt names none
 	assert tui.calls[-1] == (
-		"ask", prompt.question, ANSWERS, "permission", False, "nmap -sV", {"solo": False, "ask_type": prompt.ptype})
+		"ask", prompt.question, SHELL_OFFERS, "permission", False, "nmap -sV", {"solo": False, "ask_type": "shell"})
 	assert [(rule.ptype, rule.pattern) for rule in run.permission_engine.runtime_allow] == rules
 	assert run.permission_engine.approved_shell_commands == ({"nmap -sV"} if answer == "allow" else set())
 	assert (run.permission_engine.check_value("shell", "nmap").decision == "allow") is name_allowed
+
+
+@pytest.mark.parametrize("ptype, offers", [
+	("subagent", ["Allow this subagent", "Deny"]),     # one-shot: no "always", no rule
+	("stop_runner", ["Stop it", "Deny"]),
+	("target", ["Allow example.com:8443 only", "Allow example.com (any port)", "Deny"]),
+])
+def test_tui_permission_offers_by_kind(tui, ptype, offers):
+	frontend = Tui()
+	make_run(frontend, permission_engine=PermissionEngine(config={}))
+	tui.answers = [{"answer": offers[0]}]
+	value = "example.com:8443" if ptype == "target" else "x"
+	assert drive(frontend.ask(Prompt("permission", "?", ANSWERS, ptype=ptype, value=value))) == ([], Answer("allow"))
+	assert tui.calls[-1][2] == offers
 
 
 def test_tui_end_of_turn_prompt_shows_background_job_items_while_it_waits(tui):
@@ -961,3 +985,71 @@ def test_wait_on_a_dismissed_or_unanswered_prompt(persistent, answer, state):
 	run = make_run(frontend, Store(), question="Here is my summary.")
 	assert drive(Agent(run).wait()) == ([], state)
 	assert [m for m in run.history.messages if m["role"] == "user"] == []
+
+
+# --- slash commands shared by the front ends ------------------------------------------------------------------
+@pytest.mark.parametrize("typed, answer", [
+	("/compact", Answer("", compact=True)),
+	("/fallback", Answer("", fallback=True)),
+	("/retry-fallback", Answer("", fallback=True)),
+])
+def test_cli_commands_that_stand_for_an_answer(typed, answer):
+	frontend = Cli()
+	make_run(frontend)
+	with patch("secator.ai.interactivity.prompt_user", return_value={"answer": typed}):
+		assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], answer)
+
+
+def test_cli_commands_carried_out_ask_again():
+	frontend, said = Cli(), []
+	frontend.say = said.append
+	make_run(frontend)
+	picks = [{"answer": "/help"}, {"answer": "/name nightly recon"}, {"answer": "go on"}]
+	with patch("secator.ai.interactivity.prompt_user", side_effect=picks):
+		assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("go on"))
+	out = "\n".join(getattr(item, "message", item) for item in said)
+	assert "/compact" in out and "/export" in out and "nightly recon" in out
+	assert frontend.control() == {"session_name": "nightly recon"}
+	assert frontend.control() == {}   # taken once
+
+
+def test_tui_context_offer_is_a_note_not_a_question(tui):
+	frontend = Tui()
+	run = make_run(frontend)
+	tui.control = {"mode": "scan"}
+	with usable_window(1000):
+		run.history = history_of(500)
+		assert frontend.control() == {"mode": "scan"}   # the turn goes on
+		run.history = history_of(600)
+		frontend.control()
+	notes = [call[1] for call in tui.calls if call[0] == "note"]
+	assert len(notes) == 1 and notes[0].startswith("Context 50% full") and "/compact" in notes[0]
+
+
+def test_tui_compact_command_is_a_compaction(tui):
+	frontend = Tui()
+	make_run(frontend)
+	tui.answers = [{"answer": "/compact"}]
+	assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("", compact=True))
+
+
+def test_export_writes_real_values_with_credentials_masked(tmp_path):
+	from secator.ai.commands import export
+	from secator.ai.encryption import SensitiveDataEncryptor
+	encryptor = SensitiveDataEncryptor()
+	hidden = encryptor.encrypt("scanme.example.com")
+	frontend = Cli()
+	run = make_run(frontend, workspace=str(tmp_path), encryptor=encryptor)
+	run.history = ChatHistory(messages=[
+		{"role": "system", "content": "you are a pentester"},
+		{"role": "user", "content": f"check {hidden}"},
+		{"role": "assistant", "content": "Running curl.", "tool_calls": [{"id": "c1", "type": "function", "function": {
+			"name": "run_shell", "arguments": '{"command": "curl -H \'Authorization: Bearer s3cr3tT0kenValue\' x"}'}}]},
+		{"role": "tool", "tool_call_id": "c1", "content": "api_key=AKIAFAKEFAKEFAKE1234 " + "x" * 5000},
+	])
+	text = export(run).read_text()
+	assert "check scanme.example.com" in text and "you are a pentester" not in text
+	assert "s3cr3tT0kenValue" not in text and "AKIAFAKEFAKEFAKE1234" not in text
+	assert "Authorization: Bearer [" in text and "more characters)" in text
+	html = export(run, "html")
+	assert html.name == "session.html" and "<html" in html.read_text().lower()
