@@ -14,7 +14,7 @@ from secator.ai.session import DISMISS_ANSWER, list_sessions, pii_map_update
 from secator.ai.tools import build_tool_schemas
 from secator.ai.tools.base import USAGE_COUNTERS, ActionContext
 from secator.ai.tools.jobs import ENDED, Jobs
-from secator.ai.tools.pipeline import execute
+from secator.ai.tools.pipeline import STOPPED_BY_USER, execute
 from secator.ai.tools.runners import stop_children
 from secator.ai.tools.subagent import blocked_handback
 from secator.config import CONFIG
@@ -310,6 +310,9 @@ class Agent:
 		yield from ctx.jobs.drain(ctx)
 		self._steers(self.frontend.steers())
 		yield from self._control()
+		if self.frontend.interrupted(clear=True):
+			yield Info(message=STOPPED_BY_USER)
+			return State.SETTLE
 		if ctx.budget.spent:
 			yield Info(message=f"Reached max iterations ({ctx.budget.used}/{ctx.budget.limit})")
 			return State.SETTLE
@@ -618,6 +621,9 @@ class Agent:
 		if outcome.kind == "interjected":  # the user wrote instead of answering an approval: that is the next turn
 			self._steers(outcome.steers)
 			return State.PREPARE
+		if self.frontend.interrupted(clear=True):  # the results are recorded; the model is not called again
+			yield Info(message=STOPPED_BY_USER)
+			return State.SETTLE
 		return self._after_results(outcome)
 
 	def _watch(self, batch):

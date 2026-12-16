@@ -26,6 +26,7 @@ from textual.widgets import OptionList, SelectionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from secator.ai.interactivity import DISMISS_ANSWER
+from secator.tui.palette import LightPalette, light_terminal
 from secator.tui.render import finding_text, message_text, user_markdown
 from secator.tui.widgets import (
 	BackBar, BlockPanel, ChoicePrompt, ContextMeter, ConversationScroll, Grip, LevelLine, MetaBar, PermissionPrompt,
@@ -38,6 +39,15 @@ def _level_line(item, d, own):
 	tb, tb_title = (str(d.get("traceback") or ""), str(d.get("traceback_title") or "")) if t == "error" else ("", "")
 	return LevelLine(message_text(item, d, show_source=not own), tb, tb_title,
 	                 classes=("err" if t == "error" else "ai") if own else "out-line")
+
+
+def _plain(widget):
+	"""The text a widget shows, for /find."""
+	try:
+		shown = widget.render()
+	except Exception:  # noqa: BLE001 - not laid out yet
+		return ""
+	return getattr(shown, "plain", "") or (shown if isinstance(shown, str) else "")
 
 
 def _rejected(result):
@@ -192,6 +202,8 @@ class TUIApp(App):
 	#meta-left { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
 	#meta-right { width: auto; height: 1; padding: 0 0 0 2; content-align: right top; color: #6b7187; }
 	#meta-right:hover { text-style: bold; }
+	/* the line /find went to */
+	.find-hit { background: #23405a; }
 	"""
 	BINDINGS = [
 		# Ctrl+C copies when text is selected (never quits/cancels the run then), else quits.
@@ -228,6 +240,10 @@ class TUIApp(App):
 		"/name": SlashCommand(
 			"<name>", "rename the conversation",
 			"Shown on the input box's top rule and saved with the session."),
+		"/find": SlashCommand(
+			"[text]", "find text in the conversation; alone, the next match",
+			"Jumps to the latest line that contains the text (case-insensitive), unfolding the cards "
+			"around it. /find alone goes to the next older match, and wraps around."),
 	}
 	# Notable key bindings, listed by /help (the bindings themselves live in BINDINGS and
 	# PromptInput._on_key).
@@ -244,12 +260,15 @@ class TUIApp(App):
 		("down", "scroll to the latest message"),
 		("pageup / pagedown", "scroll the conversation by a page"),
 		("home / end", "first / latest message (when the input is empty)"),
-		("esc", "back to the choice list"),
+		("esc", "stop the current turn while the agent works (else back to the choice list)"),
+		("up / down", "recall the messages you sent (on the first / last line of the input)"),
 		("ctrl+c", "copy the selection, else quit"),
 	)
 
 	# AI modes the mode-cycle steps through (auto = let the runner detect/keep its mode).
 	_MODE_CYCLE = ("auto", "scan", "chat", "exploit")
+	# A prompt at the end of a turn at least this long (seconds) rings the bell; an approval always does.
+	BELL_AFTER = 10
 
 	def __init__(self, runner_builder=None, title="secator", subtitle="", initial_prompt="",
 	             initial_dangerous=False, initial_mode="auto", session_name="", startup_status="starting…",
@@ -320,6 +339,15 @@ class TUIApp(App):
 		# runner via tui_poll_control at its loop boundary and applied to the live run.
 		self._control: dict = {}
 		self._control_lock = threading.Lock()
+		self._interrupt = threading.Event()   # Esc while the agent works: stop the turn (see tui_interrupted)
+		self._sent: list[str] = []   # messages the user sent, recalled with up / down in the input
+		self._recall_at = None       # index in _sent being shown, None when not recalling
+		self._draft = ""             # the input as it was before recalling
+		self._find = ("", None)      # last /find text and the widget it matched
+		from secator.config import CONFIG
+		self._bell = CONFIG.addons.ai.tui_bell
+		if light_terminal(CONFIG.addons.ai.tui_theme):
+			self._filters.append(LightPalette())
 		# Per-subagent latest {mode, ctx_pct} (from its token_usage items), for the read-only
 		# meta bar shown while drilled into that subagent's view.
 		self._subagent_meta: dict = {}
@@ -1309,6 +1337,9 @@ class TUIApp(App):
 			pass
 		if not text:
 			return
+		self._recall_at = None
+		if not self._sent or self._sent[-1] != text:
+			self._sent.append(text)
 		# Client slash commands (/name, /help, ...) are handled here instead of being sent to
 		# the agent — don't echo them as a prompt or steer. Only KNOWN commands are taken, so a
 		# message that merely starts with "/" (e.g. a path) still goes to the agent.
@@ -1376,6 +1407,48 @@ class TUIApp(App):
 
 	async def _slash_name(self, text: str) -> None:
 		await self._handle_name_command(text)
+
+	def recall_message(self, current: str, older: bool):
+		"""The sent message before (``older``) or after the one the input shows, the draft past the newest;
+		None when there is none."""
+		if self._recall_at is None:
+			if not older or not self._sent:
+				return None
+			self._draft, self._recall_at = current, len(self._sent)
+		at = self._recall_at + (-1 if older else 1)
+		if at < 0:
+			return None
+		if at >= len(self._sent):
+			self._recall_at = None
+			return self._draft
+		self._recall_at = at
+		return self._sent[at]
+
+	async def _slash_find(self, text: str) -> None:
+		"""`/find [text]`: go to the latest line with ``text``; alone, to the next older match."""
+		parts = text.split(None, 1)
+		query, last = (parts[1].strip(), None) if len(parts) > 1 else self._find
+		if not query:
+			await self._append_note(Text.from_markup("[#6b7187]usage: /find <text>[/]"))
+			return
+		needle = query.casefold()
+		hits = [w for w in self._active_view().query(Static) if needle in _plain(w).casefold()]
+		if not hits:
+			self._find = (query, None)
+			self.notify(f"No match for {query!r}", timeout=3)
+			return
+		hits.reverse()   # latest first
+		at = (hits.index(last) + 1) % len(hits) if last in hits else 0
+		hit = hits[at]
+		if last is not None:
+			last.remove_class("find-hit")
+		hit.add_class("find-hit")
+		self._find = (query, hit)
+		for node in hit.ancestors:   # unfold the cards around it
+			if getattr(node, "_collapsed", False) and hasattr(node, "toggle"):
+				node.toggle()
+		self.call_after_refresh(hit.scroll_visible, animate=False, top=True)
+		self.notify(f"{query!r}: match {at + 1} of {len(hits)}", timeout=3)
 
 	async def _handle_name_command(self, text: str) -> None:
 		"""`/name <name>`: rename the conversation. Updates the top-delimiter label now and
@@ -1533,6 +1606,7 @@ class TUIApp(App):
 						"[dim]↻ earlier conversation summarized[/]"), classes="note"))
 					continue
 				if text.strip():
+					self._sent.append(show(text.strip()))   # recalled with up, like the messages sent now
 					await convo.mount(SelectableStatic(user_markdown(show(text.strip())), classes="user"))
 			elif role == "assistant":
 				if content:
@@ -1578,6 +1652,24 @@ class TUIApp(App):
 					self._back_to_choices()
 			except Exception:  # noqa: BLE001
 				pass
+			return
+		# Esc while the agent works (nothing asked, the status line spinning): stop the turn.
+		if event.key == "escape" and self._working():
+			event.stop()
+			event.prevent_default()
+			self._interrupt.set()
+			self._set_status("Stopping")
+
+	def _working(self) -> bool:
+		return (self._pending_ask is None and self._status_spinning and not self._awaiting_first_prompt
+		        and not self._interrupt.is_set())
+
+	def tui_interrupted(self, clear: bool = False) -> bool:
+		"""Called by the runner: whether the user asked to stop the turn; ``clear`` takes the request."""
+		stopped = self._interrupt.is_set()
+		if clear:
+			self._interrupt.clear()
+		return stopped
 
 	def _resolve_pending(self, value) -> None:
 		"""Unblock the worker waiting in tui_ask_user with `value`."""
@@ -1635,8 +1727,12 @@ class TUIApp(App):
 
 	def _show_prompt(self, question, pending, multiple=False, command="", solo=False) -> None:
 		self._pending_ask = pending
-		self._set_status("", False)   # nothing is running while we wait for the user
+		self._interrupt.clear()   # a stop asked for now has nothing left to stop
 		choices, ptype = pending[2], pending[3]
+		worked = time.monotonic() - self._status_since if self._status_spinning else 0
+		if self._bell and not self._awaiting_first_prompt and (ptype == "permission" or worked >= self.BELL_AFTER):
+			self.bell()   # the user may be in another window: an approval, or a long turn that ended
+		self._set_status("", False)   # nothing is running while we wait for the user
 		# First ask after startup: if the user already typed a prompt while the runner was
 		# building, answer with it immediately instead of waiting (and stop holding prefill).
 		if self._awaiting_first_prompt:

@@ -493,6 +493,10 @@ class AiAddon(StrictModel):
 	# `tools: ["!name"]`. Set with `secator config set addons.ai.extra_tools "sysreptor_*"`
 	# (a comma-separated value sets several). Env: SECATOR_ADDONS_AI_EXTRA_TOOLS.
 	extra_tools: List[str] = []
+	# TUI: ring the terminal bell when an approval is asked, or when a turn of 10 s or more ends.
+	tui_bell: bool = True
+	# TUI colors: 'dark', 'light', or 'auto' (light when the terminal's COLORFGBG says its background is white).
+	tui_theme: str = 'auto'
 	temperature: float = 0.7
 	# Model a turn the main model declines (safety refusal) is retried on once, with a notice.
 	# Empty: no fallback. Uses the same api_base / credentials as the main model.

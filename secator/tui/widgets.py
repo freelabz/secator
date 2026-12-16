@@ -311,7 +311,24 @@ class PromptInput(TextArea):
 			event.stop()
 			event.prevent_default()
 			return
+		# Up on the first line / down on the last one recall the messages sent (see TUIApp.recall_message).
+		if event.key in ("up", "down") and self._recall(older=event.key == "up"):
+			event.stop()
+			event.prevent_default()
+			return
 		await super()._on_key(event)
+
+	def _recall(self, older: bool) -> bool:
+		row, last = self.cursor_location[0], self.document.line_count - 1
+		recall = getattr(self.app, "recall_message", None)
+		if recall is None or row != (0 if older else last):
+			return False
+		text = recall(self.text, older)
+		if text is None:
+			return False
+		self.text = text
+		self.move_cursor(self.document.end)
+		return True
 
 	def _complete_slash(self) -> bool:
 		"""Complete the typed slash command from the app's ``SLASH_COMMANDS``. Returns True

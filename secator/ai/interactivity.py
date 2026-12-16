@@ -87,6 +87,7 @@ class Frontend:
 	persistent = False     # the store is the conversation: read back at start, prompts are docs in it
 	local = False          # on the user's own machine: what the run writes there, the user can open
 	owns_display = False   # draws the items itself: the runner prints nothing
+	interruptible = False  # the user can stop a turn: every tool call runs where its wait can end
 	run = None
 	events = None          # the notices saved with the session; None leaves the saved ones as they are
 
@@ -126,6 +127,10 @@ class Frontend:
 	def control(self):
 		"""Changes the user asked for since the last call: ``mode``, ``dangerous``, ``session_name``, ``compact``."""
 		return {}
+
+	def interrupted(self, clear=False):
+		"""Whether the user asked to stop the turn; ``clear`` takes the request."""
+		return False
 
 	def adopt(self, doc):
 		"""Take the ``stopped`` item of a `stop` call as this front end's own prompt."""
@@ -233,7 +238,7 @@ class Cli(Frontend):
 
 class Tui(Frontend):
 	"""The full-screen terminal application: it draws the items, takes the input and holds the controls."""
-	interactive = local = owns_display = True
+	interactive = local = owns_display = interruptible = True
 
 	def __init__(self):
 		self.events = []   # the notices the run showed, replayed with the conversation on resume
@@ -287,6 +292,9 @@ class Tui(Frontend):
 
 	def control(self):
 		return get_tui().tui_poll_control() or {}
+
+	def interrupted(self, clear=False):
+		return get_tui().tui_interrupted(clear)
 
 	def initial_prompt(self):
 		picked = get_tui().tui_ask_user("What do you want to do?", [], "stopped")
