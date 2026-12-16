@@ -106,7 +106,8 @@ class TUIApp(App):
 
 	/* Claude-like runner entry: dim one-line header, arrow right after the text */
 	.runner-panel { margin: 1 0; height: auto; }
-	.runner-head { height: 1; width: auto; }   /* its text is padded to the card width: the count and duration sit at the right end */
+	/* the header text is padded to the card width: the count and duration sit at its right end */
+	.runner-head { height: 1; width: auto; }
 	.runner-head:hover { text-style: bold; }
 	/* expanded content: a left rule (indent), not a box — stays integrated.
 	   a little vertical breathing room above/below so it reads as relaxed, not cramped. */
