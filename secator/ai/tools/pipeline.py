@@ -86,6 +86,7 @@ def execute(tool_calls, ctx):
 				if ctx.backend.interrupted():  # the user stopped the turn: this call and the ones after it are not run
 					yield _answer(out, ctx, Call(tool_call.function.name, id=tool_call.id),
 					              json.dumps({"error": STOPPED_BY_USER}), STOPPED_BY_USER, "interrupted")
+					out.results[-1].index = index   # in call order, like the results of the calls that ran
 					continue
 				call = yield from _admit(tool_call, ctx, out)
 			except Interjected as e:  # this call and the ones after it are not run

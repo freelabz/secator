@@ -833,7 +833,7 @@ async def _permission_in_slot_body():
 		# selecting Approve all resolves the worker and restores the input box
 		pp.on_option_list_option_selected(type("E", (), {"option_index": 1})())
 		await pilot.pause(0.05)
-		assert holder.get("value") == "allow_all"
+		assert holder.get("value") == "1"   # the second row, by its position
 		assert app.query_one("#input-box").display is True
 		assert app.query_one("#choice-host").display is False
 

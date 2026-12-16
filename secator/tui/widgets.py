@@ -1201,9 +1201,10 @@ class PermissionPrompt(Vertical):
 		self._command = command or ""
 		self._kind = kind or ""
 		self._answered = False
-		# the runner's approvals, narrowest first, Deny last (each answers with its label); else the fixed three
+		# the runner's approvals, narrowest first, Deny last: each answers with its position, as two can be
+		# labelled alike (a path that reads like the wording of the other); else the fixed three
 		if options:
-			self._options = [(label, label) for label in options]
+			self._options = [(label, str(i)) for i, label in enumerate(options)]
 
 	def compose(self) -> ComposeResult:
 		if self._kind:
@@ -1215,7 +1216,8 @@ class PermissionPrompt(Vertical):
 		if self._command:
 			shown = command_text(self._command) if self._kind == "shell" else Text(self._command, style="#7b8296")
 			yield Static(shown, classes="perm-cmd")
-		yield _ChoiceOptions(*[label for label, _ in self._options], classes="choice-list")
+		# labels hold paths and commands: shown as typed, never read as markup
+		yield _ChoiceOptions(*[Text(label) for label, _ in self._options], classes="choice-list")
 		yield _prompt_hint("↑/↓ to move · enter to select · esc to deny")
 
 	def on_mount(self) -> None:

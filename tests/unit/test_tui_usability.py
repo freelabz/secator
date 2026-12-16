@@ -344,7 +344,7 @@ async def _esc_denies_body():
 		assert labels == offers
 		await pilot.press("escape")
 		await pilot.pause(0.05)
-		assert ev.is_set() and holder.get("value") == "Deny"
+		assert ev.is_set() and holder.get("value") == "2"   # Deny, by its position
 
 
 def test_esc_on_an_approval_denies_it():
@@ -409,3 +409,70 @@ async def _compact_body():
 
 def test_compact_runs_now_at_the_end_of_a_turn_else_at_the_next_step():
 	_run(_compact_body())
+
+
+# ---- review follow-ups ----
+
+async def _finding_changes_body():
+	from textual.widgets import OptionList
+	app = _app()
+	async with app.run_test(size=(140, 40)) as pilot:
+		app._findings_since = 0.0
+		app._add_finding_rows([(_finding(1, "low", 1), Text("vuln 1 low")), (_finding(2, "high", 2), Text("vuln 2"))])
+		await pilot.pause(0.5)
+		app._add_finding_rows([(_finding(1, "critical", 1), Text("vuln 1 critical"))])   # the finding was updated
+		await pilot.pause(0.5)
+		found = app.query_one("#findings-list", OptionList)
+		assert [str(found.get_option_at_index(i).prompt) for i in range(2)] == ["vuln 1 critical", "vuln 2"]
+		title = str(app.query_one("#findings-title").render())
+		assert "1 critical" in title and "low" not in title
+
+
+def test_a_finding_that_changes_updates_its_row_and_the_counts():
+	_run(_finding_changes_body())
+
+
+async def _literal_labels_body():
+	app = _app()
+	async with app.run_test(size=(120, 30)) as pilot:
+		app._awaiting_first_prompt = False
+		offers = ["Allow read(/srv/[/].txt)", "Allow read(/srv/[red]x/*, sub-folders included)", "Deny"]
+		app._show_prompt("Read?", (threading.Event(), {}, offers, "permission"), command="/srv/[/].txt",
+		                 ask_type="read")
+		await pilot.pause(0.2)
+		labels = [str(o.prompt) for o in app.query_one(".perm-card .choice-list")._options]
+		assert labels == offers
+
+
+def test_approval_labels_are_shown_as_typed():
+	_run(_literal_labels_body())
+
+
+async def _keys_paging_body():
+	from textual.containers import VerticalScroll
+	from secator.tui.widgets import KeysScreen
+	app = _app()
+	async with app.run_test(size=(100, 16)) as pilot:
+		app.push_screen(KeysScreen(Text("\n".join(f"line {i}" for i in range(80)))))
+		await pilot.pause(0.05)
+		await pilot.press("end")
+		await pilot.pause(0.05)
+		assert isinstance(app.screen, KeysScreen) and app.screen.query_one(VerticalScroll).scroll_y > 0
+
+
+def test_page_keys_scroll_the_keys_overlay():
+	_run(_keys_paging_body())
+
+
+async def _esc_during_approved_command_body():
+	app = _app()
+	async with app.run_test(size=(100, 30)) as pilot:
+		app._awaiting_first_prompt = False
+		app._turn_started = time.monotonic()   # a turn runs; an approval was answered, the status is blank
+		app._set_status("", False)
+		await pilot.press("escape")
+		assert app.tui_interrupted() is True
+
+
+def test_esc_stops_a_turn_whose_status_is_blank():
+	_run(_esc_during_approved_command_body())

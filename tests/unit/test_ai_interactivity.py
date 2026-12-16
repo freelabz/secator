@@ -481,11 +481,12 @@ def test_tui_fallback_command_is_a_fallback_answer(tui, text):
 SHELL_OFFERS = ["Allow this command", "Allow all 'nmap' commands", "Deny"]
 
 
-@pytest.mark.parametrize("picked, answer, rules, name_allowed", [
-	("Allow this command", "allow", [], False),
-	("Allow all 'nmap' commands", "allow", [("shell", "nmap")], True),
-	("Deny", "deny", [], False),
-	("something else", "deny", [], False),   # Esc, or an answer that is none of the offers
+@pytest.mark.parametrize("picked, answer, rules, name_allowed", [   # the TUI answers with the position picked
+	("0", "allow", [], False),
+	("1", "allow", [("shell", "nmap")], True),
+	("2", "deny", [], False),
+	("7", "deny", [], False),   # none of the offers
+	("Allow this command", "deny", [], False),   # a label is not an answer: two can read alike
 ])
 def test_tui_permission_prompt_offers_the_rules_it_grants(tui, picked, answer, rules, name_allowed):
 	"""The TUI is offered the approvals the terminal menu shows, narrowest first, each named after its rule."""
@@ -510,7 +511,7 @@ def test_tui_permission_prompt_offers_the_rules_it_grants(tui, picked, answer, r
 def test_tui_permission_offers_by_kind(tui, ptype, offers):
 	frontend = Tui()
 	make_run(frontend, permission_engine=PermissionEngine(config={}))
-	tui.answers = [{"answer": offers[0]}]
+	tui.answers = [{"answer": "0"}]
 	value = "example.com:8443" if ptype == "target" else "x"
 	assert drive(frontend.ask(Prompt("permission", "?", ANSWERS, ptype=ptype, value=value))) == ([], Answer("allow"))
 	assert tui.calls[-1][2] == offers
@@ -1053,3 +1054,32 @@ def test_export_writes_real_values_with_credentials_masked(tmp_path):
 	assert "Authorization: Bearer [" in text and "more characters)" in text
 	html = export(run, "html")
 	assert html.name == "session.html" and "<html" in html.read_text().lower()
+
+
+def test_tui_approvals_labelled_alike_grant_the_one_picked(tui, tmp_path):
+	"""A file named like the wording of the folder-wide approval: the first row still grants the file only."""
+	frontend = Tui()
+	run = make_run(frontend, permission_engine=PermissionEngine(config={}))
+	folder = tmp_path / "private"
+	folder.mkdir()
+	path = str(folder / "*, sub-folders included")
+	tui.answers = [{"answer": "0"}]
+	assert drive(frontend.ask(Prompt("permission", "?", ANSWERS, ptype="read", value=path))) == ([], Answer("allow"))
+	labels = tui.calls[-1][2]
+	assert labels[0] == labels[1]   # the two rows read the same
+	assert run.permission_engine.check_value("read", str(folder / "other.txt")).decision != "allow"
+
+
+def test_export_masks_command_line_credentials(tmp_path):
+	from secator.ai.commands import export
+	frontend = Cli()
+	run = make_run(frontend, workspace=str(tmp_path))
+	run.history = ChatHistory(messages=[
+		{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {
+			"name": "run_shell", "arguments": '{"command": "curl -u admin:demo-pass https://example.com"}'}}]},
+		{"role": "tool", "tool_call_id": "c1", "content": "hydra --password 'pass with spaces' ssh://example.com"},
+	])
+	for fmt in ("md", "html"):
+		text = export(run, fmt).read_text()
+		assert "demo-pass" not in text and "pass with spaces" not in text
+		assert "admin:" in text and "example.com" in text

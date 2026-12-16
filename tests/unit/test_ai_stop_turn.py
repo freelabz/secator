@@ -171,3 +171,39 @@ class TestQueuedCalls:
 		time.sleep(0.2)
 		assert started_calls == ['c1']
 		assert [STOPPED_BY_USER in r.content for r in outcome.results] == [True, True]
+
+
+class TestStreamDeadline:
+
+	def test_a_stream_that_keeps_sending_past_the_timeout_fails_like_a_hung_call(self, monkeypatch):
+		import litellm
+		from secator.ai import llm as llm_module
+		monkeypatch.setattr(CONFIG.addons.ai, 'request_timeout', 5)
+		clock = iter(range(0, 100, 2))   # each read is two seconds after the one before
+		monkeypatch.setattr(llm_module.time, 'monotonic', lambda: next(clock))
+
+		def endless(**kwargs):
+			chunk = litellm.ModelResponseStream(choices=[{'index': 0, 'delta': {'content': 'a'}}])
+			return iter([chunk] * 50)
+		monkeypatch.setattr(litellm, 'completion', endless)
+		with pytest.raises(litellm.Timeout):
+			llm_module._completion({'model': 'gpt-4o-mini', 'messages': []}, lambda text: None)
+
+
+class TestResultOrder:
+
+	def test_a_call_skipped_by_a_stop_keeps_its_place(self, register, monkeypatch):  # noqa: F811
+		echo = register(Echo)  # noqa: F841
+		backend = Stoppable(when=lambda: calls_admitted[0] >= 1)
+		calls_admitted = [0]
+		from secator.ai.tools import pipeline as pipeline_module
+		real_admit = pipeline_module._admit
+
+		def admit(tool_call, ctx, out):
+			calls_admitted[0] += 1
+			return (yield from real_admit(tool_call, ctx, out))
+		monkeypatch.setattr(pipeline_module, '_admit', admit)
+		items, outcome = run([pipeline_call('c1', 'echo_test', {'text': 'hi'}),
+		                      pipeline_call('c2', 'echo_test', {'text': 'there'})], context(backend=backend))
+		assert [r.call.id for r in outcome.results] == ['c1', 'c2']
+		assert STOPPED_BY_USER in outcome.results[1].content

@@ -338,12 +338,13 @@ class TUIApp(App):
 		self._running_count = 0   # background jobs + subagents running now, shown on the status line
 		self._findings_src = None   # (workspace_id, context, session_id) for lazy querying
 		self._findings_loading = False
-		self._findings_seen: set = set()   # finding _uuids already shown (incremental refresh)
-		self._findings_rows: list = []     # (severity rank, arrival, text) of the findings panel, sorted
+		self._findings_seen: dict = {}     # finding _uuid -> its row, to update it when the finding changes
+		self._findings_rows: list = []     # [severity rank, arrival, text, severity] of the findings panel, sorted
 		self._findings_severities = Counter()   # findings in the panel by severity
 		self._findings_since = None        # newest _timestamp read from the store; None before the first load
 		self._findings_total = 0           # findings the store counted at the first load
 		self._findings_redraw = False      # a redraw of the findings list is queued
+		self._findings_dirty = False       # the rows changed since the list was drawn
 		self._line_buffers: dict = {}      # source -> {cmd, lines} buffered until its card renders
 		self._pending_output: dict = {}    # (source, rid) -> {cmd, lines} not yet flushed to the display
 		self._output_lock = threading.Lock()
@@ -828,7 +829,8 @@ class TUIApp(App):
 		return True
 
 	def action_scroll_view(self, how: str) -> None:
-		view = self._active_view()
+		# the keys overlay scrolls itself: these bindings come first, they would scroll the conversation under it
+		view = self.screen.query_one(VerticalScroll) if isinstance(self.screen, KeysScreen) else self._active_view()
 		scroll = {"page_up": view.scroll_page_up, "page_down": view.scroll_page_down,
 		          "home": view.scroll_home, "end": view.scroll_end}[how]
 		scroll(animate=False)
@@ -924,6 +926,7 @@ class TUIApp(App):
 		panel = self.query_one("#findings-panel")
 		panel.display = not panel.display
 		if panel.display:
+			self._reset_findings()   # opened: read every finding again, the ones that changed meanwhile included
 			if self._findings_src is None:
 				self._set_findings_title(None, note="no findings source yet")
 			else:
@@ -953,25 +956,41 @@ class TUIApp(App):
 			label.append("\n").append_text(strip)
 		self.query_one("#findings-title", Static).update(label)
 
+	def _reset_findings(self) -> None:
+		self._findings_seen, self._findings_rows, self._findings_severities = {}, [], Counter()
+		self._findings_since, self._findings_total, self._findings_dirty = None, 0, True
+
 	def _add_finding_rows(self, rows, total=None) -> None:
-		"""Add (doc, text) rows not shown yet to the findings panel: the list stays sorted, worst severity first."""
-		added = False
+		"""Add (doc, text) rows to the findings panel, or update the row of a finding already shown: the list
+		stays sorted, worst severity first."""
+		changed = False
 		for d, text in rows:
 			uid = d.get("_uuid")
-			if uid and uid in self._findings_seen:
+			severity = str(d.get("severity") or "").lower()
+			row = self._findings_seen.get(uid) if uid else None
+			if row is not None:   # shown already: the finding may have changed (its severity, its details)
+				if (row[3], str(row[2])) != (severity, str(text)):
+					self._findings_severities[row[3]] -= 1
+					self._findings_severities[severity] += 1
+					row[0], row[2], row[3] = severity_rank(severity), text, severity
+					changed = True
 				continue
-			if uid:
-				self._findings_seen.add(uid)
 			if len(self._findings_rows) >= FINDINGS_CAP:
 				continue
-			severity = str(d.get("severity") or "").lower()
+			row = [severity_rank(severity), len(self._findings_rows), text, severity]
+			if uid:
+				self._findings_seen[uid] = row
 			self._findings_severities[severity] += 1
-			self._findings_rows.append((severity_rank(severity), len(self._findings_rows), text))
-			added = True
+			self._findings_rows.append(row)
+			changed = True
 		self._findings_total = max(total or 0, self._findings_total)
+		self._findings_dirty = self._findings_dirty or changed
 		if not self._findings_redraw:   # a burst of findings redraws the list once
 			self._findings_redraw = True
-			self.set_timer(FINDINGS_REDRAW if added else 0, self._redraw_findings)
+			if changed:
+				self.set_timer(FINDINGS_REDRAW, self._redraw_findings)
+			else:   # the title only (the total): no burst to wait for
+				self.call_later(self._redraw_findings)
 
 	def _redraw_findings(self) -> None:
 		self._findings_redraw = False
@@ -980,10 +999,11 @@ class TUIApp(App):
 			found = self.query_one("#findings-list", OptionList)
 		except Exception:  # noqa: BLE001 - the app is shutting down
 			return
-		if found.option_count != len(self._findings_rows):
+		if self._findings_dirty:
+			self._findings_dirty = False
 			highlighted = found.highlighted
 			found.clear_options()
-			found.add_options([Option(text) for _, _, text in self._findings_rows])
+			found.add_options([Option(row[2]) for row in self._findings_rows])
 			found.highlighted = highlighted
 		count = len(self._findings_rows)
 		note = f"showing first {count}" if count >= FINDINGS_CAP else ""
@@ -1008,12 +1028,11 @@ class TUIApp(App):
 			else:
 				query["_timestamp"] = {"$gt": since - FINDINGS_LATE}
 			for batch in engine.iterate(query, batch_size=200):
-				fresh = [d for d in batch if not d.get("_uuid") or d["_uuid"] not in self._findings_seen]
 				stamps = [d.get("_timestamp") for d in batch if isinstance(d.get("_timestamp"), (int, float))]
 				if stamps:
 					self._findings_since = max(stamps + ([self._findings_since] if self._findings_since else []))
-				if fresh:
-					self.call_from_thread(self._add_finding_rows, [(d, finding_text(None, d)) for d in fresh], total)
+				if batch:   # a finding shown already is read again: its row follows its changes
+					self.call_from_thread(self._add_finding_rows, [(d, finding_text(None, d)) for d in batch], total)
 			if self._findings_since is None:
 				self._findings_since = 0.0   # nothing stored yet: the next refresh reads only what comes
 			if total is not None:
@@ -1778,8 +1797,10 @@ class TUIApp(App):
 			self._set_status("Stopping")
 
 	def _working(self) -> bool:
-		return (self._pending_ask is None and self._status_spinning and not self._awaiting_first_prompt
-		        and not self._interrupt.is_set())
+		# a turn runs from the answer that started it to the next question (an approval does not end it): its
+		# status can be blank meanwhile, e.g. while an approved command runs
+		turn = self._status_spinning or self._turn_started is not None
+		return self._pending_ask is None and turn and not self._awaiting_first_prompt and not self._interrupt.is_set()
 
 	def tui_partial(self, text: str) -> None:
 		"""Called by the runner while the model writes its reply: show it so far (plain text, the full

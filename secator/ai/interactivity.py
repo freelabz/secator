@@ -339,7 +339,8 @@ class Tui(Frontend):
 		if text is None:
 			return None
 		if offers:
-			rules = dict(offers).get(text)
+			at = int(text) if str(text).isdigit() else -1   # the position of the approval picked
+			rules = offers[at][1] if 0 <= at < len(offers) else None
 			if rules is None:   # Deny, Esc, or anything else
 				return Answer("deny")
 			self.run.permission_engine.add_runtime_allow(rules)

@@ -267,10 +267,15 @@ def _completion(kwargs, on_text):
 		return litellm.completion(**kwargs)
 	chunks, text = [], ""
 	on_text("")   # a retried call writes its reply again from the start
+	deadline = time.monotonic() + CONFIG.addons.ai.request_timeout   # the whole call, not each read
 	stream = litellm.completion(**kwargs, stream=True, stream_options={"include_usage": True})
 	if not hasattr(stream, "__next__"):   # an endpoint (or stand-in) that answered in one piece
 		return stream
 	for chunk in stream:
+		if time.monotonic() > deadline:   # a stream that keeps sending: the same failure as a call that hangs
+			raise litellm.Timeout(
+				f"no complete reply within {CONFIG.addons.ai.request_timeout}s", model=kwargs.get("model", ""),
+				llm_provider="")
 		chunks.append(chunk)
 		delta = chunk.choices[0].delta.content if chunk.choices else None
 		if delta:
