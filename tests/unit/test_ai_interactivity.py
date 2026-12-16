@@ -1082,4 +1082,4 @@ def test_export_masks_command_line_credentials(tmp_path):
 	for fmt in ("md", "html"):
 		text = export(run, fmt).read_text()
 		assert "demo-pass" not in text and "pass with spaces" not in text
-		assert "admin:" in text and "example.com" in text
+		assert "curl -u admin:[SECRET] https://" in text   # the user and the destination stay
