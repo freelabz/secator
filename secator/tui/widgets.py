@@ -230,12 +230,13 @@ class ModelMessagePanel(Vertical):
 		"tool_call": "#e0b050", "tool": "#9aa3b8",
 	}
 
-	def __init__(self, role: str, label: str, body: str, collapsed: bool = False):
+	def __init__(self, role: str, label: str, body: str, collapsed: bool = False, json_body: bool = False):
 		super().__init__(classes="model-msg")
 		self.role = role
 		self.label = label
 		self.body = body or ""
 		self._collapsed = bool(collapsed)
+		self._json = bool(json_body)
 
 	def _header(self) -> Text:
 		arrow = "▸" if self._collapsed else "▾"
@@ -245,7 +246,9 @@ class ModelMessagePanel(Vertical):
 	def compose(self) -> ComposeResult:
 		from secator.tui.model_view import highlight_placeholders
 		yield ModelMessageHead(self._header(), classes="model-msg-head")
-		body = Static(highlight_placeholders(self.body or "(empty)", style="#cdd6e4"), classes="model-msg-body")
+		body = Static(
+			highlight_placeholders(self.body or "(empty)", style="#cdd6e4", json_syntax=self._json),
+			classes="model-msg-body")
 		body.display = not self._collapsed
 		yield body
 

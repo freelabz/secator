@@ -143,6 +143,26 @@ def test_long_tool_result_starts_collapsed():
 	assert e["collapsed"] and "9,000 chars" in e["label"]
 
 
+def test_json_tool_result_is_reflowed_and_flagged():
+	raw = '{"task":"run_shell","status":"success","results":[{"content":"v [SECRET:abc] w"}]}'
+	e = model_view_entries([{"role": "tool", "name": "run_shell", "tool_call_id": "c", "content": raw}])[0]
+	assert e["json"] is True
+	assert e["body"].startswith("{\n  ") and '"task": "run_shell"' in e["body"]
+	assert "[SECRET:abc]" in e["body"]   # placeholders are preserved verbatim through the reflow
+
+
+def test_non_json_tool_result_is_left_as_is():
+	e = model_view_entries([{"role": "tool", "name": "x", "tool_call_id": "c", "content": "plain line"}])[0]
+	assert e["json"] is False and e["body"] == "plain line"
+
+
+def test_json_syntax_highlight_keeps_placeholder_on_top():
+	text = '{\n  "content": "a [SECRET:abc] b"\n}'
+	t = highlight_placeholders(text, style="#cdd6e4", json_syntax=True)
+	assert any(t.plain[s.start:s.end] == "[SECRET:abc]" and s.style == PLACEHOLDER_STYLE for s in t.spans)
+	assert any("json" in str(s.style) for s in t.spans)   # jq-like token colours applied underneath
+
+
 # ---- headless TUI ----
 
 def _panel_bodies(app):
