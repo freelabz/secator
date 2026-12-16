@@ -175,7 +175,8 @@ class TUIApp(App):
 	#running-strip:focus > .option-list--option-highlighted { background: #20262f; }
 
 	Markdown { background: transparent; margin: 0; padding: 0; }
-	#status { height: 1; color: #6b7187; padding: 0 1; }
+	/* a blank row above: the live status line does not read as the conversation's last line */
+	#status { height: 1; color: #6b7187; padding: 0 1; margin-top: 1; }
 	/* neutral, no background — just a lighter top rule to set off the chat box. No padding:
 	   the prompt line sits right between the two rules. Grows with the multi-line input
 	   (1 line by default, up to a few). */
