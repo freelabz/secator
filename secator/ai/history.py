@@ -172,9 +172,11 @@ def truncate_to_tokens(content: str, max_tokens: int, model: str, hint: str = ""
 
 
 def blocked_tail(messages):
-	"""The messages after the last reply: the ones a blocked call was the first to send."""
+	"""The messages after the last reply a blocked call was the first to send: neither the system prompt, nor a
+	summary, nor a message an earlier block flagged."""
 	start = next((i + 1 for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "assistant"), 0)
-	return [m for m in messages[start:] if m.get("role") != "system"]
+	return [m for m in messages[start:] if m.get("role") != "system" and not m.get("_blocked")
+	        and not str(m.get("content") or "").startswith(SUMMARY_PREFIX)]
 
 
 def _withheld(messages, answering=False):
@@ -224,10 +226,10 @@ class ChatHistory:
 	def block(self) -> int:
 		"""Flag the messages after the last reply as blocked by the provider; how many. They are withheld from
 		every later call, but sent while ``answering``: the fallback model answers them in the turn of the block."""
+		tail = blocked_tail(self.messages)
 		for msg in self.messages:
 			if msg.get("_blocked"):
 				msg["_blocked"] = True
-		tail = blocked_tail(self.messages)
 		for msg in tail:
 			msg["_blocked"] = "last"
 		return len(tail)

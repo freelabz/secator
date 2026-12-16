@@ -845,6 +845,19 @@ def test_blocked_messages_are_sent_while_the_fallback_answers_them_only():
 		"[message withheld: the provider blocked it]", "[message withheld: the provider blocked it]", "done", "next"]
 
 
+def test_a_new_block_flags_only_new_messages_and_never_a_summary():
+	from secator.ai.history import SUMMARY_PREFIX
+	history = ChatHistory(model=MODEL)
+	history.add_user("first")
+	history.block()
+	history.add_user(f"{SUMMARY_PREFIX} so far")
+	history.add_user("second")
+	assert history.block() == 1  # no reply in between: the first stays withheld, even from the fallback
+	history.answering = True
+	assert [m["content"] for m in history.to_messages()] == [
+		"[message withheld: the provider blocked it]", f"{SUMMARY_PREFIX} so far", "second"]
+
+
 def test_compaction_does_not_send_blocked_messages_to_the_summary():
 	history, summarize = _blocked_history(), _Summarizer()
 	history.block()
