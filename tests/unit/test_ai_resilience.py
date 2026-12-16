@@ -173,3 +173,43 @@ class TestWeirdReplies:
 		holder = turn[[m['role'] for m in turn].index('tool') - 1]
 		assert (holder['role'], [tc['id'] for tc in holder['tool_calls']]) == ('assistant', ['call_1'])
 		assert all(tc['type'] == 'function' for tc in holder['tool_calls']) and holder.get('content') is None
+
+
+class TestTruncatedReasoning:
+	"""A reasoning model can burn its whole output budget thinking and return nothing (finish_reason=length).
+	The call gives it more room once rather than counting an empty reply toward the give-up limit."""
+
+	def _resp(self, finish_reason, content):
+		import litellm
+		return litellm.ModelResponse(
+			choices=[{'index': 0, 'message': {'role': 'assistant', 'content': content}, 'finish_reason': finish_reason}],
+			usage={'prompt_tokens': 10, 'completion_tokens': 10, 'total_tokens': 20})
+
+	def test_empty_length_reply_retries_with_more_output_room(self):
+		from secator.ai.llm import _call
+		caps = []
+
+		def completion(**kwargs):
+			caps.append(kwargs['max_tokens'])
+			return self._resp('length', '') if len(caps) == 1 else self._resp('stop', 'done thinking')
+
+		cost = mock.patch('litellm.completion_cost', return_value=0.0)
+		with mock.patch('litellm.completion', side_effect=completion), cost:
+			reply = _call([{'role': 'user', 'content': 'hi'}], 'openrouter/z-ai/glm-5.4', 1.0,
+			              None, 'key', None, 'main', lambda *_: None, lambda *_: None)
+		assert reply.content == 'done thinking' and reply.stop == 'end'
+		assert len(caps) == 2 and caps[1] == caps[0] * 3   # the retry asked for three times the room
+
+	def test_non_empty_length_reply_is_kept_not_retried(self):
+		from secator.ai.llm import _call
+		calls = []
+
+		def completion(**kwargs):
+			calls.append(1)
+			return self._resp('length', 'partial answer')   # truncated but it did write content
+
+		cost = mock.patch('litellm.completion_cost', return_value=0.0)
+		with mock.patch('litellm.completion', side_effect=completion), cost:
+			reply = _call([{'role': 'user', 'content': 'hi'}], 'm', 1.0, None, 'key', None, 'main',
+			              lambda *_: None, lambda *_: None)
+		assert reply.content == 'partial answer' and reply.stop == 'length' and len(calls) == 1

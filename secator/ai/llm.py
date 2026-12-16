@@ -15,6 +15,7 @@ from secator.output_types import Error, Warning
 from secator.rich import console
 
 MAX_ATTEMPTS = 3
+_OUTPUT_TOKENS_CEILING = 65_536   # most a length-truncated empty reply is retried up to (reasoning models)
 _llm_initialized = False
 
 
@@ -435,6 +436,15 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait,
 
 	response = _complete(kwargs, purpose, use_oauth2, wait, notify)
 	content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
+	# A reasoning model can spend its whole output budget thinking and return nothing with finish_reason=length.
+	# Re-sending the same cap only truncates again, so give it more room once before counting an empty reply.
+	if finish_reason == 'length' and not content and not tool_calls and kwargs['max_tokens'] < _OUTPUT_TOKENS_CEILING:
+		kwargs['max_tokens'] = min(kwargs['max_tokens'] * 3, _OUTPUT_TOKENS_CEILING)
+		notify(Warning(message=(
+			f"{model}: reply truncated with no content (reasoning filled the output budget) — "
+			f"retrying with max_tokens={kwargs['max_tokens']}.")))
+		response = _complete(kwargs, purpose, use_oauth2, wait, notify)
+		content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
 	usage = _usage(response, model, kwargs["messages"], content, tool_calls)
 	if tools and not tool_calls:
 		tool_calls, content = parse_text_tool_calls(content)

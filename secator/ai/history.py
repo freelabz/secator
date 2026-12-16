@@ -8,7 +8,7 @@ from secator.output_types import Warning
 from secator.rich import console
 from secator.utils import debug
 
-OUTPUT_TOKEN_RESERVATION = 8192  # kept free for the model's reply
+OUTPUT_TOKEN_RESERVATION = CONFIG.addons.ai.max_output_tokens  # kept free for the model's reply
 COMPACTION_THRESHOLD_PCT = 85    # of the usable window
 MAX_ACTION_TOKENS = 10_000       # per tool result
 COMPACTION_KEEP_LAST = 4         # messages left as they are after the summary

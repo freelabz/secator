@@ -513,6 +513,10 @@ class AiAddon(StrictModel):
 	dispatch_profiles: List[str] = ['large', 'extra_large']
 	inline_max_targets: int = Field(default=10, ge=1)
 	context_window: int = Field(default=128_000, ge=1)
+	# Output-token budget: the reply cap sent to a model whose own limit litellm does not know, and the room kept
+	# free for the reply when trimming. 8192 is too low for a reasoning model (it spends the budget thinking and
+	# returns an empty, finish_reason=length reply), so the default is higher.
+	max_output_tokens: int = Field(default=16_384, ge=1)
 	user_response_timeout: int = 600
 	# Total seconds one LLM request may take before it is retried (not idle time: it caps the whole call, so a slow
 	# local model answering a long turn may need this raised). A backstop for a hung connection.
