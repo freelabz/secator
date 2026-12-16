@@ -976,7 +976,8 @@ class TestOperatingRulesRecap(unittest.TestCase):
 		self.assertIn("stop", recap)               # prose-choices failure (stop carries choices)
 		self.assertIn("description", recap)         # description-echo failure
 		self.assertIn("Persist", recap)             # early-yield failure
-		self.assertIn("Never send tool calls with no text", recap)  # silent tool-call chains
+		self.assertIn("worth narrating", recap)     # narrate real steps, skip routine ones
+		self.assertIn("silent too long", recap)     # but summarize after a batch of unnarrated steps
 		self.assertIn("in the SAME response", recap)  # announce-then-end-turn failure
 
 	def test_stop_rules_ask_open_questions_without_choices(self):
