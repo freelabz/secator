@@ -94,7 +94,7 @@ class TestSensitiveRunnerOpts(unittest.TestCase):
 	def test_task_runner_redacts_ai_api_key(self):
 		cfg = TemplateLoader(input={'name': 'ai', 'type': 'task'})
 		r = Task(cfg, inputs=['hi'], run_opts={'api_key': 'SECRET123', 'model': 'x'})
-		self.assertEqual(r.sensitive_opt_names, {'api_key', 'pii_map'})
+		self.assertEqual(r.sensitive_opt_names, {'api_key', 'pii_map', 'parent_channel'})
 		d = r.toDict()
 		self.assertEqual(d['run_opts'].get('api_key'), REDACTED_OPT_VALUE)
 		self.assertEqual(d['run_opts'].get('model'), 'x')

@@ -65,7 +65,7 @@ DYNAMIC_AI_TYPES = {'permission', 'stopped', 'task', 'workflow', 'scan'}
 # yield none of their own.
 TOOLS_WITHOUT_OWN_TYPE = {
 	'run_subagent', 'update_plan', 'change_mode', 'stop', 'get_runner', 'stop_runner', 'check_background_jobs',
-	'cancel_background_job'}
+	'cancel_background_job', 'message_subagent'}
 # How the TUI handles the types outside its tables: drawn inline, or not drawn (prompts and bookkeeping).
 TUI_OTHER_TYPES = {
 	'prompt', 'steer', 'response', 'background_job', 'task', 'workflow', 'scan', 'query', 'shell', 'shell_output',

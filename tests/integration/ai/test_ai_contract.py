@@ -299,6 +299,7 @@ def after_jobs():
 			deadline = time.monotonic() + 60
 			while time.monotonic() < deadline and any(jobs.running() for jobs in registries):
 				time.sleep(0.02)
+			assert not any(jobs.running() for jobs in registries), 'background jobs still running after 60s'
 			return turn
 		return wait
 

@@ -167,10 +167,14 @@ class Jobs:
 		return bool(ended) and (
 			not self.running() or time.monotonic() - min(job.ended for job in ended) >= self.debounce)
 
-	def wait(self, pause):
-		"""Wait until ended jobs are due for a wake."""
-		while self.running() and not self.ready():
+	def wait(self, pause, wake=lambda: False):
+		"""Wait until ended jobs are due for a wake, unless ``wake()`` says so first (a message to read).
+
+		Returns whether ended jobs are due for a wake.
+		"""
+		while self.running() and not self.ready() and not wake():
 			pause(1)
+		return self.ready()
 
 	def announce(self):
 		"""The facts of the jobs that ended unannounced; the model is told about them now."""

@@ -4,7 +4,7 @@ from enum import Enum
 from typing import Any, Callable
 
 from secator.ai import interactivity
-from secator.ai.history import STEER_PREFIX, ChatHistory, cap_message, get_context_window
+from secator.ai.history import ChatHistory, cap_message, get_context_window
 from secator.ai.interactivity import Aborted, Prompt, UserInputTimeout, approve, format_llm_status
 from secator.ai.llm import call_llm
 from secator.ai.mode import detect_mode
@@ -324,12 +324,13 @@ class Agent:
 		self.frontend.report()
 		return State.MODEL
 
-	def _steers(self, steers, prefix=STEER_PREFIX):
-		"""Add messages the user sent while the agent worked; whether there were any.
+	def _steers(self, steers, prefix=None):
+		"""Add messages the user (a subagent: its parent) sent while the agent worked; whether there were any.
 
 		The message is recorded on the steer itself: no other item carries it.
 		"""
 		ctx = self.ctx
+		prefix = self.frontend.steer_prefix if prefix is None else prefix
 		for steer in steers:
 			message = {"role": "user", "content": ctx.encryptor.encrypt(prefix + steer.text)}
 			ctx.history.messages.append(message)
@@ -672,9 +673,9 @@ class Agent:
 
 	def wait(self):
 		ctx = self.ctx
-		if not self.frontend.interactive:  # a job to report: one more turn
-			ctx.jobs.wait(self.pause)
-			yield self._wake()
+		if not self.frontend.interactive:  # a job to report, or a message to read: one more turn
+			if ctx.jobs.wait(self.pause, wake=self.frontend.steers):
+				yield self._wake()
 			return State.PREPARE
 		stop = ctx.stop
 		prompt = Prompt("stopped", ctx.question or "What's next?") if stop is None else Prompt(
