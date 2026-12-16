@@ -25,8 +25,8 @@ from secator.tui.model_view import (
 	MODEL_VIEW_OFF, MODEL_VIEW_ON, message_signature, model_view_entries, model_view_summary)
 from secator.tui.render import markdown_text, user_markdown
 from secator.tui.widgets import (
-	FINDING_ACTIONS, ConversationScroll, HandbackPanel, ModelMessagePanel, RunnerPanel, SelectableStatic, SlashCommand,
-	SubagentRow, TOOL_VERBS, ToolCallPanel, finding_action, query_results)
+	FINDING_ACTIONS, ConversationScroll, HandbackPanel, ModelMessagePanel, RunGroup, RunnerPanel,
+	SelectableStatic, SlashCommand, SubagentRow, TOOL_VERBS, ToolCallPanel, finding_action, query_results)
 
 
 def _finding_sig(d: dict) -> tuple:
@@ -123,6 +123,11 @@ class AITUI(TUIApp):
 	.model-msg-head { height: 1; }
 	.model-msg-head:hover { text-style: bold; }
 	.model-msg-body { height: auto; margin: 0 0 0 2; padding: 0 0 0 1; border-left: solid #2b3245; }
+	/* a folded run of runner cards: one row, its cards indented under it when unfolded */
+	.run-group { height: 1; width: auto; margin: 1 0; }
+	.run-group:hover { text-style: bold; }
+	.run-group:focus { background: #20262f; }
+	.runner-panel.run-member { margin: 1 0 1 2; }
 	"""
 
 	def __init__(self, runner_builder=None, session="ai", mode="chat", initial_prompt="",
@@ -170,6 +175,9 @@ class AITUI(TUIApp):
 		self._decrypt = None           # the run's decrypt: shows placeholders of model-facing text as real values
 		self._decrypts: dict = {}      # session id -> the decrypt of a subagent: its own placeholders
 		self._query_cards: dict = {}   # tool call id -> its query card, filled with the results of its tool_result
+		# View -> the runner cards mounted in a row there with no narration between them (the open
+		# run). Any other item closes it: a run of two or more folds into one "Ran N commands" row.
+		self._runs: dict = {}
 
 	def tui_set_saver(self, save) -> None:
 		"""Register the callable that saves the session (any thread)."""
@@ -424,6 +432,9 @@ class AITUI(TUIApp):
 			self._close_running()
 			self._show_main()   # the card is in the conversation: leave the usage view or a subagent view
 			try:
+				for group in self.query(RunGroup):   # a folded run hides the card
+					if item.panel in group.cards:
+						group.set_collapsed(False)
 				item.panel.set_collapsed(False)
 				self._convo().scroll_to_widget(item.panel)
 			except Exception:  # noqa: BLE001 - the card may be gone
@@ -446,13 +457,50 @@ class AITUI(TUIApp):
 	def action_expand_all(self) -> None:
 		# ctrl+o in the model view folds/unfolds its messages instead of the (hidden) runner cards
 		if not self._model_view().display:
-			return super().action_expand_all()
+			super().action_expand_all()
+			panels = self.query(RunnerPanel)
+			for group in self.query(RunGroup):   # a folded run hides its cards: unfold it with them
+				group.set_collapsed(panels.first()._collapsed)
+			return
 		panels = self._model_view().query(ModelMessagePanel)
 		expand = any(p._collapsed for p in panels)
 		for p in panels:
 			p.set_collapsed(not expand)
 
 	# ---- item rendering ----
+	async def _append(self, widget) -> None:
+		# Any item but a runner card ends the run of cards before it (see _append_card).
+		self._close_run(self._write or self._convo())
+		await super()._append(widget)
+
+	async def _append_card(self, panel) -> None:
+		"""Mount a runner card, adding it to the open run of the view when it directly follows its last card."""
+		target = self._write or self._convo()
+		run = self._runs.get(target)
+		if run and target.children and target.children[-1] is not run[-1]:
+			self._close_run(target)   # something was mounted since without closing the run (e.g. a block)
+			run = None
+		if run:
+			run.append(panel)
+		else:
+			self._runs[target] = [panel]
+		await target.mount(panel)
+
+	def _close_run(self, target) -> None:
+		"""Close the open run of ``target``: fold two or more cards under one row. The cards stream live and
+		expanded while the run is open; a single card stays an ordinary card."""
+		run = self._runs.pop(target, None)
+		if run and len(run) > 1 and run[0].parent is target:
+			target.mount(RunGroup(run), before=run[0])
+
+	async def _render_block(self, description, reason="", command="", subagent=None) -> None:
+		self._close_run(await self._ensure_subview(subagent) if subagent else self._convo())
+		await super()._render_block(description, reason, command, subagent)
+
+	def _echo_user(self, text, markdown=True) -> None:
+		self._close_run(self._convo())
+		super()._echo_user(text, markdown)
+
 	def _should_skip_finding(self, d: dict) -> bool:
 		"""True for a finding already shown as an add_finding row."""
 		sig = _finding_sig(d)
@@ -522,7 +570,10 @@ class AITUI(TUIApp):
 				else:   # the usage view reports the main conversation's latest call
 					self._last_call = {k: ed.get(k) or 0 for k in ("prompt_tokens", "cached_tokens", "cache_write_tokens")}
 					self._drop_partial()   # the reply as it was written gives way to the full one
-				await self._append(SelectableStatic(markdown_text(content), classes="ai"))
+				# The model narrates meaningful steps only: a call with no text adds no blank line and
+				# keeps the run of cards before it open, so routine steps fold into one row.
+				if content.strip():
+					await self._append(SelectableStatic(markdown_text(content), classes="ai"))
 				return
 			# A subagent's handback carries its own session id: mark that row "Ran" (parallel
 			# subagents hand back independently) and show the verdict at the end of that
@@ -535,6 +586,7 @@ class AITUI(TUIApp):
 			if usage:   # its final totals, for the session totals of the usage view
 				self._subagent_usage[sid] = {key: usage.get(key) or 0 for key in _SUBAGENT_USAGE}
 			sv = await self._ensure_subview(sid)
+			self._close_run(sv)
 			await sv.mount(HandbackPanel(content, usage))
 			sv.scroll_end(animate=False)
 		elif at == "background_job":
@@ -621,6 +673,7 @@ class AITUI(TUIApp):
 			# End of turn: show the reason as Markdown, then go idle (the prompt that follows
 			# renders the next-step choices).
 			self._finish_current()
+			self._close_run(self._write or self._convo())   # the turn ended: fold its run even without a reason
 			if content:
 				await self._append(SelectableStatic(markdown_text(content), classes="ai"))
 			self._set_status("stopped", False)
@@ -683,7 +736,7 @@ class AITUI(TUIApp):
 			name = content or ed.get("name") or ""   # the config that runs, shown in the header
 			panel = RunnerPanel(at, desc or name, runner_id=rid, config_name=name)
 			panel.source = content
-		await self._append(panel)
+		await self._append_card(panel)
 		if at == "query" and ctx.get("tool_call_id"):
 			self._query_cards[ctx["tool_call_id"]] = panel
 		# Workflows and scans are containers: their interleaved children route to them by id.
