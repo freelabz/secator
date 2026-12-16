@@ -231,6 +231,7 @@ class TestPrompts(unittest.TestCase):
 		self.assertIn("nmap", result)
 		self.assertIn("success", result)
 		self.assertNotIn("\n", result)
+		self.assertEqual(format_continue(3, 10, None), '{"iteration":3,"max":10}')
 
 	def test_format_tool_result_truncates_max_items(self):
 		items = [{"port": i} for i in range(200)]
@@ -272,19 +273,34 @@ class TestPrompts(unittest.TestCase):
 		parts = first_line.split('|')
 		self.assertGreaterEqual(len(parts), 4, f"Expected 4+ parts (name|desc|tags|opts[|meta:...]), got: {first_line}")
 
-	def test_build_tasks_reference_includes_ai(self):
+	def test_build_tasks_reference_leaves_out_what_the_model_never_sets(self):
 		from secator.ai.prompts import build_runner_reference
 		result = build_runner_reference('task')
-		self.assertIn('ai|', result)
+		self.assertNotIn('\nai|', '\n' + result)   # run_task refuses it: subagents go through run_subagent
+		self.assertNotRegex(result, r'[|,]api_(key|base)\(')
+		self.assertNotIn('output_path(', result)
+		self.assertIn('ports', result)
 
 	def test_build_workflows_reference_format(self):
 		from secator.ai.prompts import build_runner_reference
-		result = build_runner_reference('workflow')
-		if result:
-			lines = result.strip().split('\n')
-			first_line = lines[0]
-			parts = first_line.split('|')
-			self.assertGreaterEqual(len(parts), 1)
+		lines = build_runner_reference('workflow').strip().split('\n')
+		self.assertTrue(lines)
+		for line in lines:   # name|description|[tags]: the options come from describe_workflow
+			self.assertEqual(len(line.split('|')), 3, line)
+
+	def test_describe_workflow(self):
+		from secator.ai.tools.base import ActionContext, Call
+		from secator.ai.tools.pipeline import dispatch
+		from secator.output_types import Error
+		ctx = ActionContext(targets=[], model='m', context={})
+		[row] = list(dispatch(Call('describe_workflow', {'name': 'url_crawl'}), ctx))
+		name, _, _, opts, meta = row['options'].split('|')
+		self.assertEqual(name, 'url_crawl')
+		self.assertIn('(', opts)
+		self.assertTrue(meta.startswith('meta:'))
+		[error] = list(dispatch(Call('describe_workflow', {'name': 'nope'}), ctx))
+		self.assertIsInstance(error, Error)
+		self.assertIn('url_crawl', error.message)
 
 	def test_build_profiles_reference_format(self):
 		from secator.ai.prompts import build_profiles_reference

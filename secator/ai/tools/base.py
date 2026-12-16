@@ -135,6 +135,10 @@ class BaseTool:
 		"""How the model reads the rest of a result of ``count`` items: (a note added to it, the hint when it is cut)."""
 		return "", self.truncation_hint
 
+	def page_hint(self, call, items, total):
+		"""What a result cut to its first ``items`` of ``total`` says about the rest; empty: the ``reread`` hint."""
+		return ""
+
 	def label(self, call):
 		"""Short name of the call in a progress display."""
 		return self.action

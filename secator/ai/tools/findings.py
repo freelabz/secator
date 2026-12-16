@@ -1,12 +1,14 @@
 """Tools on workspace findings: query_workspace, add_finding, update_finding, add_note."""
 import copy
 import json
+import re
 from dataclasses import MISSING, fields
 from datetime import datetime, timezone
 
 from secator.ai.prompts import AI_MAX_RESULTS
 from secator.ai.tools.base import (
 	BaseTool, ToolError, _DESCRIPTION_SCHEMA, _function, _param, result_context)
+from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, OutputType, FINDING_TYPES, OUTPUT_TYPES
 from secator.utils import debug, to_datetime
 
@@ -230,6 +232,53 @@ def _validate_query_operators(node):
 	return None
 
 
+# Response headers of a url row the model reads: the ones that tell the server, its stack, its auth and its
+# security posture. The rest (dates, caches, lengths, tracing ids) only fill the context.
+_MEANINGFUL_HEADERS = frozenset({
+	"server", "x-powered-by", "x-aspnet-version", "x-aspnetmvc-version", "x-generator", "via", "set-cookie",
+	"www-authenticate", "location", "content-security-policy", "strict-transport-security", "x-frame-options"})
+_MEANINGFUL_HEADER_PREFIXES = ("access-control-",)
+_COOKIE_VALUE_RE = re.compile(r"^([^=;]+)=[^;]*")
+
+
+def _cookie_without_value(cookie):
+	"""A Set-Cookie header with its value cut: the name and the flags tell the model what it needs."""
+	return _COOKIE_VALUE_RE.sub(r"\1=…", str(cookie).strip())
+
+
+def meaningful_headers(headers):
+	"""The response headers worth the model's context (see ``_MEANINGFUL_HEADERS``), cookie values cut."""
+	if not isinstance(headers, dict):
+		return headers
+	kept = {}
+	for name, value in headers.items():
+		key = str(name).lower().replace("_", "-")
+		if key not in _MEANINGFUL_HEADERS and not key.startswith(_MEANINGFUL_HEADER_PREFIXES):
+			continue
+		if key == "set-cookie":
+			value = [_cookie_without_value(v) for v in value] if isinstance(value, list) else _cookie_without_value(value)
+		kept[name] = value
+	return kept
+
+
+def identity_fields(cls):
+	"""The fields that name a finding of ``cls``: those of its group key (``'{host}:{port}'`` names two)."""
+	names = []
+	for part in cls._group_by:
+		for name in (part if isinstance(part, tuple) else (part,)):
+			names += re.findall(r"{(\w+)}", name) or [name]
+	return list(dict.fromkeys(names))
+
+
+def compact_row(result):
+	"""A finding as its type, `_uuid`, table fields and identity fields, for a compact listing."""
+	cls = _FINDING_CLASSES.get(result.get("_type"))
+	if cls is None:
+		return result
+	keys = ("_type", "_uuid", "_context", *cls._table_fields, *identity_fields(cls))
+	return {key: result[key] for key in dict.fromkeys(keys) if key in result}
+
+
 def _single_row(result):
 	"""A finding of a type without a group key, as its own group."""
 	uuid = result.get("_uuid") or ""
@@ -298,6 +347,9 @@ class QueryWorkspace(BaseTool):
 			"Duplicates (extra copies of a finding, listed in its `_related` and sharing its identity) are "
 			"hidden by default, so a page may hold fewer rows than limit. Notes and updates on the main "
 			"finding cover its duplicates. Set true to list them too."), default=False),
+		**({"full": _param("boolean", (
+			"Rows are compact (type, _uuid, table and identity fields). Set true to get every field of each "
+			"row."), default=False)} if CONFIG.addons.ai.compact_query_rows else {}),
 	}, ["query", "description"])
 
 	def empty_result(self, call):
@@ -306,6 +358,15 @@ class QueryWorkspace(BaseTool):
 			message = f"No findings match this query at offset {call['offset']}."
 		return json.dumps({"task": self.name, "status": "success", "count": 0, "results": [], "message": message},
 		                  separators=(',', ':'))
+
+	def page_hint(self, call, items, total):
+		shown = sum(1 for item in items if (item.get("_context") or {}).get("ai_query_result"))
+		if call.get("group"):
+			return (f"Showing {shown} grouped rows: the rest did not fit. Narrow the query (a field filter, one "
+			        "runner via `_context.<type>_id`) or lower the limit.")
+		offset = max(_integer(call.get("offset"), 0), 0)
+		return (f"Showing {shown} rows: the rest did not fit. Re-query with offset={offset + shown} for the next "
+		        "rows (or narrow the query).")
 
 	def run(self, call, ctx):
 		from secator.query.utils import group_findings
@@ -359,13 +420,18 @@ class QueryWorkspace(BaseTool):
 					        f"Re-query with offset={offset + limit} for the next page.")
 					if group:
 						note += " (group=True summarizes each fetched page; re-group each page.)"
-					yield Info(message=note)
+					yield Info(message=note, _context={**result_context(call, ctx), "content": True})
+			compact = CONFIG.addons.ai.compact_query_rows and not call.get("full") and not group
+			if compact and results:
+				yield Info(message="Rows are compact: re-run with full=true for every field.",
+				           _context={**result_context(call, ctx), "content": True})
 			context = {**result_context(call, ctx), "ai_query_result": True}
 			for result in results:
-				if isinstance(result, OutputType):
-					result = result.toDict()
-				result["_context"].update(context)
-				yield result
+				result = result.toDict() if isinstance(result, OutputType) else dict(result)
+				if result.get("_type") == "url" and result.get("response_headers"):
+					result["response_headers"] = meaningful_headers(result["response_headers"])
+				result["_context"] = {**(result.get("_context") or {}), **context}
+				yield compact_row(result) if compact else result
 		except Exception as e:
 			yield Ai(content=str(query), ai_type="query", extra_data={"results": "failed", "limit": limit, **described})
 			yield Error.from_exception(e)
