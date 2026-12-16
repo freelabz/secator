@@ -154,6 +154,10 @@ def test_light_palette_swaps_the_dark_theme_colors_only():
 	assert out[1].style.color.triplet.hex == "#123456" and out[2].style is None
 
 
+def test_the_key_hint_colors_have_light_counterparts():
+	assert {"#666b80", "#5995a3"} <= set(LIGHT)   # the faint grey and the key accent of the input row
+
+
 # ---- findings panel, lazy card bodies, the reply as it is written, and the look ----
 
 class _Store:
