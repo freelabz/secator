@@ -255,6 +255,8 @@ class RunSubagent(BaseTool):
 				opts.update(prompt=ctx.encryptor.encrypt_known(opts["prompt"]), pii_map=dict(ctx.encryptor.pii_map))
 			opts["max_iterations"] = ctx.budget.limit
 			opts["dangerous"] = bool(ctx.dangerous)
+			if ctx.all_workspaces:  # its read tools read what the parent's read; its writes stay in this workspace
+				opts["all_workspaces"] = True
 			if ctx.dry_run:
 				yield Info(message=f"[DRY RUN] Would run task: ai on {targets}")
 				return

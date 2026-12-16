@@ -22,8 +22,12 @@ _SHELL_COMMAND_TASKS = ("command", "msfconsole")
 _FORBIDDEN_CHILD_OPT_KEYS = frozenset({
 	"dangerous", "interactive", "hooks", "sync", "subagent", "tty", "dry_run", "exporters", "enable_reports",
 	"isolated", "output_path", "reports_folder", "cwd", "in_scope", "out_of_scope", "env", "pii_map",
+	"all_workspaces",
 })
 _MAX_CHILD_ITERATIONS = 25
+# The same keys under a task or workflow prefix (`<name>_dangerous`, `<name>.dangerous`): a workflow strips its
+# name from an option before passing it to its tasks, and a task reads its own prefixed options.
+_FORBIDDEN_CHILD_OPT_SUFFIXES = tuple(f"{sep}{key}" for key in _FORBIDDEN_CHILD_OPT_KEYS for sep in "_.")
 
 
 @dataclass
@@ -51,7 +55,8 @@ def _sanitize_child_opts(opts):
 		if name == "output_path" and conf.get("short")}
 	clean = {
 		key: value for key, value in opts.items()
-		if str(key) not in _FORBIDDEN_CHILD_OPT_KEYS and str(key) not in shorts
+		if str(key) not in _FORBIDDEN_CHILD_OPT_KEYS and not str(key).endswith(_FORBIDDEN_CHILD_OPT_SUFFIXES)
+		and str(key) not in shorts
 		and not str(key).startswith("print_") and not str(key).endswith((".output_path", "_output_path"))}
 	cap = clean.pop("max_iterations", None)
 	if isinstance(cap, (int, float)) and not isinstance(cap, bool):

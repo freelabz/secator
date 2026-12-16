@@ -66,9 +66,19 @@ def parse_since(since, now=None):
 	return parse_dt(since)
 
 
-def summarize_runner(runner):
-	"""Reduce a full runner dict to the compact history summary (SUMMARY_FIELDS + ids)."""
+def runner_workspace(runner):
+	"""The workspace a runner doc belongs to: its context's name, else the ``_workspace`` label a backend's
+	listing sets (e.g. a sanitized folder name), else its context's id."""
+	context = runner.get('context') or {}
+	return context.get('workspace_name') or runner.get('_workspace') or context.get('workspace_id') or ''
+
+
+def summarize_runner(runner, with_workspace=False):
+	"""Reduce a full runner dict to the compact history summary (SUMMARY_FIELDS + ids), plus its
+	workspace (``_workspace``) when ``with_workspace`` (cross-workspace listings)."""
 	out = {k: runner.get(k) for k in SUMMARY_FIELDS if k in runner}
+	if with_workspace:
+		out['_workspace'] = runner_workspace(runner)
 	rtype = (runner.get('_type') or '').rstrip('s')
 	out['_type'] = rtype
 	rid = runner.get('_id') or runner.get('_id_str')
@@ -84,7 +94,7 @@ def summarize_runner(runner):
 	return out
 
 
-def filter_runners(runners, since=None, status=None, limit=50, now=None):
+def filter_runners(runners, since=None, status=None, limit=50, now=None, with_workspace=False):
 	"""Filter runners by ``since`` (cutoff on start_time, else end_time) and ``status``,
 	cap to ``limit``, and return compact summaries.
 
@@ -115,7 +125,7 @@ def filter_runners(runners, since=None, status=None, limit=50, now=None):
 		limit = 50
 	if limit > 0:
 		rows = rows[:limit]
-	return [summarize_runner(r) for _, r in rows]
+	return [summarize_runner(r, with_workspace=with_workspace) for _, r in rows]
 
 
 # ---------- get_runner / stop_runner helpers ----------

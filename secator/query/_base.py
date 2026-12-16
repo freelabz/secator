@@ -134,10 +134,20 @@ class QueryBackend(ABC):
 		'_context.workspace_duplicate',
 	]
 
-	def __init__(self, workspace_id: str, config: Optional[dict] = None, context: Optional[dict] = None):
+	def __init__(self, workspace_id: str, config: Optional[dict] = None, context: Optional[dict] = None,
+	             all_workspaces: bool = False):
 		self.workspace_id = workspace_id
 		self.config = config or {}
 		self.context = context or {}
+		# Read-only, cross-workspace mode (the ai task's --all-workspaces). Only this explicit argument
+		# turns it on, never the config or the context: reads drop the workspace scope of the base query,
+		# and every write or internal read refuses to run (see ``_refuse_cross_workspace``).
+		self.all_workspaces = bool(all_workspaces)
+
+	def _refuse_cross_workspace(self, what: str):
+		"""Raise when this backend reads every workspace: writes and internal reads stay workspace-scoped."""
+		if self.all_workspaces:
+			raise PermissionError(f'{what} is not allowed on a cross-workspace (all_workspaces) query backend')
 
 	def list_workspaces(self) -> List[Dict[str, Any]]:
 		"""List all workspaces accessible via this backend."""
@@ -204,6 +214,8 @@ class QueryBackend(ABC):
 				del merged[field]
 
 		base = self.get_base_query()
+		if self.all_workspaces:
+			base = {k: v for k, v in base.items() if k != '_context.workspace_id'}
 		if scope_only:
 			base = {k: v for k, v in base.items() if k not in self._DISPLAY_FILTER_FIELDS}
 		merged.update(base)
@@ -274,6 +286,8 @@ class QueryBackend(ABC):
 		``include_internal`` also returns internal ai docs (the placeholder map) — only for the
 		run's own restore, never for anything that reaches the model or a listing.
 		"""
+		if include_internal:
+			self._refuse_cross_workspace('An internal read')
 		if exclude_fields is None:
 			exclude_fields = []
 		safe_query = self._merge_query(query, scope_only=scope_only, include_internal=include_internal)
@@ -324,6 +338,7 @@ class QueryBackend(ABC):
 		already a false positive / already in the target state — otherwise a legitimate re-mark
 		matches 0 rows and surfaces a misleading "not found".
 		"""
+		self._refuse_cross_workspace('An update')
 		# writes target a specific doc (incl. the run's own placeholder map upsert)
 		safe_query = self._merge_query(query, scope_only=True, include_internal=True)
 		return self._execute_update(safe_query, update)
@@ -342,6 +357,7 @@ class QueryBackend(ABC):
 		The workspace scope is enforced HERE from the backend's own ``workspace_id`` (never
 		trusted from the note body), mirroring the write gate on ``update``.
 		"""
+		self._refuse_cross_workspace('A note write')
 		note = dict(note)
 		ctx = note.get('_context')
 		if not isinstance(ctx, dict):

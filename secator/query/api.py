@@ -39,8 +39,10 @@ class ApiBackend(QueryBackend):
         # The remote search endpoint interprets the query itself: send the operand unchanged.
         return raw
 
-    def __init__(self, workspace_id: str, config: Optional[dict] = None, context: Optional[dict] = None):
-        super().__init__(workspace_id, config, context=context)
+    def __init__(self, workspace_id: str, config: Optional[dict] = None, context: Optional[dict] = None,
+                 all_workspaces: bool = False):
+        # all_workspaces: the search is sent without a workspace filter; the server applies its own access rules.
+        super().__init__(workspace_id, config, context=context, all_workspaces=all_workspaces)
         self.api_url = CONFIG.addons.api.url
         self.api_key = CONFIG.addons.api.key
         self.header_name = CONFIG.addons.api.header_name
