@@ -17,16 +17,20 @@ import threading
 import time
 from collections import Counter
 
+from rich.cells import cell_len
 from rich.markup import escape
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.geometry import Region
+from textual.selection import Selection
 from textual.widgets import OptionList, SelectionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from secator.ai.interactivity import DISMISS_ANSWER
+from secator.tui.links import open_target, target_at
 from secator.tui.palette import LightPalette, light_terminal
 from secator.tui.render import finding_text, message_text, severity_rank, severity_strip, user_markdown
 from secator.tui.widgets import (
@@ -1432,6 +1436,48 @@ class TUIApp(App):
 
 	def on_text_area_changed(self, event) -> None:
 		self._update_placeholder()
+
+	async def on_event(self, event) -> None:
+		# Ctrl+click opens the URL / path under the mouse (the terminal's own Ctrl+click never
+		# fires: the app captures the mouse). Textual turns a mouse up into a Click only when a
+		# widget took the mouse down: clearing it keeps the click from also toggling a card.
+		if isinstance(event, events.MouseUp) and event.ctrl and not event.is_forwarded:
+			x, y = event.screen_offset
+			target = self._link_at(x, y)
+			if target and self._mouse_down_widget is self.screen.get_widget_at(x, y)[0]:
+				self._mouse_down_widget = None
+				try:
+					open_target(target)
+				except OSError as exc:
+					self.notify(f"Could not open {target}: {exc}", severity="warning", timeout=3)
+		await super().on_event(event)
+
+	def _link_at(self, x: int, y: int):
+		"""The URL or existing path at screen cell (x, y): a Rich link style (Markdown links),
+		else the word under the mouse in the widget's text (whole lines, so a wrapped URL is
+		whole), else in the row as drawn (widgets that are not plain text)."""
+		try:
+			link = self.screen.get_style_at(x, y).link
+			if link:
+				return link
+			widget, offset = self.screen.get_widget_and_offset_at(x, y)
+			if widget is None:
+				return None
+			if offset is not None:
+				text, _ = widget.get_selection(Selection(None, None)) or ("", "")
+				lines = text.splitlines()
+				return target_at(lines[offset.y], offset.x) if offset.y < len(lines) else None
+			region = self.screen.find_widget(widget).region
+			strip = widget.render_lines(Region(0, y - region.y, region.width, 1))[0]
+			cells, index = x - region.x, 0
+			for char in strip.text:
+				cells -= cell_len(char)
+				if cells < 0:
+					break
+				index += 1
+			return target_at(strip.text, index)
+		except Exception:  # noqa: BLE001 - a click must never crash the app
+			return None
 
 	def on_click(self, event) -> None:
 		# A click anywhere in the input box focuses the input. Needed because the placeholder
