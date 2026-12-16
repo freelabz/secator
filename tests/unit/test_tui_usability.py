@@ -380,39 +380,39 @@ def test_question_mark_in_an_empty_input_shows_the_keys():
 async def _hints_body():
 	app = _app()
 	async with app.run_test(size=(120, 30)) as pilot:
-		hints = app.query_one("#key-hints")
-		assert "? keys" in str(hints.render())
+		hints = app.query_one("#input-placeholder")
+		assert str(hints.render()) == "↑ recall · / commands · ? keys"
 		app._set_status("Thinking")
 		await pilot.pause(0.05)
-		assert str(hints.render()).startswith("esc stop the turn")
+		assert str(hints.render()) == "esc stop · enter steer"
 		app._set_status("", False)
 		await pilot.pause(0.05)
-		assert "? keys" in str(hints.render())
+		assert str(hints.render()) == "↑ recall · / commands · ? keys"
 
 
 def test_the_key_hints_follow_what_the_agent_does():
 	_run(_hints_body())
 
 
-async def _hints_in_the_input_row_body():
+async def _hints_hide_on_focus_body():
 	app = _app()
 	async with app.run_test(size=(120, 30)) as pilot:
 		inp = app.query_one("#prompt-input", PromptInput)
-		hints = app.query_one("#key-hints")
-		inp.focus()
+		hints = app.query_one("#input-placeholder")
+		inp.blur()
 		await pilot.pause(0.05)
 		assert hints.display and hints.region.y == inp.region.y   # one row: the hints stand in for the empty input
-		assert hints.content_region.x > inp.region.x               # the cursor cell stays visible
+		inp.focus()
+		await pilot.pause(0.05)
+		assert not hints.display                                   # gone once the input has the focus
 		await pilot.press("h", "i")
+		inp.blur()
 		await pilot.pause(0.05)
 		assert inp.text == "hi" and not hints.display              # typed text is never covered
-		inp.text = ""
-		await pilot.pause(0.05)
-		assert hints.display
 
 
-def test_the_key_hints_stand_in_for_the_empty_input_and_hide_once_typing():
-	_run(_hints_in_the_input_row_body())
+def test_the_key_hints_show_on_the_empty_input_and_hide_on_focus():
+	_run(_hints_hide_on_focus_body())
 
 
 async def _compact_body():
