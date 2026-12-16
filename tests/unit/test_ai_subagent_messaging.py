@@ -148,4 +148,8 @@ class TestWait:
 		jobs.jobs = {'bg-1': running}
 		assert jobs.wait(lambda seconds: pytest.fail('no wait: woken'), wake=lambda: True) is False
 		running.running = False
-		assert jobs.wait(lambda seconds: None) is True and running.announced
+		# wait() reports that ended jobs are due for a wake; announce() then marks them so they
+		# stop taking the turn (the wake and the marking are two steps on the combined branch).
+		assert jobs.wait(lambda seconds: None) is True
+		jobs.announce()
+		assert running.announced

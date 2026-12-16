@@ -24,7 +24,8 @@ def _idle_builder(release):
 def _ask(app, choices, ended):
 	"""Ask the end-of-turn prompt from a thread, through the TUI front end; the answer lands in ``out``."""
 	frontend, out = Tui(), {}
-	frontend.run = SimpleNamespace(jobs=SimpleNamespace(drain=lambda ctx: iter(()), ready=ended.is_set), emit=print)
+	frontend.run = SimpleNamespace(
+		jobs=SimpleNamespace(drain=lambda ctx: iter(()), ready=ended.is_set), emit=print, context={})
 	prompt = Prompt("stopped", "What next?", choices, wake=True)
 
 	def ask():
