@@ -291,7 +291,7 @@ def _complete(kwargs, purpose, use_oauth2, wait, notify, on_text=None):
 	retryable = (
 		litellm.InternalServerError, litellm.RateLimitError, litellm.ServiceUnavailableError,
 		litellm.APIConnectionError, litellm.APIError, litellm.Timeout)
-	oauth2_retried = False
+	oauth2_retried = sse_retried = False
 	for attempt in range(1, MAX_ATTEMPTS + 1):
 		last = attempt == MAX_ATTEMPTS
 		try:
@@ -309,7 +309,17 @@ def _complete(kwargs, purpose, use_oauth2, wait, notify, on_text=None):
 			if not last and _split_after(e, kwargs):
 				continue
 			hint = _response_shape_hint(str(e))
-			if hint:  # retrying gets the same body
+			if hint:
+				# A non-streaming request the endpoint answered with an SSE stream (some OpenRouter routes do
+				# this): do the stream it wants ONCE — the chunks build the same response — instead of failing.
+				if on_text is None and not sse_retried and 'SSE' in hint:
+					sse_retried = True
+					notify(Warning(message=f"{model}: endpoint streamed a non-streaming reply; retrying as a stream."))
+					try:
+						return _completion(kwargs, lambda *_: None)
+					except Exception:  # noqa: BLE001 - the stream failed too: fall through to the clear error below
+						pass
+				# retrying the non-streaming call gets the same body
 				raise ValueError(f"LLM response for model {model} ({purpose} call) is not an OpenAI chat completion: {hint}") from e
 			# A prompt over the window fails the same way on every retry: let the caller trim it.
 			if _is_context_overflow(e):

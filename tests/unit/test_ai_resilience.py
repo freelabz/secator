@@ -173,3 +173,39 @@ class TestWeirdReplies:
 		holder = turn[[m['role'] for m in turn].index('tool') - 1]
 		assert (holder['role'], [tc['id'] for tc in holder['tool_calls']]) == ('assistant', ['call_1'])
 		assert all(tc['type'] == 'function' for tc in holder['tool_calls']) and holder.get('content') is None
+
+
+class TestNonStreamingSSE:
+	"""Some OpenRouter routes answer a non-streaming request with an SSE stream. The call must not
+	fail the run: it retries once as the stream the endpoint wants and builds the same response."""
+
+	def test_sse_on_a_non_streaming_call_falls_back_to_streaming(self):
+		import litellm
+		from secator.ai.llm import _complete
+		resp = litellm.ModelResponse(
+			choices=[{'index': 0, 'message': {'role': 'assistant', 'content': 'ok'}, 'finish_reason': 'stop'}],
+			usage={'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2})
+		streamed = []
+
+		def completion(**kwargs):
+			streamed.append(bool(kwargs.get('stream')))
+			if kwargs.get('stream'):   # a ModelResponse (no __next__) is returned as one piece
+				return resp
+			raise litellm.APIError(
+				status_code=500, message='could not parse: data: {"choices":[]}', llm_provider='openrouter', model='m')
+
+		with mock.patch('litellm.completion', side_effect=completion):
+			out = _complete({'model': 'm', 'messages': []}, 'main', False, lambda *_: None, lambda *_: None)
+		assert out is resp and streamed == [False, True]   # plain call, then the streaming fallback
+
+	def test_sse_fallback_that_also_fails_raises_the_clear_error(self):
+		import litellm
+		from secator.ai.llm import _complete
+
+		def completion(**kwargs):
+			raise litellm.APIError(
+				status_code=500, message='data: {"x":1}', llm_provider='openrouter', model='m')
+
+		with mock.patch('litellm.completion', side_effect=completion):
+			with pytest.raises(ValueError, match='is not an OpenAI chat completion'):
+				_complete({'model': 'm', 'messages': []}, 'main', False, lambda *_: None, lambda *_: None)
