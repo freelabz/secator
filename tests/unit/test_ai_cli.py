@@ -87,16 +87,21 @@ class TestAiCommand:
 
 class TestAiScan:
 
-	def test_the_ai_scan_is_not_the_ai_task(self):
-		"""`secator s ai` is a scan named `ai`: no task local flags, no setup gate, the scan runner is built."""
+	@pytest.mark.parametrize('tty', [False, True])
+	def test_the_ai_scan_is_not_the_ai_task(self, tty):
+		"""`secator s ai` is a scan named `ai`: no task local flags, no setup gate, no TUI, the scan runner is built."""
+		from click.testing import _NamedTextIOWrapper
 		import secator.cli_helper as cli_helper
 		from secator.cli import cli
 		built = {}
 		with mock.patch('secator.celery.is_celery_worker_alive', return_value=False), \
+				mock.patch.object(_NamedTextIOWrapper, 'isatty', return_value=tty), \
+				mock.patch('secator.tui.ai.run_ai_tui') as tui, \
 				mock.patch.object(cli_helper.Scan, '__init__', lambda self, *a, **k: built.update(scan=True)), \
 				mock.patch.object(cli_helper.Scan, '__iter__', lambda self: iter([])):
 			result = CliRunner().invoke(cli, ['-q', 's', 'ai', 'example.com', '--sync'])
 		assert result.exception is None or isinstance(result.exception, SystemExit), repr(result.exception)
+		tui.assert_not_called()
 		assert built == {'scan': True}
 
 

@@ -386,7 +386,7 @@ def register_runner(cli_endpoint, config):
 			task_cls.show_map(context, resume=opts.get('resume', False))
 			return
 		wants_tui = (
-			is_ai and not opts.get('headless', False) and not opts.get('show_prompt', False)
+			ai_task and not opts.get('headless', False) and not opts.get('show_prompt', False)
 		)
 		tui_will_launch = wants_tui and not IN_WORKER and getattr(_sys.stdout, 'isatty', lambda: False)()
 		ai_local = is_ai and (opts.get('show_prompt', False) or tui_will_launch)
