@@ -42,9 +42,11 @@ wordlist|name_or_path|Use predefined name or file path
 ports|1-1000,8080,8443|Comma-separated ports or ranges"""
 
 REFERENCE_FORMAT = """\
-Format: name|description|[tags]|options|meta:shared_options
+Format of <tasks>: name|description|[tags]|options|meta:shared_options
 - Options: name(type) where type is str, int, float, flag, list, dict, or Choice([...])
-- Meta options are shared across tools and defined in <meta_options>. Each task/workflow lists which ones it supports.
+- Meta options are shared across tools and defined in <meta_options>. Each task lists which ones it supports.
+- <workflows> lists name|description|[tags] only: get a workflow's options with describe_workflow(name) before \
+setting any.
 - Profiles can be applied to any task/workflow via opts: {"profiles": ["profile_name"]}"""
 
 # mode: a system prompt; partial: pulled in by a ``${name}`` include; injected: appended at
@@ -143,35 +145,52 @@ def build_mode_banner(mode: str, mode_config: dict = None) -> str:
 
 
 def _options(config):
-	"""``(name, type, is_meta)`` of each option of a task or workflow."""
+	"""``(name, type, is_meta)`` of each option of a task or workflow the model may set: not a hidden or
+	secret-bearing one, nor one a child run ignores."""
+	from secator.ai.tools.runners import _FORBIDDEN_CHILD_OPT_KEYS
 	from secator.template import get_config_options
 	for name, opt in get_config_options(config).items():
+		name = name.replace('-', '_')
+		hidden = opt.get('internal') and not opt.get('display', True)  # as the CLI hides it
+		if hidden or opt.get('sensitive') or name in _FORBIDDEN_CHILD_OPT_KEYS | {'api_base'}:
+			continue
 		opt_type = opt.get('type', 'flag' if opt.get('is_flag') else 'unknown')
 		opt_type = opt_type.__name__ if isinstance(opt_type, type) else str(opt_type)
-		yield name.replace('-', '_'), opt_type, opt.get('prefix') == 'Meta'
+		yield name, opt_type, opt.get('prefix') == 'Meta'
 
 
 def _configs(config_type):
-	"""The configs of a type, without the ones disabled by config."""
+	"""The configs of a type, without the ones disabled by config, nor the ai task (run_task refuses it)."""
 	from secator.loader import get_configs_by_type
 	from secator.runners._helpers import is_disabled
 	configs = get_configs_by_type(config_type)
 	if config_type in ('task', 'workflow'):
 		configs = [c for c in configs if not is_disabled(c.name, config_type)]
+	if config_type == 'task':
+		configs = [c for c in configs if c.name != 'ai']
 	return sorted(configs, key=lambda c: c.name)
 
 
+def _head(config, width=50):
+	"""``name|description|[tags]`` of a task or workflow, the first line of its description cut to ``width``."""
+	desc = (config.long_description or config.description or '').strip().split('\n')[0][:width]
+	return f"{config.name}|{desc}|" + (f"[{','.join(config.tags)}]" if config.tags else "")
+
+
+def build_runner_line(config, width=50) -> str:
+	"""``name|description|[tags]|options|meta:names`` of a task or workflow."""
+	opts = list(_options(config))
+	line = f"{_head(config, width)}|{','.join(f'{name}({opt_type})' for name, opt_type, meta in opts if not meta)}"
+	meta_names = [name for name, _, meta in opts if meta]
+	return line + (f"|meta:{','.join(meta_names)}" if meta_names else "")
+
+
 def build_runner_reference(config_type: str) -> str:
-	"""One line per task or workflow: ``name|description|[tags]|options|meta:names``."""
-	lines = []
-	for r in _configs(config_type):
-		desc = (r.long_description or r.description or '').strip().split('\n')[0][:50]
-		tags = f"[{','.join(r.tags)}]" if r.tags else ""
-		opts = list(_options(r))
-		line = f"{r.name}|{desc}|{tags}|{','.join(f'{name}({opt_type})' for name, opt_type, meta in opts if not meta)}"
-		meta_names = [name for name, _, meta in opts if meta]
-		lines.append(line + (f"|meta:{','.join(meta_names)}" if meta_names else ""))
-	return "\n\n".join(lines)
+	"""One line per task: ``name|description|[tags]|options|meta:names``; per workflow ``name|description|[tags]``
+	(describe_workflow gives its options)."""
+	if config_type == 'workflow':
+		return "\n".join(_head(r) for r in _configs(config_type))
+	return "\n\n".join(build_runner_line(r) for r in _configs(config_type))
 
 
 def build_meta_options_reference() -> str:

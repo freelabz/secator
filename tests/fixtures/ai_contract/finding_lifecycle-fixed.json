@@ -512,6 +512,7 @@
       "cancel_background_job",
       "change_mode",
       "check_background_jobs",
+      "describe_workflow",
       "fetch_url",
       "get_runner",
       "list_runners",
