@@ -381,13 +381,13 @@ async def _hints_body():
 	app = _app()
 	async with app.run_test(size=(120, 30)) as pilot:
 		hints = app.query_one("#input-placeholder")
-		assert str(hints.render()) == "↑ recall · / commands · ? keys"
+		assert str(hints.render()) == "↑ recall · ? keys"
 		app._set_status("Thinking")
 		await pilot.pause(0.05)
 		assert str(hints.render()) == "esc stop · enter steer"
 		app._set_status("", False)
 		await pilot.pause(0.05)
-		assert str(hints.render()) == "↑ recall · / commands · ? keys"
+		assert str(hints.render()) == "↑ recall · ? keys"
 
 
 def test_the_key_hints_follow_what_the_agent_does():
