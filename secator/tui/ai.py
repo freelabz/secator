@@ -7,6 +7,7 @@ the subagent drill-in views and the model view.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections import defaultdict
 from dataclasses import dataclass
@@ -22,10 +23,10 @@ from secator.output_types.ai import AI_TYPES
 from secator.tui.app import TUIApp
 from secator.tui.model_view import (
 	MODEL_VIEW_OFF, MODEL_VIEW_ON, message_signature, model_view_entries, model_view_summary)
-from secator.tui.render import finding_text, markdown_text, user_markdown
+from secator.tui.render import markdown_text, user_markdown
 from secator.tui.widgets import (
-	ActionPanel, ConversationScroll, HandbackPanel, ModelMessagePanel, RunnerPanel, SelectableStatic, SlashCommand,
-	SubagentRow, TOOL_VERBS, ToolCallPanel, query_results)
+	FINDING_ACTIONS, ConversationScroll, HandbackPanel, ModelMessagePanel, RunnerPanel, SelectableStatic, SlashCommand,
+	SubagentRow, TOOL_VERBS, ToolCallPanel, finding_action, query_results)
 
 
 def _finding_sig(d: dict) -> tuple:
@@ -36,17 +37,8 @@ def _finding_sig(d: dict) -> tuple:
 	)
 
 
-# AI finding-action verbs — rendered as an expandable "<Verb> <finding name>" row (no icon).
-_ACTION_VERBS = {
-	"add_finding": "Added",
-	"update_finding": "Updated",
-	"add_vuln_poc": "Added PoC",
-	"mark_vuln_exploited": "Exploited",
-	"mark_vuln_exploit_in_progress": "Exploiting",
-	"mark_vuln_exploit_failed": "Failed to exploit",
-	"mark_vuln_false_positive": "Marked false positive",
-	"mark_vuln_fixed": "Marked fixed",
-}
+# the fields an update_finding result names: "Updated finding <uuid> (<field>, <field>)."
+_UPDATED_FIELDS = re.compile(r"\(([^()]*)\)\.$")
 
 # A built-in tool's own item -> what its card shows expanded: the extra_data value of that key (the content when
 # empty), for a list these keys of each entry. Its title is the summary of its console card (see AI_TYPES).
@@ -568,15 +560,20 @@ class AITUI(TUIApp):
 			panel = self._leaf_panels.get(ed.get("runner_id"), self._current)
 			if panel is not None:
 				panel.add_output(content)
-		elif at in _ACTION_VERBS:
-			# A neutral "<Verb> <name>" row that expands to the finding it refers to.
+		elif at in FINDING_ACTIONS:
+			# The finding as its own one-line rendering, marked and followed by what changed.
 			fd = ed.get("finding") or {}
-			name = fd.get("name") or fd.get("id") or fd.get("matched_at") or content
 			if at == "add_finding":
 				# The finding itself is yielded right after: skip its standalone card. It has no
 				# _uuid before it is persisted, so it is matched on a field signature.
 				self._pending_finding_sigs.add(_finding_sig(fd))
-			await self._append(ActionPanel(_ACTION_VERBS[at], name, finding_text(None, fd) if fd else None))
+			previous = ed.get("previous")
+			if isinstance(previous, dict):   # an update: the fields it set, with their values before
+				before, fields = previous, list(previous)
+			else:   # a verdict's status before; an older update names its fields in its content
+				match = _UPDATED_FIELDS.search(content) if at == "update_finding" else None
+				before, fields = {"status": ed.get("previous_status")}, match.group(1).split(", ") if match else []
+			await self._append(finding_action(at, fd, before, fields, ed.get("attempt"), label=content))
 		elif at in _NOTICES:
 			markup, css = _NOTICES[at]
 			await self._append(Static(Text.from_markup(markup.format(escape(content))), classes=css))

@@ -24,6 +24,7 @@ from textual.widgets._toggle_button import ToggleButton
 from textual.widgets.option_list import Option
 
 from secator.ai.interactivity import DISMISS_ANSWER
+from secator.tui.links import TRAILING, URL
 from secator.tui.render import command_text, finding_text, flatten_renderable, markdown_text, rehydrate
 
 # Refine the multi-select checkbox: drop Textual's heavy "▐X▌" bars for a single dot that
@@ -818,9 +819,8 @@ def _restore(value, decrypt):
 	return value
 
 
-def query_results(result, decrypt=None) -> "Text | None":
-	"""A query's results as the console prints them (a compact JSON line for an item that is not a finding), then
-	how many the model did not get; None for a result without results.
+def result_items(result, decrypt=None) -> "tuple[int, list] | None":
+	"""(count, items) of a tool result's results; None for a result without results.
 
 	A result cut to fit the model's context (or a saved message) is no longer valid JSON: its results are read one
 	at a time, up to the cut. ``decrypt`` restores the real values of each item once it is decoded: a value can
@@ -830,17 +830,28 @@ def query_results(result, decrypt=None) -> "Text | None":
 	m = _RESULTS_RE.search(text)
 	if m is None:
 		return None
-	count, decoder, pos, rows = int(m.group(1)), json.JSONDecoder(), m.end(), []
+	count, decoder, pos, items = int(m.group(1)), json.JSONDecoder(), m.end(), []
 	try:
 		while text[pos] != "]":
 			item, pos = decoder.raw_decode(text, pos)
-			item = _restore(item, decrypt) if decrypt else item
-			finding = rehydrate(item) if isinstance(item, dict) else None
-			rows.append(finding_text(finding, item) if finding else Text(json.dumps(item, ensure_ascii=False, default=str)))
+			items.append(_restore(item, decrypt) if decrypt else item)
 			if text[pos] == ",":
 				pos += 1
 	except (ValueError, IndexError):   # the cut
 		pass
+	return count, items
+
+
+def query_results(result, decrypt=None) -> "Text | None":
+	"""A query's results as the console prints them (a compact JSON line for an item that is not a finding), then
+	how many the model did not get; None for a result without results."""
+	parsed = result_items(result, decrypt)
+	if parsed is None:
+		return None
+	count, rows = parsed[0], []
+	for item in parsed[1]:
+		finding = rehydrate(item) if isinstance(item, dict) else None
+		rows.append(finding_text(finding, item) if finding else Text(json.dumps(item, ensure_ascii=False, default=str)))
 	if not rows and not count:
 		return None
 	if count > len(rows):
@@ -950,6 +961,101 @@ class BlockPanel(Vertical):
 		self.query_one(".runner-head", _BlockHead).update(self._header())
 
 
+# A finding-action tool -> the status a mark_vuln_* call sets: shown on its row when the finding does not carry it
+# (an attempt that has just started, a replayed call).
+MARK_STATUS = {
+	"mark_vuln_exploited": "EXPLOITED", "mark_vuln_exploit_in_progress": "EXPLOITING",
+	"mark_vuln_exploit_failed": "EXPLOIT FAILED", "mark_vuln_false_positive": "FALSE_POSITIVE", "mark_vuln_fixed": "FIXED",
+}
+FINDING_ACTIONS = ("add_finding", "update_finding", "add_vuln_poc", *MARK_STATUS)
+# extra_data key a mark_vuln_* call keeps its reason in
+_REASON_KEYS = {
+	"mark_vuln_exploit_failed": "exploit_failed_reason", "mark_vuln_false_positive": "false_positive_reason",
+	"mark_vuln_fixed": "fixed_reason",
+}
+_STATUS_COLORS = {
+	"EXPLOITED": "#ff6b6b", "EXPLOITING": "#e0882e", "EXPLOIT FAILED": "#e0b050", "FALSE_POSITIVE": "#8a8fa3",
+	"FIXED": "#3fb950",
+}
+_DERIVED_FIELDS = ("confidence_nb", "severity_nb")
+
+
+def finding_field(doc: dict, key: str):
+	"""The value of a finding field, ``extra_data.<key>`` included."""
+	if key.startswith("extra_data."):
+		return (doc.get("extra_data") or {}).get(key[len("extra_data."):])
+	return doc.get(key)
+
+
+def finding_action(tool: str, finding=None, before=None, fields=(), attempt=None, poc="", reason="", label=""):
+	"""The row of a finding action: ``finding`` is the finding after it, ``before`` its values before (when known),
+	``fields`` what an update changed, ``attempt`` the exploit attempt a verdict recorded."""
+	finding, before, attempt = finding or {}, before or {}, attempt or {}
+	if tool == "add_finding":
+		changes = []
+	elif tool in MARK_STATUS:
+		new = "FALSE_POSITIVE" if finding.get("is_false_positive") else finding.get("status")
+		old = before.get("status")
+		if tool == "mark_vuln_exploit_in_progress":   # an attempt that started does not change the doc: it is before
+			new, old = MARK_STATUS[tool], old or finding.get("status")
+		changes = [("status", old, new or MARK_STATUS[tool])]
+	elif tool == "add_vuln_poc":
+		changes = [("PoC added", None, None)]
+	else:
+		changes = [(f, finding_field(before, f), finding_field(finding, f)) for f in fields if f not in _DERIVED_FIELDS]
+	if tool in ("mark_vuln_exploited", "add_vuln_poc"):
+		poc = attempt.get("poc") or poc or finding.get("poc") or ""
+	reason = reason or attempt.get("reason") or finding_field(finding, f"extra_data.{_REASON_KEYS.get(tool)}") or ""
+	details = []
+	if poc:
+		details.append(SelectableStatic(markdown_text(str(poc)), classes="out-line"))
+	if reason:
+		details.append(Static(Text.assemble(("reason: ", "#8a8fa3"), str(reason)), classes="out-line"))
+	row = finding_text(None, finding) if finding.get("_type") else Text(str(label or finding.get("_uuid") or tool))
+	return ActionPanel("+" if tool == "add_finding" else "✎", row, changes, details)
+
+
+def _dict(value) -> dict:
+	return value if isinstance(value, dict) else {}
+
+
+def replayed_finding_action(tool: str, args: dict, result, found: dict, decrypt=None):
+	"""The row of a finding action replayed from saved history, built from its call, its result (the finding added,
+	the attempt recorded) and ``found``, the findings by ``_uuid`` the session read so far, which it updates. None
+	for a call that failed: its card shows the error."""
+	if _tool_result_text(result)[1]:
+		return None
+	items = [item for item in (result_items(result, decrypt) or (0, []))[1] if isinstance(item, dict)]
+	fields = dict(_dict(args.get("fields")))
+	if tool == "add_finding":
+		added = next((item for item in items if item.get("_type")), {"_type": args.get("_type"), **fields})
+		return finding_action(tool, added)
+	uuid = str(args.get("_uuid") or "")
+	before, attempt = found.get(uuid) or {}, {}
+	if tool == "update_finding":
+		extra = {**_dict(fields.pop("extra_data", None)), **_dict(args.get("extra_data"))}
+		after = {**before, **fields, "extra_data": {**_dict(before.get("extra_data")), **extra}} if before else {}
+		changed = [*fields, *(f"extra_data.{key}" for key in extra)]
+	else:   # a verdict or a PoC, on the vulnerability as read so far, else as its attempt names it
+		attempt = next((item for item in items if item.get("_type") == "exploit_attempt"), {})
+		after = dict(before) or ({"_type": "vulnerability", "name": attempt.get("vuln_name"), "id": attempt.get("vuln_id"),
+		                          "matched_at": attempt.get("matched_at")} if attempt else {})
+		if tool in MARK_STATUS and tool != "mark_vuln_exploit_in_progress" and after:
+			keep = tool == "mark_vuln_exploit_failed" and before.get("status") == "EXPLOITED"   # a success stays
+			after.update(status="EXPLOITED" if keep else MARK_STATUS[tool], is_false_positive=tool == "mark_vuln_false_positive")
+		changed = ()
+	if before and after:
+		found[uuid] = after
+	return finding_action(tool, after, before, changed, attempt, poc=str(args.get("poc") or ""),
+	                      reason=str(args.get("reason") or ""), label=uuid)
+
+
+def _short(value, size=40) -> str:
+	text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+	text = " ".join(text.split())
+	return text if len(text) <= size else text[:size - 1] + "…"
+
+
 class _ActionHead(Static):
 	"""Clickable header that toggles its parent ActionPanel."""
 	def on_click(self) -> None:
@@ -959,36 +1065,79 @@ class _ActionHead(Static):
 
 
 class ActionPanel(Vertical):
-	"""A collapsible AI finding-action row: '<Verb> <name>' (neutral), expand to see the
-	referenced finding rendered richly (its __rich__). Non-collapsible if no finding."""
+	"""An AI finding-action row: a mark ('+' added, '✎' changed), the finding as its own one-line rendering, then
+	what changed (' · field: old → new'), on one line ellipsised from the finding. It expands to the whole finding
+	and the text the action recorded (a PoC, a reason) when the row does not show all of it."""
 
-	def __init__(self, verb: str, name: str, finding_renderable=None):
+	MARKS = {"+": "bold #3fb950", "✎": "bold #5995a3"}
+
+	def __init__(self, mark: str, finding_renderable: Text, changes=(), details=()):
 		super().__init__(classes="runner-panel")
-		self.verb = verb
-		self.aname = name
-		self.finding = finding_renderable   # a Rich renderable (Text) or None
+		self.mark = mark
+		self.finding = finding_renderable
+		self.changes = list(changes)   # (field, old, new): old None when unknown, new None for a field-less note
+		self.details = list(details)   # widgets shown under the finding once expanded
 		self._collapsed = True
+		self._truncated = False
+		self._head_width = 0
+
+	@property
+	def expandable(self) -> bool:
+		return bool(self.details) or self._truncated
 
 	def compose(self) -> ComposeResult:
-		yield _ActionHead(self._header(), classes="runner-head")
+		head = self._header()
+		yield _ActionHead(head, classes="runner-head")
 		box = Vertical(classes="runner-box")
 		box.display = False
 		with box:
-			if self.finding is not None:
-				yield Static(self.finding, classes="out-line")
+			yield Static(self.finding, classes="out-line")
+			yield from self.details
 		yield box
 
-	def _header(self) -> Text:
+	def _suffix(self) -> Text:
 		t = Text()
-		t.append(f"{self.verb} ", style="bold #9aa3b8")
-		t.append(str(self.aname), style="#8a8fa3")
-		if self.finding is not None:
-			arrow = "▼" if not self._collapsed else "▶"
-			t.append(f"  {arrow}", style="#6b7187")
+		for field, old, new in self.changes:
+			t.append(" · ", style="#666b80")
+			t.append(field, style="#8a8fa3")
+			if new is None:
+				continue
+			if old not in (None, "") and old != new:
+				t.append(f": {_short(old)}", style="#8a8fa3")
+			t.append(" → ", style="#666b80")
+			color = _STATUS_COLORS.get(str(new), "#cdd6e4") if field == "status" else "#cdd6e4"
+			t.append(_short(new), style=f"bold {color}" if field == "status" else color)
 		return t
 
+	def _header(self) -> Text:
+		width = self.size.width or ((self.app.size.width if self.app else 100) - 4)
+		body = Text(" ").join(self.finding.split("\n"))
+		for match in URL.finditer(body.plain):   # a URL the ellipsis cuts still opens whole on Ctrl+click
+			url = match.group().rstrip(TRAILING)
+			body.stylize(Style(link=url), match.start(), match.start() + len(url))
+		suffix = self._suffix()
+		budget = max(12, width - 2 - suffix.cell_len - 3)
+		self._truncated = body.cell_len > budget
+		if self._truncated:
+			body.truncate(budget, overflow="ellipsis")
+		t = Text(f"{self.mark} ", style=self.MARKS.get(self.mark, ""))
+		t.append_text(body)
+		t.append_text(suffix)
+		if self.expandable:
+			t.append(f"  {'▼' if not self._collapsed else '▶'}", style="#6b7187")
+		t.truncate(width, overflow="ellipsis")
+		return t
+
+	def on_resize(self, event) -> None:
+		if event.size.width != self._head_width:
+			self._head_width = event.size.width
+			try:
+				self.query_one(".runner-head", _ActionHead).update(self._header())
+			except Exception:  # noqa: BLE001 - not composed yet
+				pass
+
 	def toggle(self) -> None:
-		if self.finding is None:
+		if not self.expandable:
 			return
 		_hold_scroll(self)
 		self._collapsed = not self._collapsed

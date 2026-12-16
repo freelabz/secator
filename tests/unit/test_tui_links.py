@@ -97,22 +97,28 @@ async def _finding_body(monkeypatch):
 		name="Acme RCE", id="CVE-2021-0001", severity="critical", matched_at="https://example.com/app",
 		reference="https://example.com/advisory")
 	text = finding_text(vuln, vuln.toDict())
-	wide = text.cell_len - len(text.plain)   # the 🚨 heading the line is two cells wide
+	wide = text.cell_len - len(text.plain) + 2   # the 🚨 heading the line is two cells wide, after the "+ " mark
 	marker, matched = wide + text.plain.index("🡕"), wide + text.plain.index("https://example.com/app") + 3
 	app = AITUI(None, session="ai", mode="auto")
 	async with app.run_test(size=(100, 30)) as pilot:
 		app._awaiting_first_prompt = False
-		card = ActionPanel("Added", "Acme RCE", text)
+		card = ActionPanel("+", text)   # the finding action row is the finding's own line
 		await app._convo().mount(card)
 		await pilot.pause(0.05)
-		card.toggle()
-		await pilot.pause(0.05)
-		line = card.query_one(".out-line")
+		line = card.query_one(".runner-head")
 		await _click(pilot, line, (marker, 0))   # a plain click opens nothing
 		assert opened == []
 		await _click(pilot, line, (marker, 0), ctrl=True)   # the reference link behind the marker
 		await _click(pilot, line, (matched, 0), ctrl=True)   # the URL the finding matched
 		assert opened == ["https://example.com/advisory", "https://example.com/app"]
+
+		long_url = "https://example.com/" + "a" * 150
+		cut = ActionPanel("✎", Text(f"x {long_url}"), [("status", None, "EXPLOITED")])
+		await app._convo().mount(cut)
+		await pilot.pause(0.05)
+		assert "…" in cut.query_one(".runner-head").render().plain
+		await _click(pilot, cut.query_one(".runner-head"), (30, 0), ctrl=True)   # an ellipsised URL opens whole
+		assert opened[-1] == long_url
 
 
 def test_ctrl_click_opens_a_finding_reference_and_url(monkeypatch):

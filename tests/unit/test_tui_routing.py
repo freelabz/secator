@@ -378,8 +378,9 @@ async def _add_finding_expandable_body():
 		assert len(app._convo().children) == base + 1, "add_finding rendered a duplicate card"
 		panels = [p for p in app.query(ActionPanel)]
 		assert len(panels) == 1
-		assert panels[0].verb == "Added"
-		assert panels[0].finding is not None, "the Added row must expand to the rich finding"
+		assert panels[0].mark == "+"
+		assert panels[0].query_one(".runner-head").render().plain.startswith("+ 🚨 [XSS]"), \
+			"the added row must be the finding's own line"
 
 		# the SAME finding re-read later (e.g. via query_workspace) now has a persisted _uuid:
 		# it was already shown as the row, so it must NOT render a card either
