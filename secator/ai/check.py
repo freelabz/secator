@@ -32,7 +32,7 @@ def ping_model(model, api_base=None, api_key=None):
 			                 api_base=api_base, api_key=api_key, purpose='setup check')
 	finally:
 		litellm.api_key = None  # the key / token must not linger in the process
-	if reply.stop in _FAILED:
+	if reply.stop in _FAILED or (reply.stop == 'end' and reply.error):  # an empty completion is no answer
 		raise PingFailed(reply)
 
 

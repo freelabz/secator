@@ -108,13 +108,13 @@ class TestAiScan:
 class TestUnconfigured:
 	"""No model configured: an interactive terminal is walked through the setup, anything else gets the error."""
 
-	def run(self, setup_returns, tty=True, setup=None):
+	def run(self, setup_returns, tty=True, setup=None, args=()):
 		with ExitStack() as stack:
 			stack.enter_context(mock.patch.dict(CONFIG.addons.ai, {'default_model': ''}))
 			terminal = stack.enter_context(mock.patch('secator.cli_helper.sys', wraps=sys))
 			terminal.stdin.isatty.return_value = terminal.stdout.isatty.return_value = tty
 			wizard = stack.enter_context(mock.patch('secator.ai.setup.setup_ai', return_value=setup_returns, side_effect=setup))
-			result, captured = invoke(['ai', 'example.com', '-p', 'hi', '--headless', '--model', ''])
+			result, captured = invoke(['ai', 'example.com', '-p', 'hi', '--headless', '--model', '', *args])
 		return result, captured, wizard
 
 	def test_the_setup_starts_then_the_run_goes_on_with_its_model(self):
@@ -131,6 +131,15 @@ class TestUnconfigured:
 			result, captured, _ = self.run(None, setup=setup)
 		assert result.exit_code == 0, result.output
 		assert captured['run_opts']['intent_model'] == 'anthropic/i'
+
+	def test_an_explicit_intent_model_wins_over_the_saved_one(self):
+		def setup():
+			CONFIG.addons.ai['intent_model'] = 'anthropic/i'
+			return 'anthropic/m'
+		with mock.patch.dict(CONFIG.addons.ai, {'intent_model': ''}):
+			result, captured, _ = self.run(None, setup=setup, args=['--intent-model', 'anthropic/x'])
+		assert result.exit_code == 0, result.output
+		assert captured['run_opts']['intent_model'] == 'anthropic/x'
 
 	def test_a_cancelled_setup_exits(self):
 		result, captured, _ = self.run(None)
@@ -175,6 +184,11 @@ class TestCheckAi:
 		assert llm.call_args.args[1] == 'anthropic/m'
 		assert llm.call_args.kwargs['api_key'] == 'sk-ant-secret-0123456789'
 		assert 'anthropic/m replied' in text
+
+	def test_an_empty_completion_is_no_answer(self, ai_config):
+		from secator.ai.llm import Reply
+		ok, _, text = check(Reply(stop='end', error='empty response from the provider (finish_reason=stop)'))
+		assert ok is False and 'replied' not in text
 
 	def test_missing_key(self, ai_config):
 		import litellm

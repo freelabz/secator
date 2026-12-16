@@ -7,6 +7,7 @@ from collections import OrderedDict
 from contextlib import nullcontext
 
 import psutil
+from click.core import ParameterSource
 import rich_click as click
 from rich.console import Console
 
@@ -311,7 +312,8 @@ def register_runner(cli_endpoint, config):
 			opts['model'] = setup_ai()
 			if not opts['model']:
 				sys.exit(1)
-			opts['intent_model'] = opts['intent_model'] or CONFIG.addons.ai.intent_model  # saved by the setup
+			if ctx.get_parameter_source('intent_model') in (None, ParameterSource.DEFAULT):  # not --intent-model
+				opts['intent_model'] = CONFIG.addons.ai.intent_model  # saved by the setup
 
 		# Expand input (`ai --show-map` takes none: never wait on stdin for it)
 		inputs = [] if opts.get('show_map', False) else expand_input(inputs, ctx)
