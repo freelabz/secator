@@ -762,7 +762,8 @@ async def _query_card_body():
 	app = AITUI(None, session="ai", mode="scan")
 	async with app.run_test(size=(120, 40)) as pilot:
 		await pilot.pause(0.05)
-		ed = {"description": "Find high/critical vulns", "results": 7, "limit": 100, "offset": 20, "group": True}
+		ed = {"description": "Find high/critical vulns", "results": 7, "limit": 100, "offset": 200, "group": True,
+		      "include_false_positives": True}
 		q = {"_type": "ai", "ai_type": "query", "content": '{"_type":"vulnerability"}', "_uuid": "q1",
 		     "_context": {}, "extra_data": ed}
 		await app._render(q)
@@ -780,10 +781,20 @@ async def _query_card_body():
 		assert "✓" in p._header().plain                                  # green check on success
 		p.failed = True
 		assert "✗" in p._header().plain                                  # red cross when failed
-		# the meta line keeps only the skip/limit/group details (count moved to the header)
+		# the meta line keeps only the limit/page/flags details (count moved to the header)
 		assert "7 results" not in p.meta
-		assert "skip=20" in p.meta and "limit=100" in p.meta and "grouped" in p.meta
+		assert p.meta == "limit=100  ·  page=3  ·  Grouped  ·  False positives included"
 		assert p.count == 1   # the result finding rendered inside the query panel
+		# a first page without flags: just the limit and the page
+		plain = dict(q, _uuid="q2", extra_data={"results": 1, "limit": 50, "offset": 0})
+		await app._render(plain)
+		await pilot.pause(0.05)
+		p = [x for x in _panels(app) if x.kind == "query"][-1]
+		assert p.meta == "limit=50  ·  page=1"
+		# an unpaged query (limit 0) shows no page
+		await app._render(dict(q, _uuid="q3", extra_data={"results": 1, "limit": 0, "offset": 0}))
+		await pilot.pause(0.05)
+		assert [x for x in _panels(app) if x.kind == "query"][-1].meta == "limit=0"
 
 
 def test_query_card_shows_description_and_meta():
