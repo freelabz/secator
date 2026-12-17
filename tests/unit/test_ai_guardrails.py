@@ -1385,6 +1385,42 @@ class TestEdgeCases(unittest.TestCase):
 		self.assertIn("/tmp/out/a/README.md", resolved)
 		self.assertNotIn(str(__import__('pathlib').Path('a/README.md').resolve()), resolved)
 
+	def test_cd_into_an_existing_dir_holds_past_semicolons(self):
+		"""`cd DIR && git clone … | tail; ls REPO`: DIR exists, so the `cd` succeeds and `ls` runs in it."""
+		import tempfile
+		with tempfile.TemporaryDirectory() as out:
+			out = str(__import__('pathlib').Path(out).resolve())
+			paths = command_paths(f"cd {out}/ && git clone https://example.com/r.git 2>&1 | tail -n 3; "
+			                      "echo '--- files ---'; ls -la r 2>/dev/null")
+			resolved = [p for p, _ in paths]
+			self.assertIn(f"{out}/r", resolved)
+			self.assertNotIn(str(__import__('pathlib').Path('r').resolve()), resolved)
+
+	def test_cd_into_a_missing_dir_may_fail(self):
+		"""A `cd` into a directory that does not exist yet may fail: later `;` commands may run where they were."""
+		paths = command_paths("cd /nonexistent-dir-for-test && true; cat notes.txt")
+		resolved = [p for p, _ in paths]
+		self.assertIn("/nonexistent-dir-for-test/notes.txt", resolved)
+		self.assertIn(str(__import__('pathlib').Path('notes.txt').resolve()), resolved)
+
+	def test_cd_in_a_subshell_does_not_outlive_it(self):
+		"""A pipe side, a background job, `( … )` and `$( … )` run in subshells: their `cd` stays inside."""
+		import tempfile
+		here = str(__import__('pathlib').Path('notes.txt').resolve())
+		with tempfile.TemporaryDirectory() as out:
+			for command in (f"(cd {out}); cat notes.txt", f"cd {out} | true; cat notes.txt",
+			                f"cd {out} & cat notes.txt", f"echo $(cd {out}); cat notes.txt"):
+				resolved = [p for p, _ in command_paths(command)]
+				self.assertIn(here, resolved, command)
+
+	def test_cd_after_a_remove_may_fail(self):
+		"""An earlier `rm` may have removed the directory: the `cd` is not taken for granted."""
+		import tempfile
+		with tempfile.TemporaryDirectory() as out:
+			paths = command_paths(f"rm -rf {out}; cd {out}; cat notes.txt")
+			resolved = [p for p, _ in paths]
+			self.assertIn(str(__import__('pathlib').Path('notes.txt').resolve()), resolved)
+
 	# --- Path deduplication ---
 
 	def test_duplicate_paths_deduplicated(self):

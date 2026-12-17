@@ -27,6 +27,7 @@ _DESCRIPTOR_RE = re.compile(r'\d*-?')
 _ARITHMETIC = ('ArithmExp', 'ArithmCmd', 'LetClause', 'CStyleLoop')
 # Builtins that set the variables they are given; the last three may set any.
 _SETTERS = frozenset({'read', 'mapfile', 'readarray', 'getopts', 'printf', 'unset', 'let', 'eval', 'source', '.'})
+_REMOVERS = frozenset({'rm', 'rmdir', 'mv', 'unlink'})  # may make a later `cd` into a directory fail
 _DIR_STACK = frozenset({'pushd', 'popd'})  # change the directory unpredictably: forget where a prior `cd` left us
 _SETS_ANY = frozenset({'eval', 'source', '.'})
 _ANY = object()
@@ -225,9 +226,19 @@ class _Reader:
 		for node in nodes or ():
 			self.stmt(node)
 
+	def isolated(self, run, *args):
+		"""Read a part a subshell runs: a `cd` inside it does not outlive it."""
+		cwds, entered = self.cwds, self.entered
+		run(*args)
+		self.cwds, self.entered = cwds, entered
+
+	def subshell(self, node):
+		self.isolated(self.body, node)
+
 	def stmt(self, node):
 		cmd = node.get('Cmd')
 		first = len(self.script.commands)
+		outer = self.cwds
 		if cmd:
 			handler = _NODES.get(cmd['Type'])
 			if handler is None:
@@ -240,7 +251,8 @@ class _Reader:
 			self.redirect(redirect, self.script.commands[first:])
 		if node.get('Background') or node.get('Negated'):
 			self.entered = None
-		if node.get('Background'):
+		if node.get('Background'):  # run in a subshell
+			self.cwds = outer
 			self.forget(node)
 
 	def forget(self, node):
@@ -294,13 +306,14 @@ class _Reader:
 		self.forget(node)
 
 	def binary(self, node):
-		start = len(self.script.commands)
+		start, outer = len(self.script.commands), self.cwds
 		self.stmt(node['X'])
 		before, piped = self.cwds, node['Op'] in ('|', '|&')
 		simple = node['X'].get('Cmd', {}).get('Type') == 'CallExpr' and len(self.script.commands) > start
 		upstream = self.script.commands[-1] if simple else True
-		if piped:
+		if piped:  # each side of a pipe runs in a subshell
 			self.forget(node['X'])
+			before = self.cwds = outer
 		elif node['Op'] == '&&' and self.entered:
 			self.cwds = self.entered
 		first = len(self.script.commands)
@@ -309,7 +322,7 @@ class _Reader:
 			self.script.commands[first].stdin = upstream
 		if node['Op'] != '&&':
 			self.entered = None
-		self.cwds = tuple(dict.fromkeys(before + self.cwds))
+		self.cwds = outer if piped else tuple(dict.fromkeys(before + self.cwds))
 		self.forget(node)
 
 	def declare(self, node):
@@ -371,7 +384,15 @@ class _Reader:
 		else:
 			entered = tuple(resolve_path(target, cwd) if known and cwd is not None else None for cwd in self.cwds)
 		self.entered = tuple(dict.fromkeys((self.entered or ()) + entered))
-		self.cwds = tuple(dict.fromkeys(self.cwds + entered))
+		if len(entered) == 1:
+			entered *= len(self.cwds)
+		# A directory that exists now is entered for sure, unless an earlier command of the line may remove it.
+		removed = any(c.words and c.words[0] in _REMOVERS for c in self.script.commands)
+		cwds = ()
+		for cwd, there in zip(self.cwds, entered):
+			sure = not removed and there is not None and os.path.isdir(there) and os.access(there, os.X_OK)
+			cwds += (there,) if sure else (cwd, there)
+		self.cwds = tuple(dict.fromkeys(cwds))
 
 	def redirect(self, node, commands):
 		op, target = node.get('Op'), node.get('Word') or {}
@@ -425,7 +446,7 @@ class _Reader:
 		if kind == 'ParamExp':
 			return self.param(node, quoted)
 		if kind in ('CmdSubst', 'ProcSubst'):
-			self.stmts(node.get('Stmts'))
+			self.isolated(self.stmts, node.get('Stmts'))  # runs in a subshell
 			self.forget(node)
 			self.entered = None
 		elif kind == 'ArithmExp':
@@ -456,6 +477,6 @@ class _Reader:
 
 _NODES = {
 	'CallExpr': _Reader.call, 'BinaryCmd': _Reader.binary, 'DeclClause': _Reader.declare, 'ForClause': _Reader.loop,
-	'TestClause': _Reader.test, 'Subshell': _Reader.body, 'Block': _Reader.body, 'IfClause': _Reader.body,
+	'TestClause': _Reader.test, 'Subshell': _Reader.subshell, 'Block': _Reader.body, 'IfClause': _Reader.body,
 	'WhileClause': _Reader.body, 'CaseClause': _Reader.body, 'TimeClause': _Reader.body,
 }
