@@ -216,8 +216,11 @@ class ChatHistory:
 	def last_instruction(self) -> str:
 		"""The instruction of the latest loop message that carries one, as stored ('' when none is left)."""
 		for msg in reversed(self.messages):
-			if msg["role"] == "user" and classify_user_message(msg.get("content"))[0] == "internal":
-				instruction = json.loads(msg["content"]).get("instruction")
+			content = msg.get("content")
+			# a background wake is internal too, but it is text, not a loop message
+			if (msg["role"] == "user" and classify_user_message(content)[0] == "internal"
+					and content.lstrip().startswith("{")):
+				instruction = json.loads(content).get("instruction")
 				if instruction:
 					return instruction
 		return ""
