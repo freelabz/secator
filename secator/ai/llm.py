@@ -189,6 +189,10 @@ _LOST_TOOL_CALLS_RE = re.compile(r'No tool call found for function call output',
 # API bases (`openai/` route) that answered it: their requests are split from then on.
 _SPLIT_TOOL_CALL_BASES = set()
 
+# Models whose reasoning filled the output cap -> the cap that gave them room: kept from then on, so the next
+# calls do not truncate (and pay for a wasted call) again.
+_RAISED_OUTPUT_TOKENS = {}
+
 
 def _split_text_and_tool_calls(messages):
 	"""Replay an assistant turn with both text and tool calls as two assistant messages."""
@@ -456,7 +460,8 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait,
 		drop_params=True,
 		api_base=api_base,
 		# Always set: without it, some OpenAI-compatible endpoints compute it as window - prompt.
-		max_tokens=_model_info(model).get('max_output_tokens') or OUTPUT_TOKEN_RESERVATION,
+		max_tokens=(_RAISED_OUTPUT_TOKENS.get(model) or _model_info(model).get('max_output_tokens')
+		            or OUTPUT_TOKEN_RESERVATION),
 		# A stalled connection fails (and is retried) instead of holding the run for litellm's default of 6000s.
 		timeout=CONFIG.addons.ai.request_timeout,
 	)
@@ -480,6 +485,8 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait,
 			f"retrying with max_tokens={kwargs['max_tokens']}.")))
 		response = _complete(kwargs, purpose, use_oauth2, wait, notify)
 		content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
+		if content or tool_calls:
+			_RAISED_OUTPUT_TOKENS[model] = kwargs['max_tokens']
 	usage = _usage(response, model, kwargs["messages"], content, tool_calls)
 	if tools and not tool_calls:
 		tool_calls, content = parse_text_tool_calls(content)

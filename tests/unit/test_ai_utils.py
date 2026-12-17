@@ -96,8 +96,9 @@ def _error(cls, message, **kwargs):
 
 
 @pytest.fixture
-def completion():
+def completion(monkeypatch):
 	"""litellm.completion, scripted; a retry that slept for real would fail the test."""
+	monkeypatch.setattr("secator.ai.llm._RAISED_OUTPUT_TOKENS", {})
 	with patch("time.sleep", side_effect=AssertionError("call_llm slept instead of using `wait`")):
 		with patch("litellm.completion", return_value=_response()) as mock:
 			yield mock
@@ -154,6 +155,15 @@ def test_reply_of_an_empty_answer(completion, finish_reason, stop, category, err
 	assert error in reply.error
 	assert reply.usage["tokens"] == 150  # an empty answer was still generated: it is metered
 	assert waits == [] and completion.call_count == calls
+
+
+def test_a_raised_output_cap_is_kept_for_the_model(completion):
+	"""Once its reasoning filled the cap, a model keeps the cap that gave it room: no truncated call each turn."""
+	completion.side_effect = [_response(None, finish_reason="length"), _response("ok"), _response("again")]
+	assert _call()[0].content == "ok"
+	assert _call()[0].content == "again"
+	caps = [c.kwargs["max_tokens"] for c in completion.call_args_list]
+	assert caps == [caps[0], caps[0] * 3, caps[0] * 3]
 
 
 # --- usage -----------------------------------------------------------------------------------------------
