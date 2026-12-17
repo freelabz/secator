@@ -36,6 +36,9 @@ TOOL_NOT_RUN_RESULT = json.dumps({
 		"findings)."),
 }, separators=(',', ':'))
 
+# What a model gets in place of a message the provider blocked: sending it again is blocked again.
+BLOCKED_STUB = "[message withheld: the provider blocked it]"
+
 # Tools that end the turn, so their call has no result (`follow_up`: `stop` in older transcripts).
 _RESULTLESS_TOOLS = frozenset({"stop", "follow_up"})
 
@@ -170,6 +173,21 @@ def truncate_to_tokens(content: str, max_tokens: int, model: str, hint: str = ""
 	return content[:int(len(content) * max_tokens / current * 0.9)] + f"\n\n[TRUNCATED]{hint}"
 
 
+def blocked_tail(messages):
+	"""The messages after the last reply a blocked call was the first to send: neither the system prompt, nor a
+	summary, nor a message an earlier block flagged."""
+	start = next((i + 1 for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "assistant"), 0)
+	return [m for m in messages[start:] if m.get("role") != "system" and not m.get("_blocked")
+	        and not str(m.get("content") or "").startswith(SUMMARY_PREFIX)]
+
+
+def _withheld(messages, answering=False):
+	"""The messages with a stub in place of the content of the blocked ones, but the last blocked while
+	``answering``. A stub, not a drop: a result stays paired with its call, and the turns keep their order."""
+	return [dict(m, content=BLOCKED_STUB) if m.get("_blocked") and not (answering and m["_blocked"] == "last") else m
+	        for m in messages]
+
+
 def _forget_token_count(msg):
 	msg.pop("_token_count", None)
 	msg.pop("_token_model", None)
@@ -181,6 +199,7 @@ class ChatHistory:
 
 	messages: List[Dict[str, str]] = field(default_factory=list)
 	model: Optional[str] = None
+	answering: bool = False  # the last blocked messages are still sent: the fallback model answers them
 
 	def set_system(self, content: str) -> None:
 		"""Replace the system message, or insert one first."""
@@ -215,10 +234,22 @@ class ChatHistory:
 			msg["_runner_type"] = runner_type
 		self.messages.append(msg)
 
+	def block(self) -> int:
+		"""Flag the messages after the last reply as blocked by the provider; how many. They are withheld from
+		every later call, but sent while ``answering``: the fallback model answers them in the turn of the block."""
+		tail = blocked_tail(self.messages)
+		for msg in self.messages:
+			if msg.get("_blocked"):
+				msg["_blocked"] = True
+		for msg in tail:
+			msg["_blocked"] = "last"
+		return len(tail)
+
 	def to_messages(self, max_tokens_total: int = 0) -> List[Dict[str, str]]:
-		"""The messages to send: trimmed to the budget, every tool call paired with a result."""
+		"""The messages to send: trimmed to the budget, blocked ones withheld, every tool call paired with a result."""
 		budget = self._trim_budget(max_tokens_total)
-		msgs = list(self.trim(budget) if budget > 0 else self.messages)  # a copy: a result made up here is not history
+		# A copy: a result made up here is not history.
+		msgs = _withheld(self.trim(budget) if budget > 0 else self.messages, self.answering)
 		_repair_orphan_tool_uses(msgs)
 		return msgs
 
@@ -341,7 +372,7 @@ class ChatHistory:
 		room = min(window, _usable_tokens(model)) if window > 0 else _usable_tokens(model)
 		max_words = int(room * 0.3) // 2  # 30% of the window, at about two tokens per word
 		# The summary call has a window too.
-		history = truncate_to_tokens(json.dumps(to_summarize, indent=None), int(room * 0.8), model)
+		history = truncate_to_tokens(json.dumps(_withheld(to_summarize), indent=None), int(room * 0.8), model)
 		reply = summarize(SUMMARIZATION_PROMPT.format(history=history, max_words=max_words))
 		if not reply.content:
 			return None, 0, reply.error or "empty summary"

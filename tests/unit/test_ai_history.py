@@ -811,5 +811,62 @@ def test_compact_stubs_only_results_of_child_runners():
 	assert history._stub_recoverable_tool_results([m for m in history.messages if m["role"] == "tool"]) == 0
 
 
+def _blocked_history():
+	"""A user turn, a call and its result, then the instruction to go on: what a blocked call sent last."""
+	history = ChatHistory(model=MODEL)
+	history.set_system("SYS")
+	history.add_user("scan example.com")
+	history.messages.append({"role": "assistant", "tool_calls": [_call("c1", "run_shell")]})
+	history.add_tool_result("run_shell", "c1", "flagged output")
+	history.add_user("continue")
+	return history
+
+
+def test_block_withholds_the_messages_after_the_last_reply_and_keeps_the_pairing():
+	from secator.ai.history import BLOCKED_STUB
+	history = _blocked_history()
+	assert history.block() == 2
+	sent = history.to_messages()
+	assert [(m["role"], m.get("tool_call_id"), m.get("content")) for m in sent] == [
+		("system", None, "SYS"), ("user", None, "scan example.com"), ("assistant", None, None),
+		("tool", "c1", BLOCKED_STUB), ("user", None, BLOCKED_STUB)]
+	assert history.messages[3]["content"] == "flagged output"  # the history keeps what the user can read
+
+
+def test_blocked_messages_are_sent_while_the_fallback_answers_them_only():
+	history = _blocked_history()
+	history.block()
+	history.answering = True
+	assert [m.get("content") for m in history.to_messages()][-2:] == ["flagged output", "continue"]
+	history.add_assistant("done")
+	history.add_user("next")
+	history.block()  # a new block: the earlier one is withheld even from the fallback
+	assert [m.get("content") for m in history.to_messages()][-4:] == [
+		"[message withheld: the provider blocked it]", "[message withheld: the provider blocked it]", "done", "next"]
+
+
+def test_a_new_block_flags_only_new_messages_and_never_a_summary():
+	from secator.ai.history import SUMMARY_PREFIX
+	history = ChatHistory(model=MODEL)
+	history.add_user("first")
+	history.block()
+	history.add_user(f"{SUMMARY_PREFIX} so far")
+	history.add_user("second")
+	assert history.block() == 1  # no reply in between: the first stays withheld, even from the fallback
+	history.answering = True
+	assert [m["content"] for m in history.to_messages()] == [
+		"[message withheld: the provider blocked it]", f"{SUMMARY_PREFIX} so far", "second"]
+
+
+def test_compaction_does_not_send_blocked_messages_to_the_summary():
+	history, summarize = _blocked_history(), _Summarizer()
+	history.block()
+	for n in range(3):
+		history.add_assistant(f"answer {n}")
+		history.add_user(f"question {n}")
+	history.compact(MODEL, summarize, force=True)
+	assert "flagged output" not in summarize.prompts[0]
+
+
 if __name__ == '__main__':
 	unittest.main()

@@ -73,6 +73,7 @@ AI_TYPES = {
 	'permission': _card('🔐', 'Ask'),
 	'mode_changed': _card('↻', 'Mode'),
 	'model_changed': _card('↻', 'Model', result='from {from} ({reason})'),
+	'message_blocked': {'label': '⛔', 'color': 'orange3'},
 	'note': {'label': 'ℹ', 'color': 'gray42'},
 	'wake': {'label': '⏰ Woken:', 'color': 'gray42', 'extra': False},
 	'add_vuln_poc': _card('💥', 'Add vuln poc'),  # only in older transcripts

@@ -1804,6 +1804,9 @@ class TUIApp(App):
 				if text.strip():
 					self._sent.append(show(text.strip()))   # recalled with up, like the messages sent now
 					widgets.append(SelectableStatic(user_markdown(show(text.strip())), classes="user"))
+				if m.get("_blocked"):
+					widgets.append(Static(Text.from_markup(
+						"[orange3]⛔ Withheld from the model: the provider blocked it[/]"), classes="note"))
 			elif role == "assistant":
 				if content:
 					widgets.append(SelectableStatic(markdown_text(show(content)), classes="ai"))

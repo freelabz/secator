@@ -525,8 +525,20 @@ class Agent:
 		return State.SETTLE
 
 	def _on_blocked(self, reply):
-		"""A provider content block: re-sending is pointless, so switch to the fallback at once, else ask or fail."""
-		return (yield from self._unusable(reply, "blocked"))
+		"""A provider content block: re-sending is pointless, so switch to the fallback at once, else ask or fail.
+
+		The messages the call was the first to send are withheld from every later call, the fallback's answer to
+		them this turn aside: sent again, they would be blocked again.
+		"""
+		history = self.ctx.history
+		blocked = history.block()
+		if blocked:
+			what = "the last message" if blocked == 1 else f"the last {blocked} messages"
+			yield Ai(content=f"Withheld from later turns: the provider blocked {what}.", ai_type="message_blocked",
+			         model=reply.model)
+		state = yield from self._unusable(reply, "blocked")
+		history.answering = state is State.MODEL
+		return state
 
 	def _on_unavailable(self, reply):
 		"""The model cannot serve this turn (unknown/retired, 5xx, overloaded, timeout): switch, else ask or fail."""
@@ -737,6 +749,7 @@ class Agent:
 				"from": ctx.model_override, "reason": "cleared", "until": "turn"})
 			ctx.model_override, ctx.override_reason = "", ""
 			ctx.history.model = ctx.model  # trim and count against the chosen model's window again
+			ctx.history.answering = False  # what the fallback answered and the provider blocked is withheld from now on
 		previous, ctx.prompt = (ctx.mode, ctx.mode_is_auto), answer.text
 		turn = self._user_turn(answer.text, content=answer.text)
 		if answer.mode or ctx.mode_is_auto:

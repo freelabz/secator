@@ -124,6 +124,16 @@ class TestLoadTranscript(unittest.TestCase):
 		# One read of the session's docs, internal docs included (the placeholder map is one).
 		self.assertEqual([q for op, q in store.ops if op == "search"][-1], {"_type": "ai", "_context.session_id": "s"})
 
+	def test_messages_a_provider_blocked_stay_withheld(self):
+		from secator.ai.history import BLOCKED_STUB
+		session = _load([
+			_user(1, "scan example.com"), _assistant(2, calls=[("c1", "run_shell")]), _tool(3, "c1", "flagged output"),
+			_doc("message_blocked", 4, content="Withheld from later turns: the provider blocked the last message."),
+			_user(5, "next")])
+		self.assertEqual([m.get("_blocked") for m in session.history.messages], [None, None, True, None])
+		self.assertEqual([m["content"] for m in session.history.to_messages()], [
+			"scan example.com", None, BLOCKED_STUB, "next"])
+
 	def test_loaded_history_has_no_system_message(self):
 		"""The caller sets the system message: it depends on the mode the run ends up in."""
 		session = _load([_user(1, "hello"), _assistant(2, "hi")])
@@ -782,6 +792,13 @@ class TestLoadSaved(unittest.TestCase):
 	def _load(self, docs, **saved):
 		from secator.ai.session import load
 		return load("this-run", FakeStore(docs), saved={"history_path": str(self.history_path), **saved})
+
+	def test_blocked_flag_of_the_saved_history_is_kept(self):
+		self.saved_messages[1]["_blocked"] = True
+		self.history_path.write_text(json.dumps(self.saved_messages))
+		session = self._load([])
+		self.assertEqual(session.history.messages[1]["_blocked"], True)
+		self.assertNotIn("[HOST:aaaaaaaaaaaa]", json.dumps(session.history.to_messages()))
 
 	def test_store_docs_of_the_saved_session_id(self):
 		docs = [_user(1, "stored turn", session="PRIOR"), _user(1, "of this run", session="this-run"),
