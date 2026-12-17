@@ -49,7 +49,7 @@ class TestToolSchemas(unittest.TestCase):
 		            "run_subagent", "message_subagent", "add_finding", "mark_vuln_exploited", "mark_vuln_false_positive",
 		            "mark_vuln_fixed", "mark_vuln_exploit_failed", "update_finding", "add_note", "change_mode",
 		            "get_runner", "stop_runner", "check_background_jobs", "cancel_background_job",
-		            "mark_vuln_exploit_in_progress", "describe_workflow"}
+		            "mark_vuln_exploit_in_progress"}
 		self.assertEqual(set(TOOL_SCHEMAS.keys()), expected)
 
 	def test_tool_schemas_openai_format(self):

@@ -1360,40 +1360,6 @@ class TestBuildSubagentPrompt(unittest.TestCase):
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
-class TestSubagentFindings(unittest.TestCase):
-	"""The parent names findings by `_uuid`; the child's prompt gets their full records."""
-
-	def _findings(self, rows, uuids):
-		ctx = ActionContext(targets=[], model='m', context={'workspace_id': 'ws1'})
-		ctx._query_engine = MagicMock(**{'search.return_value': rows})
-		return ctx._query_engine, subagent._findings(ctx, uuids)
-
-	def test_full_records_in_the_order_given(self):
-		rows = [
-			{'_type': 'vulnerability', '_uuid': 'u2', 'name': 'XSS', 'description': 'd' * 300, '_context': {'x': 1}},
-			{'_type': 'vulnerability', '_uuid': 'u1', 'name': 'SQLi', 'matched_at': 'https://www.example.com/login'}]
-		engine, out = self._findings(rows, ['u1', 'u2', 'u1'])
-		self.assertEqual(engine.search.call_args[0][0], {'_uuid': {'$in': ['u1', 'u2']}})
-		first, second = (json.loads(line) for line in out.split('\n'))
-		self.assertEqual((first['_uuid'], second['_uuid']), ('u1', 'u2'))
-		self.assertEqual(second['description'], 'd' * 300)   # every field, internal ones aside
-		self.assertNotIn('_context', second)
-		p = build_subagent_prompt('Exploit it', ['www.example.com'], '', out)
-		self.assertIn('## Findings to work on', p)
-		self.assertIn('"name":"SQLi"', p)
-
-	def test_none_named(self):
-		engine, out = self._findings([], [])
-		self.assertEqual(out, '')
-		engine.search.assert_not_called()
-
-	def test_an_unknown_uuid_is_an_error(self):
-		with self.assertRaises(ToolError) as e:
-			self._findings([{'_type': 'port', '_uuid': 'u1'}], ['u1', 'nope'])
-		self.assertIn('nope', str(e.exception))
-
-
-@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
 class TestSubagentEvidence(unittest.TestCase):
 
 	def _evidence(self, engine, targets):

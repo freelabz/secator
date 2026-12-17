@@ -160,8 +160,6 @@ class Normalizer:
 			return self.text(content)
 		if isinstance(data, dict) and set(data) == {'iteration', 'max', 'instruction'}:
 			return {'continue': {**data, 'instruction': self.text(data['instruction'][:40])}}
-		if isinstance(data, dict) and set(data) == {'iteration', 'max'}:
-			return {'continue': data}
 		return self.text(content)
 
 	# -- items ----------------------------------------------------------------

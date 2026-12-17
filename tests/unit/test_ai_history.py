@@ -868,15 +868,5 @@ def test_compaction_does_not_send_blocked_messages_to_the_summary():
 	assert "flagged output" not in summarize.prompts[0]
 
 
-@pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not installed')
-def test_last_instruction_reads_past_a_background_wake():
-	"""A wake is an internal message too, but text: the instruction is the loop message's before it."""
-	from secator.ai.prompts import format_continue
-	history = ChatHistory()
-	history.add_user(format_continue(1, 8, "analyze the results"))
-	history.add_user("<background_wake>\nBackground jobs ended while you waited:\n- bg-1 run_subagent\n")
-	assert history.last_instruction() == "analyze the results"
-
-
 if __name__ == '__main__':
 	unittest.main()

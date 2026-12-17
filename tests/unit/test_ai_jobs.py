@@ -105,12 +105,6 @@ def first_waits_for_second(seconds=1):
 	return hook
 
 
-def names(results):
-	"""The names of what a check read: its rows, and the findings of its summaries."""
-	return [row.get('name') for result in results for row in (
-		result['findings'] if result.get('_type') == 'job_findings' else [result])]
-
-
 def check(ctx, call_id='chk', **args):
 	"""The model-facing result of a check_background_jobs call."""
 	_, outcome = run([tool_call(call_id, 'check_background_jobs', args)], ctx)
@@ -255,11 +249,8 @@ class TestRead:
 		slow.set()
 		ended(ctx.jobs.jobs['bg-1'])
 		first = check(ctx)['results']
-		assert names(first) == [None, 'first', 'last']
+		assert [r.get('name') for r in first] == [None, 'first', 'last']
 		assert first[0]['extra_data']['status'] == 'done'
-		# findings come as a summary: counts, and per finding its identity and _uuid, for query_workspace
-		assert first[1]['counts'] == {'tag': 2} and set(first[1]['findings'][0]) >= {'_type', '_uuid', 'name'}
-		assert 'query_workspace' in first[1]['hint']
 		second = check(ctx, 'chk2')['results']
 		assert [r['extra_data']['status'] for r in second] == ['done'] and len(second) == 1
 		assert ctx.jobs.status() == ''  # read after it ended: out of the status block
@@ -270,7 +261,7 @@ class TestRead:
 		job = ctx.jobs.jobs['bg-1']
 		while len(job.items) < 2:
 			time.sleep(0.01)
-		assert names(check(ctx)['results']) == [None, 'first']
+		assert [r.get('name') for r in check(ctx)['results']] == [None, 'first']
 		assert 'bg-1 [running' in ctx.jobs.status()
 		slow.set()
 
@@ -287,8 +278,8 @@ class TestRead:
 				return super().__getitem__(key)
 		job.items = Items(job.items)
 		_, outcome = run([tool_call(f'chk{i}', 'check_background_jobs', {'job_ids': ['bg-1']}) for i in (1, 2)], ctx)
-		read = [name for result in outcome.results for name in names(json.loads(
-			result.content.split('\n', 1)[1].rsplit('\n', 1)[0])['results']) if name]
+		read = [r.get('name') for result in outcome.results for r in json.loads(
+			result.content.split('\n', 1)[1].rsplit('\n', 1)[0])['results'] if r.get('name')]
 		assert sorted(read) == ['first', 'last']
 		assert job.read == len(job.items)
 
@@ -611,18 +602,3 @@ def test_only_admission_makes_a_call_a_job():
 	assert Call('slow_test', {'background': True}).background is False
 	assert Jobs().limit == CONFIG.addons.ai.background_max_jobs
 
-
-
-def test_findings_summary_keeps_identity_severity_and_uuid():
-	from secator.ai.tools.jobs import findings_summary
-	from secator.output_types import Port, Vulnerability
-	vuln = Vulnerability(name='SQL injection', matched_at='https://www.example.com/login', severity='high', id='CVE-2024-0001',
-	                     description='x' * 500, references=['https://example.com/a'], extra_data={'payload': 'y' * 200},
-	                     _uuid='u1').toDict()
-	port = Port(port=443, ip='192.0.2.10', host='www.example.com', _uuid='u2').toDict()
-	summary = findings_summary(Job('bg-1', Call('run_task')), [vuln, port], {})
-	assert summary['counts'] == {'vulnerability': 1, 'port': 1}
-	assert summary['findings'] == [
-		{'_type': 'vulnerability', '_uuid': 'u1', 'name': 'SQL injection', 'severity': 'high',
-		 'matched_at': 'https://www.example.com/login', 'id': 'CVE-2024-0001'},
-		{'_type': 'port', '_uuid': 'u2', 'host': 'www.example.com', 'port': 443, 'ip': '192.0.2.10'}]

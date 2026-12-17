@@ -72,9 +72,7 @@ def test_heavy_run_is_a_background_job_by_default(run_ai, lab):
 	assert 'Started background job' not in r1.tool_result('t') and 'Lab home' in r1.tool_result('t')
 	assert 'ENDED since you last read them: bg-1' in run.requests[2].text()
 	result = run.tool_result('chk')
-	# the job's findings come as a summary (url and _uuid), read in full with query_workspace
-	assert '"_type":"job_findings"' in result and f'{lab.url2}/slow?s=3' in result, result
-	assert '"status":"done"' in result.replace(' ', ''), result
+	assert 'Slow 3.0' in result and '"status":"done"' in result.replace(' ', ''), result
 	assert run.status == 'SUCCESS'
 	assert {c['status'] for c in run.children('ai_e2e_probe')} <= set(FINAL_STATUSES)
 	assert _records(run, 'done'), _records(run)

@@ -90,8 +90,7 @@ def test_workflow(run_ai, lab):
 	assert run.status == 'SUCCESS'
 	assert 'Started background job bg-1' in run.tool_result('wf1')
 	data = _result_items(run, 'chk')
-	[summary] = [r for r in data['results'] if r.get('_type') == 'job_findings']
-	urls = sorted(r['url'] for r in summary['findings'] if r['_type'] == 'url')
+	urls = sorted(r['url'] for r in data['results'] if r.get('_type') == 'url')
 	assert urls == sorted([lab.url, lab.url2])
 	workflows = run.children('ai_e2e_probe')
 	assert workflows and {c['status'] for c in workflows} <= set(FINAL_STATUSES), workflows

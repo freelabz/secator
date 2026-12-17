@@ -112,9 +112,9 @@ def classify_user_message(content) -> Tuple[str, str]:
 			data = json.loads(stripped)
 		except ValueError:
 			data = None
-		# Only the exact shapes of format_continue are internal: other JSON a user pastes stays visible.
-		if (isinstance(data, dict) and set(data) in ({"iteration", "max"}, {"iteration", "max", "instruction"})
-				and isinstance(data["iteration"], int) and isinstance(data.get("instruction", ""), str)):
+		# Only the exact shape of format_continue is internal: other JSON a user pastes stays visible.
+		if (isinstance(data, dict) and set(data) == {"iteration", "max", "instruction"}
+				and isinstance(data["iteration"], int) and isinstance(data["instruction"], str)):
 			return "internal", ""
 	if stripped.startswith("<background_wake>"):  # a ``wake``: background jobs ended while the run waited
 		return "internal", ""
@@ -212,18 +212,6 @@ class ChatHistory:
 
 	def add_user(self, content: str) -> None:
 		self.messages.append({"role": "user", "content": content})
-
-	def last_instruction(self) -> str:
-		"""The instruction of the latest loop message that carries one, as stored ('' when none is left)."""
-		for msg in reversed(self.messages):
-			content = msg.get("content")
-			# a background wake is internal too, but it is text, not a loop message
-			if (msg["role"] == "user" and classify_user_message(content)[0] == "internal"
-					and content.lstrip().startswith("{")):
-				instruction = json.loads(content).get("instruction")
-				if instruction:
-					return instruction
-		return ""
 
 	def add_assistant(self, content: str) -> None:
 		self.messages.append({"role": "assistant", "content": content})

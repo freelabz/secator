@@ -650,7 +650,6 @@ is logged at debug level (`SECATOR_DEBUG=hooks.celery_events`) and never fails t
 | `addons.ai.background_wake_debounce` | `int` | `10` | Seconds after a job ends before the wake, so jobs ending together make one turn (none once no job still runs) |
 | `addons.ai.background_max_wakes` | `int` | `5` | Wakes per user message; past it the run waits for the user |
 | `addons.ai.encrypt_pii` | `bool` | `true` | Encrypt PII before sending |
-| `addons.ai.compact_query_rows` | `bool` | `false` | Experimental: `query_workspace` rows carry only their type, `_uuid`, table and identity fields; the model passes `full=true` for every field |
 | `addons.ai.exec_wrappers` | `list[str]` | `[]` | Extra exec wrappers whose wrapped command the AI shell guardrails re-check |
 | `addons.ai.permissions` | `dict` | See below | AI permission policy |
 | `addons.ai.fetch_url_ssrf_protection` | `bool` | `false` | Strict SSRF mode for the AI `fetch_url` tool: resolve the host locally and require public IPs, plus a connected-peer check (DNS rebinding). Off = no address filtering (http/https only). Enable on shared or server-side deployments. |

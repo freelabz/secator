@@ -127,7 +127,7 @@
    {
     "_type": "ai",
     "ai_type": "tool_result",
-    "content": "[check_background_jobs] 4 result(s)",
+    "content": "[check_background_jobs] 5 result(s)",
     "context": "",
     "extra_data": {
      "runner_id": "<str>",
@@ -136,7 +136,7 @@
     "message": {
      "content": {
       "json": {
-       "count": 4,
+       "count": 5,
        "results": [
         {
          "_type": "ai",
@@ -152,7 +152,19 @@
          "name": "http://127.0.0.1:<PORT>"
         },
         {
-         "_type": "job_findings"
+         "_type": "url",
+         "host": "127.0.0.1",
+         "is_false_positive": false,
+         "status_code": 200,
+         "title": "Lab home",
+         "url": "http://127.0.0.1:<PORT>"
+        },
+        {
+         "_type": "technology",
+         "is_false_positive": false,
+         "match": "http://127.0.0.1:<PORT>",
+         "product": "Python",
+         "version": "<PYTHON>"
         }
        ],
        "status": "success",
@@ -289,7 +301,6 @@
       "cancel_background_job",
       "change_mode",
       "check_background_jobs",
-      "describe_workflow",
       "fetch_url",
       "get_runner",
       "list_runners",
@@ -363,6 +374,7 @@
       {
        "content": {
         "continue": {
+         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
          "iteration": 2,
          "max": 20
         }

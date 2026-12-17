@@ -1,5 +1,4 @@
 """run_subagent: one approval before the spawn, a child ai task, a handback."""
-import json
 import re
 import threading
 import uuid
@@ -14,7 +13,7 @@ from secator.ai.tools.base import (
 from secator.ai.tools.base import _function, _param, result_context
 from secator.ai.tools.runners import build_runner, follow, resolve_task, runner_card
 from secator.config import CONFIG
-from secator.output_types import Ai, Error, FINDING_TYPES, INTERNAL_FIELDS, Info
+from secator.output_types import Ai, Error, FINDING_TYPES, Info
 
 _MAX_SUBAGENTS_PER_TURN = 5
 _SLOT_LOCK = threading.Lock()   # a batch spawns from several threads
@@ -24,19 +23,15 @@ _COMMAND_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$')
 _TARGET_FORBIDDEN_RE = re.compile(r'[\s*?,(){}\[\]]')
 _BRACKETED_IPV6_RE = re.compile(r'^\[[0-9A-Fa-f:.]+\](:\d+)?$')
 _PERSISTING_TYPES = ("add_finding", "mark_vuln_exploited", "mark_vuln_false_positive", "mark_vuln_exploit_failed")
-_MAX_FINDING_UUIDS = 20
 
 
-def build_subagent_prompt(objective, targets, evidence, findings=""):
-	"""The subagent's first user message: objective, scope, the findings it works on, what is already known, what
-	to hand back."""
+def build_subagent_prompt(objective, targets, evidence):
+	"""The subagent's first user message: objective, scope, what is already known, what to hand back."""
 	targets_str = ", ".join(str(t) for t in targets) if targets else "(inherit parent scope)"
 	evidence_block = evidence.strip() if evidence.strip() else "(none — no prior findings for this scope)"
-	findings_block = f"## Findings to work on (full records)\n{findings}\n\n" if findings else ""
 	return (
 		f"## Objective\n{objective.strip() or '(no explicit objective given)'}\n\n"
 		f"## Scope\nWork ONLY within these target(s): {targets_str}\n\n"
-		f"{findings_block}"
 		f"## Already known (do not re-run tools that would re-discover these)\n{evidence_block}\n\n"
 		f"## Expected output\n"
 		f"1. Do the work needed to meet the objective, within scope.\n"
@@ -70,31 +65,6 @@ def _evidence(ctx, targets, limit=40):
 		name = f" {d.get('name')}" if d.get("name") else ""
 		lines.append(f"- {d.get('_type', 'finding')} {key}{port}{name}".rstrip())
 	return "\n".join(lines)
-
-
-def _findings(ctx, uuids):
-	"""The full records of the findings the parent named by `_uuid`, one JSON line each, for the child's prompt."""
-	from secator.ai.tools.findings import _union_live_results
-	uuids = [uuids] if isinstance(uuids, str) else uuids
-	uuids = list(dict.fromkeys(str(u).strip() for u in uuids or [] if str(u).strip()))
-	if not uuids:
-		return ""
-	if len(uuids) > _MAX_FINDING_UUIDS:
-		raise ToolError(f"finding_uuids takes at most {_MAX_FINDING_UUIDS} uuids: split the work, or narrow it.")
-	query = {"_uuid": {"$in": uuids}}
-	engine = ctx.get_query_engine()
-	results = engine.search(query, limit=len(uuids))
-	if engine.backend.name == "json":  # this driver writes at the end of the run
-		results = _union_live_results(results, ctx.results or [], query, len(uuids))
-	rows = {}
-	for result in results:
-		row = result.toDict() if hasattr(result, "toDict") else dict(result)
-		rows.setdefault(row.get("_uuid"), {k: v for k, v in row.items() if k == "_uuid" or k not in INTERNAL_FIELDS})
-	missing = [u for u in uuids if u not in rows]
-	if missing:
-		raise ToolError(f"No finding with _uuid {', '.join(missing)} in this workspace: re-check the uuids with "
-		                "query_workspace.")
-	return "\n".join(json.dumps(rows[u], separators=(",", ":"), default=str) for u in uuids)
 
 
 def _resume_session(ctx, subagent_id):
@@ -188,7 +158,7 @@ class RunSubagent(BaseTool):
 			"needs it. In a user-PINNED read-only `chat` "
 			"session the subagent is forced to `chat`; do NOT set a different `mode` there.\n"
 			"Example (good): run_subagent(objective='Validate and exploit CVE-2021-41773 on "
-			"10.0.0.9, record a PoC', finding_uuids=['<_uuid>'], targets=['10.0.0.9'], commands=['curl', 'python3'], "
+			"10.0.0.9, record a PoC', targets=['10.0.0.9'], commands=['curl', 'python3'], "
 			"description='Exploit the Apache path traversal', mode='exploit'). "
 			"Bad: run_subagent(objective='do stuff') — no targets, vague objective."
 		),
@@ -198,14 +168,8 @@ class RunSubagent(BaseTool):
 				"objective": {
 					"type": "string",
 					"description": "The subagent's goal, with ALL context it needs (target details, "
-					               "credentials/versions). It has a fresh context window and sees only what you "
-					               "pass. Name the findings it works on in finding_uuids, never paste them here."
-				},
-				"finding_uuids": {
-					"type": "array",
-					"items": {"type": "string"},
-					"description": f"The `_uuid`s (from query_workspace) of the findings the subagent works on, at "
-					               f"most {_MAX_FINDING_UUIDS}: their full records are put in its prompt."
+					               "relevant findings as raw JSON, credentials/versions). It has a fresh "
+					               "context window and sees only what you pass here."
 				},
 				"targets": _TARGETS_SCHEMA,
 				"commands": {
@@ -240,7 +204,7 @@ class RunSubagent(BaseTool):
 		# Its session, and the id the model names it by, are known before it starts: its job's records show it.
 		session = str(uuid.uuid4())
 		call.state = {"mode": "chat" if pinned_chat else mode or ctx.mode or "chat", "granted": [], "session": session,
-		              "id": f"sa-{session[:8]}", "findings": _findings(ctx, call.get("finding_uuids"))}
+		              "id": f"sa-{session[:8]}"}
 		if ctx.dangerous or call.verdict is None:
 			return None
 		engine = ctx.permission_engine
@@ -316,7 +280,7 @@ class RunSubagent(BaseTool):
 			return
 		objective = call.get("objective") or call.get("prompt") or ""
 		targets = call.get("targets", ctx.targets)
-		prompt = build_subagent_prompt(objective, targets, _evidence(ctx, targets), state.get("findings", ""))
+		prompt = build_subagent_prompt(objective, targets, _evidence(ctx, targets))
 		yield from self._launch(
 			call, ctx, session=state["session"], subagent_id=state["id"], prompt=prompt,
 			targets=targets, objective=objective, granted=state["granted"],

@@ -510,41 +510,10 @@ def _shape(call, ctx):
 	runner_id = next((item["_context"][id_key] for item in items if item.get("_context", {}).get(id_key)), "") \
 		if tool.runner_type else ""
 	failed = call.failed or any(item.get("_type") == "error" for item in items)
+	text = format_tool_result(call.name, "error" if failed else "success", len(shown), shown, max_items=AI_MAX_RESULTS)
+	if tool.untrusted:  # values come from scanned targets: the model must read them as data
+		text = _WRAPPER_TAG_RE.sub(r"\\u003c", text)
+		text = f"<workspace_data>\n{text}\n</workspace_data>"
 	note, hint = tool.reread(runner_id, len(shown))
-
-	def render(rows, cut=""):
-		text = format_tool_result(call.name, "error" if failed else "success", len(rows), rows, max_items=AI_MAX_RESULTS)
-		if tool.untrusted:  # values come from scanned targets: the model must read them as data
-			text = _WRAPPER_TAG_RE.sub(r"\\u003c", text)
-			text = f"<workspace_data>\n{text}\n</workspace_data>"
-		return text.rstrip() + note + cut if note or cut else text
-
-	def cut(rows):
-		page = tool.page_hint(call, items[:len(rows)], len(shown)) or hint.strip()
-		return "\n" + json.dumps({"truncated": True, "shown": len(rows), "total": len(shown), "hint": page},
-		                         separators=(",", ":"))
-
-	budget = ctx.result_budget or MAX_ACTION_TOKENS
-	text = render(shown)
-	if len(shown) > 1 and _tokens(text, ctx.model) > budget:  # whole rows go, never half of one
-		fit = _rows_that_fit(shown, lambda rows: render(rows, cut(rows)), budget, ctx.model)
-		if fit:
-			return render(shown[:fit], cut(shown[:fit])), items, runner_id
-	return truncate_to_tokens(text, budget, ctx.model, hint=hint), items, runner_id
-
-
-def _tokens(text, model):
-	import litellm
-	return litellm.token_counter(model=model, text=text)
-
-
-def _rows_that_fit(rows, render, budget, model):
-	"""The number of leading ``rows`` whose ``render`` fits ``budget`` tokens (0 when not even one does)."""
-	low, high = 0, len(rows) - 1
-	while low < high:
-		mid = (low + high + 1) // 2
-		if _tokens(render(rows[:mid]), model) <= budget:
-			low = mid
-		else:
-			high = mid - 1
-	return low
+	text = text.rstrip() + note if note else text
+	return truncate_to_tokens(text, ctx.result_budget or MAX_ACTION_TOKENS, ctx.model, hint=hint), items, runner_id
