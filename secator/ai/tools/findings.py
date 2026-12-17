@@ -259,6 +259,10 @@ def _union_live_results(persisted, live, query, limit):
 	return persisted[:limit] if limit else persisted
 
 
+# Findings a grouped query reads at most, to build its groups.
+_GROUP_SCAN_LIMIT = 5000
+
+
 def _integer(value, default):
 	return int(value) if isinstance(value, (int, float)) else default
 
@@ -283,6 +287,7 @@ class QueryWorkspace(BaseTool):
 		"limit": _param("integer", "Maximum number of results to return.", default=100),
 		"offset": _param("integer", (
 			"Skip the first N results; use with limit to page through large result sets. "
+			"With group=true, offset and limit count rows (groups), not findings. "
 			"When a full page is returned, the response says the next offset to use."), default=0),
 		"group": _param("boolean", (
 			"Return one row per entity instead of every finding: the duplicates of a "
@@ -339,10 +344,17 @@ class QueryWorkspace(BaseTool):
 		described = {"description": description} if description else {}
 		try:
 			shown = json.dumps(query, separators=(',', ':'))
-			results = engine.search(query, limit=limit, offset=offset)
+			# A page of groups needs every member of each group, and this run's unstored findings join the stored
+			# ones before a page is cut: both read from the first result and cut the page here.
+			window = group or is_local
+			if group:
+				results = engine.search(query, limit=_GROUP_SCAN_LIMIT)
+			else:
+				results = engine.search(query, limit=offset + limit if window and limit else limit,
+				                        offset=0 if window else offset)
 			if is_local:  # this driver writes at the end of the run
-				results = _union_live_results(results, ctx.results or [], query, limit)
-			page = len(results)
+				results = _union_live_results(results, ctx.results or [], query, 0 if group else offset + limit)
+			scanned = len(results)
 			if not call.get("include_duplicates"):  # flagged duplicates only; findings without the flag are kept
 				results = [r for r in results
 				           if not ((r.get("_context") if isinstance(r, dict) else r._context) or {}).get("workspace_duplicate")]
@@ -350,21 +362,26 @@ class QueryWorkspace(BaseTool):
 				results = group_findings(results, list(group_cls._group_by), group_cls._group_aggregate, with_members=True)
 			elif group:
 				results = [_single_row(result) for result in results]
+			rows = len(results)
+			if window:
+				results = results[offset:offset + limit] if limit > 0 else results[offset:]
+			# a full page, before duplicates were hidden, means there may be more
+			page = len(results) if group else max(min(scanned - offset, limit), 0) if window else scanned
 			yield Ai(content=shown, ai_type="query", extra_data={
 				"results": len(results), "limit": limit, "offset": offset, **({"group": True} if group else {}), **described})
 			if limit > 0 and page == limit:
-				total = engine.count(query)
+				total = rows if group else engine.count(query)
 				if total > offset + page:
 					note = (f"Showing results {offset}-{offset + page} of {total}. "
 					        f"Re-query with offset={offset + limit} for the next page.")
 					if group:
-						note += " (group=True summarizes each fetched page; re-group each page.)"
-					yield Info(message=note)
+						note += " (offset and limit count groups.)"
+					yield Info(message=note, _context=result_context(call, ctx))
 			context = {**result_context(call, ctx), "ai_query_result": True}
 			for result in results:
-				if isinstance(result, OutputType):
-					result = result.toDict()
-				result["_context"].update(context)
+				# a copy: on the local driver the row is the run's own finding, which must stay unmarked
+				result = result.toDict() if isinstance(result, OutputType) else dict(result)
+				result["_context"] = {**(result.get("_context") or {}), **context}
 				yield result
 		except Exception as e:
 			yield Ai(content=str(query), ai_type="query", extra_data={"results": "failed", "limit": limit, **described})

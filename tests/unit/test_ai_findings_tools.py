@@ -130,6 +130,51 @@ class TestHandleQuery(unittest.TestCase):
 		self.assertNotIn('ai_query_result', card._context)
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')
+	def test_grouped_query_pages_through_groups(self, mock_get_engine):
+		"""With group=true, offset and limit count groups: each page holds the next groups, not the same ones."""
+		from secator.output_types import Info
+		mock_engine = MagicMock()
+		mock_engine.backend.name = "mongodb"
+		# 30 vulnerabilities, each found twice: 60 findings, 30 groups
+		mock_engine.search.return_value = [
+			{'_type': 'vulnerability', 'id': f'CVE-2020-{i:04d}', 'name': f'vuln {i:02d}', 'matched_at': f'h{n}.example.com',
+			 '_uuid': f'{i}-{n}', '_context': {}} for i in range(30) for n in range(2)]
+		mock_get_engine.return_value = mock_engine
+		ctx = ActionContext(targets=['t.com'], model='m', context={'workspace_id': 'ws1'})
+
+		def page(offset):
+			items = list(dispatch(Call('query_workspace', {
+				'query': {'_type': 'vulnerability'}, 'group': True, 'limit': 12, 'offset': offset}), ctx))
+			rows = [r for r in items if isinstance(r, dict)]
+			notes = [r.message for r in items if isinstance(r, Info)]
+			return [r['_group_key'] for r in rows], notes
+		first, notes = page(0)
+		second, _ = page(12)
+		last, last_notes = page(24)
+		self.assertEqual((len(first), len(second), len(last)), (12, 12, 6))
+		self.assertFalse(set(first) & set(second) or set(second) & set(last))
+		self.assertIn('Showing results 0-12 of 30. Re-query with offset=12', notes[0])
+		self.assertFalse(last_notes)
+
+	@patch('secator.ai.actions.ActionContext.get_query_engine')
+	def test_local_driver_pages_the_findings_of_the_run(self, mock_get_engine):
+		"""On the local driver, pages go through the run's unstored findings, which a query never marks as its copies."""
+		mock_engine = MagicMock()
+		mock_engine.backend.name = "json"
+		mock_engine.search.return_value = []
+		mock_engine.count.return_value = 5
+		mock_get_engine.return_value = mock_engine
+		ctx = ActionContext(targets=['t.com'], model='m')
+		ctx.results = [{'_type': 'url', 'url': f'http://t.com/{i}', '_uuid': str(i), '_context': {}} for i in range(5)]
+
+		def page(offset):
+			items = list(dispatch(Call('query_workspace', {'query': {'_type': 'url'}, 'limit': 2, 'offset': offset}), ctx))
+			return [r['url'] for r in items if isinstance(r, dict)]
+		self.assertEqual([page(0), page(2), page(4)],
+		                 [['http://t.com/0', 'http://t.com/1'], ['http://t.com/2', 'http://t.com/3'], ['http://t.com/4']])
+		self.assertFalse(any(r['_context'] for r in ctx.results))
+
+	@patch('secator.ai.actions.ActionContext.get_query_engine')
 	def test_query_local_driver_does_not_exclude_duplicates(self, mock_get_engine):
 		"""The local (json) driver doesn't tag duplicates, so no exclusion is injected."""
 		mock_engine = MagicMock()
