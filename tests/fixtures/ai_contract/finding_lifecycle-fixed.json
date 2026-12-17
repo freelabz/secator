@@ -327,6 +327,10 @@
       "verified": false,
       "verified_at": 0,
       "verified_by": ""
+     },
+     "previous": {
+      "extra_data.checked": null,
+      "severity": "medium"
      }
     },
     "message": null,

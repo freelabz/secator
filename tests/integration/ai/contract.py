@@ -354,8 +354,9 @@ def snapshot(run, model, lab, start, unbilled=0, uncosted=0, child_tags=(), extr
 	assert usage['ai_cost'] == round(COST * (billed - uncosted), 6), usage
 	records = [i for i in items if i.get('ai_type') in ('response', 'usage') and 'tokens' in (i.get('extra_data') or {})
 	           and (i.get('_context') or {}).get('session_id') == session]
-	assert all(r['extra_data']['tokens'] == TOKENS for r in records), [r['extra_data'] for r in records]
-	assert len(records) == billed, (billed, len(records))
+	# a reply retried with more output room carries the tokens of both calls
+	assert all(r['extra_data']['tokens'] % TOKENS == 0 for r in records), [r['extra_data'] for r in records]
+	assert sum(r['extra_data']['tokens'] // TOKENS for r in records) == billed, (billed, len(records))
 	for key, context_key, _ in USAGE_COUNTERS:
 		assert round(sum(r['extra_data'][key] or 0 for r in records), 6) == round(context[context_key] or 0, 6), key
 	record['usage']['response_docs'] = sum(r['ai_type'] == 'response' for r in records)

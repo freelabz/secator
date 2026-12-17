@@ -349,6 +349,11 @@ def _complete(kwargs, purpose, use_oauth2, wait, notify, on_text=None):
 			raise
 
 
+def _add(a, b):
+	"""Two usage values summed; None (not reported) when neither is."""
+	return None if a is None and b is None else (a or 0) + (b or 0)
+
+
 def _usage(response, model, messages, content, tool_calls):
 	"""Usage of a reply, cache split and reported cost included; counted here when it reports none."""
 	import litellm
@@ -478,7 +483,9 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait,
 	content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
 	# A reasoning model can spend its whole output budget thinking and return nothing with finish_reason=length.
 	# Re-sending the same cap only truncates again, so give it more room once before counting an empty reply.
+	truncated = None
 	if finish_reason == 'length' and not content and not tool_calls and kwargs['max_tokens'] < _OUTPUT_TOKENS_CEILING:
+		truncated = _usage(response, model, kwargs["messages"], content, tool_calls)   # generated: it is billed too
 		kwargs['max_tokens'] = min(kwargs['max_tokens'] * 3, _OUTPUT_TOKENS_CEILING)
 		notify(Warning(message=(
 			f"{model}: reply truncated with no content (reasoning filled the output budget) — "
@@ -488,6 +495,8 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait,
 		if content or tool_calls:
 			_RAISED_OUTPUT_TOKENS[model] = kwargs['max_tokens']
 	usage = _usage(response, model, kwargs["messages"], content, tool_calls)
+	if truncated:
+		usage = {key: _add(value, truncated.get(key)) for key, value in usage.items()}
 	if tools and not tool_calls:
 		tool_calls, content = parse_text_tool_calls(content)
 	if content or tool_calls:

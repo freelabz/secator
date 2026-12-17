@@ -153,7 +153,7 @@ def test_reply_of_an_empty_answer(completion, finish_reason, stop, category, err
 	reply, waits = _call()
 	assert (reply.content, reply.tool_calls, reply.stop, reply.category) == ("", [], stop, category)
 	assert error in reply.error
-	assert reply.usage["tokens"] == 150  # an empty answer was still generated: it is metered
+	assert reply.usage["tokens"] == 150 * calls  # an empty answer was still generated: it is metered, retry included
 	assert waits == [] and completion.call_count == calls
 
 
