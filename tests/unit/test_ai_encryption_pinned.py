@@ -33,6 +33,12 @@ class TestPinnedPlaceholders(unittest.TestCase):
 		enc.encrypt("example.com")
 		self.assertEqual(enc.decrypt("HOST:37df2fd8b504 37df2fd8b504"), "example.com example.com")
 
+	def test_placeholder_missing_its_closing_bracket_decrypts_whole(self):
+		enc = SensitiveDataEncryptor()
+		enc.encrypt("example.com")
+		self.assertEqual(enc.decrypt('curl "https://[HOST:37df2fd8b504$p"'), 'curl "https://example.com$p"')
+		self.assertEqual(enc.decrypt("[HOST:37df2fd8b504x"), "[HOST:37df2fd8b504x")  # part of a longer token
+
 	def test_custom_placeholder_of_a_stored_map_decrypts(self):
 		enc = SensitiveDataEncryptor()
 		enc.pii_map["[CUSTOM_0:286e358a9dfb]"] = "ACME-42"
