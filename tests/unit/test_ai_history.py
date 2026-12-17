@@ -402,7 +402,7 @@ class TestChatHistory(unittest.TestCase):
 		"""Verify constants are defined."""
 		from secator.ai.history import OUTPUT_TOKEN_RESERVATION, COMPACTION_THRESHOLD_PCT
 
-		self.assertEqual(OUTPUT_TOKEN_RESERVATION, 8192)
+		self.assertEqual(OUTPUT_TOKEN_RESERVATION, 16384)
 		self.assertEqual(COMPACTION_THRESHOLD_PCT, 85)
 
 	@patch('secator.ai.history.get_context_window')
@@ -450,8 +450,8 @@ class TestChatHistory(unittest.TestCase):
 	@patch('litellm.token_counter')
 	def test_get_action_budget_uses_half_available(self, mock_token_counter, mock_get_ctx):
 		"""get_action_budget uses 50% of available when constrained."""
-		mock_get_ctx.return_value = 50000
-		# Usable = 50000 - 8192 = 41808
+		mock_get_ctx.return_value = 58192
+		# Usable = 58192 - 16384 = 41808
 		# Used = 35000
 		# Available = 41808 - 35000 = 6808
 		# Half = 3404
@@ -724,7 +724,7 @@ def test_compact_summary_prompt_fits_the_window():
 	history = _conversation(3)
 	history.messages[2]["content"] = "port 443 is open. " * 20000
 	summarize = _Summarizer()
-	with patch("secator.ai.history.get_context_window", return_value=8192 + 2000):  # 2000 usable tokens
+	with patch("secator.ai.history.get_context_window", return_value=16384 + 2000):  # 2000 usable tokens
 		summary, _, error = history.compact(MODEL, summarize, force=True)
 	prompt, = summarize.prompts
 	assert summary is not None and error == ""

@@ -140,20 +140,20 @@ def test_native_tool_call_keeps_its_id(completion):
 	assert _call(tools=TOOLS)[0].tool_calls[0].id == "call_abc123"
 
 
-@pytest.mark.parametrize("finish_reason, stop, category, error", [
-	(None, "end", "", "empty response from the provider (finish_reason=unknown)"),
-	("stop", "end", "", "empty response from the provider (finish_reason=stop)"),
-	("length", "length", "", "the model hit its output-token cap"),
-	("refusal", "refusal", "refusal", "The model declined this turn (finish_reason=refusal)."),
-	("content_filter", "refusal", "content_filter", "content filter blocked this response"),
+@pytest.mark.parametrize("finish_reason, stop, category, error, calls", [
+	(None, "end", "", "empty response from the provider (finish_reason=unknown)", 1),
+	("stop", "end", "", "empty response from the provider (finish_reason=stop)", 1),
+	("length", "length", "", "the model hit its output-token cap", 2),   # retried once with more output room
+	("refusal", "refusal", "refusal", "The model declined this turn (finish_reason=refusal).", 1),
+	("content_filter", "refusal", "content_filter", "content filter blocked this response", 1),
 ])
-def test_reply_of_an_empty_answer(completion, finish_reason, stop, category, error):
+def test_reply_of_an_empty_answer(completion, finish_reason, stop, category, error, calls):
 	completion.return_value = _response(None, finish_reason=finish_reason)
 	reply, waits = _call()
 	assert (reply.content, reply.tool_calls, reply.stop, reply.category) == ("", [], stop, category)
 	assert error in reply.error
 	assert reply.usage["tokens"] == 150  # an empty answer was still generated: it is metered
-	assert waits == [] and completion.call_count == 1
+	assert waits == [] and completion.call_count == calls
 
 
 # --- usage -----------------------------------------------------------------------------------------------
@@ -211,7 +211,7 @@ def test_request_arguments(completion):
 	_call(api_base="http://localhost:8000")
 	completion.assert_called_once_with(
 		model=MODEL, messages=HI, temperature=0.7, drop_params=True, api_base="http://localhost:8000",
-		max_tokens=8192, timeout=300)
+		max_tokens=16384, timeout=300)
 
 
 def test_tools_are_sent_without_a_tool_choice(completion):
@@ -273,7 +273,7 @@ def _real_completion():
 GATEWAY = "https://gw.example.com/v1"
 
 
-@pytest.mark.parametrize("model, expected", [("openai/my-local-model", 8192), ("gpt-4o", 16384)])
+@pytest.mark.parametrize("model, expected", [("openai/my-local-model", 16384), ("gpt-4o", 16384)])
 def test_max_tokens_is_always_sent(model, expected):
 	"""Also for a model litellm does not know, so an endpoint never derives it from its own window."""
 	with _real_completion() as calls:
@@ -498,7 +498,8 @@ LEAKY_BODY = _body(
 RESPONSES = {
 	# id: (model, body, stop, category, texts in the error, texts never in it)
 	"anthropic_shape": ("openai/claude-opus-5-5", ANTHROPIC_BODY, "error", "", ["Anthropic Messages format"], []),
-	"stream": ("openai/m", SSE_BODY, "error", "", ["stream"], []),
+	# an SSE body on a non-streaming request is retried as a stream (not an error); this empty stream yields "end"
+	"stream": ("openai/m", SSE_BODY, "end", "", ["empty response from the provider"], []),
 	"nothing_generated": ("openai/m", _body(usage=_usage(57420)), "error", "", [
 		"ValueError: LLM returned no choices", "generated nothing"], []),
 	"no_choices": ("openai/qwen3", _body(), "error", "", ["no choices for model openai/qwen3 (main call)"], []),

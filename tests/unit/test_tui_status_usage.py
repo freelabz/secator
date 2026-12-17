@@ -155,8 +155,8 @@ def test_usage_view_ranks_the_categories_and_shows_the_cache_apart():
 	lines = text.splitlines()
 	ranked = [line.split()[0] for line in lines if "━" in line]
 	assert ranked == ["tool", "system", "user"]
-	assert "26,000 of 100,000 usable tokens (26%)" in text
-	assert "20.0%" in text and "cached" not in "\n".join(line for line in lines if "━" in line)
+	assert "26,000 of 91,808 usable tokens (28%)" in text
+	assert "21.8%" in text and "cached" not in "\n".join(line for line in lines if "━" in line)
 	assert "latest call: 50% of the prompt read from cache · 2,300 written" in text
 	assert "51,000 tokens billed" in text and "$0.7500" in text
 
