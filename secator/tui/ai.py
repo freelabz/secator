@@ -524,6 +524,10 @@ class AITUI(TUIApp):
 		self._close_run(self._convo())
 		super()._echo_user(text, markdown)
 
+	def _card_for_note(self, d: dict):
+		"""The query card of the tool call a note is about, while it still waits for its results."""
+		return self._query_cards.get((d.get("_context") or {}).get("tool_call_id"))
+
 	def _should_skip_finding(self, d: dict) -> bool:
 		"""True for a finding already shown as an add_finding row."""
 		sig = _finding_sig(d)

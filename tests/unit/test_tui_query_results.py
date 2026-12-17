@@ -163,3 +163,32 @@ async def _live(app, content, decrypt, session=""):
 	await app._render(Ai(content="{}", ai_type="query", extra_data={"results": 1}, _context=ctx))
 	await app._render(Ai(content="[query_workspace] result(s)", ai_type="tool_result", message={
 		"role": "tool", "tool_call_id": "c1", "name": "query_workspace", "content": content}, _context=ctx))
+
+
+def test_a_note_about_one_query_goes_on_its_card_and_keeps_the_run_folded():
+	"""A query's paging note shows on that query's card, not after the run of cards it belongs to."""
+	from secator.output_types import Info
+	from secator.tui.widgets import RunGroup
+	note = "Showing results 0-100 of 159. Re-query with offset=100 for the next page."
+
+	async def check():
+		app = AITUI(None, session="ai", mode="chat")
+		async with app.run_test(size=(160, 40)) as pilot:
+			await pilot.pause(0.05)
+			app._parent_source = "ai"   # the note is the ai task's own item, as in a run
+			await app._render(Ai(content="{}", ai_type="query", extra_data={"results": 100}, _context={"tool_call_id": "c1"}))
+			await app._render(Info(message=note, _source="ai", _context={"tool_call_id": "c1", "content": True}))
+			await app._render(Ai(content="{}", ai_type="query", extra_data={"results": 2}, _context={"tool_call_id": "c2"}))
+			await app._render(Ai(content="Done.", ai_type="response"))
+			await pilot.pause(0.05)
+			first = next(p for p in app.query(RunnerPanel) if p.kind == "query")
+			first.set_collapsed(False)
+			await pilot.pause(0.05)
+			in_card = " ".join(str(s.render()) for s in first.query(".runner-out Static"))
+			top = [str(w.render()) for w in app._convo().children if not isinstance(w, (RunGroup, RunnerPanel))
+			       and hasattr(w, "render")]
+			return in_card, top, len(app.query(RunGroup))
+	in_card, top, groups = asyncio.run(check())
+	assert "Showing results 0-100 of 159" in in_card
+	assert not any("Showing results" in line for line in top)
+	assert groups == 1   # the two query cards still fold under one "Ran 2 commands" row

@@ -1320,6 +1320,10 @@ class TUIApp(App):
 		"""Frontend hook: True to suppress rendering this finding (base: never)."""
 		return False
 
+	def _card_for_note(self, d: dict):
+		"""Frontend hook: the card a note about one tool call belongs on (base: none)."""
+		return None
+
 	async def _render(self, item) -> None:
 		await self._flush_output()   # a card's streamed output lands before the card itself or its end
 		d = item.toDict() if hasattr(item, "toDict") else dict(item)
@@ -1331,6 +1335,10 @@ class TUIApp(App):
 			src = d.get("_source") or ""
 			own = bool(src) and src == self._parent_source
 			renderable = _level_line(item, d, own)
+			card = self._card_for_note(d)
+			if card is not None:   # a note about one tool call (e.g. a query's paging) goes on its card
+				card.add_note(renderable)
+				return
 			# The parent (ai) task's OWN note/error must show in the conversation — checked
 			# FIRST, before any container/sink route. No card ever renders with the parent's
 			# source, so routing it to a sink (e.g. a query panel, which _sink_for_source
