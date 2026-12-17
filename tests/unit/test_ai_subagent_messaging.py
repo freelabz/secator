@@ -69,6 +69,18 @@ class TestMessageSubagent:
 		assert state['session'] == 'full-session-id' and state['id'] == 'sa-1a2b3c4d'
 		assert state['resume_prompt'] == '[Message from your parent agent]: now check /admin'
 
+	def test_resume_keeps_what_was_approved_at_spawn(self):
+		"""A resumed subagent keeps the rules the user approved when it was spawned; new asks go to its parent."""
+		from secator.ai.guardrails import Rule
+		ctx = ActionContext(targets=['t'], model='m', subagents={'sa-1a2b3c4d': ParentChannel(ended=True)})
+		ctx.subagent_session_ids = {'sa-1a2b3c4d': 'full-session-id'}
+		ctx.subagent_grants = {'sa-1a2b3c4d': [Rule('target', 'app.example.com')]}
+		submitted = []
+		ctx.jobs = mock.MagicMock()
+		ctx.jobs.submit = lambda call, c: (submitted.append(call), iter([]))[1]
+		_message(ctx, subagent_id='sa-1a2b3c4d', text='now check the new host')
+		assert submitted[0].state['granted'] == [Rule('target', 'app.example.com')]
+
 	def test_a_subagent_has_no_tool_to_message(self):
 		names = {s['function']['name'] for s in build_tool_schemas('scan', backend=Subagent(ParentChannel()))}
 		assert 'message_subagent' in names

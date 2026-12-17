@@ -1254,6 +1254,26 @@ class TestSubagentFanoutCap(unittest.TestCase):
 		self.assertIn('fan-out cap', results[0].message)
 		self.assertEqual(run_context['ai_subagent_count'], 1)
 
+	def test_per_turn_cap_holds_for_background_spawns(self):
+		"""Background spawns of one batch count against the per-turn cap when they start, before
+		their job runs: past the cap the spawn is refused, and each started one counts once."""
+		from types import SimpleNamespace as NS
+		from secator.ai.tools.jobs import Jobs
+		run_context = {}
+		ctx = ActionContext(targets=['t.com'], model='m', context=run_context, budget=Budget(), dangerous=True,
+		                    jobs=Jobs(), tools={'run_subagent'})
+		calls = [NS(id=f'c{i}', function=NS(name='run_subagent', arguments=json.dumps(self.ARGS)))
+		         for i in range(_MAX_SUBAGENTS_PER_TURN + 1)]
+		with _children(), _config(CONFIG.addons.ai, max_subagents=10, background_max_jobs=10):
+			_, items = _drain(execute(calls, ctx))
+			for job in ctx.jobs.jobs.values():
+				job.thread.join(10)
+		self.assertEqual(len(ctx.jobs.jobs), _MAX_SUBAGENTS_PER_TURN)
+		refused = [i for i in items if isinstance(i, Warning)]
+		self.assertEqual(len(refused), 1)
+		self.assertIn('fan-out cap', refused[0].message)
+		self.assertEqual(run_context['ai_subagent_count'], _MAX_SUBAGENTS_PER_TURN)
+
 	def test_per_run_total_cap_refuses_spawn(self):
 		"""Across turns, a run spawns at most `max_subagents` subagents; the next one is
 		refused with a message telling the model to stop delegating."""
