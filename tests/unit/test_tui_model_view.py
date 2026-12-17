@@ -360,3 +360,12 @@ def test_fallback_is_an_answer_of_its_own(monkeypatch, typed, answer):
 	with pytest.raises(StopIteration) as done:
 		next(Tui().ask(Prompt("stopped", "next?")))
 	assert done.value.value == answer
+
+
+def test_a_fenced_workspace_result_is_reflowed_inside_its_fence():
+	from secator.tui.model_view import _as_pretty_json
+	body = '<workspace_data>\n{"status":"success","count":1,"results":[{"_type":"port","port":22}]}\n</workspace_data>'
+	pretty = _as_pretty_json(body)
+	assert pretty.startswith("<workspace_data>\n{\n  \"status\": \"success\"")
+	assert pretty.endswith("}\n</workspace_data>")
+	assert _as_pretty_json("<workspace_data>\nnot json\n</workspace_data>") is None

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from rich.highlighter import JSONHighlighter
 from rich.text import Text
@@ -26,6 +27,8 @@ from secator.ai.encryption import _PLACEHOLDER_RE, find_placeholders
 from secator.ai.history import classify_user_message
 
 _JSON_HIGHLIGHTER = JSONHighlighter()
+# a workspace read is fenced as untrusted data: the JSON is inside, a note may follow
+_ENVELOPE_RE = re.compile(r"^\s*<workspace_data>\s*(.*?)\s*</workspace_data>(.*)$", re.DOTALL)
 
 # Style of a placeholder inside a model-view message (the encrypted value as sent).
 PLACEHOLDER_STYLE = "bold #c2a0ff"
@@ -54,7 +57,11 @@ def _as_pretty_json(text: str) -> "str | None":
 	"""``text`` reflowed with two-space indent if it is a JSON object or array, else ``None``.
 
 	Placeholders (``[TYPE:hash]``) live inside string values, so the text still parses and the
-	reflow keeps them verbatim."""
+	reflow keeps them verbatim. A result fenced in ``<workspace_data>`` is reflowed inside its fence."""
+	fenced = _ENVELOPE_RE.match(text or "")
+	if fenced:
+		inner = _as_pretty_json(fenced.group(1))
+		return None if inner is None else f"<workspace_data>\n{inner}\n</workspace_data>{fenced.group(2)}"
 	stripped = (text or "").strip()
 	if not stripped or stripped[0] not in "{[":
 		return None
