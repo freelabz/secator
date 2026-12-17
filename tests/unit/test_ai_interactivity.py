@@ -472,6 +472,17 @@ def test_tui_fallback_command_is_a_fallback_answer(tui, text):
 	assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("", fallback=True))
 
 
+def test_tui_iterations_reset_grants_a_fresh_batch(tui):
+	"""/iterations reset answers the end-of-turn prompt with a fresh batch of iterations and no message."""
+	from secator.ai.prompts import get_mode_config
+	frontend = Tui()
+	make_run(frontend)
+	tui.answers = [{"answer": "/iterations reset"}]
+	fresh = get_mode_config(frontend.run.mode).get("max_iterations") or 10
+	assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("", extend=fresh))
+	assert fresh > 1
+
+
 @pytest.mark.parametrize("picked, answer, rules, name_allowed", [
 	("allow", "allow", [], False),
 	("allow_all", "allow", [("shell", "nmap")], True),

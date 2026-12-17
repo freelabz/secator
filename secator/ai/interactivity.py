@@ -11,7 +11,7 @@ from rich.markup import escape
 
 from secator.ai.guardrails.approvals import prompt as permission_menu, rules_for
 from secator.ai.history import OUTPUT_TOKEN_RESERVATION, get_context_window, tokens_by_category
-from secator.ai.prompts import MODES, format_continue, normalize_mode
+from secator.ai.prompts import MODES, format_continue, get_mode_config, normalize_mode
 from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, read_events, release_turn, save, session_choices,
 	show_session_picker)
@@ -272,7 +272,12 @@ class Tui(Frontend):
 			return None
 		if prompt.kind == "permission":
 			return self._granted(prompt, Answer(text))
-		return Answer("", fallback=True) if text in ("/fallback", "/retry-fallback") else Answer(text)
+		if text in ("/fallback", "/retry-fallback"):
+			return Answer("", fallback=True)
+		if text == "/iterations reset":  # grant a fresh batch (the mode's cap) and continue with no message
+			fresh = get_mode_config(self.run.mode).get("max_iterations") or 10
+			return Answer("", extend=fresh)
+		return Answer(text)
 
 	def _drain_jobs(self):
 		"""Show what the background jobs produce while the user is asked, not only at the next turn."""

@@ -65,7 +65,9 @@ class TestIterationCapItem:
 	def test_spent_budget_says_so(self, tmp_path):
 		run = make_run(tmp_path, budget=Budget(3, used=3), announced=True)
 		items, state = step(started(run), State.PREPARE)
-		assert (state, notices(items)) == (State.SETTLE, [('Info', 'Reached max iterations (3/3)')])
+		assert state is State.SETTLE
+		[(kind, message)] = notices(items)
+		assert kind == 'Info' and message.startswith('Reached max iterations (3/3)')
 
 
 class TestCompletedTurnItem:
