@@ -1,14 +1,16 @@
 """Background jobs: calls admitted like any other, then run in a thread while the agent goes on."""
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from secator.ai.tools.base import BaseTool, ToolError, _function, _param, lookup, result_context
 from secator.config import CONFIG
-from secator.output_types import Ai, Error, OutputType
+from secator.output_types import Ai, Error, FINDING_TYPES, OutputType
 
 RUNNING, DONE, FAILED, CANCELLED, LOST = "running", "done", "failed", "cancelled", "lost"
 _JOIN_TIMEOUT = 10   # seconds a cancel gives its jobs to unwind
+_FINDING_CLASSES = {cls.get_name(): cls for cls in FINDING_TYPES if cls is not Ai}
 ENDED = (
 	"A background job ended while you waited. Read it with check_background_jobs and report what it found, "
 	"cancel the jobs you no longer need, then go on or stop.")
@@ -192,6 +194,23 @@ class Jobs:
 		return "\n\n".join(filter(None, (self.lost, block)))
 
 
+def findings_summary(job, findings, context):
+	"""What a job found, short: its counts by type and one line per finding (name, severity, where), not every
+	field: query_workspace reads them."""
+	from secator.ai.tools.findings import identity_fields
+	rows = []
+	for item in findings:
+		cls = _FINDING_CLASSES[item["_type"]]
+		keys = ("name", "severity", "matched_at", *identity_fields(cls))
+		rows.append({"_type": item["_type"], "_uuid": item.get("_uuid", ""), **{
+			key: item[key] for key in dict.fromkeys(keys) if key in cls.__dataclass_fields__ and item.get(key) not in (
+				None, "", [], {})}})
+	return {"_type": "job_findings", "job_id": job.id, "counts": dict(Counter(row["_type"] for row in rows)),
+	        "findings": rows, "hint": (
+		        'A summary: read every field with query_workspace(query={"_uuid": {"$in": ["<_uuid>", ...]}}). '
+		        "A row without _uuid is not stored yet."), "_context": context}
+
+
 def _registry(ctx):
 	if ctx.jobs is None:
 		raise ToolError("Background jobs are not available in this run.")
@@ -204,7 +223,8 @@ class CheckBackgroundJobs(BaseTool):
 	schema = _function("check_background_jobs", (
 		"Check your background jobs (calls made with background=true, and subagents). Returns each job's status and "
 		"what it produced SINCE YOUR LAST CHECK (partial results while it runs; a subagent's handback once it "
-		"ended). It never waits: the status of your jobs is shown at the start of each turn. "
+		"ended); its findings as a summary (counts, name, severity, _uuid) to read in full with query_workspace. "
+		"It never waits: the status of your jobs is shown at the start of each turn. "
 		"Example: check_background_jobs(job_ids=['bg-1'])."
 	), {"job_ids": _param("array", "Job ids to check (e.g. ['bg-1']). Omit to check every job.", items={
 		"type": "string"})}, [])
@@ -224,9 +244,15 @@ class CheckBackgroundJobs(BaseTool):
 		for job in (jobs.jobs[i] for i in ids if i in jobs.jobs):
 			items = jobs.read(job, ctx)
 			yield job.record(context)
+			findings = []
 			for item in items:
 				item = item.toDict() if isinstance(item, OutputType) else dict(item)
-				yield {**item, "_context": {**(item.get("_context") or {}), **context}}
+				if item.get("_type") in _FINDING_CLASSES:
+					findings.append(item)
+				else:
+					yield {**item, "_context": {**(item.get("_context") or {}), **context}}
+			if findings:
+				yield findings_summary(job, findings, context)
 
 
 class CancelBackgroundJob(BaseTool):

@@ -1089,6 +1089,19 @@ class TestTools:
 		go_on = json.loads(user['content'])
 		assert (user['role'], go_on['iteration'], go_on['max']) == ('user', 1, CEILING) and go_on['instruction']
 
+	def test_the_instruction_is_sent_once_while_the_history_holds_it(self, tmp_path, monkeypatch):
+		outcome = Outcome(results=[result()], ran=[Call('run_shell')])
+		agent, run, _ = self.agent(tmp_path, monkeypatch, outcome)
+		step(agent, State.TOOLS)
+		first = json.loads(run.history.messages[-1]['content'])
+		run.calls = [tool_call()]
+		step(agent, State.TOOLS)
+		assert 'instruction' in first and json.loads(run.history.messages[-1]['content']) == {'iteration': 1, 'max': CEILING}
+		run.history.messages = [m for m in run.history.messages if 'instruction' not in m.get('content', '')]
+		run.calls = [tool_call()]
+		step(agent, State.TOOLS)   # compacted or trimmed away: sent again
+		assert json.loads(run.history.messages[-1]['content'])['instruction'] == first['instruction']
+
 	def test_spent_budget_gets_no_message_to_go_on(self, tmp_path, monkeypatch):
 		outcome = Outcome(results=[result()], ran=[Call('run_shell')])
 		agent, run, _ = self.agent(tmp_path, monkeypatch, outcome, budget=Budget(1))

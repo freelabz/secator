@@ -525,6 +525,9 @@ class AiAddon(StrictModel):
 	# Not applied in chat mode or to subagents. 0 disables. Env: SECATOR_ADDONS_AI_TEXT_ONLY_NUDGES.
 	text_only_nudges: int = Field(default=1, ge=0)
 	encrypt_pii: bool = True  # default of the ai task's --sensitive option
+	# Experimental: query_workspace rows carry only their type, `_uuid`, table and identity fields; the model asks
+	# for every field with full=true. Saves context on wide listings. Env: SECATOR_ADDONS_AI_COMPACT_QUERY_ROWS.
+	compact_query_rows: bool = False
 	# Extra exec wrappers (e.g. `firejail`) whose wrapped command the AI shell guardrails
 	# unwrap and re-check, on top of the built-in ones (sudo, timeout, env, ...).
 	# Env: SECATOR_ADDONS_AI_EXEC_WRAPPERS.
