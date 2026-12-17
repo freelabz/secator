@@ -9,7 +9,8 @@ from urllib.parse import urlparse
 from secator.ai.guardrails import Rule
 from secator.ai.guardrails.targets import normalize_target
 from secator.ai.prompts import normalize_mode
-from secator.ai.tools.base import BaseTool, Denial, ToolError, USAGE_COUNTERS, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA
+from secator.ai.tools.base import (
+	BaseTool, Call, Denial, ToolError, USAGE_COUNTERS, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA)
 from secator.ai.tools.base import _function, _param, result_context
 from secator.ai.tools.runners import build_runner, follow, resolve_task, runner_card
 from secator.config import CONFIG
@@ -94,6 +95,33 @@ def _findings(ctx, uuids):
 		raise ToolError(f"No finding with _uuid {', '.join(missing)} in this workspace: re-check the uuids with "
 		                "query_workspace.")
 	return "\n".join(json.dumps(rows[u], separators=(",", ":"), default=str) for u in uuids)
+
+
+def _resume_session(ctx, subagent_id):
+	"""The session id to resume a subagent under, so a message to a finished one wakes it from where it left off.
+
+	The live map answers in the same process; after an AI pod restart dropped that map, the subagent's
+	conversation is still in the store under a session id whose first hex chars are the `sa-` id, so a prefix
+	search recovers it (where the store supports one — the platform's mongo/api driver does). Found ids are
+	cached on the run."""
+	session = ctx.subagent_session_ids.get(subagent_id)
+	if session:
+		return session
+	prefix = subagent_id[3:] if subagent_id.startswith("sa-") else subagent_id
+	if not re.fullmatch(r"[0-9a-f]{8,}", prefix):
+		return None
+	try:
+		docs = ctx.get_query_engine().search(
+			{"_type": "ai", "_context.session_id": {"$regex": f"^{prefix}"}}, limit=1) or []
+	except Exception:  # noqa: BLE001 - a backend without prefix search: same-process resume still works
+		return None
+	for doc in docs:
+		row = doc.toDict() if hasattr(doc, "toDict") else dict(doc)
+		found = (row.get("_context") or {}).get("session_id")
+		if found:
+			ctx.subagent_session_ids[subagent_id] = found
+			return found
+	return None
 
 
 def _take_slot(ctx):
@@ -275,16 +303,32 @@ class RunSubagent(BaseTool):
 		return denial
 
 	def run(self, call, ctx):
+		state = call.state or {}
+		if state.get("resume_prompt"):  # a message_subagent resume dispatched here as a background job
+			yield from self._launch(
+				call, ctx, session=state["session"], subagent_id=state["id"], prompt=state["resume_prompt"],
+				targets=ctx.targets, objective=state.get("resume_text", ""), granted=state.get("granted", []),
+				mode=state.get("mode") or ctx.mode or "chat", description=call.description)
+			return
+		objective = call.get("objective") or call.get("prompt") or ""
+		targets = call.get("targets", ctx.targets)
+		prompt = build_subagent_prompt(objective, targets, _evidence(ctx, targets), state.get("findings", ""))
+		yield from self._launch(
+			call, ctx, session=state["session"], subagent_id=state["id"], prompt=prompt,
+			targets=targets, objective=objective, granted=state["granted"],
+			mode=state["mode"], description=call.description)
+
+	def _launch(self, call, ctx, *, session, subagent_id, prompt, targets, objective, granted, mode, description):
+		"""Start (or resume, when ``session`` already has a stored conversation) a child ai run as a background
+		job and hand its result back. A resumed session loads its prior turns from the store, so ``prompt``
+		becomes the next turn — the same path a fresh spawn takes, with nothing in the store to load yet."""
 		from secator.ai.interactivity import ParentChannel
 		_take_slot(ctx)
 		held = True
 		try:
-			objective = call.get("objective") or call.get("prompt") or ""
-			targets = call.get("targets", ctx.targets)
 			child = resolve_task("ai", self.name)
 			child.opts = opts = {
-				"prompt": build_subagent_prompt(objective, targets, _evidence(ctx, targets), call.state.get("findings", "")),
-				"mode": call.state["mode"], "subagent": True, "interactive": False,
+				"prompt": prompt, "mode": mode, "subagent": True, "interactive": False,
 				"sync": True}  # in process: it holds a live channel to its parent, whose background job runs it
 			# The child runs on the parent's ACTIVE model and credentials, whatever it was told: while the parent
 			# is on its fallback the child starts there too. On the fallback it has nothing further to fall back
@@ -303,28 +347,29 @@ class RunSubagent(BaseTool):
 				yield Info(message=f"[DRY RUN] Would run task: ai on {targets}")
 				return
 			context = result_context(call, ctx)
-			parent_session, session = context.get("session_id"), call.state["session"]
+			parent_session = context.get("session_id")
 			opts["parent_channel"] = channel = ParentChannel()  # in process only: never stored
 			context.update(
 				parent_session_id=parent_session, session_id=session,
 				# The parent's live approvals (read by the child, never written) and this spawn's own.
 				ai_inherited_runtime_allow=ctx.permission_engine.live_runtime_allow(),
-				ai_subagent_granted_allow=list(call.state["granted"]))
+				ai_subagent_granted_allow=list(granted))
 			runner, context = build_runner(child, targets, call, ctx, context)
 			held = False  # the child exists: it keeps its slot
 		finally:
 			if held:
 				_release_slot(ctx)
 		ctx.subagent_sessions.add(session)
-		ctx.subagents[call.state["id"]] = channel
+		ctx.subagents[subagent_id] = channel
+		ctx.subagent_session_ids[subagent_id] = session  # so a message after it ends can resume this session
 		# The card and the handback belong to the parent's conversation.
 		card_context = {**{k: v for k, v in context.items() if k not in ("subagent", "parent_session_id")},
 		                "session_id": parent_session}
 		if ctx.context.get("parent_session_id"):
 			card_context["parent_session_id"] = ctx.context["parent_session_id"]
 		yield runner_card(child, targets, call, context["task_id"], card_context,
-		                  subagent=call.description, subagent_session_id=session, objective=objective,
-		                  subagent_id=call.state["id"])
+		                  subagent=description, subagent_session_id=session, objective=objective,
+		                  subagent_id=subagent_id)
 		try:
 			yield from self._handback(
 				follow(runner, ctx), session, {**card_context, "tool_call_id": call.id or None}, channel)
@@ -383,10 +428,11 @@ class MessageSubagent(BaseTool):
 	name = "message_subagent"
 	auto_allow = True   # a message never grants anything: the subagent's guardrails stay as they are
 	schema = _function("message_subagent", (
-		"Send a message to one of your RUNNING subagents (its `sa-` id is in <background_jobs>), e.g. to redirect "
-		"it, narrow its work or give it new context. It reads it at its next turn, as a message from you; its "
-		"answer comes in its handback. It never waits. "
-		"Example: message_subagent(subagent_id='sa-1a2b3c4d', text='Skip port 8080, focus on the /admin panel')."
+		"Send a message to one of your subagents (its `sa-` id is in <background_jobs>), e.g. to redirect it, narrow "
+		"its work or give it new context. A RUNNING subagent reads it at its next turn. A subagent that already "
+		"FINISHED is woken and resumed from where it left off, with your message as its next turn; its answer comes "
+		"back as a new background job you read with check_background_jobs. It never waits. "
+		"Example: message_subagent(subagent_id='sa-1a2b3c4d', text='Now also check the /admin panel')."
 	), {
 		"subagent_id": _param("string", "The subagent's id (e.g. 'sa-1a2b3c4d')."),
 		"text": _param("string", "The message."),
@@ -394,16 +440,27 @@ class MessageSubagent(BaseTool):
 
 	def run(self, call, ctx):
 		subagent_id, text = str(call.get("subagent_id") or "").strip(), str(call.get("text") or "").strip()
-		channel = ctx.subagents.get(subagent_id)
-		if channel is None:
-			raise ToolError(f"{subagent_id!r} is not one of your subagents: use an `sa-` id from <background_jobs>.")
 		if not text:
 			raise ToolError("Empty message: nothing was sent.")
-		with channel.lock:
-			if channel.ended:
-				raise ToolError(f"{subagent_id} finished: it reads no more messages. Its handback has its result.")
-			channel.inbox.append(text)
-		yield from ()   # the subagent records the message when it reads it
+		channel = ctx.subagents.get(subagent_id)
+		if channel is not None:
+			with channel.lock:
+				if not channel.ended:
+					channel.inbox.append(text)   # still running: it reads the message at its next turn
+					yield from ()
+					return
+		# It has finished, or this run restarted and lost the in-memory channel: wake it by resuming its saved
+		# session (loaded from the store, so it survives an AI pod restart) with the message as its next turn.
+		session = _resume_session(ctx, subagent_id)
+		if not session:
+			raise ToolError(f"{subagent_id!r} is not one of your subagents: use an `sa-` id from <background_jobs>.")
+		if ctx.jobs is None:
+			raise ToolError(f"{subagent_id} has finished and cannot be resumed here (no background jobs). "
+			                "Its handback has its result; spawn a new subagent for more work.")
+		resume = Call("run_subagent", {"description": f"resume {subagent_id}", "objective": text}, id=call.id)
+		resume.state = {"mode": ctx.mode or "chat", "session": session, "id": subagent_id, "granted": [],
+		                "resume_prompt": f"[Message from your parent agent]: {text}", "resume_text": text}
+		yield from ctx.jobs.submit(resume, ctx)   # runs RunSubagent.run (resume branch) as a background job
 
 	def empty_result(self, call):
 		return f"Delivered to {call.get('subagent_id')}: it reads it at its next turn."

@@ -48,7 +48,6 @@ class TestMessageSubagent:
 
 	@pytest.mark.parametrize('subagents, args, error', [
 		({}, {'subagent_id': 'sa-00000000', 'text': 'x'}, 'is not one of your subagents'),
-		({'sa-1': ParentChannel(ended=True)}, {'subagent_id': 'sa-1', 'text': 'x'}, 'finished: it reads no more'),
 		({'sa-1': ParentChannel()}, {'subagent_id': 'sa-1', 'text': '  '}, 'Empty message'),
 	])
 	def test_refused(self, subagents, args, error):
@@ -56,6 +55,19 @@ class TestMessageSubagent:
 		items, _ = _message(ctx, **args)
 		assert isinstance(items[0], Error) and error in items[0].message
 		assert all(not channel.inbox for channel in subagents.values())
+
+	def test_resumes_a_finished_subagent(self):
+		"""A message to a finished subagent wakes it: a run_subagent resume job on its saved session."""
+		ctx = ActionContext(targets=['t'], model='m', subagents={'sa-1a2b3c4d': ParentChannel(ended=True)})
+		ctx.subagent_session_ids = {'sa-1a2b3c4d': 'full-session-id'}
+		submitted = []
+		ctx.jobs = mock.MagicMock()
+		ctx.jobs.submit = lambda call, c: (submitted.append(call), iter([]))[1]
+		_message(ctx, subagent_id='sa-1a2b3c4d', text='now check /admin')
+		assert len(submitted) == 1 and submitted[0].name == 'run_subagent'
+		state = submitted[0].state
+		assert state['session'] == 'full-session-id' and state['id'] == 'sa-1a2b3c4d'
+		assert state['resume_prompt'] == '[Message from your parent agent]: now check /admin'
 
 	def test_a_subagent_has_no_tool_to_message(self):
 		names = {s['function']['name'] for s in build_tool_schemas('scan', backend=Subagent(ParentChannel()))}
@@ -89,13 +101,25 @@ class TestSpawnRegisters:
 		*_, handback = subagent.RunSubagent()._handback(iter([]), 's', {}, ParentChannel(inbox=['a'], read=1))
 		assert 'not read' not in handback.content
 
-	def test_the_handback_count_closes_the_channel(self):
+	def test_resume_resolves_the_session_from_the_store_after_a_restart(self):
+		"""With the in-memory map gone (e.g. an AI pod restart), the saved session is found in the store by the
+		sa- id's hex prefix, so a message still resumes the subagent."""
+		ctx = ActionContext(targets=['t'], model='m', subagents={})   # no live channel: restarted
+		engine = mock.MagicMock()
+		engine.search.return_value = [{'_context': {'session_id': '1a2b3c4d-full-uuid'}}]
+		ctx.get_query_engine = lambda: engine
+		submitted = []
+		ctx.jobs = mock.MagicMock()
+		ctx.jobs.submit = lambda call, c: (submitted.append(call), iter([]))[1]
+		_message(ctx, subagent_id='sa-1a2b3c4d', text='continue')
+		assert engine.search.call_args[0][0]['_context.session_id'] == {'$regex': '^1a2b3c4d'}
+		assert len(submitted) == 1 and submitted[0].state['session'] == '1a2b3c4d-full-uuid'
+
+	def test_the_handback_closes_the_channel(self):
 		channel = ParentChannel()
-		ctx = ActionContext(targets=['t'], model='m', subagents={'sa-1': channel})
 		handback = subagent.RunSubagent()._handback(iter([]), 's', {}, channel)
-		next(handback)   # counted: a later message is refused, not delivered unread and uncounted
-		items, _ = _message(ctx, subagent_id='sa-1', text='late')
-		assert isinstance(items[0], Error) and 'finished' in items[0].message and channel.inbox == []
+		next(handback)   # the handback marks the channel ended: a later message resumes, not delivers unread
+		assert channel.ended is True
 
 
 class TestSubagentReads:
