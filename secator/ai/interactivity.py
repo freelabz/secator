@@ -64,6 +64,7 @@ class Answer:
 	compact: bool = False  # not an answer: compact the history and ask again
 	fallback: bool = False  # not an answer: re-run the last turn on the fallback model (the whole turn stays on it)
 	woken: bool = False    # not an answer: background jobs ended, the model reports them (the prompt is withdrawn)
+	reset: int = 0         # not an answer: start a fresh batch of this many iterations and go on
 
 
 def pause(seconds, aborted):
@@ -219,7 +220,7 @@ class Frontend:
 		if name == "/fallback":
 			return Answer("", fallback=True)
 		if name == "/iterations" and arg.lower() == "reset":  # a fresh batch (the mode's cap), continue with no message
-			return Answer("", extend=get_mode_config(self.run.mode).get("max_iterations") or 10)
+			return Answer("", reset=get_mode_config(self.run.mode).get("max_iterations") or 10)
 		if name == "/export":
 			try:
 				self.say(Info(message=f"Conversation saved to {commands.export(self.run, arg.lower() or 'md')}"))

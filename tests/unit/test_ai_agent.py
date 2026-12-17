@@ -1329,6 +1329,13 @@ class TestWait:
 		monkeypatch.setattr(frontend, 'ask', ask)
 		assert step(agent, State.WAIT) == ([pending], State.DONE)
 
+	def test_iterations_reset_starts_a_fresh_batch_and_goes_on(self, tmp_path):
+		agent, run, _ = self.agent(tmp_path, Answer('', reset=50), budget=Budget(50, used=50))
+		items, state = step(agent, State.WAIT)
+		assert (state, run.budget.used, run.budget.limit) == (State.PREPARE, 0, 50)
+		assert [i.message for i in items] == ['Iterations reset: 0/50.']
+		assert run.history.messages[-1]["role"] == "user"   # the model is asked to go on
+
 	def test_answer_is_the_next_turn_and_buys_iterations(self, tmp_path):
 		agent, run, _ = self.agent(tmp_path, Answer('look at port 80', extend=5), budget=Budget(3, used=3))
 		run.budget.counts['nudge'] = 1

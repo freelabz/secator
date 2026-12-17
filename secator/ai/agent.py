@@ -728,6 +728,8 @@ class Agent:
 			return State.WAIT
 		if answer.fallback:
 			return (yield from self._fallback())
+		if answer.reset:
+			return (yield from self._reset_iterations(answer.reset))
 		ctx.stop, ctx.question = None, ""  # asked: whatever ends the next turn is a new question
 		text = ctx.encryptor.decrypt(answer.text).strip().casefold()
 		if answer.text == DISMISS_ANSWER or not text:  # nothing was said: it is never a message
@@ -760,6 +762,19 @@ class Agent:
 		if (ctx.mode, ctx.mode_is_auto) != previous:
 			self.frontend.say(Info(message=f"Switched to {ctx.mode} mode"))
 			yield Ai(content=ctx.mode, ai_type="mode_changed")
+		return State.PREPARE
+
+	def _reset_iterations(self, limit):
+		"""``/iterations reset``: the run goes on with a fresh batch of iterations, counted from zero."""
+		ctx = self.ctx
+		if not ctx.budget.grant("extension"):
+			yield Warning(message=f"Stopping: this run was extended {LIMITS['extension']} times. Start it again to go on.")
+			return State.DONE
+		ctx.stop, ctx.question = None, ""
+		ctx.budget.used, ctx.budget.limit = 0, limit
+		ctx.budget.clear("nudge")
+		yield Info(message=f"Iterations reset: 0/{limit}.")
+		ctx.history.add_user(ctx.encryptor.encrypt(NUDGE))  # the turn ended on the model's reply: it goes on from there
 		return State.PREPARE
 
 	def _fallback(self):

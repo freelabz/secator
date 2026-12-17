@@ -488,7 +488,7 @@ def test_tui_iterations_reset_grants_a_fresh_batch(tui):
 	make_run(frontend)
 	tui.answers = [{"answer": "/iterations reset"}]
 	fresh = get_mode_config(frontend.run.mode).get("max_iterations") or 10
-	assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("", extend=fresh))
+	assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("", reset=fresh))
 	assert fresh > 1
 
 
