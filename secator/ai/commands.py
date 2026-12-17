@@ -15,6 +15,7 @@ COMMANDS = {
 	"/fallback": "Re-run the last turn on the fallback model",
 	"/export": "Save the conversation as Markdown, or HTML with '/export html' (secrets masked)",
 	"/name": "Rename this session: /name <new name>",
+	"/iterations": "Start a fresh batch of iterations: /iterations reset",
 	"/help": "List the commands",
 }
 ALIASES = {"/retry-fallback": "/fallback"}

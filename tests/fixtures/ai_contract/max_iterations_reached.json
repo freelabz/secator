@@ -552,7 +552,7 @@
    {
     "_type": "info",
     "context": "",
-    "message": "Reached max iterations (6/6)",
+    "message": "Reached max iterations (6/6). Send a message to continue (it grants more), or type /iterations reset for a fresh batch.",
     "stored": "no"
    }
   ],

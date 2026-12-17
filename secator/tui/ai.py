@@ -116,6 +116,11 @@ class AITUI(TUIApp):
 		"/retry-fallback": SlashCommand(
 			"", "re-run the last turn on the fallback model (alias of /fallback)",
 			"Deprecated alias of /fallback.", hidden=True),
+		"/iterations": SlashCommand(
+			"reset", "grant a fresh batch of iterations and continue",
+			"At the end-of-turn prompt after the run reached its iteration cap, `/iterations reset` grants a "
+			"fresh batch (the mode's cap) and continues with no message. Sending any message continues too; this "
+			"is the no-message way to let the run keep going."),
 	}
 	CSS = TUIApp.CSS + """
 	#model-view, #usage-view { display: none; }
@@ -304,6 +309,21 @@ class AITUI(TUIApp):
 	async def _slash_retry_fallback(self, text: str) -> None:
 		"""Deprecated alias of `/fallback`."""
 		await self._slash_fallback(text)
+
+	async def _slash_iterations(self, text: str) -> None:
+		"""`/iterations reset`: at the end-of-turn prompt, grant a fresh batch of iterations and continue."""
+		if text.strip().lower() != "reset":
+			await self._append_note(Text("Usage: /iterations reset", style="#6b7187"))
+			return
+		pend = self._pending_ask
+		if pend is None or pend[3] != "stopped":
+			await self._append_note(Text(
+				"Nothing to reset: /iterations reset continues the run once it has reached its iteration cap.",
+				style="#6b7187"))
+			return
+		if self._active_choice is not None:
+			self._restore_input()
+		self._resolve_pending("/iterations reset")
 
 	async def _set_model_view(self, on: bool) -> None:
 		view = self._model_view()

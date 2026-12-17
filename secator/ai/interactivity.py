@@ -13,7 +13,7 @@ from rich.markup import escape
 from secator.ai import commands
 from secator.ai.guardrails.approvals import choices as approval_choices, prompt as permission_menu, rules_for
 from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, get_context_window, tokens_by_category
-from secator.ai.prompts import MODES, format_continue, normalize_mode
+from secator.ai.prompts import MODES, format_continue, get_mode_config, normalize_mode
 from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, read_events, release_turn, save, session_choices,
 	show_session_picker, shown_history)
@@ -218,6 +218,8 @@ class Frontend:
 			return Answer("", compact=True)
 		if name == "/fallback":
 			return Answer("", fallback=True)
+		if name == "/iterations" and arg.lower() == "reset":  # a fresh batch (the mode's cap), continue with no message
+			return Answer("", extend=get_mode_config(self.run.mode).get("max_iterations") or 10)
 		if name == "/export":
 			try:
 				self.say(Info(message=f"Conversation saved to {commands.export(self.run, arg.lower() or 'md')}"))
