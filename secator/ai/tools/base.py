@@ -106,6 +106,7 @@ class BaseTool:
 	external: bool = False      # registered from outside core
 	untrusted: bool = False     # fence the model-facing result as data
 	keep_uuid: bool = False     # keep `_uuid` in the model-facing result
+	keep_context: bool = False  # keep the `_context` keys the model can reason on (run ids, drivers, site)
 	runner_type: Optional[str] = None  # the call runs a child runner of this type
 	stored: bool = False        # its results are workspace findings the model can read again by runner id
 	ends_turn: bool = False     # `stop`: its doc is the end of the turn, no tool result follows

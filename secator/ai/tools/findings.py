@@ -269,6 +269,7 @@ class QueryWorkspace(BaseTool):
 	auto_allow = True
 	untrusted = True
 	keep_uuid = True
+	keep_context = True
 	truncation_hint = ('\nToo many results — re-run query_workspace with a NARROWER query (add/tighten a field '
 	                   'filter or scope to a single runner via `_context.<type>_id`).')
 	schema = _function("query_workspace", (

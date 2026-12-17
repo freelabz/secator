@@ -15,6 +15,7 @@ from secator.ai.history import MAX_ACTION_TOKENS, cap_message, truncate_to_token
 from secator.ai.interactivity import Aborted, UserInputTimeout
 from secator.ai.llm import UNNAMED_TOOL
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
+from secator.ai.runner_history import model_context
 from secator.ai.tools.base import Call, Denial, ToolError, clip, lookup, result_context
 from secator.ai.tools.permissions import UNANSWERED_ASK, Interjected, authorize
 from secator.ai.tools.shell import _scrub_secrets
@@ -471,6 +472,13 @@ def _results(calls, out, ctx):
 			_context=dict(ctx.context))
 
 
+def _model_view(item, dropped, keep_context):
+	"""An item without its internal fields; with the `_context` keys the model can reason on when asked."""
+	view = {k: v for k, v in item.items() if k not in dropped}
+	context = model_context(item.get("_context")) if keep_context else {}
+	return {**view, "_context": context} if context else view
+
+
 def _shape(call, ctx):
 	"""Model-facing text of a call's result, its items as dicts, and the id of the runner behind them."""
 	tool = lookup(call.name)
@@ -478,7 +486,7 @@ def _shape(call, ctx):
 	if not items:
 		return tool.empty_result(call), [], ""
 	dropped = tuple(f for f in INTERNAL_FIELDS if not (tool.keep_uuid and f == "_uuid"))
-	shown = [ctx.encryptor.encrypt_finding(strip_ansi_deep({k: v for k, v in item.items() if k not in dropped}))
+	shown = [ctx.encryptor.encrypt_finding(strip_ansi_deep(_model_view(item, dropped, tool.keep_context)))
 	         for item in items]
 	id_key = f"{tool.runner_type}_id"
 	runner_id = next((item["_context"][id_key] for item in items if item.get("_context", {}).get(id_key)), "") \

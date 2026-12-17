@@ -51,6 +51,17 @@ class TestRunnerHistory(unittest.TestCase):
 		runner = {'_type': 'tasks', '_id_str': 'tasks/x', '_context': {'task_id': 't-9'}}
 		self.assertEqual(summarize_runner(runner)['run_id'], 't-9')
 
+	def test_summary_shows_parent_runs_and_drivers(self):
+		runner = {'_type': 'tasks', '_id': 'tasks/1', 'context': {
+			'task_id': 't-1', 'workflow_id': 'w-1', 'scan_id': 's-1', 'drivers': ['api'],
+			'celery_id': 'c-1', 'workspace_id': 'ws1', 'ai_context_includes': ['x']}}
+		out = summarize_runner(runner)
+		self.assertEqual(out['run_id'], 't-1')
+		self.assertEqual(out['context'], {'workflow_id': 'w-1', 'scan_id': 's-1', 'drivers': ['api']})
+
+	def test_summary_without_useful_context_has_none(self):
+		self.assertNotIn('context', summarize_runner({'_type': 'tasks', 'context': {'task_id': 't-1', 'celery_id': 'c'}}))
+
 	def test_invalid_since_rejected(self):
 		with self.assertRaises(ValueError):
 			filter_runners([], since='1 month')
