@@ -153,7 +153,7 @@ class TestHandleQuery(unittest.TestCase):
 		last, last_notes = page(24)
 		self.assertEqual((len(first), len(second), len(last)), (12, 12, 6))
 		self.assertFalse(set(first) & set(second) or set(second) & set(last))
-		self.assertIn('Showing results 0-12 of 30. Re-query with offset=12', notes[0])
+		self.assertIn('Showing groups 0-12 of 30. Re-query with offset=12', notes[0])
 		self.assertFalse(last_notes)
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')

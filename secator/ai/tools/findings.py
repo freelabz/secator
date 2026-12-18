@@ -3,6 +3,7 @@ import copy
 import json
 from dataclasses import MISSING, fields
 from datetime import datetime, timezone
+from typing import List, NamedTuple
 
 from secator.ai.prompts import AI_MAX_RESULTS
 from secator.ai.tools.base import (
@@ -22,6 +23,8 @@ _CONFIDENCE_NB = {"high": 1, "medium": 2, "low": 3}
 # Operators that evaluate code or arbitrary expressions on every document.
 _FORBIDDEN_QUERY_OPERATORS = frozenset({"$where", "$expr", "$function", "$accumulator"})
 _MAX_QUERY_REGEX = 2048
+# Findings a grouped query reads at most, to build its groups.
+_GROUP_SCAN_LIMIT = 5000
 _FINDING_CLASSES = {cls.get_name(): cls for cls in FINDING_TYPES}
 # `ai` is the conversation's own record: editing it would rewrite the transcript.
 _FINDING_TYPE_NAMES = frozenset(_FINDING_CLASSES) - {"ai"}
@@ -259,8 +262,76 @@ def _union_live_results(persisted, live, query, limit):
 	return persisted[:limit] if limit else persisted
 
 
-# Findings a grouped query reads at most, to build its groups.
-_GROUP_SCAN_LIMIT = 5000
+class _Page(NamedTuple):
+	"""The rows of a query_workspace page, and the notes the model gets with them."""
+	rows: List
+	notes: List[str]
+
+
+def _without_duplicates(results, include_duplicates):
+	"""The results without the flagged duplicates; findings without the flag are kept."""
+	if include_duplicates:
+		return results
+	return [r for r in results
+	        if not ((r.get("_context") if isinstance(r, dict) else r._context) or {}).get("workspace_duplicate")]
+
+
+def _cut(rows, offset, limit):
+	return rows[offset:offset + limit] if limit > 0 else rows[offset:]
+
+
+def _full(page, limit):
+	"""Whether a page holds ``limit`` rows: there may be more."""
+	return limit > 0 and page == limit
+
+
+def _next_page_notes(offset, limit, total, unit="results"):
+	"""Where the next page starts, when more than this full page follow."""
+	if total <= offset + limit:
+		return []
+	return [f"Showing {unit} {offset}-{offset + limit} of {total}. "
+	        f"Re-query with offset={offset + limit} for the next page."]
+
+
+def _flat_page(engine, query, offset, limit, live, include_duplicates):
+	"""A page of findings. ``live`` (local driver, else None): this run's unstored findings, merged before the cut.
+
+	A full page, counted before duplicates are hidden, means there may be more.
+	"""
+	if live is None:
+		results = engine.search(query, limit=limit, offset=offset)
+		page, unstored = len(results), 0
+	else:
+		stored = engine.search(query, limit=offset + limit if limit > 0 else 0, offset=0)
+		merged = _union_live_results(stored, live, query, 0)
+		unstored = len(merged) - len(stored)
+		results = _cut(merged, offset, limit)
+		page = len(results)
+	notes = _next_page_notes(offset, limit, engine.count(query) + unstored) if _full(page, limit) else []
+	return _Page(_without_duplicates(results, include_duplicates), notes)
+
+
+def _grouped_page(engine, query, offset, limit, live, include_duplicates, group_cls):
+	"""A page of groups: every finding of the query is read (up to ``_GROUP_SCAN_LIMIT``) to build them."""
+	from secator.query.utils import group_findings
+	results = engine.search(query, limit=_GROUP_SCAN_LIMIT + 1)
+	capped = len(results) > _GROUP_SCAN_LIMIT
+	results = results[:_GROUP_SCAN_LIMIT]
+	if live is not None:
+		results = _union_live_results(results, live, query, 0)
+	results = _without_duplicates(results, include_duplicates)
+	if group_cls._group_by:
+		rows = group_findings(results, list(group_cls._group_by), group_cls._group_aggregate, with_members=True)
+	else:
+		rows = [_single_row(result) for result in results]
+	page = _cut(rows, offset, limit)
+	notes = []
+	if capped:
+		notes.append(f"Only the first {_GROUP_SCAN_LIMIT} findings were grouped: more match, so groups, counts and "
+		             "totals are incomplete. Narrow the query (a field filter, or one runner via `_context.<type>_id`).")
+	if _full(len(page), limit):
+		notes += _next_page_notes(offset, limit, len(rows), unit="groups")
+	return _Page(page, notes)
 
 
 def _integer(value, default):
@@ -313,7 +384,6 @@ class QueryWorkspace(BaseTool):
 		                  separators=(',', ':'))
 
 	def run(self, call, ctx):
-		from secator.query.utils import group_findings
 		query = call.get("query", {})
 		if isinstance(query, str):  # what the boundary could not parse: a model at times appends a brace or prose
 			try:
@@ -342,43 +412,22 @@ class QueryWorkspace(BaseTool):
 			raise ToolError(f"group=True is not supported for {group_cls.get_name()} (no group key).")
 		description = str(call.description).strip()
 		described = {"description": description} if description else {}
+		# The local driver writes at the end of the run: this run's findings are merged in.
+		live = (ctx.results or []) if is_local else None
+		include_duplicates = bool(call.get("include_duplicates"))
 		try:
 			shown = json.dumps(query, separators=(',', ':'))
-			# A page of groups needs every member of each group, and this run's unstored findings join the stored
-			# ones before a page is cut: both read from the first result and cut the page here.
-			window = group or is_local
 			if group:
-				results = engine.search(query, limit=_GROUP_SCAN_LIMIT)
+				page = _grouped_page(engine, query, offset, limit, live, include_duplicates, group_cls)
 			else:
-				results = engine.search(query, limit=offset + limit if window and limit else limit,
-				                        offset=0 if window else offset)
-			if is_local:  # this driver writes at the end of the run
-				results = _union_live_results(results, ctx.results or [], query, 0 if group else offset + limit)
-			scanned = len(results)
-			if not call.get("include_duplicates"):  # flagged duplicates only; findings without the flag are kept
-				results = [r for r in results
-				           if not ((r.get("_context") if isinstance(r, dict) else r._context) or {}).get("workspace_duplicate")]
-			if group and group_cls._group_by:
-				results = group_findings(results, list(group_cls._group_by), group_cls._group_aggregate, with_members=True)
-			elif group:
-				results = [_single_row(result) for result in results]
-			rows = len(results)
-			if window:
-				results = results[offset:offset + limit] if limit > 0 else results[offset:]
-			# a full page, before duplicates were hidden, means there may be more
-			page = len(results) if group else max(min(scanned - offset, limit), 0) if window else scanned
+				page = _flat_page(engine, query, offset, limit, live, include_duplicates)
 			yield Ai(content=shown, ai_type="query", extra_data={
-				"results": len(results), "limit": limit, "offset": offset, **({"group": True} if group else {}), **described})
-			if limit > 0 and page == limit:
-				total = rows if group else engine.count(query)
-				if total > offset + page:
-					note = (f"Showing results {offset}-{offset + page} of {total}. "
-					        f"Re-query with offset={offset + limit} for the next page.")
-					if group:
-						note += " (offset and limit count groups.)"
-					yield Info(message=note, _context=result_context(call, ctx))
+				"results": len(page.rows), "limit": limit, "offset": offset, **({"group": True} if group else {}),
+				**described})
+			for note in page.notes:
+				yield Info(message=note, _context=result_context(call, ctx))
 			context = {**result_context(call, ctx), "ai_query_result": True}
-			for result in results:
+			for result in page.rows:
 				# a copy: on the local driver the row is the run's own finding, which must stay unmarked
 				result = result.toDict() if isinstance(result, OutputType) else dict(result)
 				result["_context"] = {**(result.get("_context") or {}), **context}

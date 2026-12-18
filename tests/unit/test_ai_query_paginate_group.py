@@ -1,4 +1,5 @@
 import unittest
+import unittest.mock
 
 from secator.ai.actions import ActionContext
 from secator.ai.tools.base import Call
@@ -12,6 +13,10 @@ def _handle_query(args, ctx):
 
 class _FakeBackend:
 	name = 'mongodb'
+
+
+class _LocalBackend:
+	name = 'json'
 
 
 class _FakeEngine:
@@ -49,12 +54,20 @@ def _vuln(uuid, name, matched_at):
 	}
 
 
-def _ctx(engine):
+def _ctx(engine, results=None):
 	return ActionContext(
 		targets=[], model='m',
 		context={'workspace_id': 'ws1'},
-		_query_engine=engine,
+		_query_engine=engine, results=results or [],
 	)
+
+
+def _rows(out):
+	return [o for o in out if isinstance(o, dict) and o.get('_type') == 'vulnerability']
+
+
+def _notes(out):
+	return [o.message for o in out if isinstance(o, Info)]
 
 
 class TestPagination(unittest.TestCase):
@@ -94,6 +107,34 @@ class TestPagination(unittest.TestCase):
 		self.assertEqual([o for o in out if isinstance(o, Info)], [])
 
 
+	def test_offset_past_the_end_returns_nothing_and_no_note(self):
+		engine = _FakeEngine([_vuln(str(i), f'v{i}', f'h{i}') for i in range(3)])
+		out = list(_handle_query({'query': {'_type': 'vulnerability'}, 'limit': 2, 'offset': 10}, _ctx(engine)))
+		self.assertEqual((_rows(out), _notes(out)), ([], []))
+
+	def test_limit_zero_returns_every_finding_and_no_note(self):
+		engine = _FakeEngine([_vuln(str(i), f'v{i}', f'h{i}') for i in range(5)])
+		out = list(_handle_query({'query': {'_type': 'vulnerability'}, 'limit': 0, 'offset': 1}, _ctx(engine)))
+		self.assertEqual([r['_uuid'] for r in _rows(out)], ['1', '2', '3', '4'])
+		self.assertEqual((_notes(out), engine.count_calls), ([], 0))
+
+	def test_local_driver_pages_stored_and_unstored_findings_together(self):
+		"""This run's unstored findings join the stored ones before the cut, and count in the total."""
+		engine = _FakeEngine([_vuln(str(i), f'v{i}', f'h{i}') for i in range(3)])
+		engine.backend = _LocalBackend()
+		live = [_vuln(f'live{i}', f'l{i}', f'x{i}') for i in range(3)]
+		out = list(_handle_query({'query': {'_type': 'vulnerability'}, 'limit': 2, 'offset': 2}, _ctx(engine, live)))
+		self.assertEqual([r['_uuid'] for r in _rows(out)], ['2', 'live0'])
+		self.assertEqual(_notes(out), ['Showing results 2-4 of 6. Re-query with offset=4 for the next page.'])
+
+	def test_local_driver_limit_zero_with_an_offset(self):
+		engine = _FakeEngine([_vuln(str(i), f'v{i}', f'h{i}') for i in range(3)])
+		engine.backend = _LocalBackend()
+		out = list(_handle_query({'query': {'_type': 'vulnerability'}, 'limit': 0, 'offset': 2},
+		                         _ctx(engine, [_vuln('live', 'l', 'x')])))
+		self.assertEqual([r['_uuid'] for r in _rows(out)], ['2', 'live'])
+
+
 class TestGrouping(unittest.TestCase):
 	def test_group_returns_reps_with_count_and_uuid(self):
 		findings = [
@@ -113,6 +154,39 @@ class TestGrouping(unittest.TestCase):
 		# aggregated matched_at carries both targets of the CVE-1 group
 		self.assertIn('host-a', by_name['CVE-1']['matched_at'])
 		self.assertIn('host-b', by_name['CVE-1']['matched_at'])
+
+	def test_group_pages_count_groups(self):
+		engine = _FakeEngine([_vuln(f'{i}{j}', f'CVE-{i}', f'h{j}') for i in range(5) for j in range(2)])
+		out = list(_handle_query({'query': {'_type': 'vulnerability'}, 'group': True, 'limit': 2, 'offset': 2},
+		                         _ctx(engine)))
+		self.assertEqual([r['name'] for r in _rows(out)], ['CVE-2', 'CVE-3'])
+		self.assertEqual(_notes(out), ['Showing groups 2-4 of 5. Re-query with offset=4 for the next page.'])
+		out = list(_handle_query({'query': {'_type': 'vulnerability'}, 'group': True, 'offset': 9}, _ctx(engine)))
+		self.assertEqual((_rows(out), _notes(out)), ([], []))
+
+	def test_group_at_the_scan_limit_is_complete(self):
+		from secator.ai.tools import findings
+		engine = _FakeEngine([_vuln(str(i), f'CVE-{i}', 'h') for i in range(3)])
+		with unittest.mock.patch.object(findings, '_GROUP_SCAN_LIMIT', 3):
+			out = list(_handle_query({'query': {'_type': 'vulnerability'}, 'group': True}, _ctx(engine)))
+		self.assertEqual((len(_rows(out)), _notes(out)), (3, []))
+
+	def test_group_past_the_scan_limit_says_it_is_incomplete(self):
+		from secator.ai.tools import findings
+		engine = _FakeEngine([_vuln(str(i), f'CVE-{i}', 'h') for i in range(4)])
+		with unittest.mock.patch.object(findings, '_GROUP_SCAN_LIMIT', 3):
+			out = list(_handle_query({'query': {'_type': 'vulnerability'}, 'group': True, 'limit': 2}, _ctx(engine)))
+		self.assertEqual(len(_rows(out)), 2)
+		[capped, page] = _notes(out)
+		self.assertIn('Only the first 3 findings were grouped', capped)
+		self.assertEqual(page, 'Showing groups 0-2 of 3. Re-query with offset=2 for the next page.')
+
+	def test_group_joins_unstored_findings_of_the_local_run(self):
+		engine = _FakeEngine([_vuln('a1', 'CVE-1', 'host-a')])
+		engine.backend = _LocalBackend()
+		live = [_vuln('a2', 'CVE-1', 'host-b'), _vuln('b1', 'CVE-2', 'host-c')]
+		out = list(_handle_query({'query': {'_type': 'vulnerability'}, 'group': True}, _ctx(engine, live)))
+		self.assertEqual({r['name']: r['_group_count'] for r in _rows(out)}, {'CVE-1': 2, 'CVE-2': 1})
 
 	def test_group_without_single_type_errors(self):
 		engine = _FakeEngine([])
