@@ -16,6 +16,7 @@ import json
 import threading
 import time
 from collections import Counter
+from dataclasses import dataclass
 
 from rich.cells import cell_len
 from rich.markup import escape
@@ -39,6 +40,10 @@ from secator.tui.widgets import (
 	shown_text, slash_command_help, slash_help, unfold_around)
 from secator.utils import format_elapsed
 
+FINDINGS_CAP = 5000   # rows of the findings panel
+FINDINGS_LATE = 60    # seconds back each refresh reads again, for a finding stored after a newer one
+FINDINGS_REDRAW = 0.3   # seconds a burst of findings has to arrive before the list is redrawn
+
 
 def _level_line(item, d, own):
 	"""An info/warning/error as one compact line; an error's traceback folds under it (click / Enter)."""
@@ -56,9 +61,17 @@ def turn_rule(seconds, cost) -> Text:
 	return Text(" · ".join(parts))
 
 
-FINDINGS_CAP = 5000   # rows of the findings panel
-FINDINGS_LATE = 60    # seconds back each refresh reads again, for a finding stored after a newer one
-FINDINGS_REDRAW = 0.3   # seconds a burst of findings has to arrive before the list is redrawn
+@dataclass
+class FindingRow:
+	"""A row of the findings panel, updated in place when its finding changes."""
+	rank: int        # of its severity: worst first
+	arrival: int     # rows of one severity keep the order they came in
+	text: Text
+	severity: str
+
+	@property
+	def sort_key(self):
+		return self.rank, self.arrival
 
 
 def take_mouse_down(app, widget) -> bool:
@@ -351,7 +364,7 @@ class TUIApp(App):
 		self._findings_src = None   # (workspace_id, context, session_id) for lazy querying
 		self._findings_loading = False
 		self._findings_seen: dict = {}     # finding _uuid -> its row, to update it when the finding changes
-		self._findings_rows: list = []     # [severity rank, arrival, text, severity] of the findings panel, sorted
+		self._findings_rows: list = []     # FindingRow of the findings panel, sorted
 		self._findings_severities = Counter()   # findings in the panel by severity
 		self._findings_since = None        # newest _timestamp read from the store; None before the first load
 		self._findings_total = 0           # findings the store counted at the first load
@@ -978,15 +991,15 @@ class TUIApp(App):
 			severity = str(d.get("severity") or "").lower()
 			row = self._findings_seen.get(uid) if uid else None
 			if row is not None:   # shown already: the finding may have changed (its severity, its details)
-				if (row[3], str(row[2])) != (severity, str(text)):
-					self._findings_severities[row[3]] -= 1
+				if (row.severity, str(row.text)) != (severity, str(text)):
+					self._findings_severities[row.severity] -= 1
 					self._findings_severities[severity] += 1
-					row[0], row[2], row[3] = severity_rank(severity), text, severity
+					row.rank, row.text, row.severity = severity_rank(severity), text, severity
 					changed = True
 				continue
 			if len(self._findings_rows) >= FINDINGS_CAP:
 				continue
-			row = [severity_rank(severity), len(self._findings_rows), text, severity]
+			row = FindingRow(severity_rank(severity), len(self._findings_rows), text, severity)
 			if uid:
 				self._findings_seen[uid] = row
 			self._findings_severities[severity] += 1
@@ -1003,7 +1016,7 @@ class TUIApp(App):
 
 	def _redraw_findings(self) -> None:
 		self._findings_redraw = False
-		self._findings_rows.sort(key=lambda row: row[:2])
+		self._findings_rows.sort(key=lambda row: row.sort_key)
 		try:
 			found = self.query_one("#findings-list", OptionList)
 		except Exception:  # noqa: BLE001 - the app is shutting down
@@ -1012,7 +1025,7 @@ class TUIApp(App):
 			self._findings_dirty = False
 			highlighted = found.highlighted
 			found.clear_options()
-			found.add_options([Option(row[2]) for row in self._findings_rows])
+			found.add_options([Option(row.text) for row in self._findings_rows])
 			found.highlighted = highlighted
 		count = len(self._findings_rows)
 		note = f"showing first {count}" if count >= FINDINGS_CAP else ""
