@@ -15,7 +15,7 @@ import pytest
 
 from tests.integration.ai.conftest import install_workflow
 from tests.integration.ai.contract import (
-	COMPLETION_TOKENS, PROMPT_TOKENS, TOKENS, Golden, RemoteActor, answer, snapshot, steer, stored)
+	COMPLETION_TOKENS, PROMPT_TOKENS, TOKENS, Golden, RemoteActor, answer, mode_tools, snapshot, steer, stored)
 from tests.integration.ai.contract_tools import FakeWeb, LabProbe, stored_ai, tool_rows, unregister_ai_tool
 from tests.integration.ai import scripted
 from tests.integration.ai.scripted import Turn, call, raw_call, say, tools
@@ -60,6 +60,35 @@ def scenario(request, run_ai, model, lab):
 
 	with mock.patch.object(scripted, '_scenario_tag', tag_or_scenario):
 		yield Scenario(name, run_ai, model, lab)
+
+
+_ACTION_TOOLS = [
+	'add_finding', 'add_note', 'cancel_background_job', 'change_mode', 'check_background_jobs', 'fetch_url', 'get_runner',
+	'list_runners', 'mark_vuln_exploit_failed', 'mark_vuln_exploit_in_progress', 'mark_vuln_exploited',
+	'mark_vuln_false_positive', 'mark_vuln_fixed', 'message_subagent', 'query_workspace', 'run_shell', 'run_subagent',
+	'run_task', 'run_workflow', 'stop_runner', 'update_finding', 'update_plan', 'web_search']
+
+
+def test_mode_tools():
+	"""The tools each mode offers a top-level run. The goldens record a request's tools against these, so a new
+	tool changes this list only."""
+	assert mode_tools() == {
+		'scan': _ACTION_TOOLS,
+		'chat': [
+			'cancel_background_job', 'change_mode', 'check_background_jobs', 'fetch_url', 'get_runner', 'list_runners',
+			'message_subagent', 'query_workspace', 'run_subagent', 'update_plan', 'web_search'],
+		'exploit': _ACTION_TOOLS,
+		'contribute': [
+			'cancel_background_job', 'check_background_jobs', 'fetch_url', 'get_runner', 'list_runners',
+			'message_subagent', 'query_workspace', 'run_shell', 'run_subagent', 'run_task', 'run_workflow',
+			'stop_runner', 'update_plan', 'web_search'],
+		'monitor': [
+			'add_note', 'cancel_background_job', 'check_background_jobs', 'mark_vuln_false_positive', 'mark_vuln_fixed',
+			'query_workspace', 'run_shell', 'update_finding'],
+		'research': [t for t in _ACTION_TOOLS if t != 'change_mode'],
+	}
+	spawning = {'run_subagent', 'message_subagent', 'change_mode'}
+	assert mode_tools(subagent=True)['scan'] == [t for t in _ACTION_TOOLS if t not in spawning]
 
 
 # ---------------------------------------------------------------------------
@@ -476,14 +505,14 @@ def test_context_overflow_gives_up(scenario):
 
 def test_auto_compaction(scenario, monkeypatch):
 	"""A long history is summarised by a side call once it nears the context window."""
-	from secator.ai.history import COMPACTION_THRESHOLD_PCT, OUTPUT_TOKEN_RESERVATION
+	from secator.ai.history import COMPACTION_THRESHOLD_PCT, output_token_reservation
 	from secator.config import CONFIG
 
 	def shrink_window(req):
 		import litellm
 		used = litellm.token_counter(model='gpt-4o-mini', messages=req.messages)
 		monkeypatch.setattr(CONFIG.addons.ai, 'context_window',
-		                    OUTPUT_TOKEN_RESERVATION + int((used + 3000) * 100 / COMPACTION_THRESHOLD_PCT))
+		                    output_token_reservation() + int((used + 3000) * 100 / COMPACTION_THRESHOLD_PCT))
 		return _shell('big0', 'seq 1 1500')
 
 	turns = [shrink_window] + [_shell(f'big{i}', 'seq 1 1500') for i in range(1, 6)] + [say('done')]
