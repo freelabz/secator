@@ -1,21 +1,26 @@
 """Front ends of the ai task: how a run asks its user, hears from them, and shows what it does."""
 import random
 import shutil
+import threading
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable, ClassVar, NamedTuple, Optional
 
 from rich.markup import escape
 
-from secator.ai.guardrails.approvals import prompt as permission_menu, rules_for
-from secator.ai.history import OUTPUT_TOKEN_RESERVATION, get_context_window, tokens_by_category
+from secator.ai import commands
+from secator.ai.commands import Action
+from secator.ai.guardrails.approvals import choices as approval_choices, prompt as permission_menu, rules_for
+from secator.ai.history import output_token_reservation, STEER_PREFIX, get_context_window, tokens_by_category
 from secator.ai.prompts import MODES, format_continue, normalize_mode
 from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, read_events, release_turn, save, session_choices,
-	show_session_picker)
+	show_session_picker, shown_history)
 from secator.ai.tools import STOP_TOOL_SCHEMA, STOP_TOOL_SCHEMA_SIMPLE
+from secator.ai.tools.subagent import request_notes
+from secator.ai.tools.verdicts import FINDING_ACTIONS
 from secator.definitions import IN_WORKER, LLM_SPINNER_MESSAGES
 from secator.output_types import Ai, Error, Info, Warning
 from secator.rich import console, get_tui, maybe_status
@@ -42,6 +47,7 @@ class Prompt:
 	command: str = ""    # permission: the call it is asked for, as shown to the user
 	doc: Any = None      # the `stopped` item the `stop` tool already yielded for this question
 	solo: bool = False   # shown without the conversation (a list to pick from)
+	wake: bool = False   # stopped: background jobs that end may take the turn instead of the user (``Action.WAKE``)
 	uuid: str = field(default_factory=lambda: str(uuid.uuid4()))
 
 
@@ -57,9 +63,8 @@ class Answer:
 	text: str
 	extend: int = 1        # iterations the answer buys
 	mode: str = ""         # mode the user switches to with it
-	steers: tuple = ()     # no answer to the prompt: the messages the user sent instead
-	compact: bool = False  # not an answer: compact the history and ask again
-	fallback: bool = False  # not an answer: re-run the last turn on the fallback model (the whole turn stays on it)
+	action: Optional[Action] = None   # not an answer: what the agent is asked for instead
+	steers: tuple = ()     # with ``Action.STEERS``: the messages the user sent instead
 
 
 def pause(seconds, aborted):
@@ -74,11 +79,24 @@ def pause(seconds, aborted):
 		time.sleep(min(left, 1))
 
 
-def approve(engine, ptype, value, broad=False):
-	"""Turn an approval into rules of the engine: for this value, or (``broad``) for what contains it."""
-	engine.add_runtime_allow(rules_for(engine, ptype, value, broad=broad))
+class Offer(NamedTuple):
+	"""One approval offered for a permission ask: picked, it grants its rules (None: it denies)."""
+	label: str
+	rules: Optional[list]
+
+	def __str__(self):
+		return self.label
+
+
+def approve(engine, ptype, value, broad=False, rules=None):
+	"""Turn an approval into rules of the engine: the ``rules`` of the offer picked, else those for this value,
+	or (``broad``) for what contains it."""
+	engine.add_runtime_allow(rules_for(engine, ptype, value, broad=broad) if rules is None else rules)
 	if ptype == "shell":
 		engine.approved_shell_commands.add(value.strip())
+
+
+DENY = "Deny"
 
 
 class Frontend:
@@ -87,8 +105,14 @@ class Frontend:
 	persistent = False     # the store is the conversation: read back at start, prompts are docs in it
 	local = False          # on the user's own machine: what the run writes there, the user can open
 	owns_display = False   # draws the items itself: the runner prints nothing
+	steer_prefix = STEER_PREFIX   # how a message it hears is put in the conversation
+	interruptible = False  # the user can stop a turn: every tool call runs where its wait can end
+	streams = False        # shows the model's reply as it is written (see ``partial``)
 	run = None
 	events = None          # the notices saved with the session; None leaves the saved ones as they are
+
+	def __init__(self):
+		self._warned = set()   # the context thresholds already offered (see ``_context_offer``)
 
 	def on_session(self, run):
 		"""Bind to the run (again when it takes over the id of a resumed session)."""
@@ -109,7 +133,8 @@ class Frontend:
 
 	def save(self):
 		"""Save the conversation where the next run finds it: its history file."""
-		save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events)
+		save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events,
+		     name=self.run.session_name)
 
 	def ask(self, prompt):
 		"""Put ``prompt`` to the user. A generator: yields the items to store, returns an ``Answer`` or None."""
@@ -126,6 +151,13 @@ class Frontend:
 	def control(self):
 		"""Changes the user asked for since the last call: ``mode``, ``dangerous``, ``session_name``, ``compact``."""
 		return {}
+
+	def interrupted(self, clear=False):
+		"""Whether the user asked to stop the turn; ``clear`` takes the request: only the agent does."""
+		return False
+
+	def partial(self, text):
+		"""The model's reply so far, while it is written; display only (the full reply comes as an item)."""
 
 	def adopt(self, doc):
 		"""Take the ``stopped`` item of a `stop` call as this front end's own prompt."""
@@ -175,32 +207,208 @@ class Frontend:
 			return nullcontext()  # the TUI status line is the parent's: a subagent is one of its background jobs
 		return maybe_status(text, spinner="dots")
 
+	def _context_offer(self):
+		"""``(percent, tokens, usable)`` the first time the history passes half, then three quarters, of the
+		window: the moment to offer a compaction. None otherwise."""
+		run = self.run
+		usable = get_context_window(run.model) - output_token_reservation()
+		if not run.context_warnings or usable <= 0:
+			return None
+		tokens = run.history.count_tokens(run.model)
+		threshold = next((t for t in (50, 75) if tokens / usable * 100 >= t and t not in self._warned), None)
+		if threshold is None:
+			return None
+		self._warned.add(threshold)
+		return threshold, tokens, usable
+
 	def _granted(self, prompt, answer):
-		"""The answer to a permission prompt as allow / deny, the rules it grants added to the engine."""
+		"""The answer to a permission prompt as allow / deny: ``allow`` grants the narrowest rules, ``allow_all``
+		the broadest."""
 		if answer.text not in ("allow", "allow_all"):
+			return self._grant(prompt, None)
+		engine = self.run.permission_engine
+		return self._grant(prompt, rules_for(engine, prompt.ptype, prompt.value, broad=answer.text == "allow_all"))
+
+	def _grant(self, prompt, rules):
+		"""Allow with the ``rules`` of the approval the user picked, added to the engine; None denies."""
+		if rules is None:
 			return Answer("deny")
-		approve(self.run.permission_engine, prompt.ptype, prompt.value, broad=answer.text == "allow_all")
+		approve(self.run.permission_engine, prompt.ptype, prompt.value, rules=rules)
 		return Answer("allow")
+
+
+@dataclass
+class Request:
+	"""A permission a subagent needs, put to its parent: the prompt its user would have seen, then the answer."""
+	id: str
+	prompt: Prompt
+	answer: Any = None          # the parent's ``Answer``; None when it ended unanswered (a denial)
+	shown: bool = False         # the parent's front end showed it
+	done: threading.Event = field(default_factory=threading.Event, repr=False)
+	lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+	def resolve(self, answer):
+		"""Answer it, once; False when it already had its answer."""
+		with self.lock:
+			if self.done.is_set():
+				return False
+			self.answer = answer
+			self.done.set()
+			return True
+
+
+@dataclass
+class ParentChannel:
+	"""How a subagent and the parent that spawned it talk, in the parent's process: the parent posts messages and
+	answers, the subagent files permission requests and marks what it read. Both threads change it under ``lock``."""
+	inbox: list = field(default_factory=list)      # the parent's messages, oldest first
+	read: int = 0                                  # how many of them the subagent read
+	ended: bool = False                            # the subagent's run is over: it reads no more (see ``close``)
+	requests: list = field(default_factory=list)   # the subagent's permission requests, oldest first
+	lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+	# Decides a permission when nobody is needed: True (rules allow it), False (nobody can approve), None (ask).
+	decide: Optional[Callable[[Prompt], Optional[bool]]] = field(default=None, repr=False)
+	# The channels of the subagent runs of this process, by session id: a live object no runner option carries.
+	live: ClassVar[dict] = {}
+
+	@contextmanager
+	def opened(self, session_id):
+		"""The channel of the subagent run of ``session_id`` while the block runs; closed when it ends."""
+		ParentChannel.live[session_id] = self
+		try:
+			yield self
+		finally:
+			ParentChannel.live.pop(session_id, None)
+			self.close()
+
+	def close(self):
+		"""The subagent's run is over: a later message is refused, not lost. Returns how many it never read."""
+		with self.lock:
+			self.ended = True
+			return len(self.inbox) - self.read
+
+	def post(self, text="", request=None, answer=None):
+		"""Deliver a message of the parent and its answer to ``request``, together; False when the run ended."""
+		with self.lock:
+			if self.ended:
+				return False
+			if text:  # before the answer: the subagent reads it at the turn the answer resumes
+				self.inbox.append(text)
+			if request is not None:
+				request.resolve(answer)
+			return True
+
+	def unread(self):
+		with self.lock:
+			return self.inbox[self.read:]
+
+	def mark_read(self):
+		with self.lock:
+			self.read += 1
+
+	def request(self, prompt):
+		"""File a permission request of the subagent; returns it."""
+		with self.lock:
+			request = Request(f"r-{len(self.requests) + 1}", prompt)
+			self.requests.append(request)
+			return request
+
+	def pending(self):
+		"""The permission requests that wait for an answer."""
+		with self.lock:
+			return [request for request in self.requests if not request.done.is_set()]
+
+
+class Subagent(Frontend):
+	"""A subagent: its parent's messages are read like a user's, its approvals are asked to its parent."""
+	steer_prefix = "[Message from your parent agent]: "
+
+	def __init__(self, channel):
+		super().__init__()
+		self.channel = channel
+
+	def load(self, saved=None):
+		"""Its own stored conversation: nothing at its spawn, where it left off when its parent resumes it."""
+		return load(self.run.session_id, self.run.get_query_engine(), self.run.encryptor, subagent=True)
+
+	def ask(self, prompt):
+		"""A permission goes to the parent: answered at once when that needs nobody, else the call waits for its
+		answer, and a stop denies it. Nothing else is asked."""
+		if prompt.kind != "permission":
+			yield from ()
+			return None
+		decided = self.channel.decide(prompt) if self.channel.decide else None
+		if decided is not None:  # the parent's rules allow it, or nobody can: as if it had not been asked
+			return self._granted(prompt, Answer("allow")) if decided else None
+		request = self.channel.request(prompt)
+		shown = {"request_id": request.id, "command": prompt.command or prompt.value}
+		yield Ai(content=f"Asked the parent agent: {prompt.question}", ai_type="note", extra_data=shown)
+		while not request.done.wait(1):
+			if self.run.aborted():
+				request.resolve(None)
+		answer = None if self.run.aborted() else request.answer   # stopped meanwhile: nothing more starts
+		allowed = answer is not None and answer.text == "allow"
+		yield Ai(content=f"Parent {'approved' if allowed else 'denied'}: {prompt.question}", ai_type="note",
+		         extra_data=shown)
+		return None if answer is None else self._granted(prompt, answer)
+
+	def steers(self):
+		return [Steer(text) for text in self.channel.unread()]
+
+	def consume(self, steer, message=None):
+		self.channel.mark_read()
+		# Shown as read (the model's copy, in ``message``, keeps its placeholders), like a user's own prompt.
+		self.run.emit(Ai(content=self.run.encryptor.decrypt(steer.text), ai_type="steer", status="consumed",
+		                 message=message or {}, extra_data={"from": "parent"}))
 
 
 class Cli(Frontend):
 	"""The terminal: menus."""
 	interactive = local = True
 
-	def __init__(self):
-		self._warned = set()
-
 	def ask(self, prompt):
 		yield from ()
 		if prompt.kind == "permission":
-			return Answer(self._permission(prompt))
+			return self._permission(prompt)
 		run = self.run
-		picked = prompt_user(
-			run.history, max_iterations=run.budget.limit, choices=prompt.choices, mode=run.mode, model=run.model)
-		if picked is None:
+		while True:
+			picked = prompt_user(
+				run.history, max_iterations=run.budget.limit, choices=prompt.choices, mode=run.mode, model=run.model)
+			if picked is None:
+				return None
+			text = picked.get("answer", "")
+			done = self.command(text)
+			if done is None:
+				action = Action.COMPACT if picked.get("compact") else None
+				return Answer(text, picked.get("extra_iters", 1), picked.get("switch_mode") or "", action)
+			if isinstance(done, Answer):
+				return done
+
+	def command(self, text):
+		"""A slash command typed as the answer (see ``commands``): the ``Answer`` it stands for, True when it
+		was carried out here (the user is asked again), None when the text is not a command."""
+		parsed = commands.parse(text)
+		if parsed is None:
 			return None
-		return Answer(picked.get("answer", ""), picked.get("extra_iters", 1), picked.get("switch_mode") or "",
-		              compact=bool(picked.get("compact")))
+		name, arg = parsed
+		action, misuse = commands.COMMANDS[name].action, commands.misuse(name, arg)
+		if misuse:
+			self.say(misuse)
+		elif action is not None:
+			return Answer("", action=action)
+		elif name == "/export":
+			try:
+				self.say(Info(message=f"Conversation saved to {commands.export(self.run, arg.lower() or 'md')}"))
+			except (OSError, ValueError) as e:
+				self.say(Error(message=f"Export failed: {e}"))
+		elif name == "/name" and arg:  # given now: the next save keeps it, even when no step follows
+			self.run.session_name = self.run.context["session_name"] = arg
+			self.say(Info(message=f"Session renamed to {arg}"))
+		elif name == "/name":
+			self.say(commands.usage(name))
+		else:
+			self.say(commands.help_text())
+		return True
 
 	def _permission(self, prompt):
 		if prompt.ptype in ("stop_runner", "subagent"):  # one-shot yes / no: no rule to grant
@@ -209,21 +417,18 @@ class Cli(Frontend):
 			          else ["Allow for this subagent", "Deny (don't spawn it)"])
 			picked = InteractiveMenu(
 				prompt.question, [{"label": label} for label in labels], description=prompt.command).show()
-			return "allow" if picked is not None and picked[0] == 0 else "deny"
-		return permission_menu(
+			return Answer("allow" if picked is not None and picked[0] == 0 else "deny")
+		rules = permission_menu(
 			self.run.permission_engine, prompt.ptype, prompt.value, question=prompt.question, command=prompt.command)
+		return self._grant(prompt, rules)
 
 	def control(self):
-		"""Offer a compaction when the context passes half, then three quarters, of the window."""
-		run = self.run
-		usable = get_context_window(run.model) - OUTPUT_TOKEN_RESERVATION
-		if not run.context_warnings or usable <= 0:
+		"""The commands typed since the last step; a compaction offered when the context passes half, then three
+		quarters, of the window."""
+		offer = self._context_offer()
+		if offer is None:
 			return {}
-		tokens = run.history.count_tokens(run.model)
-		threshold = next((t for t in (50, 75) if tokens / usable * 100 >= t and t not in self._warned), None)
-		if threshold is None:
-			return {}
-		self._warned.add(threshold)
+		threshold, tokens, usable = offer
 		from secator.rich import InteractiveMenu
 		picked = InteractiveMenu(
 			f"Context window {threshold}% full ({tokens}/{usable} tokens).",
@@ -233,17 +438,29 @@ class Cli(Frontend):
 
 class Tui(Frontend):
 	"""The full-screen terminal application: it draws the items, takes the input and holds the controls."""
-	interactive = local = owns_display = True
+	interactive = local = owns_display = interruptible = streams = True
+	PARTIAL_EVERY = 0.05   # seconds between two repaints of a reply being written
 
 	def __init__(self):
+		super().__init__()
 		self.events = []   # the notices the run showed, replayed with the conversation on resume
+		self._painted = 0.0
+		self._app = None
+
+	def partial(self, text):
+		now = time.monotonic()
+		if text and now - self._painted < self.PARTIAL_EVERY:   # the next chunk repaints it
+			return
+		self._painted = now
+		get_tui().tui_partial(text)
 
 	def on_session(self, run):
-		self.run = run
+		self.run, self._app = run, get_tui()   # the app: still there for the save made when it quits
 		get_tui().tui_set_saver(self.save)
 		get_tui().set_findings_source(run.context.get("workspace_id", ""), dict(run.context), run.session_id)
 		get_tui().tui_set_model_source(self._model_view)
 		get_tui().tui_set_usage_source(self._usage)
+		get_tui().tui_set_exporter(lambda fmt: commands.export(self.run, fmt))
 		get_tui().tui_set_decrypt(run.encryptor.decrypt)
 		get_tui().tui_set_meta(workspace=run.workspace_name)
 
@@ -263,21 +480,42 @@ class Tui(Frontend):
 		yield from ()
 		if prompt.kind != "permission":  # an approval asked mid-turn keeps the turn's verb
 			self._verb = ""  # a new turn, a new verb
+			if self.run is not None:   # for the turn's cost
+				get_tui().tui_set_meta(cost=self.run.context.get("ai_cost") or 0)
+		offers = self._offers(prompt) if prompt.kind == "permission" else None
+		stopped = prompt.kind == "stopped"
 		picked = get_tui().tui_ask_user(
-			prompt.question, prompt.choices, prompt.kind, multiple=prompt.multiple,
-			command=prompt.command or prompt.value, solo=prompt.solo,
-			poll=self._drain_jobs if prompt.kind == "stopped" else None)
-		text = (picked or {}).get("answer")
-		if text is None:
-			return None
-		if prompt.kind == "permission":
-			return self._granted(prompt, Answer(text))
-		return Answer("", fallback=True) if text in ("/fallback", "/retry-fallback") else Answer(text)
+			prompt.question, offers or prompt.choices, prompt.kind, multiple=prompt.multiple,
+			command=prompt.command or prompt.value, solo=prompt.solo, ask_type=prompt.ptype,
+			poll=(lambda: self._poll(prompt)) if stopped else None, commands=stopped)
+		if (picked or {}).get("woken"):
+			return Answer("", action=Action.WAKE)
+		answer = (picked or {}).get("answer")
+		if answer is None or isinstance(answer, Answer):   # dismissed, or a slash command the application took
+			return answer
+		if offers:   # the offer picked; anything else denies
+			return self._grant(prompt, answer.rules if isinstance(answer, Offer) else None)
+		return Answer(answer)
+
+	# a one-shot ask grants no rule: its single approval is named after what it does
+	_ONE_SHOT = {"stop_runner": "Stop it", "subagent": "Allow this subagent"}
+
+	def _offers(self, prompt):
+		"""The approvals of a permission ask, narrowest first, then Deny."""
+		offers = approval_choices(self.run.permission_engine, prompt.ptype, prompt.value)
+		if not offers:
+			offers = [(self._ONE_SHOT.get(prompt.ptype, "Allow once"), [])]
+		return [Offer(label, rules) for label, rules in offers] + [Offer(DENY, None)]
+
+	def _poll(self, prompt):
+		"""While the user is asked: show what the jobs produce; whether ended jobs may take the turn."""
+		self._drain_jobs()
+		return prompt.wake and self.run.jobs.ready()
 
 	def _drain_jobs(self):
 		"""Show what the background jobs produce while the user is asked, not only at the next turn."""
 		try:
-			for item in self.run.jobs.drain(self.run):
+			for item in (*self.run.jobs.drain(self.run), *request_notes(self.run)):
 				self.run.emit(item)
 		except Exception as e:  # noqa: BLE001 - draining must never crash the wait and fail the run
 			debug(f'draining background jobs while waiting failed: {e}', sub='runner.ai')
@@ -286,7 +524,16 @@ class Tui(Frontend):
 		return [Steer(text) for text in get_tui().tui_poll_steers()]
 
 	def control(self):
+		offer = self._context_offer()
+		if offer is not None:   # offered, not asked: the turn goes on, /compact takes it up
+			threshold, tokens, usable = offer
+			get_tui().tui_note(
+				f"Context {threshold}% full ({format_token_count(tokens, compact=True)} of "
+				f"{format_token_count(usable, compact=True)} tokens) · /compact summarizes the conversation so far")
 		return get_tui().tui_poll_control() or {}
+
+	def interrupted(self, clear=False):
+		return get_tui().tui_interrupted(clear)
 
 	def initial_prompt(self):
 		picked = get_tui().tui_ask_user("What do you want to do?", [], "stopped")
@@ -304,16 +551,22 @@ class Tui(Frontend):
 
 	def save(self):
 		if self.run.history.messages:  # none while a resumed session loads: a quit then leaves it as it was
-			save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events)
+			# A rename typed since the last step is not applied to the run yet: it is saved all the same.
+			name = (self._app.tui_pending_control() or {}).get("session_name") if self._app is not None else ""
+			save(self.run.history, self.run.workspace, session_id=self.run.session_id, events=self.events,
+			     name=name or self.run.session_name)
 
 	def shown(self, item):
-		"""Keep the run's notices with the session, at their place in the history: they never reach the model."""
+		"""Keep the run's notices and finding actions with the session, for its replay: they never reach the model."""
 		super().shown(item)
-		if isinstance(item, (Info, Warning, Error)):
+		if isinstance(item, (Info, Warning, Error)) or (isinstance(item, Ai) and item.ai_type in FINDING_ACTIONS):
 			self.events.append({"at": len(self.run.history.messages), **item.toDict()})
 
 	def replay(self, saved):
-		get_tui().tui_replay_history(self.run.history.messages, decrypt=self.run.encryptor.decrypt, events=self.events)
+		run = self.run
+		messages, shift = shown_history(run.history.messages, run.get_query_engine(), run.session_id, run.encryptor)
+		events = [{**e, "at": (e.get("at") or 0) + shift} for e in self.events]
+		get_tui().tui_replay_history(messages, decrypt=self.run.encryptor.decrypt, events=events)
 
 	# The status line's verb while the model works: one per turn, so the line stays calm.
 	VERBS = ("Thinking", "Hacking the mainframe", "Connecting the dots", "Reading between the lines")
@@ -331,7 +584,7 @@ class Tui(Frontend):
 
 	def report(self):
 		run = self.run
-		usable = get_context_window(run.model) - OUTPUT_TOKEN_RESERVATION
+		usable = get_context_window(run.model) - output_token_reservation()
 		get_tui().tui_set_meta(
 			dangerous=run.dangerous, mode=run.mode or "auto", mode_is_auto=run.mode_is_auto,
 			ctx_pct=run.history.count_tokens(run.model) / usable * 100 if usable > 0 else None, model=run.model)
@@ -352,6 +605,7 @@ class Remote(Frontend):
 	poll_interval = 5
 
 	def __init__(self, timeout=600):
+		super().__init__()
 		self.timeout = timeout
 		self._raised = set()   # prompt ids of this run: parked when it ends
 		self._read = set()     # steer ids this run read: never served twice, whatever the store says
@@ -432,10 +686,10 @@ class Remote(Frontend):
 					"permission_type": prompt.ptype, "value": prompt.value, "command": prompt.command,
 					"choices": list(prompt.choices), "multiple": prompt.multiple, "prompt_uuid": prompt.uuid})
 		answer = self._wait(prompt, waited)
-		return self._granted(prompt, answer) if prompt.kind == "permission" and not answer.steers else answer
+		return self._granted(prompt, answer) if prompt.kind == "permission" and answer.action is None else answer
 
 	def _wait(self, prompt, waited):
-		"""The one wait loop: an answer to the prompt, or a message; else a timeout.
+		"""The one wait loop: an answer to the prompt, a message, or background jobs that ended; else a timeout.
 
 		A prompt that is ``waited`` on stays pending past the timeout (``UserInputTimeout``); after a `stop`
 		without choices only a message is waited for, and its absence ends the run (None).
@@ -447,10 +701,11 @@ class Remote(Frontend):
 			if docs and docs[-1].get("answer") is not None:
 				return Answer(docs[-1]["answer"], mode=self._mode_of(docs[-1]))
 			steers = self.steers()
-			if steers:
+			woken = not steers and prompt.wake and self.run.jobs.ready()
+			if steers or woken:
 				if waited:
 					self._expire(prompt.kind, **{"extra_data.prompt_uuid": prompt.uuid})
-				return Answer("", steers=tuple(steers))
+				return Answer("", action=Action.STEERS if steers else Action.WAKE, steers=tuple(steers))
 			if elapsed >= self.timeout:
 				break
 			pause(self.poll_interval, self.run.aborted)
@@ -525,7 +780,7 @@ def prompt_user(history, max_iterations=10, choices=None, mode="chat", *, model)
 	options += [
 		{"label": f"Continue to {mode}", "input": True, "action": "continue"},
 		{"label": "Summarize", "input": True, "action": "summarize", "default": "Summarize all findings so far"}]
-	used = by_role["total"] / (window - OUTPUT_TOKEN_RESERVATION) * 100 if window > OUTPUT_TOKEN_RESERVATION else 0
+	used = by_role["total"] / (window - output_token_reservation()) * 100 if window > output_token_reservation() else 0
 	if used >= 25:
 		options.append({"label": f"Compact context ({used:.0f}% full)", "action": "compact"})
 	options.append({"label": "Exit", "action": "exit"})

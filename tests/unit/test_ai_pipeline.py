@@ -14,6 +14,7 @@ pytestmark = pytest.mark.skipif(not ADDONS_ENABLED['ai'], reason='ai addon not i
 
 if ADDONS_ENABLED['ai']:
 	from secator.ai.guardrails import PermissionEngine, shell
+	from secator.ai.commands import Action
 	from secator.ai.interactivity import Aborted, Answer, Frontend, Steer, UserInputTimeout
 	from secator.ai.tools import base
 	from secator.ai.tools.base import ActionContext, BaseTool, Call, Denial, ToolError
@@ -421,7 +422,7 @@ class TestInterjected:
 		register(Echo)
 		register(Asking)
 		steer = Steer('look at the other host first', 'steer-1')
-		frontend = Scripted(Answer('', steers=(steer,)))
+		frontend = Scripted(Answer('', action=Action.STEERS, steers=(steer,)))
 		ctx = context(permission_engine=engine(), backend=frontend)
 		calls = [tool_call('c1', 'echo_test', {'text': 'admitted'}), tool_call('c2', name, args),
 		         tool_call('c3', name, args), tool_call('c4', 'echo_test', {'text': 'never'})]
@@ -438,7 +439,7 @@ class TestInterjected:
 
 	def test_it_does_not_count_toward_a_subagents_limit(self, register):
 		register(Asking)
-		ctx = context(backend=Scripted(Answer('', steers=(Steer('wait'),))), subagent=True)
+		ctx = context(backend=Scripted(Answer('', action=Action.STEERS, steers=(Steer('wait'),))), subagent=True)
 		_, outcome = run([tool_call('c1', 'asking_test', {})], ctx)
 		assert (outcome.kind, ctx.unapproved_streak, ctx.blocked) == ('interjected', 0, {'unapproved': {}, 'denied': {}})
 

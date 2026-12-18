@@ -165,8 +165,9 @@ class StopRunner(BaseTool):
 			yield self._result(call, ctx, stop["status"] or "DONE", False, (
 				f"{target} already finished ({stop['status'] or 'done'}): nothing to stop."))
 			return True
+		subagent_sessions = {handle.session for handle in ctx.subagents.values()}
 		owned = live is not None or (
-			bool(doc_context.get("session_id")) and doc_context["session_id"] in ctx.subagent_sessions)
+			bool(doc_context.get("session_id")) and doc_context["session_id"] in subagent_sessions)
 		if not owned:
 			denial = yield from ask(
 				ctx, f"Stop {target} ({stop['id']})? It was not started by this AI run. Reason: {reason or 'none given'}",

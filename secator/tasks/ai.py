@@ -6,7 +6,7 @@ from pathlib import Path
 from secator.ai.agent import Agent, Budget, Run, State
 from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor
 from secator.ai.guardrails import PermissionEngine
-from secator.ai.interactivity import create_frontend
+from secator.ai.interactivity import ParentChannel, Subagent, create_frontend
 from secator.ai.prompts import MODES, normalize_mode, system_prompt
 from secator.ai.session import show_session_picker
 from secator.ai.setup import setup_ai
@@ -269,7 +269,9 @@ class ai(PythonRunner):
 		context.update(ai_model=opt("model"), ai_mode_is_auto=auto, session_id=session_id)
 		if includes:
 			context["ai_context_includes"] = includes  # inherited by the subagents of this run
-		frontend = create_frontend(kind, timeout=config.user_response_timeout)
+		# Only a parent in this process opens a channel to its subagent's run.
+		channel = ParentChannel.live.get(session_id) if subagent else None
+		frontend = Subagent(channel) if channel else create_frontend(kind, timeout=config.user_response_timeout)
 		if subagent or frontend.owns_display:
 			self.print_info = self.print_warning = self.print_error = False
 		if frontend.owns_display:

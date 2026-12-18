@@ -53,6 +53,7 @@ _SUBS = [
 	(re.compile(r'\b(tasks|workflows|scans)/\d+\b'), r'\1/<N>'),
 	(re.compile(r'\b\d+\.\d+ ?(s|seconds|ms)\b'), r'<DUR>\1'),
 	(re.compile(r'(\bbg-\d+ \[\w+, )\d+s\]'), r'\1<N>s]'),  # a background job's elapsed seconds
+	(re.compile(r'\bsa-[0-9a-f]{8}\b'), 'sa-<ID>'),  # a subagent's id: from its session id
 	(re.compile(r'\b\d+ -> \d+( estimated)? tokens'), r'<N> -> <N>\1 tokens'),
 	(re.compile(r'trimmed to \d+ tokens'), 'trimmed to <N> tokens'),
 	(re.compile(r'summary under \d+ words'), 'summary under <N> words'),
@@ -264,12 +265,38 @@ def _uncut(message, previous):
 	return message
 
 
+class _NoExtraTools:
+	def extra_tools(self):
+		return []
+
+
+def mode_tools(subagent=False):
+	"""``{mode: sorted tool names}`` a run (a subagent: of a pinned mode) offers in each mode, from the code."""
+	from secator.ai.mode import build_tool_schemas
+	from secator.ai.prompts import MODES
+	return {mode: sorted(s['function']['name'] for s in build_tool_schemas(
+		mode, is_subagent=subagent, backend=_NoExtraTools(), mode_is_auto=not subagent)) for mode in MODES}
+
+
+def _toolsets():
+	"""The tool lists a request is recorded against (see test_mode_tools): each mode's, then a subagent's."""
+	return {**mode_tools(), **{f'{mode} subagent': names for mode, names in mode_tools(subagent=True).items()}}
+
+
+def _toolset(names, toolsets):
+	"""A request's tools as the closest tool list (the first on a tie) plus and minus a few: a tool added to a mode
+	changes no golden."""
+	name = min(toolsets, key=lambda n: len(set(names) ^ set(toolsets[n])))
+	added, removed = sorted(set(names) - set(toolsets[name])), sorted(set(toolsets[name]) - set(names))
+	return {'as': name, **({'+': added} if added else {}), **({'-': removed} if removed else {})}
+
+
 def _requests(norm, requests, tool_results):
 	"""What each model request added to the conversation (per scenario tag), and its tools.
 
 	A tool message identical to the ``tool_result`` item of its call is not repeated."""
 	out = {}
-	seen, tools = {}, {}
+	seen, tools, toolsets = {}, {}, _toolsets()
 	for req in requests:
 		entry = {'roles': ''.join((m.get('role') or '?')[0] for m in req.messages)}
 		previous = [] if req.side else seen.get(req.tag, [])
@@ -285,7 +312,7 @@ def _requests(norm, requests, tool_results):
 		if not req.side:
 			seen[req.tag] = req.messages
 		if not req.side and tools.get(req.tag) != req.tools:
-			entry['tools'] = req.tools
+			entry['tools'] = _toolset(req.tools, toolsets)
 			tools[req.tag] = req.tools
 		if req.side:
 			entry['side'] = True
@@ -353,8 +380,9 @@ def snapshot(run, model, lab, start, unbilled=0, uncosted=0, child_tags=(), extr
 	assert usage['ai_cost'] == round(COST * (billed - uncosted), 6), usage
 	records = [i for i in items if i.get('ai_type') in ('response', 'usage') and 'tokens' in (i.get('extra_data') or {})
 	           and (i.get('_context') or {}).get('session_id') == session]
-	assert all(r['extra_data']['tokens'] == TOKENS for r in records), [r['extra_data'] for r in records]
-	assert len(records) == billed, (billed, len(records))
+	# a reply retried with more output room carries the tokens of both calls
+	assert all(r['extra_data']['tokens'] % TOKENS == 0 for r in records), [r['extra_data'] for r in records]
+	assert sum(r['extra_data']['tokens'] // TOKENS for r in records) == billed, (billed, len(records))
 	for key, context_key, _ in USAGE_COUNTERS:
 		assert round(sum(r['extra_data'][key] or 0 for r in records), 6) == round(context[context_key] or 0, 6), key
 	record['usage']['response_docs'] = sum(r['ai_type'] == 'response' for r in records)

@@ -9,7 +9,7 @@ import pytest
 from secator.ai.agent import CEILING, State
 from secator.tasks.ai import is_revoked
 from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor
-from secator.ai.interactivity import Cli, Frontend, Remote, Tui
+from secator.ai.interactivity import Cli, Frontend, ParentChannel, Remote, Subagent, Tui
 from secator.ai.llm import Reply
 from secator.ai.prompts import MODES
 from secator.config import CONFIG
@@ -92,6 +92,9 @@ class FakeTui:
 
 	def tui_set_usage_source(self, source):
 		self.usage_source = source
+
+	def tui_set_exporter(self, exporter):
+		self.exporter = exporter
 
 	def tui_set_decrypt(self, decrypt, session_id=None):
 		self.decrypt = decrypt
@@ -205,6 +208,21 @@ class TestWire:
 	def test_run_started_by_a_workflow_in_the_tui(self, make_task, tui, interactive, frontend):
 		"""An `auto` run a workflow started stays unattended under the TUI: it never waits on a prompt."""
 		assert type(wire(make_task(interactive=interactive, has_parent=True)).backend) is frontend
+
+	@pytest.mark.parametrize('subagent, session_id, frontend', [
+		(True, 'sess-child', Subagent),
+		(True, 'sess-other', Frontend),   # no parent in this process opened a channel to that session
+		(False, 'sess-child', Cli),
+	])
+	def test_only_a_channel_its_parent_opened_makes_a_subagent_front_end(self, make_task, subagent, session_id,
+	                                                                       frontend):
+		set_tui(None)
+		task = make_task(subagent=subagent, context={'session_id': session_id})
+		with ParentChannel().opened('sess-child') as channel:
+			run = wire(task)
+		assert type(run.backend) is frontend
+		assert frontend is not Subagent or run.backend.channel is channel
+		assert 'sess-child' not in ParentChannel.live
 
 	def test_front_end_waits_as_long_as_configured(self, make_task):
 		with mock.patch.dict(CONFIG.addons.ai, {'user_response_timeout': 42}):

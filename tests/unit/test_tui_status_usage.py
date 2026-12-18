@@ -7,6 +7,7 @@ context usage view ranks the history by kind of content, largest first.
 """
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -69,6 +70,9 @@ def test_tui_status_line_keeps_one_short_verb_per_turn(monkeypatch):
 	class App:
 		def tui_set_status(self, text):
 			shown.append(text)
+
+		def tui_set_meta(self, **meta):
+			pass
 
 		def tui_ask_user(self, *args, **kwargs):
 			return {"answer": "go"}
@@ -151,8 +155,8 @@ def test_usage_view_ranks_the_categories_and_shows_the_cache_apart():
 	lines = text.splitlines()
 	ranked = [line.split()[0] for line in lines if "━" in line]
 	assert ranked == ["tool", "system", "user"]
-	assert "26,000 of 100,000 usable tokens (26%)" in text
-	assert "20.0%" in text and "cached" not in "\n".join(line for line in lines if "━" in line)
+	assert "26,000 of 91,808 usable tokens (28%)" in text
+	assert "21.8%" in text and "cached" not in "\n".join(line for line in lines if "━" in line)
 	assert "latest call: 50% of the prompt read from cache · 2,300 written" in text
 	assert "51,000 tokens billed" in text and "$0.7500" in text
 
@@ -250,15 +254,20 @@ def test_permission_prompt_keeps_the_turn_verb(monkeypatch):
 		def tui_set_status(self, text):
 			pass
 
+		def tui_set_meta(self, **meta):
+			pass
+
 		def tui_ask_user(self, *args, **kwargs):
 			return {"answer": "deny"}
 
 	monkeypatch.setattr(interactivity, "get_tui", lambda: App())
+	from secator.ai.guardrails.engine import PermissionEngine
 	frontend = Tui()
+	frontend.run = SimpleNamespace(permission_engine=PermissionEngine(config={}))
 	with frontend.status("", "Thinking"):
 		pass
 	verb = frontend._verb
-	list(frontend.ask(Prompt(kind="permission", question="run it?")))
+	list(frontend.ask(Prompt(kind="permission", question="run it?", ptype="subagent")))
 	assert frontend._verb == verb
 
 
