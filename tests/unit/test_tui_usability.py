@@ -10,7 +10,10 @@ pytest.importorskip("textual")
 from rich.text import Text  # noqa: E402
 from textual.widgets import Static  # noqa: E402
 
+from secator.ai.commands import Action  # noqa: E402
+from secator.ai.interactivity import Answer  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
+from secator.tui.app import PendingAsk  # noqa: E402
 from secator.tui.palette import COLORS, LIGHT, css_variables, light_terminal  # noqa: E402
 from secator.tui.widgets import PromptInput, RunnerPanel  # noqa: E402
 
@@ -35,7 +38,7 @@ async def _esc_body():
 		assert app.tui_interrupted() is True and app.tui_interrupted(clear=True) is True
 		assert app.tui_interrupted() is False
 		app._interrupt.set()   # a prompt shown after a stop clears it: the next turn is not stopped
-		app._show_prompt("What's next?", (threading.Event(), {}, [], "stopped"))
+		app._show_prompt("What's next?", PendingAsk(threading.Event(), {}, [], "stopped"))
 		assert app.tui_interrupted() is False
 
 
@@ -121,7 +124,7 @@ async def _bell_body(ptype, worked, expected):
 		app._awaiting_first_prompt = False
 		app._set_status("Thinking")
 		app._turn_started = time.monotonic() - worked
-		app._show_prompt("?", (threading.Event(), {}, [], ptype))
+		app._show_prompt("?", PendingAsk(threading.Event(), {}, [], ptype))
 		assert bool(rings) is expected
 
 
@@ -249,7 +252,7 @@ async def _partial_body():
 		await pilot.pause(0.05)
 		assert not app.query(".partial") and app._partial is None
 		await app._show_partial("half a reply")   # a turn that ends without its reply does not keep it
-		app._show_prompt("next?", (threading.Event(), {}, [], "stopped"))
+		app._show_prompt("next?", PendingAsk(threading.Event(), {}, [], "stopped"))
 		await pilot.pause(0.05)
 		assert not app.query(".partial")
 
@@ -263,7 +266,7 @@ async def _permission_card_body():
 	app = _app()
 	async with app.run_test(size=(100, 30)) as pilot:
 		app._awaiting_first_prompt = False
-		app._show_prompt("Run this?", (threading.Event(), {}, [], "permission"), command="nmap -sV 10.0.0.1",
+		app._show_prompt("Run this?", PendingAsk(threading.Event(), {}, [], "permission"), command="nmap -sV 10.0.0.1",
 		                 ask_type="shell")
 		await pilot.pause(0.1)
 		card = app.query_one(PermissionPrompt)
@@ -283,9 +286,9 @@ async def _turn_rule_body():
 		app._awaiting_first_prompt = False
 		app._set_meta(None, None, None, None, False, None, cost=0.10)
 		app._turn_started, app._turn_cost = time.monotonic() - 72, 0.04
-		app._show_prompt("?", (threading.Event(), {}, [], "permission"))   # an approval: the turn goes on
+		app._show_prompt("?", PendingAsk(threading.Event(), {}, [], "permission"))   # an approval: the turn goes on
 		assert not app.query(".turn-rule")
-		app._show_prompt("?", (threading.Event(), {}, [], "stopped"))
+		app._show_prompt("?", PendingAsk(threading.Event(), {}, [], "stopped"))
 		await pilot.pause(0.05)
 		[rule] = app.query(".turn-rule")
 		assert str(rule.render()).endswith("· 1m12s · $0.06")
@@ -341,13 +344,13 @@ async def _esc_denies_body():
 		app._awaiting_first_prompt = False
 		holder, ev = {}, threading.Event()
 		offers = ["Allow this command", "Allow all 'nmap' commands", "Deny"]
-		app._show_prompt("Run this?", (ev, holder, offers, "permission"), command="nmap -sV x", ask_type="shell")
+		app._show_prompt("Run this?", PendingAsk(ev, holder, offers, "permission"), command="nmap -sV x", ask_type="shell")
 		await pilot.pause(0.2)
 		labels = [str(o.prompt) for o in app.query_one(".perm-card .choice-list")._options]
 		assert labels == offers
 		await pilot.press("escape")
 		await pilot.pause(0.05)
-		assert ev.is_set() and holder.get("value") == "2"   # Deny, by its position
+		assert ev.is_set() and holder.get("value") == "Deny"   # the choice at the position picked
 
 
 def test_esc_on_an_approval_denies_it():
@@ -439,13 +442,13 @@ async def _compact_body():
 	app = _app()
 	async with app.run_test(size=(100, 30)) as pilot:
 		app._awaiting_first_prompt = False
-		await app._slash_compact("/compact")   # while the agent works: at its next step
+		assert await app._dispatch_slash("/compact")   # while the agent works: at its next step
 		assert app.tui_poll_control() == {"compact": True}
 		holder, ev = {}, threading.Event()
-		app._show_prompt("What next?", (ev, holder, [], "stopped"))
+		app._show_prompt("What next?", PendingAsk(ev, holder, [], "stopped", commands=True))
 		await pilot.pause(0.05)
-		await app._slash_compact("/compact")   # at the end of a turn: the answer
-		assert ev.is_set() and holder.get("value") == "/compact"
+		assert await app._dispatch_slash("/compact")   # at the end of a turn: the answer
+		assert ev.is_set() and holder.get("value") == Answer("", action=Action.COMPACT)
 
 
 def test_compact_runs_now_at_the_end_of_a_turn_else_at_the_next_step():
@@ -478,7 +481,7 @@ async def _literal_labels_body():
 	async with app.run_test(size=(120, 30)) as pilot:
 		app._awaiting_first_prompt = False
 		offers = ["Allow read(/srv/[/].txt)", "Allow read(/srv/[red]x/*, sub-folders included)", "Deny"]
-		app._show_prompt("Read?", (threading.Event(), {}, offers, "permission"), command="/srv/[/].txt",
+		app._show_prompt("Read?", PendingAsk(threading.Event(), {}, offers, "permission"), command="/srv/[/].txt",
 		                 ask_type="read")
 		await pilot.pause(0.2)
 		labels = [str(o.prompt) for o in app.query_one(".perm-card .choice-list")._options]

@@ -8,7 +8,6 @@ import asyncio
 import copy
 import json
 import threading
-from types import SimpleNamespace
 
 import pytest
 
@@ -17,10 +16,11 @@ pytest.importorskip("textual")
 from secator.ai.agent import Run  # noqa: E402
 from secator.ai.encryption import SensitiveDataEncryptor  # noqa: E402
 from secator.ai.history import ChatHistory  # noqa: E402
-from secator.ai.interactivity import Answer, Prompt, Tui  # noqa: E402
+from secator.ai.commands import Action  # noqa: E402
+from secator.ai.interactivity import Answer, Tui  # noqa: E402
 from secator.ai.prompts import format_continue  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
-from secator.tui.app import TUIApp  # noqa: E402
+from secator.tui.app import PendingAsk, TUIApp  # noqa: E402
 from secator.tui.model_view import (  # noqa: E402
 	MODEL_VIEW_ON, PLACEHOLDER_STYLE, highlight_placeholders, message_signature, model_view_entries,
 	model_view_summary)
@@ -86,13 +86,13 @@ def test_help_lists_every_registered_command_and_keys(app_cls):
 
 @pytest.mark.parametrize("app_cls", [TUIApp, AITUI])
 def test_dispatch_and_registry_cannot_drift(app_cls):
-	registered = set(app_cls.SLASH_COMMANDS)
+	app, registered = app_cls(None), set(app_cls.SLASH_COMMANDS)
 	# every registered command has its handler ...
 	for cmd in registered:
-		assert callable(getattr(app_cls, app_cls.slash_handler_name(cmd), None)), cmd
-	# ... and every handler is registered (so /help and completion list it)
-	handlers = {n for n in dir(app_cls) if n.startswith("_slash_")}
-	assert handlers == {app_cls.slash_handler_name(c) for c in registered}
+		assert callable(app.slash_handler(cmd)), cmd
+	# ... and every handler is registered (so /help and completion list it); the run's commands share one
+	handlers = {n for n in dir(app_cls) if n.startswith("_slash_")} - {"_slash_action"}
+	assert handlers == {app_cls.slash_handler_name(c) for c in registered} & set(dir(app_cls))
 	for cmd, entry in app_cls.SLASH_COMMANDS.items():
 		assert isinstance(entry, SlashCommand) and entry.summary and entry.details, cmd
 
@@ -306,10 +306,10 @@ async def _prompt_leaves_view_body():
 		app._awaiting_first_prompt = False
 		await app._set_model_view(True)
 		# a plain follow-up keeps the view; a choice list leaves it so it isn't answered blind
-		app._show_prompt("next?", (None, {}, [], "stopped"))
+		app._show_prompt("next?", PendingAsk(None, {}, [], "stopped"))
 		await pilot.pause(0.05)
 		assert app._model_view_on
-		app._show_prompt("pick", (None, {}, ["a", "b"], "stopped"))
+		app._show_prompt("pick", PendingAsk(None, {}, ["a", "b"], "stopped"))
 		await pilot.pause(0.1)
 		assert not app._model_view_on and app._convo().display
 
@@ -322,44 +322,58 @@ def test_help_and_completion_headless():
 	asyncio.run(_help_and_complete_body())
 
 
-async def _fallback_body(command):
-	h = ChatHistory()
-	h.add_user("exploit example.com")
+async def _run_command_body(command, action):
 	app = AITUI(None, session="ai", mode="chat")
-	app.tui_set_model_source(_source(h, SensitiveDataEncryptor()))
 	async with app.run_test(size=(120, 40)) as pilot:
 		await pilot.pause(0.05)
 		app._awaiting_first_prompt = False
 		holder = {}
-		app._show_prompt("next?", (threading.Event(), holder, [], "stopped"))
-		# the first prompt (no reply yet): nothing to retry, and never sent as the request
+		app._show_prompt("What do you want to do?", PendingAsk(threading.Event(), holder, [], "stopped"))
+		# a prompt that is not the end of a turn (the first one): never answered with it, nor sent as a message
 		await _type(pilot, app, command)
-		assert "Nothing to retry" in str(list(app._convo().query(".note"))[-1].render())
+		assert "answers the end-of-turn prompt" in str(list(app._convo().query(".note"))[-1].render())
 		assert holder == {} and app._pending_ask is not None
-		h.add_assistant("I cannot do that.")
+		app._resolve_pending("scan example.com")
+		holder = {}
+		app._show_prompt("next?", PendingAsk(threading.Event(), holder, [], "stopped", commands=True))
 		await _type(pilot, app, command)
-		assert holder == {"value": command} and app._pending_ask is None
+		assert holder == {"value": Answer("", action=action)} and app._pending_ask is None
 		assert app.tui_poll_steers() == []
-		# a turn running (no end-of-turn prompt): nothing to retry
+		# a turn running (no prompt): nothing to answer
 		await _type(pilot, app, command)
-		assert "Nothing to retry" in str(list(app._convo().query(".note"))[-1].render())
+		assert "answers the end-of-turn prompt" in str(list(app._convo().query(".note"))[-1].render())
 
 
-@pytest.mark.parametrize("command", ["/fallback", "/retry-fallback"])
-def test_fallback_answers_only_an_ended_turn(command):
-	"""Both /fallback and its deprecated /retry-fallback alias answer only at the end-of-turn prompt."""
-	asyncio.run(_fallback_body(command))
+@pytest.mark.parametrize("command, action", [
+	("/fallback", Action.FALLBACK), ("/retry-fallback", Action.FALLBACK), ("/iterations reset", Action.RESET)])
+def test_a_run_command_answers_only_an_ended_turn(command, action):
+	"""/fallback, its deprecated /retry-fallback alias and /iterations reset answer only the end-of-turn prompt."""
+	asyncio.run(_run_command_body(command, action))
 
 
-@pytest.mark.parametrize("typed, answer", [
-	("/fallback", Answer("", fallback=True)), ("/retry-fallback", Answer("", fallback=True)),
-	("go on", Answer("go on"))])
-def test_fallback_is_an_answer_of_its_own(monkeypatch, typed, answer):
-	monkeypatch.setattr("secator.ai.interactivity.get_tui", lambda: SimpleNamespace(
-		tui_ask_user=lambda *args, **kwargs: {"answer": typed}, tui_set_meta=lambda **meta: None))
-	with pytest.raises(StopIteration) as done:
-		next(Tui().ask(Prompt("stopped", "next?")))
-	assert done.value.value == answer
+async def _iterations_usage_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		app._awaiting_first_prompt = False
+		holder = {}
+		app._show_prompt("next?", PendingAsk(threading.Event(), holder, [], "stopped", commands=True))
+		await _type(pilot, app, "/iterations")
+		assert "Usage: /iterations reset" in str(list(app._convo().query(".note"))[-1].render())
+		assert holder == {} and app._pending_ask is not None
+
+
+def test_iterations_without_reset_shows_its_usage():
+	asyncio.run(_iterations_usage_body())
+
+
+def test_run_commands_and_their_help_come_from_one_registry():
+	from secator.ai.commands import COMMANDS, RESULT_CHARS
+	for name, command in COMMANDS.items():
+		entry = AITUI.SLASH_COMMANDS[name]
+		assert (entry.args, entry.summary, entry.details) == (command.synopsis, command.summary, command.details)
+	assert AITUI.SLASH_COMMANDS["/retry-fallback"].hidden
+	assert f"cut at {RESULT_CHARS} characters" in AITUI.SLASH_COMMANDS["/export"].details
 
 
 def test_a_fenced_workspace_result_is_reflowed_inside_its_fence():

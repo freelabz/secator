@@ -17,6 +17,7 @@ import threading
 import time
 from collections import Counter
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from rich.cells import cell_len
 from rich.markup import escape
@@ -72,6 +73,15 @@ class FindingRow:
 	@property
 	def sort_key(self):
 		return self.rank, self.arrival
+
+
+class PendingAsk(NamedTuple):
+	"""The question a worker thread waits on: its answer goes in ``holder["value"]``, then ``done`` is set."""
+	done: threading.Event
+	holder: dict
+	choices: list
+	kind: str               # stopped | permission
+	commands: bool = False  # a slash command of the run may answer it (the end-of-turn prompt)
 
 
 def take_mouse_down(app, widget) -> bool:
@@ -1562,11 +1572,10 @@ class TUIApp(App):
 		self._echo_user(text)
 		pend = self._pending_ask
 		if pend is not None:
-			ev, holder, choices, ptype = pend
 			cp = self._active_choice
 			# a value an active choice list put in the input is LITERAL — don't reinterpret a
 			# numeric choice (e.g. choices=["2","1"], input "2") as a 1-based index into choices
-			answer = text if (cp is not None and text in choices) else self._resolve_answer(text, choices, ptype)
+			answer = text if (cp is not None and text in pend.choices) else self._resolve_answer(text, pend)
 			if cp is not None:   # restore the normal input row (the choice box took its slot)
 				self._restore_input()
 			self._resolve_pending(answer)
@@ -1599,8 +1608,12 @@ class TUIApp(App):
 		# the agent.
 		if arg and (not entry[0] or (cmd == "/help" and self._help_target(arg) not in self.SLASH_COMMANDS)):
 			return False
-		await getattr(self, self.slash_handler_name(cmd))(text)
+		await self.slash_handler(cmd)(text)
 		return True
+
+	def slash_handler(self, cmd: str):
+		"""The coroutine function a registered slash command runs, called with the text typed."""
+		return getattr(self, self.slash_handler_name(cmd))
 
 	@staticmethod
 	def _help_target(arg: str) -> str:
@@ -1739,12 +1752,14 @@ class TUIApp(App):
 		host.display = True
 
 	def _resolve_permission(self, value) -> None:
-		"""An Approve/Approve all/Deny selection: restore the input row and unblock the worker."""
-		if self._pending_ask is None:
+		"""An Approve/Approve all/Deny selection: restore the input row and unblock the worker. An ask with
+		choices answers with the choice picked (the box answers with its position)."""
+		pend = self._pending_ask
+		if pend is None:
 			return
 		self._active_permission = None
 		self._restore_input()
-		self._resolve_pending(value)
+		self._resolve_pending(pend.choices[value] if isinstance(value, int) else value)
 
 	def _choice_to_input(self, text) -> None:
 		"""Tab: hand the current selection to the input box so the user can add more details."""
@@ -1937,28 +1952,30 @@ class TUIApp(App):
 		pend = self._pending_ask
 		if pend is None:
 			return
-		ev, holder, choices, ptype = pend
-		holder["value"] = value
-		if ptype != "permission":   # an answer starts a turn; an approval goes on with the one running
+		pend.holder["value"] = value
+		if pend.kind != "permission":   # an answer starts a turn; an approval goes on with the one running
 			self._turn_started, self._turn_cost = time.monotonic(), self._cost
 		self._pending_ask = None
 		self._active_choice = None
 		self._set_status("", False)
-		ev.set()
+		pend.done.set()
 		try:
 			self.query_one("#prompt-input", PromptInput).focus()
 		except Exception:  # noqa: BLE001
 			pass
 
 	@staticmethod
-	def _resolve_answer(text, choices, ptype):
-		if ptype == "permission":
+	def _resolve_answer(text, pend: PendingAsk):
+		"""The answer ``text`` typed in the input box stands for. An approval with choices (narrowest first,
+		the denial last) answers with one of them."""
+		choices = pend.choices
+		if pend.kind == "permission":
 			t = text.strip().lower()
 			if t in ("a", "allow", "y", "yes"):
-				return "allow"
+				return choices[0] if choices else "allow"
 			if t in ("aa", "allow_all", "all"):
-				return "allow_all"
-			return "deny"
+				return choices[max(len(choices) - 2, 0)] if choices else "allow_all"
+			return choices[-1] if choices else "deny"
 		if choices and text.isdigit():
 			i = int(text) - 1
 			if 0 <= i < len(choices):
@@ -1977,37 +1994,37 @@ class TUIApp(App):
 			out, self._steers = self._steers, []
 		return out
 
-	def tui_ask_user(self, question, choices, prompt_type="stopped", multiple=False, command="", poll=None, **context):
+	def tui_ask_user(self, question, choices, prompt_type="stopped", multiple=False, command="", poll=None,
+	                 commands=False, **context):
 		"""Wait for the user's answer; ``poll()`` is called every second meanwhile (in this thread).
 
 		A ``poll()`` that returns True takes the turn (``{"woken": True}``) once the input is empty: what the
-		user is typing is never lost, its submit answers the prompt as usual.
+		user is typing is never lost, its submit answers the prompt as usual. With ``commands`` a slash command
+		of the run may answer it (see ``PendingAsk``).
 		"""
-		ev = threading.Event()
-		holder: dict = {}
+		pend = PendingAsk(threading.Event(), {}, list(choices or []), prompt_type, commands)
 		self.call_from_thread(
-			self._show_prompt, question, (ev, holder, list(choices or []), prompt_type), bool(multiple),
+			self._show_prompt, question, pend, bool(multiple),
 			command or "", bool(context.get("solo", False)), str(context.get("ask_type") or ""))
-		while not ev.wait(None if poll is None else 1):
-			if poll() and self.call_from_thread(self._withdraw_idle_prompt, ev):
+		while not pend.done.wait(None if poll is None else 1):
+			if poll() and self.call_from_thread(self._withdraw_idle_prompt, pend):
 				return {"woken": True}
-		return {"answer": holder.get("value")}
+		return {"answer": pend.holder.get("value")}
 
-	def _withdraw_idle_prompt(self, ev) -> bool:
-		"""Take back the prompt of ``ev`` unless the user is typing an answer; whether it was taken back."""
-		pend = self._pending_ask
-		if pend is None or pend[0] is not ev or self.query_one("#prompt-input", PromptInput).text.strip():
+	def _withdraw_idle_prompt(self, pend: PendingAsk) -> bool:
+		"""Take back the prompt ``pend`` unless the user is typing an answer; whether it was taken back."""
+		if self._pending_ask is not pend or self.query_one("#prompt-input", PromptInput).text.strip():
 			return False
 		if self._active_choice is not None:
 			self._restore_input()
 		self._pending_ask = self._active_choice = None
 		return True
 
-	def _show_prompt(self, question, pending, multiple=False, command="", solo=False, ask_type="") -> None:
+	def _show_prompt(self, question, pending: PendingAsk, multiple=False, command="", solo=False, ask_type="") -> None:
 		self._pending_ask = pending
 		self._interrupt.clear()   # a stop asked for now has nothing left to stop
 		self._drop_partial()      # a reply that never came (a refusal, a failure) is not left half written
-		choices, ptype = pending[2], pending[3]
+		choices, ptype = pending.choices, pending.kind
 		worked = time.monotonic() - self._turn_started if self._turn_started is not None else 0
 		if self._bell and not self._awaiting_first_prompt and (ptype == "permission" or worked >= self.BELL_AFTER):
 			self.bell()   # the user may be in another window: an approval, or a long turn that ended
@@ -2021,12 +2038,12 @@ class TUIApp(App):
 			self._awaiting_first_prompt = False
 			if self._prefill:
 				prefill, self._prefill = self._prefill, ""
-				self._resolve_pending(self._resolve_answer(prefill, choices, ptype))
+				self._resolve_pending(self._resolve_answer(prefill, pending))
 				return
 		if ptype == "permission":
 			# Approve / Approve all / Deny — REPLACES the input box (same slot as the choice
 			# box), showing the command/target that needs approval so it isn't decided blind.
-			self._show_permission(question, command, ask_type, choices)
+			self._show_permission(question, command, ask_type, [str(choice) for choice in choices])
 		elif choices:
 			# the choice box REPLACES the input row (same slot) until the user acts on it
 			self._show_choices(choices, multiple, solo=solo)
