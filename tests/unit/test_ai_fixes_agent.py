@@ -4,6 +4,7 @@ import pytest
 from secator.ai import agent as agent_module
 from secator.ai.agent import Budget, State
 from secator.ai.history import STEER_PREFIX, SUMMARY_PREFIX
+from secator.ai.commands import Action
 from secator.ai.interactivity import Answer, Steer, approve
 from secator.ai.llm import Reply
 from secator.ai.session import Session
@@ -123,7 +124,7 @@ class TestSteerStamp:
 
 	def test_for_a_message_received_in_wait(self, tmp_path):
 		steers = (Steer('new idea', 'u1'),)
-		frontend = Script(answers=[Answer('', steers=steers)], interactive=True)
+		frontend = Script(answers=[Answer('', action=Action.STEERS, steers=steers)], interactive=True)
 		run = make_run(tmp_path, frontend, announced=True)
 		step(started(run), State.WAIT)
 		self.consumed(run, frontend, steers, prefix='')

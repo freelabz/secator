@@ -12,12 +12,15 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import timezone
+from functools import partial
 
 from rich.markup import escape
 from rich.text import Text
 from textual.containers import VerticalScroll
 from textual.widgets import Static
 
+from secator.ai import commands
+from secator.ai.interactivity import Answer
 from secator.ai.runner_history import parse_dt
 from secator.output_types.ai import AI_TYPES
 from secator.tui.app import TUIApp
@@ -96,31 +99,10 @@ class AITUI(TUIApp):
 			"every tool result. With sensitive-data encryption on, hosts, IPs and emails appear "
 			"as the [TYPE:hash] placeholders the model received. Display only: nothing sent or "
 			"saved changes. Run it again to return to the conversation."),
-		"/fallback": SlashCommand(
-			"", "re-run the last turn on the fallback model",
-			"Sends the last turn again, with the whole conversation, to the fallback model "
-			"(--fallback-model / addons.ai.fallback_model), without the reply the model declined it with. "
-			"The fallback stays on for the rest of this turn; your next message goes back to your model. "
-			"Most refusals, content blocks and outages already fail over on their own — this is the manual "
-			"escape hatch for the ones that do not."),
-		"/compact": SlashCommand(
-			"", "summarize the conversation so far to free context",
-			"Replaces the older turns with a summary the model writes (one billed model call); the latest "
-			"turns stay as they are. At the end of a turn it runs at once; while the agent works, at its next "
-			"step. Offered when the context passes 50% and 75% of the window."),
-		"/export": SlashCommand(
-			"[md|html]", "save the conversation as Markdown (default) or HTML, secrets masked",
-			"Writes session.md or session.html to the session's reports folder: every message, tool call "
-			"and tool result (long results cut at 4000 characters), hosts shown as they are, keys, tokens "
-			"and passwords masked."),
-		"/retry-fallback": SlashCommand(
-			"", "re-run the last turn on the fallback model (alias of /fallback)",
-			"Deprecated alias of /fallback.", hidden=True),
-		"/iterations": SlashCommand(
-			"reset", "grant a fresh batch of iterations and continue",
-			"At the end-of-turn prompt after the run reached its iteration cap, `/iterations reset` grants a "
-			"fresh batch (the mode's cap) and continues with no message. Sending any message continues too; this "
-			"is the no-message way to let the run keep going."),
+		**{name: SlashCommand(command.synopsis, command.summary, command.details)
+		   for name, command in commands.COMMANDS.items()},
+		**{alias: SlashCommand(commands.COMMANDS[name].synopsis, f"alias of {name}", f"Deprecated alias of {name}.",
+		                       hidden=True) for alias, name in commands.ALIASES.items()},
 	}
 	CSS = TUIApp.CSS + """
 	#model-view, #usage-view { display: none; }
@@ -264,40 +246,40 @@ class AITUI(TUIApp):
 		"""`/model-view`: toggle the model view (display only: nothing sent or stored changes)."""
 		await self._set_model_view(not self._model_view_on)
 
-	async def _slash_fallback(self, text: str) -> None:
-		"""`/fallback`: answer the end-of-turn prompt so the run re-runs the last turn on the fallback model."""
-		pend, (messages, _, _) = self._pending_ask, self._model_snapshot() or ([], [], False)
-		if pend is None or pend[3] != "stopped" or not any(m.get("role") == "assistant" for m in messages):
-			await self._append_note(Text(
-				"Nothing to retry: /fallback re-runs the last turn on the fallback model once this turn ends.",
-				style="#6b7187"))
-			return
-		if self._active_choice is not None:
-			self._restore_input()
-		self._resolve_pending(text)
+	def slash_handler(self, cmd: str):
+		parsed = commands.parse(cmd)
+		if parsed is not None and commands.COMMANDS[parsed[0]].action is not None:
+			return partial(self._slash_action, parsed[0])
+		return super().slash_handler(cmd)
 
-	async def _slash_compact(self, text: str) -> None:
-		"""`/compact`: compact now at the end of a turn, else at the run's next step."""
-		pend = self._pending_ask
-		if pend is not None and pend[3] == "stopped":
+	async def _slash_action(self, name: str, text: str) -> None:
+		"""A command the run carries out (see ``commands``): the answer to its end-of-turn prompt. ``/compact``
+		asked while the agent works runs at its next step."""
+		command, arg = commands.COMMANDS[name], (text.split(None, 1)[1:] or [""])[0].strip()
+		pend, misuse = self._pending_ask, commands.misuse(name, arg)
+		if misuse:
+			await self._append_note(Text(misuse, style="#6b7187"))
+		elif pend is not None and pend.commands:
 			if self._active_choice is not None:
 				self._restore_input()
-			self._resolve_pending("/compact")
-			return
-		with self._control_lock:
-			self._control["compact"] = True
-		await self._append_note(Text("Compacting the conversation at the next step.", style="#6b7187"))
+			self._resolve_pending(Answer("", action=command.action))
+		elif command.action is commands.Action.COMPACT:
+			with self._control_lock:
+				self._control["compact"] = True
+			await self._append_note(Text("Compacting the conversation at the next step.", style="#6b7187"))
+		else:
+			await self._append_note(Text(f"{name} answers the end-of-turn prompt: wait for this turn to end.",
+			                             style="#6b7187"))
 
 	async def _slash_export(self, text: str) -> None:
 		"""`/export [md|html]`: save the conversation, secrets masked, to the session's reports folder."""
 		fmt = (text.split(None, 1)[1:] or ["md"])[0].strip().lower()
-		if self._exporter is None or fmt not in ("md", "html"):
-			await self._append_note(Text(
-				"Nothing to export yet." if self._exporter is None else "Usage: /export [md|html]", style="#6b7187"))
+		if self._exporter is None:
+			await self._append_note(Text("Nothing to export yet.", style="#6b7187"))
 			return
 		try:
 			path = await asyncio.to_thread(self._exporter, fmt)
-		except OSError as e:
+		except (OSError, ValueError) as e:
 			await self._append_note(Text(f"Export failed: {e}", style="#ff6b6b"))
 			return
 		await self._append_note(Text(f"Conversation saved to {path}", style="#6b7187"))
@@ -305,25 +287,6 @@ class AITUI(TUIApp):
 	def tui_set_exporter(self, exporter) -> None:
 		"""Register the callable that writes the conversation to a file (any thread)."""
 		self._exporter = exporter
-
-	async def _slash_retry_fallback(self, text: str) -> None:
-		"""Deprecated alias of `/fallback`."""
-		await self._slash_fallback(text)
-
-	async def _slash_iterations(self, text: str) -> None:
-		"""`/iterations reset`: at the end-of-turn prompt, grant a fresh batch of iterations and continue."""
-		if text.strip().lower() != "reset":
-			await self._append_note(Text("Usage: /iterations reset", style="#6b7187"))
-			return
-		pend = self._pending_ask
-		if pend is None or pend[3] != "stopped":
-			await self._append_note(Text(
-				"Nothing to reset: /iterations reset continues the run once it has reached its iteration cap.",
-				style="#6b7187"))
-			return
-		if self._active_choice is not None:
-			self._restore_input()
-		self._resolve_pending("/iterations reset")
 
 	async def _set_model_view(self, on: bool) -> None:
 		view = self._model_view()
@@ -347,7 +310,7 @@ class AITUI(TUIApp):
 	def _show_prompt(self, question, pending, multiple=False, command="", solo=False, ask_type="") -> None:
 		# A choice list or an approval needs the conversation's context (the reply explaining
 		# it renders there): leave the model view so the question isn't answered blind.
-		if self._model_view_on and (pending[3] == "permission" or pending[2]):
+		if self._model_view_on and (pending.kind == "permission" or pending.choices):
 			self.call_later(self._set_model_view, False)
 		super()._show_prompt(question, pending, multiple, command, solo, ask_type)
 

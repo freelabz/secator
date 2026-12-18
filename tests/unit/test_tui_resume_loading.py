@@ -13,6 +13,7 @@ import pytest
 pytest.importorskip("textual")
 
 from secator.tui.ai import AITUI  # noqa: E402
+from secator.tui.app import PendingAsk  # noqa: E402
 from secator.tui.widgets import PromptInput  # noqa: E402
 
 
@@ -49,7 +50,7 @@ async def _resume_pick_body():
 
 			# the session picker (solo choice) takes the input slot; Tab can't reveal the input
 			ev, holder = threading.Event(), {}
-			app._show_prompt("Resume which session?", (ev, holder, ["> a", "> b"], "stopped"), solo=True)
+			app._show_prompt("Resume which session?", PendingAsk(ev, holder, ["> a", "> b"], "stopped"), solo=True)
 			await pilot.pause(0.05)
 			app._choice_to_input("> a")
 			await pilot.pause(0.05)
