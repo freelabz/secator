@@ -29,6 +29,7 @@ from secator.ai.interactivity import DISMISS_ANSWER
 from secator.ai.tools.verdicts import EXPLOIT_FAILED, EXPLOITED, EXPLOITING, FALSE_POSITIVE, FIXED, vuln_status
 from secator.tui.links import TRAILING, URL
 from secator.tui.render import command_text, finding_text, flatten_renderable, markdown_text, rehydrate
+from secator.utils import format_elapsed
 
 # Refine the multi-select checkbox: drop Textual's heavy "▐X▌" bars for a single glyph
 # that _ChoiceSelections draws as ✓ (chosen) or ○, coloured via the .selection-list--button* classes.
@@ -37,11 +38,6 @@ from secator.tui.render import command_text, finding_text, flatten_renderable, m
 ToggleButton.BUTTON_LEFT = ""
 ToggleButton.BUTTON_INNER = "●"
 ToggleButton.BUTTON_RIGHT = ""
-
-
-def _duration(seconds: float) -> str:
-	seconds = max(0, int(seconds))
-	return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m{seconds % 60:02d}s"
 
 
 class SelectableStatic(Static):
@@ -552,7 +548,7 @@ class RunnerPanel(Vertical):
 			kind = f" ({self.kind} • {self.config_name})" if self.config_name else f" ({self.kind})"
 			tail = f"{self.count} findings" if self.count else ""
 		if self._started is not None:   # a replayed card does not know how long it ran
-			tail += (" · " if tail else "") + _duration((self._ended or time.monotonic()) - self._started)
+			tail += (" · " if tail else "") + format_elapsed((self._ended or time.monotonic()) - self._started)
 		desc = self._desc()
 		# the width the header has (its own once laid out); the count and duration sit at its right end
 		width = self.size.width or ((self.app.size.width if self.app else 100) - 4)
@@ -1548,7 +1544,7 @@ class SubagentRow(Static):
 
 	def elapsed_text(self) -> str:
 		"""How long the subagent ran, formatted as the cards show it (e.g. '6m43s')."""
-		return _duration(time.monotonic() - self._started)
+		return format_elapsed(time.monotonic() - self._started)
 
 	def on_click(self) -> None:
 		self.app._open_subview(self.sid)

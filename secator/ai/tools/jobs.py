@@ -5,12 +5,13 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from secator.ai.tools.base import BaseTool, ToolError, _function, _param, lookup, result_context
+from secator.ai.tools.findings import _FINDING_TYPE_NAMES
 from secator.config import CONFIG
-from secator.output_types import FINDING_TYPES, Ai, Error, OutputType
+from secator.output_types import Ai, Error, OutputType
+from secator.utils import format_elapsed
 
 RUNNING, DONE, FAILED, CANCELLED, LOST = "running", "done", "failed", "cancelled", "lost"
 _JOIN_TIMEOUT = 10   # seconds a cancel gives its jobs to unwind
-_FINDINGS = {t.get_name() for t in FINDING_TYPES} - {"ai"}
 WAKE = (
 	"<background_wake>\nBackground jobs ended while you waited:\n{lines}\nRead them with check_background_jobs, "
 	"report what each found and what to do next, then stop. Start new work only if the user's request still needs "
@@ -56,7 +57,7 @@ class Job:
 		errors = [item for item in self.items if isinstance(item, Error)]
 		facts = {"job_id": self.id, "tool": self.call.name, "name": lookup(self.call.name).label(self.call),
 		         "status": self.status, "elapsed": int(self.ended - self.started),
-		         "counts": dict(Counter(t for t in types if t in _FINDINGS))}
+		         "counts": dict(Counter(t for t in types if t in _FINDING_TYPE_NAMES))}
 		if self.status == FAILED and errors:
 			facts["error"] = errors[-1].message[-300:]
 		return facts
@@ -245,7 +246,7 @@ def wake(ends):
 	"""The display lines and the model text of a wake for the ``ends`` of jobs (``Job.end``)."""
 	shown, told = [], []
 	for end in ends:
-		elapsed = f"{end['elapsed'] // 60}m{end['elapsed'] % 60:02d}s" if end["elapsed"] >= 60 else f"{end['elapsed']}s"
+		elapsed = format_elapsed(end["elapsed"])
 		findings = ", ".join(f"{n} {t}" for t, n in end["counts"].items()) or "no findings"
 		shown.append(f"{end['job_id']} {end['name']} {end['status']} ({sum(end['counts'].values())} findings, {elapsed})")
 		told.append(f"- {end['job_id']} {end['tool']} ({end['name']}): {end['status']} after {elapsed}, {findings}"

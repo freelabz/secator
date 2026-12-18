@@ -37,6 +37,7 @@ from secator.tui.widgets import (
 	BackBar, BlockPanel, ChoicePrompt, ContextMeter, ConversationScroll, Grip, KeysScreen, LevelLine, MetaBar,
 	PermissionPrompt, PromptInput, RunnerPanel, RunningStrip, SelectableStatic, StatusLine, SlashCommand,
 	slash_command_help, slash_help)
+from secator.utils import format_elapsed
 
 
 def _level_line(item, d, own):
@@ -49,8 +50,7 @@ def _level_line(item, d, own):
 
 def turn_rule(seconds, cost) -> Text:
 	"""``14:02 · 1m12s · $0.04``: when a turn ended, how long it took and what it cost."""
-	minutes, secs = divmod(max(0, int(seconds)), 60)
-	parts = [time.strftime("%H:%M"), f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"]
+	parts = [time.strftime("%H:%M"), format_elapsed(seconds)]
 	if cost > 0:
 		parts.append(f"${cost:.3f}" if cost < 0.01 else f"${cost:.2f}")
 	return Text(" · ".join(parts))
@@ -872,7 +872,7 @@ class TUIApp(App):
 		t = Text()
 		t.append(f"{glyph} ", style=f"bold {gstyle}")
 		t.append(item.label or item.kind, style="#cdd6e4")
-		t.append(f"\n  {item.kind} · {self._elapsed_text(time.monotonic() - item.started)}", style="#6b7187")
+		t.append(f"\n  {item.kind} · {format_elapsed(time.monotonic() - item.started)}", style="#6b7187")
 		return t
 
 	def _tick_running(self) -> None:
@@ -1024,13 +1024,10 @@ class TUIApp(App):
 		# shown (a window back, for a finding stored late), and the findings the run shows arrive live.
 		wsid, context, sid = self._findings_src
 		try:
+			from secator.ai.tools.findings import _FINDING_TYPE_NAMES
 			from secator.query import QueryEngine
-			from secator.output_types import FINDING_TYPES
 			engine = QueryEngine(wsid or "", context=dict(context))
-			# only real findings: exclude the ai/conversation type (targets, info/warning/
-			# error, stat and other execution types aren't findings and never match)
-			types = [c.get_name() for c in FINDING_TYPES if c.get_name() != "ai"]
-			query = {"_context.session_id": sid, "_type": {"$in": types}}
+			query = {"_context.session_id": sid, "_type": {"$in": sorted(_FINDING_TYPE_NAMES)}}
 			since, total = self._findings_since, None
 			if since is None:
 				total = engine.count(query)
@@ -1074,11 +1071,6 @@ class TUIApp(App):
 			text.append(" · " if i else "").append(key, style="#5995a3").append(meaning)
 		return text
 
-	@staticmethod
-	def _elapsed_text(seconds: float) -> str:
-		seconds = max(0, int(seconds))
-		return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m{seconds % 60:02d}s"
-
 	def _status_line(self) -> Text:
 		"""A pulsing dot, a short verb and the elapsed time (red on an error), then the number of
 		background jobs running: what the conversation itself does not show."""
@@ -1090,7 +1082,7 @@ class TUIApp(App):
 		elif text:
 			line.append("● ", style=f"bold {self._PULSE[self._spin_frame % len(self._PULSE)]}")
 			line.append(text, style="#9aa3b8")
-			line.append(f" · {self._elapsed_text(time.monotonic() - self._status_since)}", style="#6b7187")
+			line.append(f" · {format_elapsed(time.monotonic() - self._status_since)}", style="#6b7187")
 		if self._running_count:
 			line.append("   " if text else "")
 			line.append(f"{self._running_count} running", style="#7fd1e0")
