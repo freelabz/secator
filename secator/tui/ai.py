@@ -700,8 +700,8 @@ class AITUI(TUIApp):
 			# A subagent reports its token count each turn: feed the read-only meta bar shown
 			# while its view is open with the share of the usable context.
 			if self._in_subagent:
-				from secator.ai.history import OUTPUT_TOKEN_RESERVATION
-				usable = (ed.get("context_window") or 0) - OUTPUT_TOKEN_RESERVATION
+				from secator.ai.history import output_token_reservation
+				usable = (ed.get("context_window") or 0) - output_token_reservation()
 				pct = (ed.get("tokens") or 0) / usable * 100 if usable > 0 else None
 				self._set_meta(None, None, None, pct, True, self._in_subagent)
 		elif at == "stopped":
@@ -802,19 +802,19 @@ def usage_text(usage, last_call, subagents, width) -> Text:
 	"""The context usage view: one bar per kind of content, largest first, with its tokens and its share
 	of the usable context window (the window less the room kept for the reply, as the meta bar's %);
 	then the provider cache use of the latest model call and the session's totals, its subagents' included."""
-	from secator.ai.history import OUTPUT_TOKEN_RESERVATION
+	from secator.ai.history import output_token_reservation
 	out = Text()
 	out.append("Context usage\n", style="bold #c2a0ff")
 	if not usage:
 		return out.append("no conversation with the model yet", style="#6b7187")
 	window = usage.get("window") or 0
-	usable = max(window - OUTPUT_TOKEN_RESERVATION, 1)
+	usable = max(window - output_token_reservation(), 1)
 	rows = dict(usage.get("categories") or {})
 	used = sum(rows.values())
 	model = str(usage.get("model") or "").rsplit("/", 1)[-1]
 	out.append(
 		f"{model} · {used:,} of {usable:,} usable tokens ({used / usable:.0%}) · window {window:,}, "
-		f"{OUTPUT_TOKEN_RESERVATION:,} kept for the reply\n\n", style="#6b7187")
+		f"{output_token_reservation():,} kept for the reply\n\n", style="#6b7187")
 	label_w = max((len(k) for k in rows), default=0)
 	bar_w = max(10, min(60, width - label_w - 20))
 	for name, tokens in sorted(rows.items(), key=lambda kv: -kv[1]):

@@ -220,7 +220,7 @@ class TestTruncatedReasoning:
 			usage={'prompt_tokens': 10, 'completion_tokens': 10, 'total_tokens': 20})
 
 	def test_empty_length_reply_retries_with_more_output_room(self):
-		from secator.ai.llm import _call
+		from secator.ai.llm import call_llm
 		caps = []
 
 		def completion(**kwargs):
@@ -229,13 +229,13 @@ class TestTruncatedReasoning:
 
 		cost = mock.patch('litellm.completion_cost', return_value=0.0)
 		with mock.patch('litellm.completion', side_effect=completion), cost:
-			reply = _call([{'role': 'user', 'content': 'hi'}], 'openrouter/z-ai/glm-5.4', 1.0,
-			              None, 'key', None, 'main', lambda *_: None, lambda *_: None)
+			reply = call_llm([{'role': 'user', 'content': 'hi'}], 'openrouter/z-ai/glm-5.4', 1.0, None, 'key',
+			                 wait=lambda *_: None, notify=lambda *_: None)
 		assert reply.content == 'done thinking' and reply.stop == 'end'
 		assert len(caps) == 2 and caps[1] == caps[0] * 3   # the retry asked for three times the room
 
 	def test_non_empty_length_reply_is_kept_not_retried(self):
-		from secator.ai.llm import _call
+		from secator.ai.llm import call_llm
 		calls = []
 
 		def completion(**kwargs):
@@ -244,6 +244,6 @@ class TestTruncatedReasoning:
 
 		cost = mock.patch('litellm.completion_cost', return_value=0.0)
 		with mock.patch('litellm.completion', side_effect=completion), cost:
-			reply = _call([{'role': 'user', 'content': 'hi'}], 'm', 1.0, None, 'key', None, 'main',
-			              lambda *_: None, lambda *_: None)
+			reply = call_llm([{'role': 'user', 'content': 'hi'}], 'm', 1.0, None, 'key',
+			                 wait=lambda *_: None, notify=lambda *_: None)
 		assert reply.content == 'partial answer' and reply.stop == 'length' and len(calls) == 1

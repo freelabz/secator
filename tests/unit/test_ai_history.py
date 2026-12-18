@@ -400,9 +400,9 @@ class TestChatHistory(unittest.TestCase):
 
 	def test_constants_defined(self):
 		"""Verify constants are defined."""
-		from secator.ai.history import OUTPUT_TOKEN_RESERVATION, COMPACTION_THRESHOLD_PCT
+		from secator.ai.history import output_token_reservation, COMPACTION_THRESHOLD_PCT
 
-		self.assertEqual(OUTPUT_TOKEN_RESERVATION, 16384)
+		self.assertEqual(output_token_reservation(), 16384)
 		self.assertEqual(COMPACTION_THRESHOLD_PCT, 85)
 
 	@patch('secator.ai.history.get_context_window')
@@ -836,13 +836,14 @@ def test_block_withholds_the_messages_after_the_last_reply_and_keeps_the_pairing
 def test_blocked_messages_are_sent_while_the_fallback_answers_them_only():
 	history = _blocked_history()
 	history.block()
-	history.answering = True
-	assert [m.get("content") for m in history.to_messages()][-2:] == ["flagged output", "continue"]
+	assert [m.get("content") for m in history.to_messages(answering=True)][-2:] == ["flagged output", "continue"]
 	history.add_assistant("done")
 	history.add_user("next")
 	history.block()  # a new block: the earlier one is withheld even from the fallback
-	assert [m.get("content") for m in history.to_messages()][-4:] == [
+	assert [m["_blocked"] for m in history.messages if m.get("_blocked")] == [1, 1, 2]
+	assert [m.get("content") for m in history.to_messages(answering=True)][-4:] == [
 		"[message withheld: the provider blocked it]", "[message withheld: the provider blocked it]", "done", "next"]
+	assert [m.get("content") for m in history.to_messages()][-2:] == ["done", "[message withheld: the provider blocked it]"]
 
 
 def test_a_new_block_flags_only_new_messages_and_never_a_summary():
@@ -853,9 +854,19 @@ def test_a_new_block_flags_only_new_messages_and_never_a_summary():
 	history.add_user(f"{SUMMARY_PREFIX} so far")
 	history.add_user("second")
 	assert history.block() == 1  # no reply in between: the first stays withheld, even from the fallback
-	history.answering = True
-	assert [m["content"] for m in history.to_messages()] == [
+	assert [m["content"] for m in history.to_messages(answering=True)] == [
 		"[message withheld: the provider blocked it]", f"{SUMMARY_PREFIX} so far", "second"]
+
+
+def test_a_block_restored_from_an_older_session_is_never_answered():
+	"""Flags saved by an earlier version (``True``, ``"last"``) stay withheld; a new block counts after them."""
+	history = ChatHistory(model=MODEL)
+	history.messages = [{"role": "user", "content": "old", "_blocked": True},
+	                    {"role": "user", "content": "older", "_blocked": "last"},
+	                    {"role": "assistant", "content": "ok"}, {"role": "user", "content": "new"}]
+	assert history.block() == 1 and history.messages[-1]["_blocked"] == 2
+	assert [m["content"] for m in history.to_messages(answering=True)] == [
+		"[message withheld: the provider blocked it]", "[message withheld: the provider blocked it]", "ok", "new"]
 
 
 def test_compaction_does_not_send_blocked_messages_to_the_summary():
