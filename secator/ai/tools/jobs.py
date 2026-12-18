@@ -18,6 +18,18 @@ WAKE = (
 	"it.\n</background_wake>")
 
 
+@dataclass(frozen=True)
+class JobEnd:
+	"""What a background job's end reports: its facts, and the count of findings it produced by type."""
+	job_id: str
+	tool: str
+	name: str
+	status: str
+	elapsed: int
+	counts: dict
+	error: str = ""          # the last error's message when the job failed, else ""
+
+
 @dataclass
 class Job:
 	"""One background call and what it produced so far."""
@@ -56,12 +68,11 @@ class Job:
 		"""What a wake says about the job's end: its facts, and how many findings of each type it produced."""
 		types = [item.get("_type") if isinstance(item, dict) else getattr(item, "_type", "") for item in self.items]
 		errors = [item for item in self.items if isinstance(item, Error)]
-		facts = {"job_id": self.id, "tool": self.call.name, "name": lookup(self.call.name).label(self.call),
-		         "status": self.status, "elapsed": int(self.ended - self.started),
-		         "counts": dict(Counter(t for t in types if t in _FINDING_TYPE_NAMES))}
-		if self.status == FAILED and errors:
-			facts["error"] = errors[-1].message[-300:]
-		return facts
+		return JobEnd(
+			job_id=self.id, tool=self.call.name, name=lookup(self.call.name).label(self.call), status=self.status,
+			elapsed=int(self.ended - self.started),
+			counts=dict(Counter(t for t in types if t in _FINDING_TYPE_NAMES)),
+			error=errors[-1].message[-300:] if self.status == FAILED and errors else "")
 
 
 class Jobs:
@@ -227,14 +238,14 @@ class Jobs:
 
 
 def wake(ends):
-	"""The display lines and the model text of a wake for the ``ends`` of jobs (``Job.end``)."""
+	"""The display lines and the model text of a wake for the ``ends`` of jobs (``JobEnd``)."""
 	shown, told = [], []
 	for end in ends:
-		elapsed = format_elapsed(end["elapsed"])
-		findings = ", ".join(f"{n} {t}" for t, n in end["counts"].items()) or "no findings"
-		shown.append(f"{end['job_id']} {end['name']} {end['status']} ({sum(end['counts'].values())} findings, {elapsed})")
-		told.append(f"- {end['job_id']} {end['tool']} ({end['name']}): {end['status']} after {elapsed}, {findings}"
-		            + (f", last error: {end['error']}" if "error" in end else ""))
+		elapsed = format_elapsed(end.elapsed)
+		findings = ", ".join(f"{n} {t}" for t, n in end.counts.items()) or "no findings"
+		shown.append(f"{end.job_id} {end.name} {end.status} ({sum(end.counts.values())} findings, {elapsed})")
+		told.append(f"- {end.job_id} {end.tool} ({end.name}): {end.status} after {elapsed}, {findings}"
+		            + (f", last error: {end.error}" if end.error else ""))
 	return "\n".join(shown), WAKE.format(lines="\n".join(told))
 
 

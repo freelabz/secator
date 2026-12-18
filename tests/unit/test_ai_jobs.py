@@ -540,7 +540,7 @@ class TestWake:
 		first.ended += 10
 		second.status, second.ended = 'done', time.monotonic()
 		assert jobs.ready()  # nothing left to wait for
-		assert [end['job_id'] for end in jobs.announce()] == ['bg-1', 'bg-2']
+		assert [end.job_id for end in jobs.announce()] == ['bg-1', 'bg-2']
 		assert not jobs.ready()
 
 	def test_a_user_message_takes_the_turn_and_carries_the_ended_jobs(self, tmp_path, slow):

@@ -1,5 +1,5 @@
 """The agent of the ai task: a state machine over one model and one tool pipeline."""
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any, Callable
 
@@ -828,7 +828,8 @@ class Agent:
 		content, text = wake(ends)
 		message = {"role": "user", "content": ctx.encryptor.encrypt(text)}
 		ctx.history.messages.append(message)
-		return Ai(content=content, ai_type="wake", message=dict(message), extra_data={"jobs": ends, "source": "job_end"})
+		return Ai(content=content, ai_type="wake", message=dict(message),
+		          extra_data={"jobs": [asdict(end) for end in ends], "source": "job_end"})
 
 	def _user_turn(self, text, **fields):
 		"""Add a message of the user to the history; its ``prompt`` item."""
