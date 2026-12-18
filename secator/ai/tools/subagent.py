@@ -477,8 +477,6 @@ class MessageSubagent(BaseTool):
 				ctx, f"Permission request from subagent {subagent_id}: {prompt.question}", prompt.ptype, prompt.value,
 				f"Action denied: the request of subagent {subagent_id} was not approved", command=command)
 			outcome = "user_deny" if denial else "allow"
-			if not denial and prompt.ptype == "shell":  # as for this run's own commands: approved as a whole
-				ctx.permission_engine.approved_shell_commands.add(prompt.value.strip())
 		call.state = (request, outcome)
 		return None
 

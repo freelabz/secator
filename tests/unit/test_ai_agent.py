@@ -9,9 +9,10 @@ from unittest import mock
 import pytest
 
 from secator.ai import agent as agent_module, interactivity
-from secator.ai.agent import CEILING, LIMITS, NUDGE, Agent, Budget, Run, State
+from secator.ai.agent import CEILING, EXTENSIONS_SPENT, LIMITS, NUDGE, Agent, Budget, Run, State
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.history import STEER_PREFIX, ChatHistory
+from secator.ai.commands import Action
 from secator.ai.interactivity import Aborted, Answer, Frontend, Remote, Steer, UserInputTimeout
 from secator.ai.llm import Reply
 from secator.ai.mode import detect_mode, fast_detect_mode
@@ -1329,12 +1330,26 @@ class TestWait:
 		monkeypatch.setattr(frontend, 'ask', ask)
 		assert step(agent, State.WAIT) == ([pending], State.DONE)
 
-	def test_iterations_reset_starts_a_fresh_batch_and_goes_on(self, tmp_path):
-		agent, run, _ = self.agent(tmp_path, Answer('', reset=50), budget=Budget(50, used=50))
-		items, state = step(agent, State.WAIT)
-		assert (state, run.budget.used, run.budget.limit) == (State.PREPARE, 0, 50)
-		assert [i.message for i in items] == ['Iterations reset: 0/50.']
+	@pytest.mark.parametrize('mode, floor, limit', [
+		('scan', 100, 100),        # the config floor over the mode's own cap
+		('research', 3, 12),       # the mode's cap over a lower floor
+		('monitor', 50, 50),       # a mode with no cap of its own: the floor
+		('scan', 0, CEILING),      # a floor of 0 is no cap
+	])
+	def test_iterations_reset_starts_a_fresh_batch_and_goes_on(self, tmp_path, mode, floor, limit):
+		agent, run, _ = self.agent(tmp_path, Answer('', action=Action.RESET), mode=mode, budget=Budget(9, used=9))
+		with mock.patch.dict(CONFIG.addons.ai, {'max_iterations': floor}):
+			items, state = step(agent, State.WAIT)
+			assert agent._mode_limit() == limit   # the cap a run starts with in this mode
+		assert (state, run.budget.used, run.budget.limit) == (State.PREPARE, 0, limit)
+		assert [i.message for i in items] == [f'Iterations reset: 0/{limit}.']
 		assert run.history.messages[-1]["role"] == "user"   # the model is asked to go on
+
+	def test_iterations_reset_ends_a_run_extended_too_often(self, tmp_path):
+		agent, run, _ = self.agent(tmp_path, Answer('', action=Action.RESET), budget=Budget(9, used=9))
+		run.budget.counts['extension'] = LIMITS['extension']
+		items, state = step(agent, State.WAIT)
+		assert (state, [i.message for i in items], run.budget.used) == (State.DONE, [EXTENSIONS_SPENT], 9)
 
 	def test_answer_is_the_next_turn_and_buys_iterations(self, tmp_path):
 		agent, run, _ = self.agent(tmp_path, Answer('look at port 80', extend=5), budget=Budget(3, used=3))
@@ -1373,19 +1388,20 @@ class TestWait:
 	def test_a_message_instead_of_an_answer_keeps_the_override(self, tmp_path):
 		# A steer adds to the work the fallback is already doing: the turn is not over, the override stays.
 		steer = Steer('also check port 443', 'u1')
-		agent, run, _ = self.agent(tmp_path, Answer('', steers=(steer,)), model_override='other', override_reason='refused')
+		answer = Answer('', action=Action.STEERS, steers=(steer,))
+		agent, run, _ = self.agent(tmp_path, answer, model_override='other', override_reason='refused')
 		assert step(agent, State.WAIT) == ([], State.PREPARE)
 		assert (run.model_override, run.override_reason) == ('other', 'refused')
 
 	def test_messages_instead_of_an_answer_are_plain_user_turns(self, tmp_path):
 		steers = (Steer('new idea', 'u1'), Steer('and this', 'u2'))
-		agent, run, frontend = self.agent(tmp_path, Answer('', steers=steers))
+		agent, run, frontend = self.agent(tmp_path, Answer('', action=Action.STEERS, steers=steers))
 		assert step(agent, State.WAIT) == ([], State.PREPARE)
 		assert users(run) == ['new idea', 'and this']
 		assert [steer for steer, _ in frontend.consumed] == list(steers)
 
 	def test_compaction_asked_at_the_prompt_asks_again(self, tmp_path, llm):
-		agent, run, _ = self.agent(tmp_path, Answer('', compact=True))
+		agent, run, _ = self.agent(tmp_path, Answer('', action=Action.COMPACT))
 		for n in range(4):
 			run.history.add_user(f'question {n}')
 			run.history.add_assistant(f'answer {n}')
@@ -1395,7 +1411,7 @@ class TestWait:
 
 	def test_fallback_reruns_the_last_turn_and_stays_on_the_fallback_for_the_turn(self, tmp_path, llm):
 		agent, run, _ = self.agent(
-			tmp_path, Answer('', fallback=True), fallback_model='other', question='I cannot do that.')
+			tmp_path, Answer('', action=Action.FALLBACK), fallback_model='other', question='I cannot do that.')
 		run.history.add_user('exploit example.com')
 		run.history.messages.append({'role': 'assistant', 'tool_calls': [{
 			'id': 'c1', 'type': 'function', 'function': {'name': 'run_shell', 'arguments': '{}'}}]})
@@ -1420,7 +1436,8 @@ class TestWait:
 		assert run.context['ai_tokens'] == USAGE['tokens']
 
 	def test_fallback_when_already_on_the_fallback_is_a_no_op(self, tmp_path):
-		agent, run, _ = self.agent(tmp_path, Answer('', fallback=True), fallback_model='other', model_override='other')
+		agent, run, _ = self.agent(
+			tmp_path, Answer('', action=Action.FALLBACK), fallback_model='other', model_override='other')
 		run.history.add_user('do it')
 		run.history.add_assistant('I cannot do that.')
 		before = copy.deepcopy(run.history.messages)
@@ -1434,7 +1451,7 @@ class TestWait:
 		('other', [], 'Nothing to retry yet: /fallback re-runs the last turn on the fallback model.'),
 	])
 	def test_nothing_to_retry_asks_again(self, tmp_path, fallback, turns, notice):
-		agent, run, _ = self.agent(tmp_path, Answer('', fallback=True), fallback_model=fallback)
+		agent, run, _ = self.agent(tmp_path, Answer('', action=Action.FALLBACK), fallback_model=fallback)
 		for role, content in zip(('user', 'assistant'), turns):
 			run.history.messages.append({'role': role, 'content': content})
 		before = copy.deepcopy(run.history.messages)
@@ -1443,7 +1460,7 @@ class TestWait:
 			State.WAIT, [('Warning', notice)], before, '')
 
 	def test_retry_after_a_flagged_refusal_keeps_the_history(self, tmp_path):
-		agent, run, _ = self.agent(tmp_path, Answer('', fallback=True), fallback_model='other')
+		agent, run, _ = self.agent(tmp_path, Answer('', action=Action.FALLBACK), fallback_model='other')
 		run.history.add_user('first')
 		run.history.add_assistant('answer')
 		run.history.add_user('exploit example.com')   # declined with a flagged refusal: no reply in the history

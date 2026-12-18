@@ -71,7 +71,7 @@ def rules_for(engine, ptype, value, broad=False):
 
 
 def prompt(engine, ptype, value, question='', command=''):
-	"""Terminal menu for one ask: grants the rules of the choice and returns 'allow' or 'deny'."""
+	"""Terminal menu for one ask: the rules of the choice picked, None when denied."""
 	from secator.rich import InteractiveMenu
 	options = choices(engine, ptype, value)
 	title = _TITLES[ptype].format(value) if ptype in _TITLES else question or 'Shell command requires approval'
@@ -79,6 +79,5 @@ def prompt(engine, ptype, value, question='', command=''):
 	labels = [{'label': label} for label, _ in options] + [{'label': DENY_LABEL}]
 	picked = InteractiveMenu(title, labels, description=description).show()
 	if picked is None or picked[0] >= len(options):
-		return 'deny'
-	engine.add_runtime_allow(options[picked[0]][1])
-	return 'allow'
+		return None
+	return options[picked[0]][1]

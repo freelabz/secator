@@ -165,7 +165,7 @@ def complete_slash(text: str, commands: dict) -> "tuple[str, list]":
 
 class SlashCommand(NamedTuple):
 	"""One client slash command in a TUI's ``SLASH_COMMANDS`` registry. The registry is the
-	single source for dispatch (``_slash_<name>``), ``/help`` and Tab completion."""
+	single source for dispatch (``slash_handler``), ``/help`` and Tab completion."""
 	args: str       # argument synopsis, e.g. "<name>" ("" when it takes none)
 	summary: str    # one line, shown by /help
 	details: str = ""   # longer text, shown by /help <command>
@@ -1460,7 +1460,7 @@ class PermissionPrompt(Vertical):
 		# the runner's approvals, narrowest first, Deny last: each answers with its position, as two can be
 		# labelled alike (a path that reads like the wording of the other); else the fixed three
 		if options:
-			self._options = [(label, str(i)) for i, label in enumerate(options)]
+			self._options = list(zip(options, range(len(options))))
 
 	def compose(self) -> ComposeResult:
 		if self._kind:

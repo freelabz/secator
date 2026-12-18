@@ -4,6 +4,7 @@ from enum import Enum
 from typing import Any, Callable
 
 from secator.ai import interactivity
+from secator.ai.commands import Action
 from secator.ai.history import ChatHistory, cap_message, get_context_window
 from secator.ai.interactivity import Aborted, Prompt, UserInputTimeout, approve, format_llm_status
 from secator.ai.llm import call_llm
@@ -49,6 +50,7 @@ FAILURES = {
 }
 # The usage a call's record carries: the keys of the run's totals, and the charge the provider reported.
 CALL_USAGE = tuple(key for key, _, _ in USAGE_COUNTERS) + ("provider_cost",)
+EXTENSIONS_SPENT = f"Stopping: this run was extended {LIMITS['extension']} times. Start it again to go on."
 EMPTY_GIVE_UP = (
 	"{n} consecutive empty responses — {reason}. Not a lack of tool-calling support. If it persists, try a "
 	"different model or provider — e.g. route Anthropic directly instead of via OpenRouter, which can moderate "
@@ -137,6 +139,9 @@ class Agent:
 			"tools": self._on_tools, "end": self._on_text, "length": self._on_text, "refusal": self._on_refusal,
 			"overflow": self._on_overflow, "rate_limit": self._on_rate_limit, "blocked": self._on_blocked,
 			"unavailable": self._on_unavailable, **dict.fromkeys(FAILURES, self._on_failure)}
+		self.actions = {
+			Action.WAKE: self._woken, Action.STEERS: self._interjected, Action.COMPACT: self._compact_now,
+			Action.FALLBACK: self._fallback, Action.RESET: self._reset_iterations}
 
 	# --- driver ---------------------------------------------------------------------------------------------
 
@@ -299,10 +304,13 @@ class Agent:
 			ctx.mode, notice = detect_mode(text, ctx.mode, classify)
 			if notice:
 				self.frontend.say(Info(message=notice))
-			floor = CONFIG.addons.ai.max_iterations
-			ctx.budget.limit = CEILING if floor <= 0 else max(
-				ctx.budget.limit, get_mode_config(ctx.mode).get("max_iterations", 0), floor)
+			ctx.budget.limit = max(ctx.budget.limit, self._mode_limit())
 		self.set_mode(ctx.mode or "chat", pinned=False if requested else None)
+
+	def _mode_limit(self):
+		"""The iteration cap of the current mode: its own, raised to the config floor; a floor of 0 or less is no cap."""
+		floor = CONFIG.addons.ai.max_iterations
+		return CEILING if floor <= 0 else max(get_mode_config(self.ctx.mode).get("max_iterations", 0), floor)
 
 	# --- PREPARE --------------------------------------------------------------------------------------------
 
@@ -314,8 +322,7 @@ class Agent:
 		yield from ctx.jobs.drain(ctx)
 		self._steers(self.frontend.steers())
 		yield from self._control()
-		if self.frontend.interrupted(clear=True):
-			yield Info(message=STOPPED_BY_USER)
+		if (yield from self._stopped()):
 			return State.SETTLE
 		if ctx.budget.spent:
 			yield Info(message=f"Reached max iterations ({ctx.budget.used}/{ctx.budget.limit}). Send a message to "
@@ -331,6 +338,13 @@ class Agent:
 		self.frontend.save()  # every step, not only at the end of a turn: a run killed mid-turn resumes from here
 		self.frontend.report()
 		return State.MODEL
+
+	def _stopped(self):
+		"""Whether the user stopped the turn, said once. Only the agent takes the request: the pipeline reads it."""
+		stopped = self.frontend.interrupted(clear=True)
+		if stopped:
+			yield Info(message=STOPPED_BY_USER)
+		return stopped
 
 	def _steers(self, steers, prefix=None):
 		"""Add messages the user (a subagent: its parent) sent while the agent worked; whether there were any.
@@ -437,8 +451,7 @@ class Agent:
 
 	def model(self):
 		ctx = self.ctx
-		if self.frontend.interrupted(clear=True):  # also after a fallback or an overflow, which call again directly
-			yield Info(message=STOPPED_BY_USER)
+		if (yield from self._stopped()):  # also after a fallback or an overflow, which call again directly
 			return State.SETTLE
 		model = ctx.active_model
 		messages = self._with_jobs(ctx.history.to_messages(ctx.window))
@@ -650,8 +663,7 @@ class Agent:
 		if outcome.kind == "interjected":  # the user wrote instead of answering an approval: that is the next turn
 			self._steers(outcome.steers)
 			return State.PREPARE
-		if self.frontend.interrupted(clear=True):  # the results are recorded; the model is not called again
-			yield Info(message=STOPPED_BY_USER)
+		if (yield from self._stopped()):  # the results are recorded; the model is not called again
 			return State.SETTLE
 		return self._after_results(outcome)
 
@@ -714,22 +726,8 @@ class Agent:
 		answer = yield from self.frontend.ask(prompt)
 		if answer is None:
 			return State.DONE
-		if answer.woken:  # the front end withdrew the prompt: the model reports the jobs, then asks again
-			ctx.stop, ctx.question = None, ""
-			ctx.budget.grant("wake", ai.background_max_wakes)
-			yield self._wake()
-			return State.PREPARE
-		if answer.steers:  # a message instead of an answer: the turn is over, it is no interjection
-			ctx.stop, ctx.question = None, ""
-			self._steers(answer.steers, prefix="")
-			return State.PREPARE
-		if answer.compact:
-			yield from self._compact(force=True)
-			return State.WAIT
-		if answer.fallback:
-			return (yield from self._fallback())
-		if answer.reset:
-			return (yield from self._reset_iterations(answer.reset))
+		if answer.action is not None:
+			return (yield from self.actions[answer.action](answer))
 		ctx.stop, ctx.question = None, ""  # asked: whatever ends the next turn is a new question
 		text = ctx.encryptor.decrypt(answer.text).strip().casefold()
 		if answer.text == DISMISS_ANSWER or not text:  # nothing was said: it is never a message
@@ -742,7 +740,7 @@ class Agent:
 			yield Warning(message="Stopping: the same answer was provided to repeated follow-ups; the run isn't progressing.")
 			return State.DONE
 		if not ctx.budget.extend(answer.extend):
-			yield Warning(message=f"Stopping: this run was extended {LIMITS['extension']} times. Start it again to go on.")
+			yield Warning(message=EXTENSIONS_SPENT)
 			return State.DONE
 		ctx.budget.clear("nudge")
 		self._heard()
@@ -764,11 +762,32 @@ class Agent:
 			yield Ai(content=ctx.mode, ai_type="mode_changed")
 		return State.PREPARE
 
-	def _reset_iterations(self, limit):
-		"""``/iterations reset``: the run goes on with a fresh batch of iterations, counted from zero."""
-		ctx = self.ctx
+	def _woken(self, answer):
+		"""The front end withdrew the prompt for the background jobs that ended: the model reports them, then asks
+		again."""
+		self.ctx.stop, self.ctx.question = None, ""
+		self.ctx.budget.grant("wake", CONFIG.addons.ai.background_max_wakes)
+		yield self._wake()
+		return State.PREPARE
+
+	def _interjected(self, answer):
+		"""A message instead of an answer: the turn is over, it is no interjection."""
+		yield from ()
+		self.ctx.stop, self.ctx.question = None, ""
+		self._steers(answer.steers, prefix="")
+		return State.PREPARE
+
+	def _compact_now(self, answer):
+		"""``/compact`` at the end of a turn: compact, then ask again."""
+		yield from self._compact(force=True)
+		return State.WAIT
+
+	def _reset_iterations(self, answer):
+		"""``/iterations reset``: the run goes on with a fresh batch of iterations (the mode's cap), counted from
+		zero."""
+		ctx, limit = self.ctx, self._mode_limit()
 		if not ctx.budget.grant("extension"):
-			yield Warning(message=f"Stopping: this run was extended {LIMITS['extension']} times. Start it again to go on.")
+			yield Warning(message=EXTENSIONS_SPENT)
 			return State.DONE
 		ctx.stop, ctx.question = None, ""
 		ctx.budget.used, ctx.budget.limit = 0, limit
@@ -777,7 +796,7 @@ class Agent:
 		ctx.history.add_user(ctx.encryptor.encrypt(NUDGE))  # the turn ended on the model's reply: it goes on from there
 		return State.PREPARE
 
-	def _fallback(self):
+	def _fallback(self, answer):
 		"""``/fallback``: re-run the last turn on the fallback model, dropping the declined reply and the nudges
 		after it. The fallback stays on for the whole re-run turn; the next user turn goes back to the model."""
 		ctx = self.ctx
