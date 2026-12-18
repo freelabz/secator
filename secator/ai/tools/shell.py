@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import threading
 
+from secator.ai.encryption import mask_secrets
 from secator.ai.guardrails.shell import secret_read
 from secator.ai.tools.base import BaseTool, ToolError, _BACKGROUND_SCHEMA, _DESCRIPTION_SCHEMA, clip
 from secator.ai.tools.runners import Task, child_context, child_run_opts
@@ -18,11 +19,12 @@ from secator.utils import strip_ansi
 
 _MAX_OUTPUT_CHARS = 4000
 _SHELL_TIMEOUT = 30
+# Masked in an output for good: the other credentials it shows stay usable (the run's encryptor hides them).
+_OUTPUT_SECRET_TYPES = ("url_password",)
 SENSITIVE_ENV_PREFIXES = (
 	"SECATOR_", "ANTHROPIC_", "OPENAI_", "GOOGLE_", "AZURE_", "AWS_", "GCP_", "GITHUB_TOKEN", "GITLAB_TOKEN",
 	"SLACK_TOKEN", "DISCORD_TOKEN", "SECRET_", "TOKEN_", "API_KEY", "PRIVATE_KEY",
 )
-_CREDS_URL_RE = re.compile(r"[a-zA-Z][\w+.\-]*://[^\s:/@]+:[^\s@/]+@[^\s'\"]*")
 
 # Sandbox: one container per run. Shells of a run share it, so its creation is serialized.
 _SANDBOX_CREATE_LOCK = threading.Lock()
@@ -71,15 +73,6 @@ def _error_cause(error):
 	lines = (error.traceback or "").strip().splitlines()
 	cause = lines[-1].strip() if lines else ""
 	return f"{error.message}: {cause}" if cause and cause not in error.message else error.message
-
-
-def _scrub_secrets(text):
-	"""``text`` without the secret values of the environment and without credentials in URLs."""
-	for name, value in os.environ.items():
-		named = any(s in name.upper() for s in ("KEY", "SECRET", "TOKEN", "PASSWORD", "PRIVATE"))
-		if len(value) >= 8 and (named or re.search(r"://[^\s:/@]+:[^\s@/]+@", value)):
-			text = text.replace(value, "[REDACTED]")
-	return _CREDS_URL_RE.sub("[REDACTED]", text)
 
 
 def _docker(*args, timeout=None):
@@ -293,7 +286,7 @@ class RunShell(BaseTool):
 		if runner.process is None and runner.errors:
 			# The command never started (an init error, e.g. a driver hook failed): say why.
 			raw = "[not run] " + "\n".join(_error_cause(e) for e in runner.errors)
-		output = clip(_scrub_secrets(strip_ansi(raw) or "(no output)"), _MAX_OUTPUT_CHARS)
+		output = clip(mask_secrets(strip_ansi(raw) or "(no output)", _OUTPUT_SECRET_TYPES), _MAX_OUTPUT_CHARS)
 		if runner.timed_out:
 			ceiling = CONFIG.celery.task_max_timeout
 			cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""

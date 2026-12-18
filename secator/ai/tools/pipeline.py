@@ -10,14 +10,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 
-from secator.ai.encryption import _decrypt_dict, find_placeholders
+from secator.ai.encryption import _decrypt_dict, find_placeholders, mask_secrets
 from secator.ai.history import MAX_ACTION_TOKENS, cap_message, truncate_to_tokens
 from secator.ai.interactivity import Aborted, UserInputTimeout
 from secator.ai.llm import UNNAMED_TOOL
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
 from secator.ai.tools.base import Call, Denial, ToolError, clip, lookup, result_context
 from secator.ai.tools.permissions import UNANSWERED_ASK, Interjected, authorize
-from secator.ai.tools.shell import _scrub_secrets
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, OutputType, Progress, Stat, State, Warning, INTERNAL_FIELDS
 from secator.utils import debug, strip_ansi_deep
@@ -266,7 +265,7 @@ def _answer(out, ctx, call, content, reason, kind, blocked=False, command=""):
 def _deny(out, ctx, tool, call, denial):
 	"""Show a denial, count it toward a subagent's limit, and answer the call with it."""
 	from secator.rich import display_denial
-	shown = _scrub_secrets(tool.display(call))
+	shown = mask_secrets(tool.display(call))
 	display_denial(call.description, denial, shown, subagent=ctx.session_id if ctx.subagent else None)
 	if ctx.subagent:
 		if denial.unanswered:

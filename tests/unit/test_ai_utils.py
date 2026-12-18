@@ -98,7 +98,6 @@ def _error(cls, message, **kwargs):
 @pytest.fixture
 def completion(monkeypatch):
 	"""litellm.completion, scripted; a retry that slept for real would fail the test."""
-	monkeypatch.setattr("secator.ai.llm._RAISED_OUTPUT_TOKENS", {})
 	with patch("time.sleep", side_effect=AssertionError("call_llm slept instead of using `wait`")):
 		with patch("litellm.completion", return_value=_response()) as mock:
 			yield mock
@@ -157,13 +156,28 @@ def test_reply_of_an_empty_answer(completion, finish_reason, stop, category, err
 	assert waits == [] and completion.call_count == calls
 
 
-def test_a_raised_output_cap_is_kept_for_the_model(completion):
-	"""Once its reasoning filled the cap, a model keeps the cap that gave it room: no truncated call each turn."""
-	completion.side_effect = [_response(None, finish_reason="length"), _response("ok"), _response("again")]
-	assert _call()[0].content == "ok"
-	assert _call()[0].content == "again"
-	caps = [c.kwargs["max_tokens"] for c in completion.call_args_list]
-	assert caps == [caps[0], caps[0] * 3, caps[0] * 3]
+def test_a_raised_output_cap_is_kept_for_the_run(completion):
+	"""Once its reasoning filled the cap, a model keeps the cap that gave it room in the run: no truncated call each
+	turn. Another run, or another endpoint serving the same model name, starts from the default cap."""
+	completion.side_effect = [_response(None, finish_reason="length"), _response("ok"), _response("again"),
+	                          _response("other endpoint"), _response("other run")]
+	caps = {}
+	assert _call(output_caps=caps)[0].content == "ok"
+	assert _call(output_caps=caps)[0].content == "again"
+	assert _call(output_caps=caps, api_base="https://other.example.com")[0].content == "other endpoint"
+	assert _call(output_caps={})[0].content == "other run"
+	sent = [c.kwargs["max_tokens"] for c in completion.call_args_list]
+	assert sent == [sent[0], sent[0] * 3, sent[0] * 3, sent[0], sent[0]]
+	assert caps == {("", MODEL): sent[0] * 3}
+
+
+def test_a_length_retry_of_a_streamed_turn_is_streamed(completion):
+	"""The retry with more output room streams like the call it replaces, from the start."""
+	completion.side_effect = [_response(None, finish_reason="length"), _response("ok")]
+	seen = []
+	assert _call(on_text=seen.append)[0].content == "ok"
+	assert [c.kwargs.get("stream") for c in completion.call_args_list] == [True, True]
+	assert seen.count("") == 2   # each call writes its reply from the start
 
 
 # --- usage -----------------------------------------------------------------------------------------------
@@ -590,11 +604,11 @@ class _Menu:
 
 def _prompt_user(pick, value="", choices=None, used=0, max_iterations=10):
 	"""``(result, option labels)`` of prompt_user for a history filling ``used`` percent of the usable window."""
-	from secator.ai.history import OUTPUT_TOKEN_RESERVATION, ChatHistory
+	from secator.ai.history import output_token_reservation, ChatHistory
 	from secator.ai.interactivity import prompt_user
 	history = ChatHistory(messages=[{"role": "user", "content": "x", "_token_count": used * 10, "_token_model": MODEL}])
 	_Menu.shown, _Menu.script = [], (pick, value)
-	window = patch("secator.ai.interactivity.get_context_window", return_value=OUTPUT_TOKEN_RESERVATION + 1000)
+	window = patch("secator.ai.interactivity.get_context_window", return_value=output_token_reservation() + 1000)
 	with patch("secator.rich.InteractiveMenu", _Menu), window:
 		result = prompt_user(history, max_iterations=max_iterations, choices=choices, mode="scan", model=MODEL)
 	return result, [option["label"] for option in _Menu.shown[0].options]
@@ -871,18 +885,19 @@ class TestSecretGuards(unittest.TestCase):
 		):
 			self.assertIsNone(secret_read(cmd), cmd)
 
-	def test_scrubs_connection_string_and_key_values(self):
-		from secator.ai.tools.shell import _scrub_secrets
+	def test_shell_output_masks_connection_string_and_key_values(self):
+		from secator.ai.encryption import mask_secrets
+		from secator.ai.tools.shell import _OUTPUT_SECRET_TYPES
 		env = {"SECATOR_ADDONS_MONGODB_URL": "mongodb://secator:s3cr3tpw@mongo-svc:27017?authSource=admin",
 			   "OPENAI_API_KEY": "sk-abcdef123456"}
 		with patch("os.environ", env):
-			out = _scrub_secrets(
+			out = mask_secrets(
 				"url=mongodb://secator:s3cr3tpw@mongo-svc:27017?authSource=admin key=sk-abcdef123456 "
-				"broker=amqp://user:pass@rabbit:5672//")
+				"broker=amqp://user:pass1234@rabbit:5672// password=found-on-target", _OUTPUT_SECRET_TYPES)
 		self.assertNotIn("s3cr3tpw", out)
 		self.assertNotIn("sk-abcdef123456", out)
-		self.assertNotIn("user:pass", out)   # credentialed URL redacted even if not in env
-		self.assertIn("[REDACTED]", out)
+		self.assertIn("amqp://user:[REDACTED]@rabbit", out)   # credentialed URL masked even if not in env
+		self.assertIn("password=found-on-target", out)   # left to the run's encryptor: the model can still use it
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
