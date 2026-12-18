@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import re
 import time
-from typing import NamedTuple
 
 from rich.markup import escape
 from rich.segment import Segment
@@ -159,17 +158,16 @@ def _hold_scroll(widget) -> None:
 
 
 def complete_slash(text: str, commands: dict) -> "tuple[str, list]":
-	"""Complete a slash-command prefix against ``commands`` ({"/cmd": (args, help)}).
+	"""Complete a slash-command prefix against ``commands`` ({"/cmd": ``Command``}).
 
 	Returns ``(new_text, candidates)``: a unique match is completed (with a trailing space
 	when the command takes arguments), several matches are completed to their common prefix
 	and returned as candidates, no match leaves the text as is.
 	"""
-	candidates = sorted(c for c in commands if c.startswith(text) and not getattr(commands[c], "hidden", False))
+	candidates = sorted(c for c in commands if c.startswith(text) and not commands[c].hidden)
 	if len(candidates) == 1:
 		cmd = candidates[0]
-		args = (commands.get(cmd) or ("", ""))[0]
-		return (cmd + " " if args else cmd), candidates
+		return (cmd + " " if commands[cmd].synopsis else cmd), candidates
 	if candidates:
 		prefix = candidates[0]
 		for c in candidates[1:]:
@@ -179,29 +177,20 @@ def complete_slash(text: str, commands: dict) -> "tuple[str, list]":
 	return text, []
 
 
-class SlashCommand(NamedTuple):
-	"""One client slash command in a TUI's ``SLASH_COMMANDS`` registry. The registry is the
-	single source for dispatch (``slash_handler``), ``/help`` and Tab completion."""
-	args: str       # argument synopsis, e.g. "<name>" ("" when it takes none)
-	summary: str    # one line, shown by /help
-	details: str = ""   # longer text, shown by /help <command>
-	hidden: bool = False  # a deprecated alias: still dispatched, but kept out of /help and Tab completion
-
-
-def _usage(cmd: str, args: str) -> str:
-	return f"{cmd} {args}" if args else cmd
+def _usage(cmd: str, synopsis: str) -> str:
+	return f"{cmd} {synopsis}" if synopsis else cmd
 
 
 def slash_help(commands: dict, keys=()) -> Text:
 	"""The ``/help`` listing: every command (usage + one-line summary), then the key bindings."""
 	out = Text()
 	out.append("Commands", style=f"bold {COLORS.model}")
-	shown = {c: v for c, v in commands.items() if not getattr(v, "hidden", False)}
-	width = max((len(_usage(c, v[0])) for c, v in shown.items()), default=0)
+	shown = {c: v for c, v in commands.items() if not v.hidden}
+	width = max((len(_usage(c, v.synopsis)) for c, v in shown.items()), default=0)
 	for cmd, entry in sorted(shown.items()):
 		out.append("\n")
-		out.append(_usage(cmd, entry[0]).ljust(width), style=COLORS.accent)
-		out.append(f"  {entry[1]}", style=COLORS.dim)
+		out.append(_usage(cmd, entry.synopsis).ljust(width), style=COLORS.accent)
+		out.append(f"  {entry.summary}", style=COLORS.dim)
 	if keys:
 		out.append("\n\nKeys", style=f"bold {COLORS.model}")
 		kwidth = max(len(k) for k, _ in keys)
@@ -220,11 +209,10 @@ def slash_command_help(cmd: str, commands: dict) -> Text:
 	if entry is None:
 		return Text(f"unknown command {cmd} · /help lists them", style=COLORS.error)
 	out = Text()
-	out.append(_usage(cmd, entry[0]), style=f"bold {COLORS.accent}")
-	out.append(f"\n{entry[1]}", style=COLORS.text)
-	details = entry[2] if len(entry) > 2 else ""
-	if details:
-		out.append(f"\n{details}", style=COLORS.dim)
+	out.append(_usage(cmd, entry.synopsis), style=f"bold {COLORS.accent}")
+	out.append(f"\n{entry.summary}", style=COLORS.text)
+	if entry.details:
+		out.append(f"\n{entry.details}", style=COLORS.dim)
 	return out
 
 

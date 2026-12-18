@@ -16,7 +16,7 @@ pytest.importorskip("textual")
 from secator.ai.agent import Run  # noqa: E402
 from secator.ai.encryption import SensitiveDataEncryptor  # noqa: E402
 from secator.ai.history import ChatHistory  # noqa: E402
-from secator.ai.commands import Action  # noqa: E402
+from secator.ai.commands import Action, Command  # noqa: E402
 from secator.ai.interactivity import Answer, Tui  # noqa: E402
 from secator.ai.prompts import format_continue  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
@@ -25,7 +25,7 @@ from secator.tui.model_view import (  # noqa: E402
 	MODEL_VIEW_ON, PLACEHOLDER_STYLE, highlight_placeholders, message_signature, model_view_entries,
 	model_view_summary)
 from secator.tui.widgets import (  # noqa: E402
-	ModelMessagePanel, PromptInput, SlashCommand, complete_slash, slash_command_help, slash_help)
+	ModelMessagePanel, PromptInput, complete_slash, slash_command_help, slash_help)
 
 HOST = "app.example.com"
 IP = "10.1.2.3"
@@ -64,7 +64,7 @@ def test_complete_slash():
 	# a command that takes arguments completes with a trailing space
 	assert complete_slash("/na", cmds) == ("/name ", ["/name"])
 	assert complete_slash("/zz", cmds) == ("/zz", [])
-	both = {"/model-view": ("", ""), "/mode": ("", "")}
+	both = {"/model-view": Command("", ""), "/mode": Command("", "")}
 	assert complete_slash("/m", both) == ("/mode", ["/mode", "/model-view"])
 
 
@@ -75,7 +75,7 @@ def test_help_lists_every_registered_command_and_keys(app_cls):
 		if entry.hidden:  # a deprecated alias is dispatched but kept out of the listing
 			assert f"{cmd} ".strip() not in listing
 			continue
-		assert f"{cmd} {entry.args}".strip() in listing and entry.summary in listing
+		assert f"{cmd} {entry.synopsis}".strip() in listing and entry.summary in listing
 	for key, desc in app_cls.KEY_HELP:
 		assert key in listing and desc in listing
 	# the generic shell has no model view; the ai frontend adds it
@@ -94,7 +94,7 @@ def test_dispatch_and_registry_cannot_drift(app_cls):
 	handlers = {n for n in dir(app_cls) if n.startswith("_slash_")} - {"_slash_action"}
 	assert handlers == {app_cls.slash_handler_name(c) for c in registered} & set(dir(app_cls))
 	for cmd, entry in app_cls.SLASH_COMMANDS.items():
-		assert isinstance(entry, SlashCommand) and entry.summary and entry.details, cmd
+		assert isinstance(entry, Command) and entry.summary and entry.details, cmd
 
 
 def test_help_for_one_command():
@@ -368,10 +368,13 @@ def test_iterations_without_reset_shows_its_usage():
 
 
 def test_run_commands_and_their_help_come_from_one_registry():
+	"""``commands.COMMANDS`` is the single source: both frontends reuse those objects (never a copy
+	that could silently diverge), so /help renders them straight from the one definition."""
 	from secator.ai.commands import COMMANDS, RESULT_CHARS
 	for name, command in COMMANDS.items():
-		entry = AITUI.SLASH_COMMANDS[name]
-		assert (entry.args, entry.summary, entry.details) == (command.synopsis, command.summary, command.details)
+		assert AITUI.SLASH_COMMANDS[name] is command, name
+	for name in ("/help", "/name"):   # once redefined in app.py, where the duplicate silently won
+		assert TUIApp.SLASH_COMMANDS[name] is COMMANDS[name], name
 	assert AITUI.SLASH_COMMANDS["/retry-fallback"].hidden
 	assert f"cut at {RESULT_CHARS} characters" in AITUI.SLASH_COMMANDS["/export"].details
 

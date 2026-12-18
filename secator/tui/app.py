@@ -31,13 +31,14 @@ from textual.selection import Selection
 from textual.widgets import OptionList, SelectionList, Static, TextArea
 from textual.widgets.option_list import Option
 
+from secator.ai import commands
 from secator.ai.interactivity import DISMISS_ANSWER
 from secator.tui.links import open_target, target_at
 from secator.tui.palette import COLORS, css_variables
 from secator.tui.render import finding_text, message_text, severity_rank, severity_strip, user_markdown
 from secator.tui.widgets import (
 	BackBar, BlockPanel, ChoicePrompt, ContextMeter, ConversationScroll, Grip, KeysScreen, LevelLine, MetaBar,
-	PermissionPrompt, PromptInput, RunnerPanel, RunningStrip, SelectableStatic, StatusLine, SlashCommand,
+	PermissionPrompt, PromptInput, RunnerPanel, RunningStrip, SelectableStatic, StatusLine,
 	shown_text, slash_command_help, slash_help, unfold_around)
 from secator.utils import format_elapsed
 
@@ -292,21 +293,19 @@ class TUIApp(App):
 	ansi_color = True
 	ENABLE_COMMAND_PALETTE = False
 
-	# Client-side slash commands: {"/cmd": (args, description)}. Typed alone (or with their
+	# Client-side slash commands ({"/cmd": ``commands.Command``}). Typed alone (or with their
 	# arguments) they are handled here and never sent to the runner; dispatched to
-	# ``_slash_<cmd>`` (dashes as underscores). Listed by /help, completed with Tab.
+	# ``_slash_<cmd>`` (dashes as underscores), listed by /help and completed with Tab. /help and
+	# /name come from the single source in ``secator.ai.commands``; the run's own commands
+	# (/compact, /export, …) are merged on top by the ai frontend.
 	SLASH_COMMANDS = {
-		"/help": SlashCommand(
-			"[command]", "list the commands and keys, or show one command's details",
-			"Without an argument: every slash command and the keyboard shortcuts. "
-			"With one (e.g. /help name): that command's usage and details."),
-		"/name": SlashCommand(
-			"<name>", "rename the conversation",
-			"Shown on the input box's top rule and saved with the session."),
-		"/find": SlashCommand(
-			"[text]", "find text in the conversation; alone, the next match",
+		"/help": commands.COMMANDS["/help"],
+		"/name": commands.COMMANDS["/name"],
+		"/find": commands.Command(
+			"find text in the conversation; alone, the next match",
 			"Jumps to the latest line that contains the text (case-insensitive), unfolding the cards "
-			"around it. /find alone goes to the next older match, and wraps around."),
+			"around it. /find alone goes to the next older match, and wraps around.",
+			args="[text]"),
 	}
 	# Notable key bindings, listed by /help (the bindings themselves live in BINDINGS and
 	# PromptInput._on_key).
@@ -1606,7 +1605,7 @@ class TUIApp(App):
 		# is a message), and `/help <x>` only when <x> is a command ("/help me scan x" is a
 		# message) — so typing a real prompt that starts with a command word still reaches
 		# the agent.
-		if arg and (not entry[0] or (cmd == "/help" and self._help_target(arg) not in self.SLASH_COMMANDS)):
+		if arg and (not entry.synopsis or (cmd == "/help" and self._help_target(arg) not in self.SLASH_COMMANDS)):
 			return False
 		await self.slash_handler(cmd)(text)
 		return True

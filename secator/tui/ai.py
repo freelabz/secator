@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timezone
 from functools import partial
 
@@ -30,7 +30,7 @@ from secator.tui.palette import COLORS
 from secator.tui.render import markdown_text, user_markdown
 from secator.tui.widgets import (
 	ConversationScroll, HandbackPanel, ModelMessagePanel, RunGroup, RunnerPanel,
-	SelectableStatic, SlashCommand, SubagentRow, TOOL_VERBS, ToolCallPanel, action_row, query_results)
+	SelectableStatic, SubagentRow, TOOL_VERBS, ToolCallPanel, action_row, query_results)
 
 
 def _finding_sig(d: dict) -> tuple:
@@ -90,17 +90,17 @@ class _RunItem:
 class AITUI(TUIApp):
 	SLASH_COMMANDS = {
 		**TUIApp.SLASH_COMMANDS,
-		"/model-view": SlashCommand(
-			"", "toggle the model view: the conversation as the model receives it",
+		"/model-view": commands.Command(
+			"toggle the model view: the conversation as the model receives it",
 			"Shows the model-facing history as sent: the system prompt (folded), user turns and "
 			"the loop's injected instructions, assistant replies with their raw tool calls, and "
 			"every tool result. With sensitive-data encryption on, hosts, IPs and emails appear "
 			"as the [TYPE:hash] placeholders the model received. Display only: nothing sent or "
 			"saved changes. Run it again to return to the conversation."),
-		**{name: SlashCommand(command.synopsis, command.summary, command.details)
-		   for name, command in commands.COMMANDS.items()},
-		**{alias: SlashCommand(commands.COMMANDS[name].synopsis, f"alias of {name}", f"Deprecated alias of {name}.",
-		                       hidden=True) for alias, name in commands.ALIASES.items()},
+		**commands.COMMANDS,
+		**{alias: replace(commands.COMMANDS[name], summary=f"alias of {name}",
+		                  details=f"Deprecated alias of {name}.", hidden=True)
+		   for alias, name in commands.ALIASES.items()},
 	}
 	CSS = TUIApp.CSS + """
 	#model-view, #usage-view { display: none; }

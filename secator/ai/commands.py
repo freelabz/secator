@@ -31,6 +31,7 @@ class Command:
 	keyword: str = ""         # the one word it must be typed with, if any
 	action: Optional[Action] = None   # asked of the agent, as the answer to the end-of-turn prompt
 	aliases: tuple = ()
+	hidden: bool = False      # dispatched, but kept out of the help listing and completion (a deprecated alias)
 
 	@property
 	def synopsis(self):
