@@ -254,8 +254,9 @@ def _answered_tail(docs):
 	return '' if turn else answered[-1]["answer"]
 
 
-def load(session_id, engine, encryptor=NullEncryptor(), celery_id='', saved=None):
-	"""What a run starts from: the store docs of ``session_id``, or of a ``saved`` session, else its history file."""
+def load(session_id, engine, encryptor=NullEncryptor(), celery_id='', saved=None, subagent=False):
+	"""What a run starts from: the store docs of ``session_id``, or of a ``saved`` session, else its history file.
+	A ``subagent`` reads its own docs, which carry its ``subagent`` mark."""
 	session, tolerant = Session(), saved is not None  # a saved session also has its history file
 	if celery_id and _search(engine, _query(session_id, **{
 			"ai_type": "turn_completed", "status": "completed", "extra_data.turn_uuid": celery_id}), limit=1):
@@ -268,7 +269,8 @@ def load(session_id, engine, encryptor=NullEncryptor(), celery_id='', saved=None
 		_expire_parked(engine, session_id, tolerant)
 		docs = sorted(_search(engine, _query(session_id), tolerant, include_internal=True), key=_order)
 	# A subagent stores its own conversation under the same workspace: it is not this one. Nor is a turn marker.
-	docs = [d for d in docs if not (d.get("_context") or {}).get("subagent") and d.get("ai_type") != "turn_completed"]
+	docs = [d for d in docs if (subagent or not (d.get("_context") or {}).get("subagent"))
+	        and d.get("ai_type") != "turn_completed"]
 	session.delivered = bool(celery_id) and any(
 		d.get("ai_type") == "prompt" and (d.get("_context") or {}).get("celery_id") == celery_id for d in docs)
 	maps = [d for d in docs if d.get("ai_type") == "pii_map"]

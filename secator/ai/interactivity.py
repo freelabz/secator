@@ -280,6 +280,10 @@ class Subagent(Frontend):
 	def __init__(self, channel):
 		self.channel = channel
 
+	def load(self, saved=None):
+		"""Its own stored conversation: nothing at its spawn, where it left off when its parent resumes it."""
+		return load(self.run.session_id, self.run.get_query_engine(), self.run.encryptor, subagent=True)
+
 	def ask(self, prompt):
 		"""A permission goes to the parent: answered at once when that needs nobody, else the call waits for its
 		answer, and a stop denies it. Nothing else is asked."""
