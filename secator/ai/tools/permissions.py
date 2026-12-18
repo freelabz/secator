@@ -83,8 +83,6 @@ def authorize(call, ctx):
 				command=pending.value if is_shell else tool.display(call))
 			if denial:
 				return denial
-			if is_shell:
-				engine.approved_shell_commands.add(pending.value.strip())
 		verdict = engine.check_action(request)
 		if verdict.decision == "deny":
 			return Denial(_denial_text(verdict, after_prompt=True))

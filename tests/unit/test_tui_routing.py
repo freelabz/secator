@@ -16,6 +16,7 @@ from secator.ai.interactivity import DISMISS_ANSWER  # noqa: E402
 from secator.definitions import ADDONS_ENABLED  # noqa: E402
 from secator.tui.widgets import PromptInput  # noqa: E402
 from secator.tui.ai import AITUI          # noqa: E402
+from secator.tui.app import PendingAsk  # noqa: E402
 from secator.tui.widgets import ActionPanel, RunnerPanel  # noqa: E402
 from textual.widgets import OptionList  # noqa: E402
 
@@ -335,7 +336,7 @@ async def _startup_prefill_body():
 		assert app.tui_poll_steers() == []
 		# the runner now asks for the first prompt — the prefill answers it immediately
 		ev, holder = threading.Event(), {}
-		app._show_prompt("What do you want to do?", (ev, holder, [], "stopped"))
+		app._show_prompt("What do you want to do?", PendingAsk(ev, holder, [], "stopped"))
 		assert holder["value"] == "run nmap on scanme.nmap.org"
 		assert ev.is_set()
 		assert app._prefill == ""
@@ -565,7 +566,7 @@ async def _choice_replaces_input_body():
 	async with app.run_test(size=(120, 40)) as pilot:
 		await pilot.pause(0.05)
 		ev, holder = threading.Event(), {}
-		app._show_prompt("", (ev, holder, ["scan port", "crawl web"], "stopped"), False)
+		app._show_prompt("", PendingAsk(ev, holder, ["scan port", "crawl web"], "stopped"), False)
 		await pilot.pause(0.1)
 		# the choice box REPLACES the input row (same slot)
 		assert app.query_one("#choice-host").display is True
@@ -590,7 +591,7 @@ async def _choice_tab_esc_body():
 	async with app.run_test(size=(120, 40)) as pilot:
 		await pilot.pause(0.05)
 		ev, holder = threading.Event(), {}
-		app._show_prompt("", (ev, holder, ["scan port", "crawl web"], "stopped"), False)
+		app._show_prompt("", PendingAsk(ev, holder, ["scan port", "crawl web"], "stopped"), False)
 		await pilot.pause(0.1)
 		cp = app._active_choice
 		cp.query_one(OptionList).highlighted = 1
@@ -624,7 +625,7 @@ async def _choice_numeric_literal_body():
 	async with app.run_test(size=(120, 40)) as pilot:
 		await pilot.pause(0.05)
 		ev, holder = threading.Event(), {}
-		app._show_prompt("", (ev, holder, ["2", "1"], "stopped"), False)
+		app._show_prompt("", PendingAsk(ev, holder, ["2", "1"], "stopped"), False)
 		await pilot.pause(0.1)
 		cp = app._active_choice
 		cp._to_input("2")   # Tab with "2" highlighted
@@ -688,7 +689,7 @@ def test_choice_escape_then_message_resumes_ai():
 
 async def _show_unfocused_choice(app, pilot):
 	ev, holder = threading.Event(), {}
-	app._show_prompt("", (ev, holder, ["scan port", "crawl web"], "stopped"), False)
+	app._show_prompt("", PendingAsk(ev, holder, ["scan port", "crawl web"], "stopped"), False)
 	await pilot.pause(0.1)
 	app._convo().focus()   # the user is reading / scrolling the conversation
 	await pilot.pause(0.05)
@@ -807,7 +808,7 @@ async def _choice_multi_fallback_body():
 	async with app.run_test(size=(120, 40)) as pilot:
 		await pilot.pause(0.05)
 		ev, holder = threading.Event(), {}
-		app._show_prompt("", (ev, holder, ["port scan", "dir brute", "vuln scan"], "stopped"), True)
+		app._show_prompt("", PendingAsk(ev, holder, ["port scan", "dir brute", "vuln scan"], "stopped"), True)
 		await pilot.pause(0.1)
 		cp = app._active_choice
 		cp.query_one(SelectionList).highlighted = 1   # highlight a row, toggle NOTHING
@@ -831,7 +832,7 @@ async def _permission_in_slot_body():
 		# a permission ask arrives carrying the command that needs approval
 		app._show_prompt(
 			"No rule for command(s): mk",
-			(ev, holder, ["allow", "allow_all", "deny"], "permission"),
+			PendingAsk(ev, holder, ["allow", "allow_all", "deny"], "permission"),
 			False, "mkdir -p /tmp/x && mk run")
 		await pilot.pause(0.1)
 		# it REPLACES the input box (lives in the choice slot), like the choice box
@@ -844,7 +845,7 @@ async def _permission_in_slot_body():
 		# selecting Approve all resolves the worker and restores the input box
 		pp.on_option_list_option_selected(type("E", (), {"option_index": 1})())
 		await pilot.pause(0.05)
-		assert holder.get("value") == "1"   # the second row, by its position
+		assert holder.get("value") == "allow_all"   # the choice of the second row
 		assert app.query_one("#input-box").display is True
 		assert app.query_one("#choice-host").display is False
 
@@ -1269,3 +1270,16 @@ async def _subagent_prompt_body():
 
 def test_subagent_prompt_shown_on_row_and_in_its_view():
 	_run(_subagent_prompt_body())
+
+
+@pytest.mark.parametrize("choices, typed, answer", [
+	(["Allow this command", "Allow all 'nmap' commands", "Deny"], "y", "Allow this command"),
+	(["Allow this command", "Allow all 'nmap' commands", "Deny"], "all", "Allow all 'nmap' commands"),
+	(["Allow this command", "Allow all 'nmap' commands", "Deny"], "later", "Deny"),
+	(["Stop it", "Deny"], "aa", "Stop it"),   # one approval: the broadest is the only one
+	([], "yes", "allow"),
+	([], "aa", "allow_all"),
+	([], "nope", "deny"),
+])
+def test_an_approval_typed_in_the_input_answers_with_one_of_its_choices(choices, typed, answer):
+	assert AITUI._resolve_answer(typed, PendingAsk(threading.Event(), {}, choices, "permission")) == answer

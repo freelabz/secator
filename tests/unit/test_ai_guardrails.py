@@ -12,7 +12,7 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai.guardrails import PermissionEngine, Rule, approvals, parse_rule, shell
 	from secator.ai.guardrails import targets as target_utils
 	from secator.ai.guardrails.engine import match_path, match_target
-	from secator.ai.interactivity import Cli
+	from secator.ai.interactivity import Cli, approve
 	from secator.ai.tools import TOOLS_BY_ACTION, TOOLS_BY_NAME
 	from secator.ai.tools.base import ActionContext, Call
 	from secator.ai.tools.pipeline import authorize, dispatch
@@ -779,8 +779,7 @@ class TestPromptTarget(unittest.TestCase):
 	def test_prompt_target_adds_to_runtime_allow(self):
 		engine = self._make_engine(allow=["shell(nmap)"], ask=["target(*)"])
 		with patch(MENU, pick_menu(0)):
-			result = approvals.prompt(engine, "target", "10.5.2.3")
-		self.assertEqual(result, "allow")
+			approve(engine, "target", "10.5.2.3", rules=approvals.prompt(engine, "target", "10.5.2.3"))
 		check = engine.check_action({"action": "shell", "command": "nmap 10.5.2.3"})
 		self.assertEqual(check.decision, "allow")
 
@@ -788,7 +787,7 @@ class TestPromptTarget(unittest.TestCase):
 		engine = self._make_engine(allow=["shell(nmap)"], ask=["target(*)"])
 		with patch(MENU, pick_menu(-1)):
 			result = approvals.prompt(engine, "target", "10.5.2.3")
-		self.assertEqual(result, "deny")
+		self.assertIsNone(result)
 		self.assertEqual(engine.runtime_allow, [])
 
 
@@ -804,7 +803,8 @@ class TestPromptShell(unittest.TestCase):
 		engine = self._make_engine(ask=["shell(*)"])
 		with patch(MENU, pick_menu(0)):
 			result = approvals.prompt(engine, "shell", "curl https://good.example")
-		self.assertEqual(result, "allow")
+		self.assertEqual(result, [])
+		approve(engine, "shell", "curl https://good.example", rules=result)
 		# No runtime rule was added, so a second, different-arg curl is NOT auto-allowed
 		self.assertEqual(engine.runtime_allow, [])
 		self.assertEqual(engine.check_value("shell", "curl").decision, "ask")
@@ -814,7 +814,7 @@ class TestPromptShell(unittest.TestCase):
 		engine = self._make_engine(ask=["shell(*)"])
 		with patch(MENU, pick_menu(1)):
 			result = approvals.prompt(engine, "shell", "curl https://good.example")
-		self.assertEqual(result, "allow")
+		approve(engine, "shell", "curl https://good.example", rules=result)
 		self.assertEqual(engine.runtime_allow, [Rule("shell", "curl")])
 		# Now any curl is auto-allowed for the session
 		self.assertEqual(engine.check_value("shell", "curl").decision, "allow")
@@ -823,7 +823,7 @@ class TestPromptShell(unittest.TestCase):
 		engine = self._make_engine(ask=["shell(*)"])
 		with patch(MENU, pick_menu(2)):
 			result = approvals.prompt(engine, "shell", "curl https://good.example")
-		self.assertEqual(result, "deny")
+		self.assertIsNone(result)
 		self.assertEqual(engine.runtime_allow, [])
 
 

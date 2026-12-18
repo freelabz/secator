@@ -7,6 +7,7 @@ import pytest
 
 pytest.importorskip("textual")
 
+from secator.ai.commands import Action  # noqa: E402
 from secator.ai.interactivity import Answer, Prompt, Tui  # noqa: E402
 from secator.rich import set_tui  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
@@ -61,7 +62,7 @@ async def _body(choices, typed):
 				box.text = ""
 				await pilot.pause(1.5)
 			thread.join(2)
-			assert out == {"answer": Answer("", woken=True)}
+			assert out == {"answer": Answer("", action=Action.WAKE)}
 			assert app._pending_ask is None and app._active_choice is None
 			assert app.query_one("#input-box").display and not app.query_one("#choice-host").display
 			release.set()  # let the run end while the app is still up
