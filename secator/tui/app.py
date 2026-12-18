@@ -1807,13 +1807,14 @@ class TUIApp(App):
 		"""Replay prior turns so the user sees where they left off, rendered like the live
 		view: user prompts as bubbles, assistant text as Markdown, each tool call as a
 		collapsible card holding its arguments and its result (linked by tool_call id), the
-		reason a `stop` call ended the turn as Markdown, and the run's notices (retries,
-		warnings, errors) where they were shown. Messages the loop injects under the ``user``
+		reason a `stop` call ended the turn as Markdown, the run's notices (retries,
+		warnings, errors) where they were shown, and a finding action as its row, from its
+		saved item (an older session without it keeps the call's card). Messages the loop injects under the ``user``
 		role (per-iteration instructions) are hidden, as they are live; the model-facing
 		history itself is left untouched."""
 		from secator.ai.history import classify_user_message
 		from secator.tui.render import markdown_text
-		from secator.tui.widgets import FINDING_ACTIONS, ToolCallPanel, replayed_finding_action, result_items
+		from secator.tui.widgets import ToolCallPanel, action_row
 
 		def show(text):
 			if not decrypt or not text:
@@ -1827,9 +1828,10 @@ class TUIApp(App):
 		for m in messages:
 			if isinstance(m, dict) and m.get("role") == "tool" and m.get("tool_call_id"):
 				results[m["tool_call_id"]] = m.get("content")
-		found = {}   # the findings read so far, by _uuid: what a replayed finding action shows
+		actions = {call_id: e for e in events if e.get("_type") == "ai"
+		           and (call_id := (e.get("_context") or {}).get("tool_call_id"))}
 		convo, widgets = self._convo(), []   # mounted in one go: one layout pass for the whole session
-		events = sorted(events, key=lambda e: e.get("at") or 0)
+		events = sorted((e for e in events if e.get("_type") != "ai"), key=lambda e: e.get("at") or 0)
 		for i, m in enumerate([*messages, None]):
 			while events and (m is None or (events[0].get("at") or 0) <= i):
 				widgets.append(_level_line(events[0], events.pop(0), own=True))
@@ -1875,13 +1877,8 @@ class TUIApp(App):
 							args = json.loads(show(json.dumps(args)))
 						except ValueError:
 							pass
-					row = replayed_finding_action(name, args, result, found, show) \
-						if name in FINDING_ACTIONS and isinstance(args, dict) else None
-					widgets.append(row or ToolCallPanel(str(name), args, result, decrypt=show))
-					# the findings a query read, by _uuid (the only results that keep it)
-					for item in (result_items(result, show) or (0, []))[1] if name == "query_workspace" else ():
-						if isinstance(item, dict) and item.get("_uuid"):
-							found[item["_uuid"]] = item
+					action = actions.get(tc.get("id")) if isinstance(tc, dict) else None
+					widgets.append(action_row(action) if action else ToolCallPanel(str(name), args, result, decrypt=show))
 		if widgets:
 			await convo.mount_all(widgets)
 		convo.scroll_end(animate=False)

@@ -515,7 +515,9 @@
       "verified_at": 0,
       "verified_by": ""
      },
-     "previous_status": ""
+     "previous_status": "",
+     "reason": "Not reproducible",
+     "status": "FALSE_POSITIVE"
     },
     "message": null,
     "status": "",

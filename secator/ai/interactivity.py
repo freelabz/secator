@@ -18,6 +18,7 @@ from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, read_events, release_turn, save, session_choices,
 	show_session_picker, shown_history)
 from secator.ai.tools import STOP_TOOL_SCHEMA, STOP_TOOL_SCHEMA_SIMPLE
+from secator.ai.tools.verdicts import FINDING_ACTIONS
 from secator.definitions import IN_WORKER, LLM_SPINNER_MESSAGES
 from secator.output_types import Ai, Error, Info, Warning
 from secator.rich import console, get_tui, maybe_status
@@ -490,9 +491,9 @@ class Tui(Frontend):
 			     name=name or self.run.session_name)
 
 	def shown(self, item):
-		"""Keep the run's notices with the session, at their place in the history: they never reach the model."""
+		"""Keep the run's notices and finding actions with the session, for its replay: they never reach the model."""
 		super().shown(item)
-		if isinstance(item, (Info, Warning, Error)):
+		if isinstance(item, (Info, Warning, Error)) or (isinstance(item, Ai) and item.ai_type in FINDING_ACTIONS):
 			self.events.append({"at": len(self.run.history.messages), **item.toDict()})
 
 	def replay(self, saved):

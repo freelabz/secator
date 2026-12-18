@@ -26,6 +26,7 @@ from textual.widgets._toggle_button import ToggleButton
 from textual.widgets.option_list import Option
 
 from secator.ai.interactivity import DISMISS_ANSWER
+from secator.ai.tools.verdicts import EXPLOIT_FAILED, EXPLOITED, EXPLOITING, FALSE_POSITIVE, FIXED, vuln_status
 from secator.tui.links import TRAILING, URL
 from secator.tui.render import command_text, finding_text, flatten_renderable, markdown_text, rehydrate
 
@@ -968,40 +969,17 @@ class BlockPanel(Vertical):
 		self.query_one(".runner-head", _BlockHead).update(self._header())
 
 
-# A finding-action tool -> the status a mark_vuln_* call sets: shown on its row when the finding does not carry it
-# (an attempt that has just started, a replayed call).
-MARK_STATUS = {
-	"mark_vuln_exploited": "EXPLOITED", "mark_vuln_exploit_in_progress": "EXPLOITING",
-	"mark_vuln_exploit_failed": "EXPLOIT FAILED", "mark_vuln_false_positive": "FALSE_POSITIVE", "mark_vuln_fixed": "FIXED",
-}
-FINDING_ACTIONS = ("add_finding", "update_finding", "add_vuln_poc", *MARK_STATUS)
-# A finding-action tool -> its diff mark, so the rows read like a unified diff: '+' a finding (or a
-# PoC) added, '-' one removed, '~' one changed in place (an update_finding or a mark_vuln_* status
-# change). `_REMOVED_ACTIONS` names the removal tools so the '-' mark is wired for them; none feed
-# the TUI today, but keeping the diff palette complete means a removal renders correctly if one lands.
+# Actions adding a finding (or a PoC): marked '+'; every other one changes a finding in place: '~'.
 _ADDED_ACTIONS = frozenset({"add_finding", "add_vuln_poc"})
-_REMOVED_ACTIONS = frozenset({"remove_finding", "delete_finding"})
+_STATUS_COLORS = {
+	EXPLOITED: "#ff6b6b", EXPLOITING: "#e0882e", EXPLOIT_FAILED: "#e0b050", FALSE_POSITIVE: "#8a8fa3", FIXED: "#3fb950",
+}
+_DERIVED_FIELDS = ("confidence_nb", "severity_nb")
 
 
 def action_mark(tool: str) -> str:
-	"""The diff mark for a finding action: '+' added, '-' removed, '~' changed in place."""
-	if tool in _ADDED_ACTIONS:
-		return "+"
-	if tool in _REMOVED_ACTIONS:
-		return "-"
-	return "~"
-
-
-# extra_data key a mark_vuln_* call keeps its reason in
-_REASON_KEYS = {
-	"mark_vuln_exploit_failed": "exploit_failed_reason", "mark_vuln_false_positive": "false_positive_reason",
-	"mark_vuln_fixed": "fixed_reason",
-}
-_STATUS_COLORS = {
-	"EXPLOITED": "#ff6b6b", "EXPLOITING": "#e0882e", "EXPLOIT FAILED": "#e0b050", "FALSE_POSITIVE": "#8a8fa3",
-	"FIXED": "#3fb950",
-}
-_DERIVED_FIELDS = ("confidence_nb", "severity_nb")
+	"""The diff mark for a finding action: '+' added, '~' changed in place."""
+	return "+" if tool in _ADDED_ACTIONS else "~"
 
 
 def finding_field(doc: dict, key: str):
@@ -1011,67 +989,33 @@ def finding_field(doc: dict, key: str):
 	return doc.get(key)
 
 
-def finding_action(tool: str, finding=None, before=None, fields=(), attempt=None, poc="", reason="", label=""):
-	"""The row of a finding action: ``finding`` is the finding after it, ``before`` its values before (when known),
-	``fields`` what an update changed, ``attempt`` the exploit attempt a verdict recorded."""
-	finding, before, attempt = finding or {}, before or {}, attempt or {}
+def _dict(value) -> dict:
+	return value if isinstance(value, dict) else {}
+
+
+def action_row(item: dict) -> "ActionPanel":
+	"""The row of a finding action, from its Ai item: the finding after it, then what changed (the fields an update
+	set, a verdict's status before and after) and the text it recorded (a PoC, a reason)."""
+	tool, extra = item.get("ai_type") or "", _dict(item.get("extra_data"))
+	finding, attempt, previous = _dict(extra.get("finding")), _dict(extra.get("attempt")), _dict(extra.get("previous"))
 	if tool == "add_finding":
 		changes = []
-	elif tool in MARK_STATUS:
-		new = "FALSE_POSITIVE" if finding.get("is_false_positive") else finding.get("status")
-		old = before.get("status")
-		if tool == "mark_vuln_exploit_in_progress":   # an attempt that started does not change the doc: it is before
-			new, old = MARK_STATUS[tool], old or finding.get("status")
-		changes = [("status", old, new or MARK_STATUS[tool])]
 	elif tool == "add_vuln_poc":
 		changes = [("PoC added", None, None)]
-	else:
-		changes = [(f, finding_field(before, f), finding_field(finding, f)) for f in fields if f not in _DERIVED_FIELDS]
-	if tool in ("mark_vuln_exploited", "add_vuln_poc"):
-		poc = attempt.get("poc") or poc or finding.get("poc") or ""
-	reason = reason or attempt.get("reason") or finding_field(finding, f"extra_data.{_REASON_KEYS.get(tool)}") or ""
+	elif tool == "update_finding":
+		changes = [(f, finding_field(previous, f), finding_field(finding, f)) for f in previous if f not in _DERIVED_FIELDS]
+	else:   # a verdict; an item without its status after (an older session) shows the finding's
+		changes = [("status", extra.get("previous_status"), extra.get("status") or vuln_status(finding))]
+	poc = (attempt.get("poc") or finding.get("poc") or "") if tool in ("mark_vuln_exploited", "add_vuln_poc") else ""
+	reason = extra.get("reason") or attempt.get("reason") or ""
 	details = []
 	if poc:
 		details.append(SelectableStatic(markdown_text(str(poc)), classes="out-line"))
 	if reason:
 		details.append(Static(Text.assemble(("reason: ", "#8a8fa3"), str(reason)), classes="out-line"))
-	row = finding_text(None, finding) if finding.get("_type") else Text(str(label or finding.get("_uuid") or tool))
+	label = item.get("content") or finding.get("_uuid") or tool
+	row = finding_text(None, finding) if finding.get("_type") else Text(str(label))
 	return ActionPanel(action_mark(tool), row, changes, details)
-
-
-def _dict(value) -> dict:
-	return value if isinstance(value, dict) else {}
-
-
-def replayed_finding_action(tool: str, args: dict, result, found: dict, decrypt=None):
-	"""The row of a finding action replayed from saved history, built from its call, its result (the finding added,
-	the attempt recorded) and ``found``, the findings by ``_uuid`` the session read so far, which it updates. None
-	for a call that failed: its card shows the error."""
-	if _tool_result_text(result)[1]:
-		return None
-	items = [item for item in (result_items(result, decrypt) or (0, []))[1] if isinstance(item, dict)]
-	fields = dict(_dict(args.get("fields")))
-	if tool == "add_finding":
-		added = next((item for item in items if item.get("_type")), {"_type": args.get("_type"), **fields})
-		return finding_action(tool, added)
-	uuid = str(args.get("_uuid") or "")
-	before, attempt = found.get(uuid) or {}, {}
-	if tool == "update_finding":
-		extra = {**_dict(fields.pop("extra_data", None)), **_dict(args.get("extra_data"))}
-		after = {**before, **fields, "extra_data": {**_dict(before.get("extra_data")), **extra}} if before else {}
-		changed = [*fields, *(f"extra_data.{key}" for key in extra)]
-	else:   # a verdict or a PoC, on the vulnerability as read so far, else as its attempt names it
-		attempt = next((item for item in items if item.get("_type") == "exploit_attempt"), {})
-		after = dict(before) or ({"_type": "vulnerability", "name": attempt.get("vuln_name"), "id": attempt.get("vuln_id"),
-		                          "matched_at": attempt.get("matched_at")} if attempt else {})
-		if tool in MARK_STATUS and tool != "mark_vuln_exploit_in_progress" and after:
-			keep = tool == "mark_vuln_exploit_failed" and before.get("status") == "EXPLOITED"   # a success stays
-			after.update(status="EXPLOITED" if keep else MARK_STATUS[tool], is_false_positive=tool == "mark_vuln_false_positive")
-		changed = ()
-	if before and after:
-		found[uuid] = after
-	return finding_action(tool, after, before, changed, attempt, poc=str(args.get("poc") or ""),
-	                      reason=str(args.get("reason") or ""), label=uuid)
 
 
 def _short(value, size=40) -> str:
@@ -1089,13 +1033,12 @@ class _ActionHead(Static):
 
 
 class ActionPanel(Vertical):
-	"""An AI finding-action row: a diff mark ('+' added, '~' changed, '-' removed), the finding as its own one-line
+	"""An AI finding-action row: a diff mark ('+' added, '~' changed), the finding as its own one-line
 	rendering, then what changed (' · field: old → new'), on one line ellipsised from the finding. It expands to the
 	whole finding and the text the action recorded (a PoC, a reason) when the row does not show all of it."""
 
-	# the diff palette: green add, amber change, red remove — reads at a glance like a unified diff
-	# (all three have light-terminal counterparts in secator.tui.palette).
-	MARKS = {"+": "bold #3fb950", "~": "bold #d7a93b", "-": "bold #ff6b6b"}
+	# green add, amber change: reads at a glance like a unified diff
+	MARKS = {"+": "bold #3fb950", "~": "bold #d7a93b"}
 
 	def __init__(self, mark: str, finding_renderable: Text, changes=(), details=()):
 		super().__init__(classes="runner-panel")

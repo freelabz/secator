@@ -656,6 +656,18 @@ def test_tui_keeps_the_runs_notices_out_of_the_history(tui, tmp_path):
 	assert frontend.events == []
 
 
+def test_tui_keeps_the_finding_actions_for_the_replay(tui, tmp_path):
+	"""A finding action is saved with its call id: the replay shows it as its row, the model never gets it."""
+	frontend = Tui()
+	make_run(frontend, history=history_of(10), workspace=str(tmp_path))
+	frontend.shown(Ai(content="Marked", ai_type="mark_vuln_fixed", extra_data={"status": "FIXED"},
+	                  _context={"tool_call_id": "c1"}))
+	frontend.shown(Ai(content="Note added", ai_type="add_note"))
+	(event,) = frontend.events
+	assert (event["ai_type"], event["extra_data"]["status"], event["_context"]["tool_call_id"]) == (
+		"mark_vuln_fixed", "FIXED", "c1")
+
+
 def test_compaction_clears_the_saved_notices_on_every_frontend(tmp_path):
 	"""A headless run does not keep notices, but a compaction it does still drops the ones saved with the session."""
 	(tmp_path / "events.json").write_text(json.dumps([{"at": 1, "_type": "warning", "message": "old"}]))

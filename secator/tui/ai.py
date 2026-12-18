@@ -7,7 +7,6 @@ the subagent drill-in views and the model view.
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from collections import defaultdict
 from dataclasses import dataclass
@@ -19,14 +18,15 @@ from textual.containers import VerticalScroll
 from textual.widgets import Static
 
 from secator.ai.runner_history import parse_dt
+from secator.ai.tools.verdicts import FINDING_ACTIONS
 from secator.output_types.ai import AI_TYPES
 from secator.tui.app import TUIApp
 from secator.tui.model_view import (
 	MODEL_VIEW_OFF, MODEL_VIEW_ON, message_signature, model_view_entries, model_view_summary)
 from secator.tui.render import markdown_text, user_markdown
 from secator.tui.widgets import (
-	FINDING_ACTIONS, ConversationScroll, HandbackPanel, ModelMessagePanel, RunGroup, RunnerPanel,
-	SelectableStatic, SlashCommand, SubagentRow, TOOL_VERBS, ToolCallPanel, finding_action, query_results)
+	ConversationScroll, HandbackPanel, ModelMessagePanel, RunGroup, RunnerPanel,
+	SelectableStatic, SlashCommand, SubagentRow, TOOL_VERBS, ToolCallPanel, action_row, query_results)
 
 
 def _finding_sig(d: dict) -> tuple:
@@ -36,9 +36,6 @@ def _finding_sig(d: dict) -> tuple:
 		d.get("ip"), d.get("host"), d.get("port"), d.get("severity"),
 	)
 
-
-# the fields an update_finding result names: "Updated finding <uuid> (<field>, <field>)."
-_UPDATED_FIELDS = re.compile(r"\(([^()]*)\)\.$")
 
 # A built-in tool's own item -> what its card shows expanded: the extra_data value of that key (the content when
 # empty), for a list these keys of each entry. Its title is the summary of its console card (see AI_TYPES).
@@ -652,19 +649,11 @@ class AITUI(TUIApp):
 			if panel is not None:
 				panel.add_output(content)
 		elif at in FINDING_ACTIONS:
-			# The finding as its own one-line rendering, marked and followed by what changed.
-			fd = ed.get("finding") or {}
 			if at == "add_finding":
 				# The finding itself is yielded right after: skip its standalone card. It has no
 				# _uuid before it is persisted, so it is matched on a field signature.
-				self._pending_finding_sigs.add(_finding_sig(fd))
-			previous = ed.get("previous")
-			if isinstance(previous, dict):   # an update: the fields it set, with their values before
-				before, fields = previous, list(previous)
-			else:   # a verdict's status before; an older update names its fields in its content
-				match = _UPDATED_FIELDS.search(content) if at == "update_finding" else None
-				before, fields = {"status": ed.get("previous_status")}, match.group(1).split(", ") if match else []
-			await self._append(finding_action(at, fd, before, fields, ed.get("attempt"), label=content))
+				self._pending_finding_sigs.add(_finding_sig(ed.get("finding") or {}))
+			await self._append(action_row(d))
 		elif at in _NOTICES:
 			markup, css = _NOTICES[at]
 			await self._append(Static(Text.from_markup(markup.format(escape(content))), classes=css))

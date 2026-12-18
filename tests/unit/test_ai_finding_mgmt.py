@@ -12,6 +12,7 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai.tools import TOOLS_BY_NAME, build_tool_schemas
 	from secator.ai.tools.base import Call
 	from secator.ai.tools.pipeline import dispatch
+	from secator.ai.tools.verdicts import vuln_status
 	from secator.ai.guardrails import PermissionEngine
 	from secator.output_types import Ai, Error, ExploitAttempt
 
@@ -318,13 +319,29 @@ class TestFindingMgmtTools(unittest.TestCase):
 			self.assertIn('mark_vuln_fixed', names, mode)
 		self.assertNotIn('mark_vuln_fixed', [s['function']['name'] for s in build_tool_schemas('chat', backend=Frontend())])
 
-	# --- previous_status on the action item ---
-	def _previous_status(self, tool, vuln, **args):
-		e = FakeEngine([{'_type': 'vulnerability', 'name': 'RCE', 'id': '', 'matched_at': '', **vuln}])
+	# --- the status before and after, on the action item ---
+	def _action(self, tool, vuln, engine=None, **args):
+		e = engine or FakeEngine([{'_type': 'vulnerability', 'name': 'RCE', 'id': '', 'matched_at': '', **vuln}])
 		out = list(dispatch(Call(tool, {'_uuid': vuln['_uuid'], **args}), self._ctx(e)))
 		ai = [o for o in out if isinstance(o, Ai) and o.ai_type == tool]
 		self.assertEqual(len(ai), 1, out)
-		return ai[0].extra_data['previous_status'], ai[0].extra_data['finding']
+		return ai[0].extra_data
+
+	def _previous_status(self, tool, vuln, **args):
+		extra = self._action(tool, vuln, **args)
+		self.assertEqual(extra['status'], vuln_status(extra['finding']))   # the after-state is the doc's
+		return extra['previous_status'], extra['finding']
+
+	def test_action_status_after_a_failure_keeps_a_success(self):
+		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'RCE', 'id': '', 'matched_at': ''}
+		e = FakeEngine([vuln])
+		self._action('mark_vuln_exploited', vuln, engine=e, poc='### Description\nx')
+		extra = self._action('mark_vuln_exploit_failed', vuln, engine=e, reason='WAF')
+		self.assertEqual((extra['previous_status'], extra['status'], extra['reason']), ('EXPLOITED', 'EXPLOITED', 'WAF'))
+
+	def test_action_status_of_an_attempt_in_progress(self):
+		extra = self._action('mark_vuln_exploit_in_progress', {'_uuid': 'u1', 'status': 'EXPLOIT FAILED'})
+		self.assertEqual((extra['previous_status'], extra['status']), ('EXPLOIT FAILED', 'EXPLOITING'))
 
 	def test_previous_status_new_to_exploited(self):
 		previous, finding = self._previous_status('mark_vuln_exploited', {'_uuid': 'u1'}, poc='### Description\nx')

@@ -446,7 +446,9 @@
       "verified_at": 0,
       "verified_by": ""
      },
-     "previous_status": ""
+     "previous_status": "",
+     "reason": "Patched in 1.2",
+     "status": "FIXED"
     },
     "message": null,
     "status": "",
