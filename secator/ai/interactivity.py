@@ -6,7 +6,7 @@ import time
 import uuid
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, NamedTuple, Optional
+from typing import Any, Callable, ClassVar, NamedTuple, Optional
 
 from rich.markup import escape
 
@@ -266,8 +266,8 @@ class ParentChannel:
 	ended: bool = False                            # the subagent's run is over: it reads no more (see ``close``)
 	requests: list = field(default_factory=list)   # the subagent's permission requests, oldest first
 	lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
-	# The parent's answer when it needs nobody: True (its rules allow it), False (nobody can approve it), None.
-	decide: Any = field(default=None, repr=False)
+	# Decides a permission when nobody is needed: True (rules allow it), False (nobody can approve), None (ask).
+	decide: Optional[Callable[[Prompt], Optional[bool]]] = field(default=None, repr=False)
 	# The channels of the subagent runs of this process, by session id: a live object no runner option carries.
 	live: ClassVar[dict] = {}
 
