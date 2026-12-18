@@ -128,11 +128,12 @@ def _ensure_sandbox_container(ctx):
 	if _sandbox_is_running(name):
 		return name
 	reports, image = str(CONFIG.dirs.reports), _sandbox_image()
+	pull, mounts = CONFIG.addons.ai.isolated_container_pull, CONFIG.addons.ai.isolated_container_mounts
 	with _SANDBOX_CREATE_LOCK:  # covers the creation only: the slow package install runs outside it
 		if _sandbox_is_running(name):
 			return name
 		_docker("rm", "-f", name)
-		pulling = _docker("image", "inspect", image).returncode != 0
+		pulling = pull != "never" and _docker("image", "inspect", image).returncode != 0
 		status = "Starting the isolated container…"
 		if pulling:
 			status = f"Pulling image {image} (first run, this can take a minute)…"
@@ -142,6 +143,8 @@ def _ensure_sandbox_container(ctx):
 			run = _docker(
 				"run", "-d", "--name", name, "--memory", _SANDBOX_MEMORY, "--pids-limit", _SANDBOX_PIDS,
 				*(["--network", _SANDBOX_NETWORK] if _SANDBOX_NETWORK else []),
+				*(["--pull", pull] if pull != "missing" else []),
+				*[arg for spec in mounts for arg in ("--mount", spec)],
 				*[arg for var, value in _disabled_env().items() for arg in ("-e", f"{var}={value}")],
 				"-v", f"{name}:/work", "-v", f"{reports}:{reports}", "-w", "/work",
 				"--entrypoint", "sleep", image, "infinity")
