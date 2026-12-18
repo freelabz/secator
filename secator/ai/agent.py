@@ -16,7 +16,7 @@ from secator.ai.tools.base import USAGE_COUNTERS, ActionContext
 from secator.ai.tools.jobs import Jobs, wake
 from secator.ai.tools.pipeline import STOPPED_BY_USER, execute
 from secator.ai.tools.runners import stop_children
-from secator.ai.tools.subagent import blocked_handback, subagent_requests
+from secator.ai.tools.subagent import blocked_handback, request_notes, requests_block, subagent_requests
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, Warning
 from secator.utils import debug, format_token_count
@@ -312,6 +312,7 @@ class Agent:
 			ctx.announced = True
 			yield Info(message=f"Resumed session ({len(ctx.history.messages)} messages)")
 		yield from ctx.jobs.drain(ctx)
+		yield from request_notes(ctx)
 		self._steers(self.frontend.steers())
 		yield from self._control()
 		if self.frontend.interrupted(clear=True):
@@ -455,7 +456,7 @@ class Agent:
 
 	def _with_jobs(self, messages):
 		"""The messages with the status of the background jobs at their end; never stored in the history."""
-		status = self.ctx.jobs.status(subagent_requests(self.ctx))
+		status = "\n\n".join(filter(None, (self.ctx.jobs.status(), requests_block(self.ctx))))
 		if not status:
 			return messages
 		status, last = self.ctx.encryptor.encrypt(status), messages[-1]

@@ -216,6 +216,12 @@
      "runner_id": "<str>",
      "runner_type": "task",
      "subagent": "Subagent",
+     "subagent_granted": [
+      [
+       "shell",
+       "python3"
+      ]
+     ],
      "subagent_id": "sa-<ID>",
      "subagent_session_id": "<str>",
      "targets": [

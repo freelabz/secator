@@ -220,10 +220,7 @@ class ActionContext:
 	jobs: Any = None              # the run's background jobs; None: every call runs in the foreground
 	result_budget: int = 0        # token budget of one model-facing result; 0 means the default
 	spawned_runners: Dict = field(default_factory=dict, repr=False)   # runner id -> runner this run started
-	subagent_sessions: set = field(default_factory=set, repr=False)   # session ids of its subagents
-	subagents: Dict = field(default_factory=dict, repr=False)   # `sa-` id -> channel of each RUNNING subagent (in-memory)
-	subagent_session_ids: Dict = field(default_factory=dict, repr=False)   # `sa-` id -> session id, for resume after end
-	subagent_grants: Dict = field(default_factory=dict, repr=False)   # `sa-` id -> rules approved for it, kept on resume
+	subagents: Dict = field(default_factory=dict, repr=False)   # `sa-` id -> ``SubagentHandle`` of each subagent
 	unapproved_streak: int = 0    # subagent: denials in a row that nobody could approve
 	blocked: Dict = field(default_factory=lambda: {"unapproved": {}, "denied": {}}, repr=False)
 	_query_engine: Any = field(default=None, repr=False)

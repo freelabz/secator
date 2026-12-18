@@ -4,9 +4,9 @@ import shutil
 import threading
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from rich.markup import escape
 
@@ -18,6 +18,7 @@ from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, read_events, release_turn, save, session_choices,
 	show_session_picker, shown_history)
 from secator.ai.tools import STOP_TOOL_SCHEMA, STOP_TOOL_SCHEMA_SIMPLE
+from secator.ai.tools.subagent import request_notes
 from secator.definitions import IN_WORKER, LLM_SPINNER_MESSAGES
 from secator.output_types import Ai, Error, Info, Warning
 from secator.rich import console, get_tui, maybe_status
@@ -263,14 +264,64 @@ class Request:
 
 @dataclass
 class ParentChannel:
-	"""How a subagent hears from the parent that spawned it, in the parent's process. Only the parent writes to it."""
+	"""How a subagent and the parent that spawned it talk, in the parent's process: the parent posts messages and
+	answers, the subagent files permission requests and marks what it read. Both threads change it under ``lock``."""
 	inbox: list = field(default_factory=list)      # the parent's messages, oldest first
 	read: int = 0                                  # how many of them the subagent read
-	ended: bool = False                            # the subagent's run is over: it reads no more
+	ended: bool = False                            # the subagent's run is over: it reads no more (see ``close``)
 	requests: list = field(default_factory=list)   # the subagent's permission requests, oldest first
-	lock: threading.Lock = field(default_factory=threading.Lock, repr=False)   # a message and the end, one at a time
+	lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 	# The parent's answer when it needs nobody: True (its rules allow it), False (nobody can approve it), None.
 	decide: Any = field(default=None, repr=False)
+	# The channels of the subagent runs of this process, by session id: a live object no runner option carries.
+	live: ClassVar[dict] = {}
+
+	@contextmanager
+	def opened(self, session_id):
+		"""The channel of the subagent run of ``session_id`` while the block runs; closed when it ends."""
+		ParentChannel.live[session_id] = self
+		try:
+			yield self
+		finally:
+			ParentChannel.live.pop(session_id, None)
+			self.close()
+
+	def close(self):
+		"""The subagent's run is over: a later message is refused, not lost. Returns how many it never read."""
+		with self.lock:
+			self.ended = True
+			return len(self.inbox) - self.read
+
+	def post(self, text="", request=None, answer=None):
+		"""Deliver a message of the parent and its answer to ``request``, together; False when the run ended."""
+		with self.lock:
+			if self.ended:
+				return False
+			if text:  # before the answer: the subagent reads it at the turn the answer resumes
+				self.inbox.append(text)
+			if request is not None:
+				request.resolve(answer)
+			return True
+
+	def unread(self):
+		with self.lock:
+			return self.inbox[self.read:]
+
+	def mark_read(self):
+		with self.lock:
+			self.read += 1
+
+	def request(self, prompt):
+		"""File a permission request of the subagent; returns it."""
+		with self.lock:
+			request = Request(f"r-{len(self.requests) + 1}", prompt)
+			self.requests.append(request)
+			return request
+
+	def pending(self):
+		"""The permission requests that wait for an answer."""
+		with self.lock:
+			return [request for request in self.requests if not request.done.is_set()]
 
 
 class Subagent(Frontend):
@@ -293,8 +344,7 @@ class Subagent(Frontend):
 		decided = self.channel.decide(prompt) if self.channel.decide else None
 		if decided is not None:  # the parent's rules allow it, or nobody can: as if it had not been asked
 			return self._granted(prompt, Answer("allow")) if decided else None
-		request = Request(f"r-{len(self.channel.requests) + 1}", prompt)
-		self.channel.requests.append(request)
+		request = self.channel.request(prompt)
 		shown = {"request_id": request.id, "command": prompt.command or prompt.value}
 		yield Ai(content=f"Asked the parent agent: {prompt.question}", ai_type="note", extra_data=shown)
 		while not request.done.wait(1):
@@ -307,10 +357,10 @@ class Subagent(Frontend):
 		return None if answer is None else self._granted(prompt, answer)
 
 	def steers(self):
-		return [Steer(text) for text in self.channel.inbox[self.channel.read:]]
+		return [Steer(text) for text in self.channel.unread()]
 
 	def consume(self, steer, message=None):
-		self.channel.read += 1
+		self.channel.mark_read()
 		# Shown as read (the model's copy, in ``message``, keeps its placeholders), like a user's own prompt.
 		self.run.emit(Ai(content=self.run.encryptor.decrypt(steer.text), ai_type="steer", status="consumed",
 		                 message=message or {}, extra_data={"from": "parent"}))
@@ -452,7 +502,7 @@ class Tui(Frontend):
 	def _drain_jobs(self):
 		"""Show what the background jobs produce while the user is asked, not only at the next turn."""
 		try:
-			for item in self.run.jobs.drain(self.run):
+			for item in (*self.run.jobs.drain(self.run), *request_notes(self.run)):
 				self.run.emit(item)
 		except Exception as e:  # noqa: BLE001 - draining must never crash the wait and fail the run
 			debug(f'draining background jobs while waiting failed: {e}', sub='runner.ai')

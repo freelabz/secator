@@ -99,3 +99,27 @@ def test_a_finished_subagent_resumes_its_own_conversation(run_ai, model, driver,
 	], context=driver_context(driver))
 	assert 'Started background job bg-2: subagent ' + subagent_id in run.tool_result('msg')
 	_assert_resumed(run, model, 'sub_resume.child')
+
+
+def test_a_subagent_resumes_after_its_parent_restarted(run_ai, model, driver, subagent_id):
+	"""A later run of the parent's session, in a new process (nothing in memory), still resumes the subagent: it is
+	found from its card in the store, with what the user approved for it."""
+	tag, context = 'sub_restart.child', driver_context(driver, session_id='sess-sub-restart')
+	model.script([say('Lab home checked.'), say('Login page checked.')], tag=tag)
+	run_ai('sub_restart', [
+		tools(call('run_subagent', id='sub', objective=f'[scenario:{tag}] Check the lab home page.',
+		           description='Subagent')),
+		say('Waiting for the subagent.'),
+		tools(call('check_background_jobs', id='chk')),
+		say('done'),
+	], context=context)
+	run = run_ai('sub_restart', _message_and_read(subagent_id), prompt='go on', context=context)
+	_assert_resumed(run, model, tag)
+
+
+def test_an_unknown_subagent_is_refused(run_ai, model, driver):
+	run = run_ai('sub_unknown', [
+		tools(call('message_subagent', id='msg', subagent_id='sa-00000000', text='hello')),
+		say('done'),
+	], context=driver_context(driver, session_id='sess-sub-unknown'))
+	assert "'sa-00000000' is not one of your subagents" in run.tool_result('msg')
