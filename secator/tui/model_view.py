@@ -25,13 +25,14 @@ from rich.text import Text
 
 from secator.ai.encryption import _PLACEHOLDER_RE, find_placeholders
 from secator.ai.history import classify_user_message
+from secator.tui.palette import COLORS
 
 _JSON_HIGHLIGHTER = JSONHighlighter()
 # a workspace read is fenced as untrusted data: the JSON is inside, a note may follow
 _ENVELOPE_RE = re.compile(r"^\s*<workspace_data>\s*(.*?)\s*</workspace_data>(.*)$", re.DOTALL)
 
 # Style of a placeholder inside a model-view message (the encrypted value as sent).
-PLACEHOLDER_STYLE = "bold #c2a0ff"
+PLACEHOLDER_STYLE = f"bold {COLORS.model}"
 # Tool results longer than this many lines (or characters) start collapsed (click to expand).
 COLLAPSE_LINES = 20
 COLLAPSE_CHARS = 4000

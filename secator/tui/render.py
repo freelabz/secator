@@ -10,6 +10,7 @@ import re
 from rich.markup import escape
 from rich.text import Text
 
+from secator.tui.palette import COLORS
 from secator.utils import rich_from_markup
 
 
@@ -110,9 +111,9 @@ def finding_text(item, d: dict) -> Text:
 
 # info / warning / error: (marker, marker style, message colour)
 LEVEL_STYLES = {
-	"info": ("ℹ", "bold #7aa2d6", "#9aa3b8"),
-	"warning": ("!", "bold #e0b050", "#e0b050"),
-	"error": ("✗", "bold #ff6b6b", "#ff6b6b"),
+	"info": ("ℹ", f"bold {COLORS.info}", COLORS.muted),
+	"warning": ("!", f"bold {COLORS.warn}", COLORS.warn),
+	"error": ("✗", f"bold {COLORS.error}", COLORS.error),
 }
 
 
@@ -132,7 +133,7 @@ def message_text(item, d: dict, show_source: bool = True) -> Text:
 	text.append_text(body)
 	src = (d.get("_context") or {}).get("node_id") or d.get("_source") or ""
 	if src and show_source:
-		text.append(f"  ({src})", style="#5b6070")
+		text.append(f"  ({src})", style=COLORS.faint)
 	return text
 
 

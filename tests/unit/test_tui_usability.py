@@ -1,4 +1,4 @@
-"""The ai TUI: Esc stops a turn, up / down recall sent messages, /find, the bell, and the light palette."""
+"""The ai TUI: Esc stops a turn, up / down recall sent messages, /find, the bell, and the colour themes."""
 import asyncio
 import threading
 import time
@@ -7,14 +7,11 @@ import pytest
 
 pytest.importorskip("textual")
 
-from rich.segment import Segment  # noqa: E402
-from rich.style import Style  # noqa: E402
 from rich.text import Text  # noqa: E402
-from textual.color import Color  # noqa: E402
 from textual.widgets import Static  # noqa: E402
 
 from secator.tui.ai import AITUI  # noqa: E402
-from secator.tui.palette import LIGHT, LightPalette, light_terminal  # noqa: E402
+from secator.tui.palette import COLORS, LIGHT, css_variables, light_terminal  # noqa: E402
 from secator.tui.widgets import PromptInput, RunnerPanel  # noqa: E402
 
 
@@ -145,19 +142,22 @@ def test_light_terminal(monkeypatch, theme, colorfgbg, light):
 	assert light_terminal(theme) is light
 
 
-def test_light_palette_swaps_the_dark_theme_colors_only():
-	out = LightPalette().apply([
-		Segment("muted", Style(color="#6b7187", bgcolor="#171a24")),
-		Segment("other", Style(color="#123456")),
-		Segment("plain"),
-	], Color(255, 255, 255))
-	assert out[0].style.color.triplet.hex == LIGHT["#6b7187"] and out[0].style.bgcolor.triplet.hex == LIGHT["#171a24"]
-	assert out[1].style.color.triplet.hex == "#123456" and out[2].style is None
+def test_css_variables_name_each_colour_of_a_theme():
+	variables = css_variables(LIGHT)
+	assert variables["tui-dim"] == LIGHT.dim and variables["tui-user-bg"] == LIGHT.user_bg
+	assert "tui-pulse" not in variables   # a sequence, for Rich styles only
 
 
-def test_the_key_hint_colors_have_light_counterparts():
-	assert {"#666b80", "#5995a3"} <= set(LIGHT)   # the faint grey and the key accent of the input row
-	assert "#262b3a" in LIGHT   # the background of the user's messages
+async def _css_body():
+	app = _app()
+	async with app.run_test(size=(80, 20)) as pilot:
+		await pilot.pause(0.05)
+		return app.get_css_variables()
+
+
+def test_the_app_stylesheet_reads_the_theme():
+	variables = asyncio.run(_css_body())
+	assert variables["tui-accent"] == COLORS.accent and "primary" in variables   # Textual's own are kept
 
 
 # ---- findings panel, lazy card bodies, the reply as it is written, and the look ----
@@ -331,11 +331,6 @@ async def _danger_body():
 
 def test_bypassed_guardrails_frame_the_input_in_red_and_the_context_has_a_gauge():
 	_run(_danger_body())
-
-
-def test_every_new_colour_has_a_light_counterpart():
-	from secator.tui.render import SEVERITIES
-	assert {color for _, color in SEVERITIES.values() if color.startswith("#")} <= set(LIGHT)
 
 
 # ---- approvals, keys overlay, key hints, /compact ----

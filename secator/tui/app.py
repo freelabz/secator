@@ -32,7 +32,7 @@ from textual.widgets.option_list import Option
 
 from secator.ai.interactivity import DISMISS_ANSWER
 from secator.tui.links import open_target, target_at
-from secator.tui.palette import LightPalette, light_terminal
+from secator.tui.palette import COLORS, css_variables
 from secator.tui.render import finding_text, message_text, severity_rank, severity_strip, user_markdown
 from secator.tui.widgets import (
 	BackBar, BlockPanel, ChoicePrompt, ContextMeter, ConversationScroll, Grip, KeysScreen, LevelLine, MetaBar,
@@ -99,27 +99,27 @@ class TUIApp(App):
 	Screen {
 		background: transparent;
 		scrollbar-background: transparent; scrollbar-background-hover: transparent;
-		scrollbar-background-active: transparent; scrollbar-color: #20262f;
-		scrollbar-color-hover: #2b3245; scrollbar-color-active: #2b3245; scrollbar-size-vertical: 1;
+		scrollbar-background-active: transparent; scrollbar-color: $tui-hover-bg;
+		scrollbar-color-hover: $tui-line; scrollbar-color-active: $tui-line; scrollbar-size-vertical: 1;
 	}
 	#views { height: 1fr; }
 	#convo, .subview { background: transparent; padding: 0 1; height: 1fr; }
 	#backbar { height: 1; padding: 0 1; }
 	#backbar:hover { text-style: bold; }
-	.subview-title { color: #c2a0ff; margin: 0 0 1 0; }
+	.subview-title { color: $tui-model; margin: 0 0 1 0; }
 	.subagent-row { height: auto; margin: 1 0; }
 	.subagent-row:hover { text-style: bold; }
 	/* the subagent's verdict/handback at the end of its view: red-outlined conclusion box */
-	.handback-panel { border: round #c0392b; margin: 1 0; padding: 0 1; height: auto; background: transparent; }
+	.handback-panel { border: round $tui-handback; margin: 1 0; padding: 0 1; height: auto; background: transparent; }
 	.handback-title { margin: 0 0 1 0; }
-	.handback-usage { color: #6b7187; margin: 1 0 0 0; }
-	.ai { color: #cdd6e4; }
+	.handback-usage { color: $tui-dim; margin: 1 0 0 0; }
+	.ai { color: $tui-text; }
 	/* the user's messages: a slightly raised background behind their `›` marker, so the turns of a long session
 	   are easy to find */
-	.user { color: #7fd1e0; margin: 1 0; background: #262b3a; padding: 0 1; }
+	.user { color: $tui-accent; margin: 1 0; background: $tui-user-bg; padding: 0 1; }
 	/* the end of a turn: a rule with its time, duration and cost */
-	.turn-rule { color: #5b6070; border-top: solid #2b3245; margin: 1 0 0 0; text-align: right; height: 2; }
-	.err { color: #ff6b6b; }
+	.turn-rule { color: $tui-faint; border-top: solid $tui-line; margin: 1 0 0 0; text-align: right; height: 2; }
+	.err { color: $tui-error; }
 	.action { margin: 1 0; }
 	.note { margin: 1 0; }
 
@@ -132,17 +132,17 @@ class TUIApp(App):
 	   a little vertical breathing room above/below so it reads as relaxed, not cramped. */
 	.runner-box {
 		height: auto; margin: 1 0 1 1; padding: 0 0 0 1;
-		border-left: solid #2b3245; background: transparent;
+		border-left: solid $tui-line; background: transparent;
 	}
 	.runner-cmdwrap { height: auto; }
-	.runner-cmd { color: #7b8296; margin: 0 0 1 0; }   /* command: dim text, no background */
+	.runner-cmd { color: $tui-command; margin: 0 0 1 0; }   /* command: dim text, no background */
 	.runner-meta { margin: 0 0 1 0; }                  /* a query's result count + skip/limit/group */
 	.runner-cmd:hover { text-style: bold; }            /* click to reveal the raw output */
 	.runner-raw { height: auto; margin: 0 0 1 0; }     /* raw command output (hidden by default) */
 	.runner-out { height: auto; }
-	.out-line { color: #cdd6e4; }
-	.out-raw { color: #9aa3b8; }
-	.level-line:focus { background: #20262f; }   /* an error line with a folded traceback */
+	.out-line { color: $tui-text; }
+	.out-raw { color: $tui-muted; }
+	.level-line:focus { background: $tui-hover-bg; }   /* an error line with a folded traceback */
 	/* a conversation-level info/warning/error gets a blank line above and below; a run of them
 	   stays grouped (one gap around the group). Lines inside a runner panel stay compact. */
 	.level-line.ai, .level-line.err { margin: 1 0; }
@@ -152,82 +152,82 @@ class TUIApp(App):
 
 	/* follow-up / permission suggestion list */
 	.choice { height: auto; margin: 1 0; }
-	.choice-q { color: #e6c15a; margin: 0 0 1 0; }
+	.choice-q { color: $tui-question; margin: 0 0 1 0; }
 	.choice-list { height: auto; max-height: 12; border: none; background: transparent; }
 	/* multi-select mark (○ / ✓, see _ChoiceSelections in widgets.py): dim when off, cyan on */
-	.choice-list > .selection-list--button { color: #3a4150; background: transparent; }
-	.choice-list > .selection-list--button-highlighted { color: #556070; background: transparent; }
-	.choice-list > .selection-list--button-selected { color: #7fd1e0; background: transparent; }
-	.choice-list > .selection-list--button-selected-highlighted { color: #7fd1e0; background: transparent; }
+	.choice-list > .selection-list--button { color: $tui-separator; background: transparent; }
+	.choice-list > .selection-list--button-highlighted { color: $tui-faint; background: transparent; }
+	.choice-list > .selection-list--button-selected { color: $tui-accent; background: transparent; }
+	.choice-list > .selection-list--button-selected-highlighted { color: $tui-accent; background: transparent; }
 	/* focused list: bold accent bar on the highlighted row. Unfocused: options dimmed and no
 	   highlight bar, so it reads as "not active — the first click only focuses it". */
-	.choice-list > .option-list--option { color: #6b7187; }
-	.choice-list > .option-list--option-highlighted { background: transparent; color: #9aa3b8; }
-	.choice-list:focus > .option-list--option { color: #cdd6e4; }
+	.choice-list > .option-list--option { color: $tui-dim; }
+	.choice-list > .option-list--option-highlighted { background: transparent; color: $tui-muted; }
+	.choice-list:focus > .option-list--option { color: $tui-text; }
 	.choice-list:focus > .option-list--option-highlighted {
-		background: #23405a; color: #e6ecf5; text-style: bold;
+		background: $tui-select-bg; color: $tui-bright; text-style: bold;
 	}
 
 	/* lazy findings side panel (ctrl+f); 1/3 width by default, drag the grip to resize */
 	#findings-panel { dock: right; width: 34%; display: none; background: transparent; }
-	#findings-grip { width: 1; height: 1fr; background: #2b3245; color: #6b7187; }
-	#findings-grip:hover { background: #3d6fb4; }
+	#findings-grip { width: 1; height: 1fr; background: $tui-line; color: $tui-dim; }
+	#findings-grip:hover { background: $tui-grip; }
 	#findings-body { width: 1fr; padding: 0 1; }
-	#findings-title { height: auto; color: #c2a0ff; margin: 0 0 1 0; }
+	#findings-title { height: auto; color: $tui-model; margin: 0 0 1 0; }
 	#findings-list { height: 1fr; background: transparent; border: none; padding: 0; }
-	#findings-list > .option-list--option-highlighted { background: #171a24; }
+	#findings-list > .option-list--option-highlighted { background: $tui-panel-bg; }
 
 	/* background jobs panel (ctrl+r, or a click on the status line's running count): the background
 	   jobs and subagents running right now, docked right like the findings panel. Esc closes it. */
 	#jobs-panel { dock: right; width: 40%; display: none; background: transparent; padding: 0 1;
-		border-left: solid #2b3245; }
-	#jobs-title { height: auto; color: #c2a0ff; margin: 0 0 1 0; }
+		border-left: solid $tui-line; }
+	#jobs-title { height: auto; color: $tui-model; margin: 0 0 1 0; }
 	#running-strip { height: 1fr; background: transparent; border: none; padding: 0; scrollbar-size-vertical: 1; }
-	#running-strip > .option-list--option { color: #cdd6e4; padding: 0 0 1 0; }
+	#running-strip > .option-list--option { color: $tui-text; padding: 0 0 1 0; }
 	#running-strip > .option-list--option-highlighted { background: transparent; }
-	#running-strip:focus > .option-list--option-highlighted { background: #20262f; }
+	#running-strip:focus > .option-list--option-highlighted { background: $tui-hover-bg; }
 
 	Markdown { background: transparent; margin: 0; padding: 0; }
 	/* a blank row above: the live status line does not read as the conversation's last line */
-	#status { height: 1; color: #6b7187; padding: 0 1; margin-top: 1; }
+	#status { height: 1; color: $tui-dim; padding: 0 1; margin-top: 1; }
 	/* neutral, no background — just a lighter top rule to set off the chat box. No padding:
 	   the prompt line sits right between the two rules. Grows with the multi-line input
 	   (1 line by default, up to a few). */
 	#input-box {
-		border: none; border-top: solid #47516b; background: transparent; height: auto; padding: 0;
-		border-title-align: right; border-title-color: #6b7187; border-title-background: transparent;
+		border: none; border-top: solid $tui-border; background: transparent; height: auto; padding: 0;
+		border-title-align: right; border-title-color: $tui-dim; border-title-background: transparent;
 	}
 	/* the choice box takes the input box's place while a choice ask is active — same top rule
 	   so the delimiter doesn't move (hidden otherwise) */
 	#choice-host {
-		border: none; border-top: solid #47516b; background: transparent;
+		border: none; border-top: solid $tui-border; background: transparent;
 		height: auto; display: none; padding: 0 1;
-		border-title-align: right; border-title-color: #6b7187; border-title-background: transparent;
+		border-title-align: right; border-title-color: $tui-dim; border-title-background: transparent;
 	}
 	/* the top rule lights up in the accent colour while the prompt has focus */
-	#choice-host:focus-within { border-top: solid #7fd1e0; }
+	#choice-host:focus-within { border-top: solid $tui-accent; }
 	/* guardrails bypassed: the input and choice boxes are framed in red, whatever has the focus */
-	#input-box.dangerous, #choice-host.dangerous, #choice-host.dangerous:focus-within { border-top: heavy #ff6b6b; }
-	#input-box.dangerous #input-caret { color: #ff6b6b; }
+	#input-box.dangerous, #choice-host.dangerous, #choice-host.dangerous:focus-within { border-top: heavy $tui-error; }
+	#input-box.dangerous #input-caret { color: $tui-error; }
 	.choice-box { height: auto; }
 	.choice-foot { height: auto; }
-	.choice-hint { color: #6b7187; width: 1fr; }
+	.choice-hint { color: $tui-dim; width: 1fr; }
 	.choice-hint-focused { display: none; }
 	.choice-box:focus-within .choice-hint-focused { display: block; }
 	.choice-box:focus-within .choice-hint-blurred { display: none; }
-	.choice-dismiss { width: auto; color: #6b7187; padding: 0 1; }
-	.choice-dismiss:hover { color: #cdd6e4; text-style: bold; }
+	.choice-dismiss { width: auto; color: $tui-dim; padding: 0 1; }
+	.choice-dismiss:hover { color: $tui-text; text-style: bold; }
 	/* the command/target a permission ask is about, shown above the Approve/Deny list */
-	.perm-cmd { color: #7b8296; margin: 0 0 1 0; height: auto; }
+	.perm-cmd { color: $tui-command; margin: 0 0 1 0; height: auto; }
 	/* an approval is the one moment the user must act: an amber card, not one more question */
-	.perm-card { border: round #e0b050; padding: 0 1; margin: 0 0 1 0; }
+	.perm-card { border: round $tui-warn; padding: 0 1; margin: 0 0 1 0; }
 	.perm-tag { height: 1; margin: 0 0 1 0; }
-	#input-caret { width: 3; height: 1; color: #7fd1e0; text-style: bold; content-align: center top; }
+	#input-caret { width: 3; height: 1; color: $tui-accent; text-style: bold; content-align: center top; }
 	/* layered field: the input and the placeholder occupy the same space; placeholder on top */
 	#input-field { width: 1fr; height: auto; layers: field hint; }
 	#prompt-input {
 		width: 1fr; height: auto; max-height: 8;
-		border: none; background: transparent; color: #e6ecf5; padding: 0 1 0 0;
+		border: none; background: transparent; color: $tui-bright; padding: 0 1 0 0;
 	}
 	#prompt-input:focus { border: none; background: transparent; }
 	/* TextArea paints the cursor's line + gutter with $boost (a dark bar) once you start
@@ -237,26 +237,26 @@ class TUIApp(App):
 	/* light cursor block (dark glyph under it) so the caret is visible on a dark terminal.
 	   text-style: none kills the theme's default `reverse`, which would otherwise swap these
 	   and render a near-black block (what made the cursor look black). */
-	#prompt-input .text-area--cursor { background: #e6ecf5; color: #11141b; text-style: none; }
+	#prompt-input .text-area--cursor { background: $tui-bright; color: $tui-on-bright; text-style: none; }
 	/* the empty input row: the placeholder overlaid on the left (only as wide as its text, hidden
 	   while the input has the focus, so it never covers the cursor) and, BESIDE the input (never over
 	   it), the keys that matter right now pinned to the right on one line that never wraps. The
 	   faintest grey that keeps a 3:1 contrast on a dark background: a terminal that enforces a minimum
 	   contrast turns any fainter text (or `dim` text) bright white. */
 	#input-row { layer: field; width: 1fr; height: auto; }
-	#input-placeholder, #key-hints { height: 1; color: #666b80; text-wrap: nowrap; }
+	#input-placeholder, #key-hints { height: 1; color: $tui-hint; text-wrap: nowrap; }
 	#input-placeholder { layer: hint; width: auto; }
 	#key-hints { width: auto; padding: 0 1 0 2; }
 	/* meta bar under the input: dangerous + mode on the left, context % on the right.
 	   a top rule separates it from the input/choice box above (the "bottom delimiter"); the
 	   bar is the very next row under it, with the same 1-column gutter as the prompt. */
 	#meta-bar { height: auto; padding: 0 1; background: transparent;
-		border: none; border-top: solid #47516b; }
+		border: none; border-top: solid $tui-border; }
 	#meta-left { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
-	#meta-right { width: auto; height: 1; padding: 0 0 0 2; content-align: right top; color: #6b7187; }
+	#meta-right { width: auto; height: 1; padding: 0 0 0 2; content-align: right top; color: $tui-dim; }
 	#meta-right:hover { text-style: bold; }
 	/* the line /find went to */
-	.find-hit { background: #23405a; }
+	.find-hit { background: $tui-select-bg; }
 	"""
 	BINDINGS = [
 		# Ctrl+C copies when text is selected (never quits/cancels the run then), else quits.
@@ -412,16 +412,17 @@ class TUIApp(App):
 		self._cost = self._turn_cost = 0.0   # the run's cost so far, and when the running turn began
 		from secator.config import CONFIG
 		self._bell = CONFIG.addons.ai.tui_bell
-		if light_terminal(CONFIG.addons.ai.tui_theme):
-			self._filters.append(LightPalette())
 		# Per-subagent latest {mode, ctx_pct} (from its token_usage items), for the read-only
 		# meta bar shown while drilled into that subagent's view.
 		self._subagent_meta: dict = {}
 		self._viewing_subagent: str | None = None   # sid of the open subagent view, else None
 
+	def get_css_variables(self) -> dict[str, str]:
+		return {**super().get_css_variables(), **css_variables()}
+
 	def compose(self) -> ComposeResult:
 		# no top header — the bottom meta bar carries the session/mode state now
-		yield BackBar(Text.from_markup("[#7fd1e0]← Back to conversation[/]"), id="backbar")
+		yield BackBar(Text.from_markup(f"[{COLORS.accent}]← Back to conversation[/]"), id="backbar")
 		yield Vertical(ConversationScroll(id="convo"), id="views")
 		yield StatusLine("", id="status")
 		# Background jobs panel: the children running right now (background jobs + subagents). Fed by
@@ -867,8 +868,8 @@ class TUIApp(App):
 
 	# ---- background jobs (ctrl+r): the children running right now (jobs + subagents) ----
 	# glyph + colour per item type: a subagent is visually distinct from a plain job/runner.
-	_RUN_GLYPH = {"subagent": ("◆", "#c2a0ff")}
-	_RUN_GLYPH_DEFAULT = ("▸", "#7fd1e0")
+	_RUN_GLYPH = {"subagent": ("◆", COLORS.model)}
+	_RUN_GLYPH_DEFAULT = ("▸", COLORS.accent)
 
 	def _running_snapshot(self) -> list:
 		"""The children running right now, oldest first. The base TUI tracks none; the AI frontend
@@ -883,8 +884,8 @@ class TUIApp(App):
 		glyph, gstyle = self._RUN_GLYPH.get(item.kind, self._RUN_GLYPH_DEFAULT)
 		t = Text()
 		t.append(f"{glyph} ", style=f"bold {gstyle}")
-		t.append(item.label or item.kind, style="#cdd6e4")
-		t.append(f"\n  {item.kind} · {format_elapsed(time.monotonic() - item.started)}", style="#6b7187")
+		t.append(item.label or item.kind, style=COLORS.text)
+		t.append(f"\n  {item.kind} · {format_elapsed(time.monotonic() - item.started)}", style=COLORS.dim)
 		return t
 
 	def _tick_running(self) -> None:
@@ -900,7 +901,7 @@ class TUIApp(App):
 			self.query_one("#status", Static).update(self._status_line())
 		if not panel.display:
 			return
-		title = f"Background jobs ({len(items)})" if items else "Background jobs\n[#6b7187]Nothing running.[/]"
+		title = f"Background jobs ({len(items)})" if items else f"Background jobs\n[{COLORS.dim}]Nothing running.[/]"
 		self.query_one("#jobs-title", Static).update(Text.from_markup(title))
 		strip.sync([(item.key, self._running_row_text(item)) for item in items])
 
@@ -1061,8 +1062,6 @@ class TUIApp(App):
 			self._findings_loading = False
 
 	# ---- status line: what the main conversation is doing right now ----
-	# the pulsing dot: a fade between accent shades, one step per tick
-	_PULSE = ("#7fd1e0", "#6cb3c2", "#5995a3", "#467785", "#3a5f6b", "#467785", "#5995a3", "#6cb3c2")
 
 	def _set_status(self, text: str, spinning: bool = True) -> None:
 		if text and not self._status_text:
@@ -1080,7 +1079,7 @@ class TUIApp(App):
 			hints = (("↑", " recall"), ("/", " commands"), ("?", " keys"))
 		text = Text()
 		for i, (key, meaning) in enumerate(hints):
-			text.append(" · " if i else "").append(key, style="#5995a3").append(meaning)
+			text.append(" · " if i else "").append(key, style=COLORS.key).append(meaning)
 		return text
 
 	def _status_line(self) -> Text:
@@ -1088,16 +1087,16 @@ class TUIApp(App):
 		background jobs running: what the conversation itself does not show."""
 		text, line = self._status_text, Text()
 		if text.startswith("error"):
-			line.append(f"✖ {text}", style="#ff6b6b")
+			line.append(f"✖ {text}", style=COLORS.error)
 		elif text and not self._status_spinning:
-			line.append(f"✓ {text}", style="#6b7187")
+			line.append(f"✓ {text}", style=COLORS.dim)
 		elif text:
-			line.append("● ", style=f"bold {self._PULSE[self._spin_frame % len(self._PULSE)]}")
-			line.append(text, style="#9aa3b8")
-			line.append(f" · {format_elapsed(time.monotonic() - self._status_since)}", style="#6b7187")
+			line.append("● ", style=f"bold {COLORS.pulse[self._spin_frame % len(COLORS.pulse)]}")
+			line.append(text, style=COLORS.muted)
+			line.append(f" · {format_elapsed(time.monotonic() - self._status_since)}", style=COLORS.dim)
 		if self._running_count:
 			line.append("   " if text else "")
-			line.append(f"{self._running_count} running", style="#7fd1e0")
+			line.append(f"{self._running_count} running", style=COLORS.accent)
 		return line
 
 	def _tick_spinner(self) -> None:
@@ -1130,7 +1129,6 @@ class TUIApp(App):
 	# ---- meta bar (guardrail setting / mode / iterations / context %) ----
 	# eighth-block partials (1/8 .. 7/8, left-aligned) for the sub-cell fill of the context bar's last cell
 	_BAR_EIGHTHS = "▏▎▍▌▋▊▉"
-	_BAR_TRACK = "#3a4150"
 
 	@classmethod
 	def _ctx_bar(cls, pct: int, color: str, cells: int = 5) -> str:
@@ -1143,19 +1141,19 @@ class TUIApp(App):
 		left = cells - full
 		rem = frac - full
 		if rem > 1e-9 and left > 0:   # the partial boundary cell: fill in colour over the track background
-			out += f"[{color} on {cls._BAR_TRACK}]{cls._BAR_EIGHTHS[min(len(cls._BAR_EIGHTHS) - 1, int(rem * 8))]}[/]"
+			out += f"[{color} on {COLORS.separator}]{cls._BAR_EIGHTHS[min(len(cls._BAR_EIGHTHS) - 1, int(rem * 8))]}[/]"
 			left -= 1
 		if left > 0:               # the unfilled track, as solid dim blocks so the bar reads as one piece
-			out += f"[{cls._BAR_TRACK}]{'█' * left}[/]"
+			out += f"[{COLORS.separator}]{'█' * left}[/]"
 		return out
 
 	@classmethod
 	def _pct_text(cls, pct) -> str:
 		if pct is None:
-			return "[#6b7187]— context[/]"
+			return f"[{COLORS.dim}]— context[/]"
 		pct = max(0, min(999, int(round(pct))))
 		# color-code fullness: dim under half, amber past half, red when nearly full
-		color = "#6b7187" if pct < 50 else ("#d7a93b" if pct < 85 else "#ff6b6b")
+		color = COLORS.dim if pct < 50 else (COLORS.change if pct < 85 else COLORS.error)
 		return f"{cls._ctx_bar(pct, color)} [{color}]{pct}% context[/]"
 
 	@staticmethod
@@ -1164,7 +1162,7 @@ class TUIApp(App):
 		apart from the context %'s grey/amber/red. Empty (hidden) when the budget isn't known yet."""
 		if not max_iterations or iteration is None:
 			return ""
-		return f"[#7aa2d6]iterations: {int(iteration)}/{int(max_iterations)}[/]   [#3a4150]·[/]   "
+		return f"[{COLORS.info}]iterations: {int(iteration)}/{int(max_iterations)}[/]   [{COLORS.separator}]·[/]   "
 
 	@staticmethod
 	def _model_text(model, max_len=32) -> str:
@@ -1174,7 +1172,7 @@ class TUIApp(App):
 		name = model.rsplit("/", 1)[-1] or model
 		if len(name) > max_len:
 			name = name[:max_len - 1] + "…"
-		return f"[#6b7187]{escape(name)}[/]   [#3a4150]·[/]   "
+		return f"[{COLORS.dim}]{escape(name)}[/]   [{COLORS.separator}]·[/]   "
 
 	@staticmethod
 	def _workspace_text(name, max_len=24) -> str:
@@ -1184,7 +1182,7 @@ class TUIApp(App):
 			return ""
 		if len(name) > max_len:
 			name = name[:max_len - 1] + "…"
-		return f"   [#3a4150]·[/]   [#6b7187]workspace:[/] [#7fd1e0]{escape(name)}[/]"
+		return f"   [{COLORS.separator}]·[/]   [{COLORS.dim}]workspace:[/] [{COLORS.accent}]{escape(name)}[/]"
 
 	def _render_meta(self) -> None:
 		"""Redraw the meta bar. Interactive (cyclable) on the main conversation; read-only
@@ -1201,30 +1199,30 @@ class TUIApp(App):
 			# and its mode/context come from its own token_usage reports.
 			sm = self._subagent_meta.get(sid, {})
 			mode = sm.get("mode") or self._meta.get("mode") or "auto"
-			danger = "[#e0b050]▶▶ guardrails enforced[/]"
-			mode_seg = f"[#6b7187]mode:[/] [#7fd1e0]{escape(mode)}[/]"
-			left.update(Text.from_markup(f"{danger}   [#3a4150]·[/]   {mode_seg}{workspace}"))
+			danger = f"[{COLORS.warn}]▶▶ guardrails enforced[/]"
+			mode_seg = f"[{COLORS.dim}]mode:[/] [{COLORS.accent}]{escape(mode)}[/]"
+			left.update(Text.from_markup(f"{danger}   [{COLORS.separator}]·[/]   {mode_seg}{workspace}"))
 			right.update(Text.from_markup(
 				self._iters_text(sm.get("iteration"), sm.get("max_iterations")) + self._pct_text(sm.get("ctx_pct"))))
 			right.tooltip = None
 			return
 		m = self._meta
 		if m.get("dangerous"):
-			danger = "[#ff6b6b]▶▶ bypass guardrails[/]"
+			danger = f"[{COLORS.error}]▶▶ bypass guardrails[/]"
 		else:
-			danger = "[#e0b050]▶▶ guardrails enforced[/]"
+			danger = f"[{COLORS.warn}]▶▶ guardrails enforced[/]"
 		mode = m.get("mode") or "auto"
-		mode_seg = f"[#6b7187]mode:[/] [#7fd1e0]{escape(mode)}[/]"
+		mode_seg = f"[{COLORS.dim}]mode:[/] [{COLORS.accent}]{escape(mode)}[/]"
 		extra = self._meta_extra()
-		extra = f"   [#3a4150]·[/]   {extra}" if extra else ""
+		extra = f"   [{COLORS.separator}]·[/]   {extra}" if extra else ""
 		right_text = Text.from_markup(
 			self._model_text(m.get("model"))
 			+ self._iters_text(m.get("iteration"), m.get("max_iterations"))
 			+ self._pct_text(m.get("ctx_pct")))
 		# the key hints are dropped when the bar is too narrow to show everything with them
-		for hints in ((" [#5b6070](shift+tab)[/]", " [#5b6070](ctrl+t)[/]"), ("", "")):
+		for hints in ((f" [{COLORS.faint}](shift+tab)[/]", f" [{COLORS.faint}](ctrl+t)[/]"), ("", "")):
 			left_text = Text.from_markup(
-				f"{danger}{hints[0]}   [#3a4150]·[/]   {mode_seg}{hints[1]}{workspace}{extra}")
+				f"{danger}{hints[0]}   [{COLORS.separator}]·[/]   {mode_seg}{hints[1]}{workspace}{extra}")
 			# the right side's gap (its padding) counts too
 			if left_text.cell_len <= left.parent.content_size.width - right_text.cell_len - right.styles.gutter.width:
 				break
@@ -1610,7 +1608,7 @@ class TUIApp(App):
 
 	def tui_note(self, text: str) -> None:
 		"""Thread-safe: a notice of the runner the user should see, not part of the conversation."""
-		self.call_from_thread(self._append_note, Text(text, style="#e0b050"))
+		self.call_from_thread(self._append_note, Text(text, style=COLORS.warn))
 
 	async def _append_note(self, renderable) -> None:
 		"""Mount client-command output (/help, /name, ...) in the view the user is looking at
@@ -1654,7 +1652,7 @@ class TUIApp(App):
 		parts = text.split(None, 1)
 		query, last = (parts[1].strip(), None) if len(parts) > 1 else self._find
 		if not query:
-			await self._append_note(Text.from_markup("[#6b7187]usage: /find <text>[/]"))
+			await self._append_note(Text.from_markup(f"[{COLORS.dim}]usage: /find <text>[/]"))
 			return
 		needle, view = query.casefold(), self._active_view()
 		for panel in view.query(RunnerPanel):   # what a folded card holds is searched too
@@ -1687,12 +1685,12 @@ class TUIApp(App):
 		queues the rename for the runner to persist (it stamps every item with the name)."""
 		name = text[len("/name "):].strip() if text != "/name" else ""
 		if not name:
-			await self._append_note(Text.from_markup("[#6b7187]usage: /name <conversation name>[/]"))
+			await self._append_note(Text.from_markup(f"[{COLORS.dim}]usage: /name <conversation name>[/]"))
 			return
 		self._set_session_name(name)
 		with self._control_lock:
 			self._control["session_name"] = name
-		await self._append_note(Text.from_markup(f"[#6b7187]↻ renamed conversation to [b]{escape(name)}[/][/]"))
+		await self._append_note(Text.from_markup(f"[{COLORS.dim}]↻ renamed conversation to [b]{escape(name)}[/][/]"))
 
 	# ---- choice box (lives in the input slot while a choice ask is active) ----
 	# Widgets hidden while a "solo" choice (the resume session picker) is shown, so only the

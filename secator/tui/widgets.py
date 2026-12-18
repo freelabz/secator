@@ -28,6 +28,7 @@ from textual.widgets.option_list import Option
 from secator.ai.interactivity import DISMISS_ANSWER
 from secator.ai.tools.verdicts import EXPLOIT_FAILED, EXPLOITED, EXPLOITING, FALSE_POSITIVE, FIXED, vuln_status
 from secator.tui.links import TRAILING, URL
+from secator.tui.palette import COLORS
 from secator.tui.render import command_text, finding_text, flatten_renderable, markdown_text, rehydrate
 from secator.utils import format_elapsed
 
@@ -194,21 +195,21 @@ def _usage(cmd: str, args: str) -> str:
 def slash_help(commands: dict, keys=()) -> Text:
 	"""The ``/help`` listing: every command (usage + one-line summary), then the key bindings."""
 	out = Text()
-	out.append("Commands", style="bold #c2a0ff")
+	out.append("Commands", style=f"bold {COLORS.model}")
 	shown = {c: v for c, v in commands.items() if not getattr(v, "hidden", False)}
 	width = max((len(_usage(c, v[0])) for c, v in shown.items()), default=0)
 	for cmd, entry in sorted(shown.items()):
 		out.append("\n")
-		out.append(_usage(cmd, entry[0]).ljust(width), style="#7fd1e0")
-		out.append(f"  {entry[1]}", style="#6b7187")
+		out.append(_usage(cmd, entry[0]).ljust(width), style=COLORS.accent)
+		out.append(f"  {entry[1]}", style=COLORS.dim)
 	if keys:
-		out.append("\n\nKeys", style="bold #c2a0ff")
+		out.append("\n\nKeys", style=f"bold {COLORS.model}")
 		kwidth = max(len(k) for k, _ in keys)
 		for key, desc in keys:
 			out.append("\n")
-			out.append(key.ljust(kwidth), style="#7fd1e0")
-			out.append(f"  {desc}", style="#6b7187")
-	out.append("\n\n/help <command> for details", style="#5b6070")
+			out.append(key.ljust(kwidth), style=COLORS.accent)
+			out.append(f"  {desc}", style=COLORS.dim)
+	out.append("\n\n/help <command> for details", style=COLORS.faint)
 	return out
 
 
@@ -217,13 +218,13 @@ def slash_command_help(cmd: str, commands: dict) -> Text:
 	cmd = cmd if cmd.startswith("/") else f"/{cmd}"
 	entry = commands.get(cmd)
 	if entry is None:
-		return Text(f"unknown command {cmd} · /help lists them", style="#ff6b6b")
+		return Text(f"unknown command {cmd} · /help lists them", style=COLORS.error)
 	out = Text()
-	out.append(_usage(cmd, entry[0]), style="bold #7fd1e0")
-	out.append(f"\n{entry[1]}", style="#cdd6e4")
+	out.append(_usage(cmd, entry[0]), style=f"bold {COLORS.accent}")
+	out.append(f"\n{entry[1]}", style=COLORS.text)
 	details = entry[2] if len(entry) > 2 else ""
 	if details:
-		out.append(f"\n{details}", style="#6b7187")
+		out.append(f"\n{details}", style=COLORS.dim)
 	return out
 
 
@@ -241,8 +242,8 @@ class ModelMessagePanel(Vertical):
 	shown is byte-for-byte the message content."""
 
 	_ROLE_COLORS = {
-		"system": "#c2a0ff", "user": "#7fd1e0", "assistant": "#cdd6e4",
-		"tool_call": "#e0b050", "tool": "#9aa3b8",
+		"system": COLORS.model, "user": COLORS.accent, "assistant": COLORS.text,
+		"tool_call": COLORS.warn, "tool": COLORS.muted,
 	}
 
 	def __init__(self, role: str, label: str, body: str, collapsed: bool = False, json_body: bool = False):
@@ -259,14 +260,14 @@ class ModelMessagePanel(Vertical):
 
 	def _header(self) -> Text:
 		arrow = "▸" if self._collapsed else "▾"
-		color = self._ROLE_COLORS.get(self.role, "#cdd6e4")
-		return Text.assemble((f"{arrow} ", "#5b6070"), (self.label, f"bold {color}"))
+		color = self._ROLE_COLORS.get(self.role, COLORS.text)
+		return Text.assemble((f"{arrow} ", COLORS.faint), (self.label, f"bold {color}"))
 
 	def compose(self) -> ComposeResult:
 		from secator.tui.model_view import highlight_placeholders
 		yield ModelMessageHead(self._header(), classes="model-msg-head")
 		body = Static(
-			highlight_placeholders(self.body or "(empty)", style="#cdd6e4", json_syntax=self._json),
+			highlight_placeholders(self.body or "(empty)", style=COLORS.text, json_syntax=self._json),
 			classes="model-msg-body")
 		body.display = not self._collapsed
 		yield body
@@ -412,7 +413,7 @@ def _usage_line(usage: dict) -> "Text | None":
 		parts.append(f"{tokens:,} tokens")
 	if cost:
 		parts.append(f"${cost:.4f}")
-	return Text.from_markup(f"[#6b7187]subagent usage: {escape(' · '.join(parts))}[/]")
+	return Text.from_markup(f"[{COLORS.dim}]subagent usage: {escape(' · '.join(parts))}[/]")
 
 
 class HandbackPanel(Vertical):
@@ -425,7 +426,7 @@ class HandbackPanel(Vertical):
 		self._usage = usage or {}
 
 	def compose(self) -> ComposeResult:
-		yield Static(Text.from_markup("[b #d98a7a]Verdict — subagent complete[/]"), classes="handback-title")
+		yield Static(Text.from_markup(f"[b {COLORS.verdict}]Verdict — subagent complete[/]"), classes="handback-title")
 		yield SelectableStatic(markdown_text(self._content))
 		line = _usage_line(self._usage)
 		if line is not None:
@@ -463,9 +464,9 @@ class RunnerPanel(Vertical):
 	# status icons, readable at a glance: an animated orange spinner while
 	# running/pending, a green check on success, a red cross on failure.
 	_SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-	_RUN_COLOR = "#e0882e"
-	_OK_COLOR = "#3fb950"
-	_FAIL_COLOR = "#ff6b6b"
+	_RUN_COLOR = COLORS.running
+	_OK_COLOR = COLORS.ok
+	_FAIL_COLOR = COLORS.error
 
 	# (running, done) verbs of a card titled "<verb> · <rname>", with no "(kind • config)" suffix
 	verbs = None
@@ -511,7 +512,7 @@ class RunnerPanel(Vertical):
 				if self.command:
 					yield _CmdLine(self._cmd_render(), classes="runner-cmd")
 			if self.meta:
-				yield Static(Text.from_markup(f"[#6b7187]{escape(self.meta)}[/]"), classes="runner-meta")
+				yield Static(Text.from_markup(f"[{COLORS.dim}]{escape(self.meta)}[/]"), classes="runner-meta")
 			raw = Vertical(classes="runner-raw")
 			raw.display = False
 			yield raw
@@ -525,7 +526,7 @@ class RunnerPanel(Vertical):
 		t = self._cmd_hl[1].copy()
 		if self.raw_lines:               # only offer the reveal arrow if there IS raw output
 			arrow = "▼" if not self._raw_collapsed else "▶"
-			t.append(f"  {arrow}", style="#6b7187")
+			t.append(f"  {arrow}", style=COLORS.dim)
 		return t
 
 	def _refresh_cmd(self) -> None:
@@ -579,15 +580,15 @@ class RunnerPanel(Vertical):
 		if len(desc) > budget:   # ellipsise only the description so the rest stays on one line
 			desc = desc[: budget - 1] + "…"
 		t = Text()
-		t.append(self.branch, style="#3a4150")
+		t.append(self.branch, style=COLORS.separator)
 		t.append(f"{glyph} ", style=gstyle)
 		# a verb card's subject (a URL) stays whole for Ctrl+click when the title is ellipsised
-		t.append(desc, style=Style(color="#8a8fa3", link=self.rname if self.verbs else None))
-		t.append(kind, style="#5b6070")
-		t.append(f"  {arrow}", style="#6b7187")
+		t.append(desc, style=Style(color=COLORS.subtle, link=self.rname if self.verbs else None))
+		t.append(kind, style=COLORS.faint)
+		t.append(f"  {arrow}", style=COLORS.dim)
 		if tail:
 			t.append(" " * max(2, width - t.cell_len - len(tail)))
-			t.append(tail, style="#6b7187")
+			t.append(tail, style=COLORS.dim)
 		return t
 
 	def on_resize(self, event) -> None:
@@ -889,7 +890,7 @@ def query_results(result, decrypt=None) -> "Text | None":
 	if not rows and not count:
 		return None
 	if count > len(rows):
-		rows.append(Text(f"+{count - len(rows)} more", style="#6b7187"))
+		rows.append(Text(f"+{count - len(rows)} more", style=COLORS.dim))
 	return Text("\n").join(rows)
 
 
@@ -934,7 +935,7 @@ class ToolCallPanel(RunnerPanel):
 		# the body is kept aside while the card is folded (see _out): a resumed session mounts only headers
 		if self._args:
 			self.lines += 1
-			self._out(Static(Text("args: " + json.dumps(self._args, ensure_ascii=False, default=str), style="#7b8296"),
+			self._out(Static(Text("args: " + json.dumps(self._args, ensure_ascii=False, default=str), style=COLORS.command),
 			                 classes="out-line tool-args"))
 		if self._results is not None:
 			self.lines += 1
@@ -972,7 +973,7 @@ class BlockPanel(Vertical):
 			if self.command:
 				yield Static(command_text(self.command), classes="runner-cmd")
 			if self.reason:
-				yield Static(Text.from_markup(f"[#d98a7a]{escape(self.reason)}[/]"), classes="out-line")
+				yield Static(Text.from_markup(f"[{COLORS.verdict}]{escape(self.reason)}[/]"), classes="out-line")
 		yield box
 
 	def _header(self) -> Text:
@@ -986,8 +987,8 @@ class BlockPanel(Vertical):
 		# a shield before the word, so a guardrail denial reads as a guard stopping the action
 		t.append("🛡 ", style="bold red")
 		t.append("Blocked ", style="bold red")
-		t.append(desc, style="#8a8fa3")
-		t.append(f"  {arrow}", style="#6b7187")
+		t.append(desc, style=COLORS.subtle)
+		t.append(f"  {arrow}", style=COLORS.dim)
 		return t
 
 	def toggle(self) -> None:
@@ -1000,7 +1001,8 @@ class BlockPanel(Vertical):
 # Actions adding a finding (or a PoC): marked '+'; every other one changes a finding in place: '~'.
 _ADDED_ACTIONS = frozenset({"add_finding", "add_vuln_poc"})
 _STATUS_COLORS = {
-	EXPLOITED: "#ff6b6b", EXPLOITING: "#e0882e", EXPLOIT_FAILED: "#e0b050", FALSE_POSITIVE: "#8a8fa3", FIXED: "#3fb950",
+	EXPLOITED: COLORS.error, EXPLOITING: COLORS.running, EXPLOIT_FAILED: COLORS.warn, FALSE_POSITIVE: COLORS.subtle,
+	FIXED: COLORS.ok,
 }
 _DERIVED_FIELDS = ("confidence_nb", "severity_nb")
 
@@ -1040,7 +1042,7 @@ def action_row(item: dict) -> "ActionPanel":
 	if poc:
 		details.append(SelectableStatic(markdown_text(str(poc)), classes="out-line"))
 	if reason:
-		details.append(Static(Text.assemble(("reason: ", "#8a8fa3"), str(reason)), classes="out-line"))
+		details.append(Static(Text.assemble(("reason: ", COLORS.subtle), str(reason)), classes="out-line"))
 	label = item.get("content") or finding.get("_uuid") or tool
 	row = finding_text(None, finding) if finding.get("_type") else Text(str(label))
 	return ActionPanel(action_mark(tool), row, changes, details)
@@ -1066,7 +1068,7 @@ class ActionPanel(Vertical):
 	whole finding and the text the action recorded (a PoC, a reason) when the row does not show all of it."""
 
 	# green add, amber change: reads at a glance like a unified diff
-	MARKS = {"+": "bold #3fb950", "~": "bold #d7a93b"}
+	MARKS = {"+": f"bold {COLORS.ok}", "~": f"bold {COLORS.change}"}
 
 	def __init__(self, mark: str, finding_renderable: Text, changes=(), details=()):
 		super().__init__(classes="runner-panel")
@@ -1095,14 +1097,14 @@ class ActionPanel(Vertical):
 	def _suffix(self) -> Text:
 		t = Text()
 		for field, old, new in self.changes:
-			t.append(" · ", style="#666b80")
-			t.append(field, style="#8a8fa3")
+			t.append(" · ", style=COLORS.hint)
+			t.append(field, style=COLORS.subtle)
 			if new is None:
 				continue
 			if old not in (None, "") and old != new:
-				t.append(f": {_short(old)}", style="#8a8fa3")
-			t.append(" → ", style="#666b80")
-			color = _STATUS_COLORS.get(str(new), "#cdd6e4") if field == "status" else "#cdd6e4"
+				t.append(f": {_short(old)}", style=COLORS.subtle)
+			t.append(" → ", style=COLORS.hint)
+			color = _STATUS_COLORS.get(str(new), COLORS.text) if field == "status" else COLORS.text
 			t.append(_short(new), style=f"bold {color}" if field == "status" else color)
 		return t
 
@@ -1121,7 +1123,7 @@ class ActionPanel(Vertical):
 		t.append_text(body)
 		t.append_text(suffix)
 		if self.expandable:
-			t.append(f"  {'▼' if not self._collapsed else '▶'}", style="#6b7187")
+			t.append(f"  {'▼' if not self._collapsed else '▶'}", style=COLORS.dim)
 		t.truncate(width, overflow="ellipsis")
 		return t
 
@@ -1159,11 +1161,11 @@ class RunGroup(Static):
 	def _text(self) -> Text:
 		failed = sum(1 for card in self.cards if card.failed)
 		t = Text()
-		t.append("Ran ", style="bold #9aa3b8")
-		t.append(f"{len(self.cards)} commands", style="#8a8fa3")
+		t.append("Ran ", style=f"bold {COLORS.muted}")
+		t.append(f"{len(self.cards)} commands", style=COLORS.subtle)
 		if failed:
-			t.append(f"  ·  {failed} failed", style="#d98a7a")
-		t.append(f"  {'▶' if self._collapsed else '▼'}", style="#6b7187")
+			t.append(f"  ·  {failed} failed", style=COLORS.verdict)
+		t.append(f"  {'▶' if self._collapsed else '▼'}", style=COLORS.dim)
 		return t
 
 	def on_mount(self) -> None:
@@ -1216,10 +1218,10 @@ class LevelLine(Static):
 		if not self.traceback:
 			return t
 		label = f"{'show' if self._collapsed else 'hide'} {self.label}"
-		t.append(f"  {'▶' if self._collapsed else '▼'} {label}", style="#6b7187")
+		t.append(f"  {'▶' if self._collapsed else '▼'} {label}", style=COLORS.dim)
 		if not self._collapsed:
 			tb = f"{self.tb_title}:\n{self.traceback}" if self.tb_title else self.traceback
-			t.append("\n" + "\n".join(f"   {ln}" for ln in tb.rstrip("\n").split("\n")), style="#7b8296")
+			t.append("\n" + "\n".join(f"   {ln}" for ln in tb.rstrip("\n").split("\n")), style=COLORS.command)
 		return t
 
 	def toggle(self) -> None:
@@ -1340,7 +1342,7 @@ class ChoicePrompt(Vertical):
 
 	def compose(self) -> ComposeResult:
 		header = "Pick one or multiple choices" if self._multiple else "Pick one choice"
-		yield Static(Text.from_markup(f"[b #e6c15a]{header}[/]"), classes="choice-q")
+		yield Static(Text.from_markup(f"[b {COLORS.question}]{header}[/]"), classes="choice-q")
 		if self._multiple:
 			yield _ChoiceSelections(*[(Text(str(c)), i) for i, c in enumerate(self._choices)], classes="choice-list")
 			hint = "space to toggle · enter to send · tab to add more details · esc to dismiss"
@@ -1436,12 +1438,12 @@ class PermissionPrompt(Vertical):
 	def compose(self) -> ComposeResult:
 		if self._kind:
 			tag = self._KINDS.get(self._kind, self._kind.replace("_", " "))
-			yield Static(Text(f" {tag.upper()} ", style="bold #11141b on #e0b050"), classes="perm-tag")
+			yield Static(Text(f" {tag.upper()} ", style=f"bold {COLORS.on_bright} on {COLORS.warn}"), classes="perm-tag")
 		yield Static(Text.from_markup(f"[b yellow]?[/] {escape(self._question)}"), classes="choice-q")
 		# the command (or target/path) this approval is about, so the user sees what runs: a shell
 		# command highlighted like the command line of a task card, anything else dim
 		if self._command:
-			shown = command_text(self._command) if self._kind == "shell" else Text(self._command, style="#7b8296")
+			shown = command_text(self._command) if self._kind == "shell" else Text(self._command, style=COLORS.command)
 			yield Static(shown, classes="perm-cmd")
 		# labels hold paths and commands: shown as typed, never read as markup
 		yield _ChoiceOptions(*[Text(label) for label, _ in self._options], classes="choice-list")
@@ -1480,7 +1482,7 @@ class KeysScreen(ModalScreen):
 	KeysScreen { align: center middle; background: black 50%; }
 	KeysScreen > VerticalScroll {
 		width: 100; max-width: 96%; height: auto; max-height: 90%;
-		border: round #47516b; padding: 1 2; background: #11141b;
+		border: round $tui-border; padding: 1 2; background: $tui-on-bright;
 	}
 	"""
 	_SCROLL = ("up", "down", "pageup", "pagedown", "home", "end")
@@ -1513,8 +1515,8 @@ class SubagentRow(Static):
 	OBJECTIVE_LINES = 3
 	OBJECTIVE_CHARS = 300
 	_SPIN = RunnerPanel._SPIN            # same frames as the runner cards, so a running subagent reads alike
-	_RUN_COLOR = "#c2a0ff"               # the subagent accent (matches the jobs-panel glyph)
-	_OK_COLOR = "#3fb950"                # the green check the runner cards settle on
+	_RUN_COLOR = COLORS.model               # the subagent accent (matches the jobs-panel glyph)
+	_OK_COLOR = COLORS.ok                # the green check the runner cards settle on
 
 	def __init__(self, label: str, sid: str, objective: str = ""):
 		super().__init__(classes="subagent-row")
@@ -1538,15 +1540,15 @@ class SubagentRow(Static):
 		text = Text()
 		text.append("🤖 ", style=self._RUN_COLOR)   # robot-head identity, always present
 		text.append(f"{glyph} ", style=gstyle)
-		text.append(self.label, style="#8a8fa3")
-		text.append(" (subagent)", style="#5b6070")
-		text.append("  · open", style="#6b7187")
+		text.append(self.label, style=COLORS.subtle)
+		text.append(" (subagent)", style=COLORS.faint)
+		text.append("  · open", style=COLORS.dim)
 		if self.objective:
 			lines = self.objective.splitlines()
 			brief = "\n".join(lines[:self.OBJECTIVE_LINES])[:self.OBJECTIVE_CHARS]
 			if len(lines) > self.OBJECTIVE_LINES or len(brief) < len("\n".join(lines)):
 				brief += "…"
-			text.append("\n" + "\n".join(f"  {line}" for line in brief.splitlines()), style="#6b7187")
+			text.append("\n" + "\n".join(f"  {line}" for line in brief.splitlines()), style=COLORS.dim)
 		return text
 
 	def on_mount(self) -> None:

@@ -23,6 +23,7 @@ from secator.output_types.ai import AI_TYPES
 from secator.tui.app import TUIApp
 from secator.tui.model_view import (
 	MODEL_VIEW_OFF, MODEL_VIEW_ON, message_signature, model_view_entries, model_view_summary)
+from secator.tui.palette import COLORS
 from secator.tui.render import markdown_text, user_markdown
 from secator.tui.widgets import (
 	ConversationScroll, HandbackPanel, ModelMessagePanel, RunGroup, RunnerPanel,
@@ -121,15 +122,15 @@ class AITUI(TUIApp):
 	}
 	CSS = TUIApp.CSS + """
 	#model-view, #usage-view { display: none; }
-	.model-banner { color: #c2a0ff; margin: 0 0 1 0; }
+	.model-banner { color: $tui-model; margin: 0 0 1 0; }
 	.model-msg { height: auto; margin: 0 0 1 0; }
 	.model-msg-head { height: 1; }
 	.model-msg-head:hover { text-style: bold; }
-	.model-msg-body { height: auto; margin: 0 0 0 2; padding: 0 0 0 1; border-left: solid #2b3245; }
+	.model-msg-body { height: auto; margin: 0 0 0 2; padding: 0 0 0 1; border-left: solid $tui-line; }
 	/* a folded run of runner cards: one row, its cards indented under it when unfolded */
 	.run-group { height: 1; width: auto; margin: 1 0; }
 	.run-group:hover { text-style: bold; }
-	.run-group:focus { background: #20262f; }
+	.run-group:focus { background: $tui-hover-bg; }
 	.runner-panel.run-member { margin: 1 0 1 2; }
 	"""
 
@@ -223,7 +224,7 @@ class AITUI(TUIApp):
 	def _model_banner(self, messages, encrypted) -> Text:
 		sub = model_view_summary(messages, encrypted) if self._model_source else "no conversation with the model yet"
 		return Text.assemble(
-			(f"◉ {MODEL_VIEW_ON}", "bold #c2a0ff"), "\n", (f"{sub} · /model-view to turn off", "#6b7187"))
+			(f"◉ {MODEL_VIEW_ON}", f"bold {COLORS.model}"), "\n", (f"{sub} · /model-view to turn off", COLORS.dim))
 
 	async def _refresh_model_view(self) -> None:
 		"""Show the messages added to the history since the last refresh."""
@@ -267,7 +268,7 @@ class AITUI(TUIApp):
 		if pend is None or pend[3] != "stopped" or not any(m.get("role") == "assistant" for m in messages):
 			await self._append_note(Text(
 				"Nothing to retry: /fallback re-runs the last turn on the fallback model once this turn ends.",
-				style="#6b7187"))
+				style=COLORS.dim))
 			return
 		if self._active_choice is not None:
 			self._restore_input()
@@ -283,21 +284,21 @@ class AITUI(TUIApp):
 			return
 		with self._control_lock:
 			self._control["compact"] = True
-		await self._append_note(Text("Compacting the conversation at the next step.", style="#6b7187"))
+		await self._append_note(Text("Compacting the conversation at the next step.", style=COLORS.dim))
 
 	async def _slash_export(self, text: str) -> None:
 		"""`/export [md|html]`: save the conversation, secrets masked, to the session's reports folder."""
 		fmt = (text.split(None, 1)[1:] or ["md"])[0].strip().lower()
 		if self._exporter is None or fmt not in ("md", "html"):
 			await self._append_note(Text(
-				"Nothing to export yet." if self._exporter is None else "Usage: /export [md|html]", style="#6b7187"))
+				"Nothing to export yet." if self._exporter is None else "Usage: /export [md|html]", style=COLORS.dim))
 			return
 		try:
 			path = await asyncio.to_thread(self._exporter, fmt)
 		except OSError as e:
-			await self._append_note(Text(f"Export failed: {e}", style="#ff6b6b"))
+			await self._append_note(Text(f"Export failed: {e}", style=COLORS.error))
 			return
-		await self._append_note(Text(f"Conversation saved to {path}", style="#6b7187"))
+		await self._append_note(Text(f"Conversation saved to {path}", style=COLORS.dim))
 
 	def tui_set_exporter(self, exporter) -> None:
 		"""Register the callable that writes the conversation to a file (any thread)."""
@@ -310,13 +311,13 @@ class AITUI(TUIApp):
 	async def _slash_iterations(self, text: str) -> None:
 		"""`/iterations reset`: at the end-of-turn prompt, grant a fresh batch of iterations and continue."""
 		if text.strip().lower() != "reset":
-			await self._append_note(Text("Usage: /iterations reset", style="#6b7187"))
+			await self._append_note(Text("Usage: /iterations reset", style=COLORS.dim))
 			return
 		pend = self._pending_ask
 		if pend is None or pend[3] != "stopped":
 			await self._append_note(Text(
 				"Nothing to reset: /iterations reset continues the run once it has reached its iteration cap.",
-				style="#6b7187"))
+				style=COLORS.dim))
 			return
 		if self._active_choice is not None:
 			self._restore_input()
@@ -339,7 +340,7 @@ class AITUI(TUIApp):
 				self._convo().display = True
 		self._render_meta()
 		if not on:
-			await self._append_note(Text(f"◉ {MODEL_VIEW_OFF}", style="#6b7187"))
+			await self._append_note(Text(f"◉ {MODEL_VIEW_OFF}", style=COLORS.dim))
 
 	def _show_prompt(self, question, pending, multiple=False, command="", solo=False, ask_type="") -> None:
 		# A choice list or an approval needs the conversation's context (the reply explaining
@@ -349,7 +350,7 @@ class AITUI(TUIApp):
 		super()._show_prompt(question, pending, multiple, command, solo, ask_type)
 
 	def _meta_extra(self) -> str:
-		return "[b #c2a0ff]◉ model view[/] [#5b6070](/model-view)[/]" if self._model_view_on else ""
+		return f"[b {COLORS.model}]◉ model view[/] [{COLORS.faint}](/model-view)[/]" if self._model_view_on else ""
 
 	# ---- context usage view (ctrl+l / a click on the context %) ----
 	def tui_set_usage_source(self, source) -> None:
@@ -468,10 +469,10 @@ class AITUI(TUIApp):
 		text = super()._running_row_text(item)
 		usage = self._subagent_usage.get(item.sid) if item.sid else None
 		if usage:
-			text.append(f" · {usage['tokens']:,} tokens · ${usage['cost']:.4f}", style="#6b7187")
+			text.append(f" · {usage['tokens']:,} tokens · ${usage['cost']:.4f}", style=COLORS.dim)
 		if item.detail:
 			detail = item.detail.splitlines()[0]
-			text.append(f"\n  {detail[:117] + '…' if len(detail) > 118 else detail}", style="#6b7187")
+			text.append(f"\n  {detail[:117] + '…' if len(detail) > 118 else detail}", style=COLORS.dim)
 		return text
 
 	def action_expand_all(self) -> None:
@@ -611,8 +612,8 @@ class AITUI(TUIApp):
 				# a dim handback line in the main conversation: the subagent name brighter than the
 				# grey around it, so it stands out of a busy conversation; elapsed as the cards show it
 				await self._append(Static(Text.from_markup(
-					f"[#6b7187]Background subagent completed · [/][#9aa3b8]{escape(row.label)}[/]"
-					f"[#6b7187] · took {escape(row.elapsed_text())}[/]"), classes="note"))
+					f"[{COLORS.dim}]Background subagent completed · [/][{COLORS.muted}]{escape(row.label)}[/]"
+					f"[{COLORS.dim}] · took {escape(row.elapsed_text())}[/]"), classes="note"))
 			self._running_remove(key=ctx.get("tool_call_id"), sid=sid)   # it ended: out of the jobs panel
 			usage = ed.get("usage") or {}
 			if usage:   # its final totals, for the session totals of the usage view
@@ -793,9 +794,9 @@ def usage_text(usage, last_call, subagents, width) -> Text:
 	then the provider cache use of the latest model call and the session's totals, its subagents' included."""
 	from secator.ai.history import OUTPUT_TOKEN_RESERVATION
 	out = Text()
-	out.append("Context usage\n", style="bold #c2a0ff")
+	out.append("Context usage\n", style=f"bold {COLORS.model}")
 	if not usage:
-		return out.append("no conversation with the model yet", style="#6b7187")
+		return out.append("no conversation with the model yet", style=COLORS.dim)
 	window = usage.get("window") or 0
 	usable = max(window - OUTPUT_TOKEN_RESERVATION, 1)
 	rows = dict(usage.get("categories") or {})
@@ -803,29 +804,29 @@ def usage_text(usage, last_call, subagents, width) -> Text:
 	model = str(usage.get("model") or "").rsplit("/", 1)[-1]
 	out.append(
 		f"{model} · {used:,} of {usable:,} usable tokens ({used / usable:.0%}) · window {window:,}, "
-		f"{OUTPUT_TOKEN_RESERVATION:,} kept for the reply\n\n", style="#6b7187")
+		f"{OUTPUT_TOKEN_RESERVATION:,} kept for the reply\n\n", style=COLORS.dim)
 	label_w = max((len(k) for k in rows), default=0)
 	bar_w = max(10, min(60, width - label_w - 20))
 	for name, tokens in sorted(rows.items(), key=lambda kv: -kv[1]):
 		share = tokens / usable
 		filled = min(bar_w, round(share * bar_w))
-		out.append(f"{name:<{label_w}}  ", style="#cdd6e4")
-		out.append("━" * filled, style="#7fd1e0")
-		out.append("━" * (bar_w - filled), style="#2b3245")
-		out.append(f"  {tokens:>9,}  {share:>6.1%}\n", style="#9aa3b8")
+		out.append(f"{name:<{label_w}}  ", style=COLORS.text)
+		out.append("━" * filled, style=COLORS.accent)
+		out.append("━" * (bar_w - filled), style=COLORS.line)
+		out.append(f"  {tokens:>9,}  {share:>6.1%}\n", style=COLORS.muted)
 	totals = usage.get("totals") or {}
 	prompt, cached = last_call.get("prompt_tokens") or 0, last_call.get("cached_tokens") or 0
 	out.append("\n")
 	if prompt:
 		out.append(
 			f"latest call: {cached / prompt:.0%} of the prompt read from cache · "
-			f"{last_call.get('cache_write_tokens') or 0:,} written\n", style="#9aa3b8")
+			f"{last_call.get('cache_write_tokens') or 0:,} written\n", style=COLORS.muted)
 	tokens, cached, written, cost = (
 		(totals.get(f"ai_{key}") or 0) + (subagents.get(key) or 0) for key in _SUBAGENT_USAGE)
 	out.append(
 		f"this session, subagents included: {tokens:,} tokens billed · {cached:,} read from cache · "
-		f"{written:,} written to cache · ${cost:.4f}\n", style="#6b7187")
-	out.append("esc / ctrl+l: back to the conversation", style="#5b6070")
+		f"{written:,} written to cache · ${cost:.4f}\n", style=COLORS.dim)
+	out.append("esc / ctrl+l: back to the conversation", style=COLORS.faint)
 	return out
 
 
