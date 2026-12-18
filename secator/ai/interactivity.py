@@ -13,7 +13,7 @@ from rich.markup import escape
 from secator.ai import commands
 from secator.ai.commands import Action
 from secator.ai.guardrails.approvals import choices as approval_choices, prompt as permission_menu, rules_for
-from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, get_context_window, tokens_by_category
+from secator.ai.history import output_token_reservation, STEER_PREFIX, get_context_window, tokens_by_category
 from secator.ai.prompts import MODES, format_continue, normalize_mode
 from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, read_events, release_turn, save, session_choices,
@@ -211,7 +211,7 @@ class Frontend:
 		"""``(percent, tokens, usable)`` the first time the history passes half, then three quarters, of the
 		window: the moment to offer a compaction. None otherwise."""
 		run = self.run
-		usable = get_context_window(run.model) - OUTPUT_TOKEN_RESERVATION
+		usable = get_context_window(run.model) - output_token_reservation()
 		if not run.context_warnings or usable <= 0:
 			return None
 		tokens = run.history.count_tokens(run.model)
@@ -584,7 +584,7 @@ class Tui(Frontend):
 
 	def report(self):
 		run = self.run
-		usable = get_context_window(run.model) - OUTPUT_TOKEN_RESERVATION
+		usable = get_context_window(run.model) - output_token_reservation()
 		get_tui().tui_set_meta(
 			dangerous=run.dangerous, mode=run.mode or "auto", mode_is_auto=run.mode_is_auto,
 			ctx_pct=run.history.count_tokens(run.model) / usable * 100 if usable > 0 else None, model=run.model)
@@ -780,7 +780,7 @@ def prompt_user(history, max_iterations=10, choices=None, mode="chat", *, model)
 	options += [
 		{"label": f"Continue to {mode}", "input": True, "action": "continue"},
 		{"label": "Summarize", "input": True, "action": "summarize", "default": "Summarize all findings so far"}]
-	used = by_role["total"] / (window - OUTPUT_TOKEN_RESERVATION) * 100 if window > OUTPUT_TOKEN_RESERVATION else 0
+	used = by_role["total"] / (window - output_token_reservation()) * 100 if window > output_token_reservation() else 0
 	if used >= 25:
 		options.append({"label": f"Compact context ({used:.0f}% full)", "action": "compact"})
 	options.append({"label": "Exit", "action": "exit"})

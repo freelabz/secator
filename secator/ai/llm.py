@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Tuple
 
 
 from secator.ai import endpoint
-from secator.ai.history import OUTPUT_TOKEN_RESERVATION, _repair_orphan_tool_uses
+from secator.ai.history import _repair_orphan_tool_uses, output_token_reservation
 from secator.config import CONFIG
 from secator.output_types import Error, Warning
 from secator.rich import console
@@ -189,10 +189,6 @@ _LOST_TOOL_CALLS_RE = re.compile(r'No tool call found for function call output',
 # API bases (`openai/` route) that answered it: their requests are split from then on.
 _SPLIT_TOOL_CALL_BASES = set()
 
-# Models whose reasoning filled the output cap -> the cap that gave them room: kept from then on, so the next
-# calls do not truncate (and pay for a wasted call) again.
-_RAISED_OUTPUT_TOKENS = {}
-
 
 def _split_text_and_tool_calls(messages):
 	"""Replay an assistant turn with both text and tool calls as two assistant messages."""
@@ -349,7 +345,7 @@ def _complete(kwargs, purpose, use_oauth2, wait, notify, on_text=None):
 			raise
 
 
-def _add(a, b):
+def _sum_usage(a, b):
 	"""Two usage values summed; None (not reported) when neither is."""
 	return None if a is None and b is None else (a or 0) + (b or 0)
 
@@ -392,14 +388,16 @@ def _usage(response, model, messages, content, tool_calls):
 
 def call_llm(messages: List[Dict], model: str, temperature: float = 0.7, api_base: Optional[str] = None,
              api_key: Optional[str] = None, tools: Optional[List[Dict]] = None, purpose: str = 'main',
-             wait=time.sleep, notify=console.print, on_text=None) -> Reply:
+             wait=time.sleep, notify=console.print, on_text=None, output_caps: Optional[Dict] = None) -> Reply:
 	"""One model call. Never raises: a failure is a ``Reply`` whose ``stop`` says which.
 
 	``purpose`` names the call in errors; ``wait(seconds)`` is the pause between the retries of a transient error,
 	each announced with ``notify(warning)``. With ``on_text``, the reply is streamed: ``on_text(text so far)``.
+	``output_caps`` (the run's): ``(api_base, model)`` -> the output cap a length retry raised, used by later calls.
 	"""
 	try:
-		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify, on_text)
+		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify, on_text,
+		             {} if output_caps is None else output_caps)
 	except Exception as e:  # noqa: BLE001
 		return _failure(e, model)
 
@@ -454,8 +452,9 @@ def _retry_after(error):
 	return seconds if seconds > 0 else 0  # NaN too
 
 
-def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify, on_text=None):
+def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify, on_text, output_caps):
 	init_llm(api_key=api_key)
+	cap_key = (api_base or '', model)
 	kwargs = dict(
 		model=model,
 		messages=_provider_messages(messages, model, api_base),
@@ -465,8 +464,8 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait,
 		drop_params=True,
 		api_base=api_base,
 		# Always set: without it, some OpenAI-compatible endpoints compute it as window - prompt.
-		max_tokens=(_RAISED_OUTPUT_TOKENS.get(model) or _model_info(model).get('max_output_tokens')
-		            or OUTPUT_TOKEN_RESERVATION),
+		max_tokens=(output_caps.get(cap_key) or _model_info(model).get('max_output_tokens')
+		            or output_token_reservation()),
 		# A stalled connection fails (and is retried) instead of holding the run for litellm's default of 6000s.
 		timeout=CONFIG.addons.ai.request_timeout,
 	)
@@ -490,13 +489,13 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait,
 		notify(Warning(message=(
 			f"{model}: reply truncated with no content (reasoning filled the output budget) — "
 			f"retrying with max_tokens={kwargs['max_tokens']}.")))
-		response = _complete(kwargs, purpose, use_oauth2, wait, notify)
+		response = _complete(kwargs, purpose, use_oauth2, wait, notify, on_text)
 		content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
 		if content or tool_calls:
-			_RAISED_OUTPUT_TOKENS[model] = kwargs['max_tokens']
+			output_caps[cap_key] = kwargs['max_tokens']   # later calls of the run do not truncate (and pay) again
 	usage = _usage(response, model, kwargs["messages"], content, tool_calls)
 	if truncated:
-		usage = {key: _add(value, truncated.get(key)) for key, value in usage.items()}
+		usage = {key: _sum_usage(value, truncated.get(key)) for key, value in usage.items()}
 	if tools and not tool_calls:
 		tool_calls, content = parse_text_tool_calls(content)
 	if content or tool_calls:

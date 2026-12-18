@@ -130,7 +130,7 @@ class TestLoadTranscript(unittest.TestCase):
 			_user(1, "scan example.com"), _assistant(2, calls=[("c1", "run_shell")]), _tool(3, "c1", "flagged output"),
 			_doc("message_blocked", 4, content="Withheld from later turns: the provider blocked the last message."),
 			_user(5, "next")])
-		self.assertEqual([m.get("_blocked") for m in session.history.messages], [None, None, True, None])
+		self.assertEqual([m.get("_blocked") for m in session.history.messages], [None, None, 1, None])
 		self.assertEqual([m["content"] for m in session.history.to_messages()], [
 			"scan example.com", None, BLOCKED_STUB, "next"])
 

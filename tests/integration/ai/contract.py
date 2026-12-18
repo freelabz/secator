@@ -265,12 +265,38 @@ def _uncut(message, previous):
 	return message
 
 
+class _NoExtraTools:
+	def extra_tools(self):
+		return []
+
+
+def mode_tools(subagent=False):
+	"""``{mode: sorted tool names}`` a run (a subagent: of a pinned mode) offers in each mode, from the code."""
+	from secator.ai.mode import build_tool_schemas
+	from secator.ai.prompts import MODES
+	return {mode: sorted(s['function']['name'] for s in build_tool_schemas(
+		mode, is_subagent=subagent, backend=_NoExtraTools(), mode_is_auto=not subagent)) for mode in MODES}
+
+
+def _toolsets():
+	"""The tool lists a request is recorded against (see test_mode_tools): each mode's, then a subagent's."""
+	return {**mode_tools(), **{f'{mode} subagent': names for mode, names in mode_tools(subagent=True).items()}}
+
+
+def _toolset(names, toolsets):
+	"""A request's tools as the closest tool list (the first on a tie) plus and minus a few: a tool added to a mode
+	changes no golden."""
+	name = min(toolsets, key=lambda n: len(set(names) ^ set(toolsets[n])))
+	added, removed = sorted(set(names) - set(toolsets[name])), sorted(set(toolsets[name]) - set(names))
+	return {'as': name, **({'+': added} if added else {}), **({'-': removed} if removed else {})}
+
+
 def _requests(norm, requests, tool_results):
 	"""What each model request added to the conversation (per scenario tag), and its tools.
 
 	A tool message identical to the ``tool_result`` item of its call is not repeated."""
 	out = {}
-	seen, tools = {}, {}
+	seen, tools, toolsets = {}, {}, _toolsets()
 	for req in requests:
 		entry = {'roles': ''.join((m.get('role') or '?')[0] for m in req.messages)}
 		previous = [] if req.side else seen.get(req.tag, [])
@@ -286,7 +312,7 @@ def _requests(norm, requests, tool_results):
 		if not req.side:
 			seen[req.tag] = req.messages
 		if not req.side and tools.get(req.tag) != req.tools:
-			entry['tools'] = req.tools
+			entry['tools'] = _toolset(req.tools, toolsets)
 			tools[req.tag] = req.tools
 		if req.side:
 			entry['side'] = True

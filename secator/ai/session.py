@@ -11,7 +11,7 @@ from pathlib import Path
 
 from secator.ai import compat
 from secator.ai.encryption import NullEncryptor
-from secator.ai.history import ChatHistory, blocked_tail, classify_user_message
+from secator.ai.history import ChatHistory, block, classify_user_message
 from secator.ai.prompts import MODES, normalize_mode
 from secator.config import CONFIG
 from secator.output_types import Ai, Warning
@@ -173,8 +173,7 @@ def _entries(docs, encryptor):
 	entries, anchor = [], 0
 	for doc in docs:
 		if doc.get("ai_type") == "message_blocked":  # the messages the provider blocked are not sent again
-			for message in blocked_tail([msg for _, msg in entries]):
-				message["_blocked"] = True
+			block([msg for _, msg in entries])
 			continue
 		message, stored = doc.get("message"), True
 		if not (isinstance(message, dict) and message.get("role")):

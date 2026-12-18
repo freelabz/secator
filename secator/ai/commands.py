@@ -5,13 +5,12 @@ menus and the TUI behave the same.
 """
 import io
 import json
-import re
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Optional
 
-from secator.ai.encryption import SensitiveDataEncryptor
+from secator.ai.encryption import mask_secrets
 
 
 class Action(Enum):
@@ -75,20 +74,6 @@ COMMANDS = {
 		args="[command]"),
 }
 ALIASES = {alias: name for name, command in COMMANDS.items() for alias in command.aliases}
-# credentials passed on a command line (`curl -u user:pass`, `--password pass`):
-# their value is masked in an export, the host and the user stay
-_USER_FLAG = r"(?:^|\s)(?:-u|--user|--proxy-user|-U)\s+"
-_PASS_FLAG = r"(?:^|\s)--pass(?:word)?[=\s]+"
-_CLI_SECRET = re.compile(
-	rf"(?P<k1>{_USER_FLAG}(?P<q1>[\"'])[^:\"']*:)[^\"']*(?P=q1)?"   # -u "user:pass with spaces"
-	rf"|(?P<k2>{_USER_FLAG}[^:\s\"']+:)\S+"                   # -u user:pass
-	rf"|(?P<k3>{_PASS_FLAG}(?P<q3>[\"']))[^\"']*(?P=q3)?"      # --password "pass with spaces"
-	rf"|(?P<k4>{_PASS_FLAG})[^\s\"']\S*")                     # --password pass
-
-
-def _mask_cli_secret(match):
-	quote = match.group("q1") or match.group("q3") or ""
-	return next(match.group(key) for key in ("k1", "k2", "k3", "k4") if match.group(key)) + "[SECRET]" + quote
 
 
 def parse(text):
@@ -123,11 +108,9 @@ def export(run, fmt="md"):
 	"""
 	if fmt not in EXPORT_FORMATS:
 		raise ValueError(usage("/export"))
-	masker = SensitiveDataEncryptor()
 
 	def show(text):
-		text = masker.encrypt_secrets(run.encryptor.decrypt(str(text or "")))
-		return _CLI_SECRET.sub(_mask_cli_secret, text)
+		return mask_secrets(run.encryptor.decrypt(str(text or "")))
 
 	lines = [f"# {show(run.context.get('session_name') or 'AI session')}", ""]
 	for message in run.history.messages:

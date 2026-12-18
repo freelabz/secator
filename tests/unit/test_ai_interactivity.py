@@ -9,7 +9,7 @@ pytest.importorskip("litellm")
 
 from secator.ai.agent import Agent, Budget, Run, State  # noqa: E402
 from secator.ai.guardrails import PermissionEngine, Rule  # noqa: E402
-from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, ChatHistory  # noqa: E402
+from secator.ai.history import output_token_reservation, STEER_PREFIX, ChatHistory  # noqa: E402
 from secator.ai import interactivity  # noqa: E402
 from secator.ai.commands import Action  # noqa: E402
 from secator.ai.interactivity import (  # noqa: E402
@@ -211,7 +211,7 @@ def remote(timeout=10, **fields):
 
 def usable_window(tokens):
 	"""A context window that leaves ``tokens`` tokens once the room of the reply is taken off."""
-	return patch("secator.ai.interactivity.get_context_window", return_value=OUTPUT_TOKEN_RESERVATION + tokens)
+	return patch("secator.ai.interactivity.get_context_window", return_value=output_token_reservation() + tokens)
 
 
 def history_of(tokens):
@@ -1169,4 +1169,4 @@ def test_export_masks_command_line_credentials(tmp_path):
 	for fmt in ("md", "html"):
 		text = export(run, fmt).read_text()
 		assert "demo-pass" not in text and "pass with spaces" not in text
-		assert "curl -u admin:[SECRET] https://" in text   # the user and the destination stay
+		assert "curl -u admin:[REDACTED] https://" in text   # the user and the destination stay

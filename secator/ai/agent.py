@@ -124,6 +124,8 @@ class Run(ActionContext):
 	last_answer: tuple = ("", -1)   # the last answer and the progress it was given at
 	map_size: int = 0             # size of the placeholder map when it was last stored
 	records: list = field(default_factory=list)   # `usage` items of the calls made outside a state's output
+	answering: bool = False       # the fallback model answers the messages of the latest provider block
+	output_caps: dict = field(default_factory=dict)   # (api_base, model) -> output cap a length retry raised
 
 
 class Agent:
@@ -434,7 +436,7 @@ class Agent:
 		ctx = self.ctx
 		reply = call_llm(
 			[{"role": "user", "content": prompt}], model, 0.3, ctx.api_base, ctx.api_key, purpose=purpose,
-			wait=self.pause, notify=self.frontend.say)
+			wait=self.pause, notify=self.frontend.say, output_caps=ctx.output_caps)
 		self.account(reply.usage)
 		if reply.usage:
 			ctx.records.append(self._usage(reply, purpose))
@@ -455,7 +457,7 @@ class Agent:
 		if (yield from self._stopped()):  # also after a fallback or an overflow, which call again directly
 			return State.SETTLE
 		model = ctx.active_model
-		messages = self._with_jobs(ctx.history.to_messages(ctx.window))
+		messages = self._with_jobs(ctx.history.to_messages(ctx.window, ctx.answering))
 		by_role = ctx.history.count_tokens_by_role(model)
 		status = format_llm_status(
 			by_role["total"], get_context_window(model), by_role, model=model, fallback=bool(ctx.model_override))
@@ -463,7 +465,7 @@ class Agent:
 			stream = self.frontend.partial if self.frontend.streams and CONFIG.addons.ai.stream else None
 			reply = call_llm(
 				messages, model, ctx.temperature, ctx.api_base, ctx.api_key, tools=ctx.schemas, wait=self.pause,
-				notify=self.frontend.say, on_text=stream)
+				notify=self.frontend.say, on_text=stream, output_caps=ctx.output_caps)
 		self.account(reply.usage)
 		return (yield from self.replies[reply.stop](reply))
 
@@ -547,14 +549,13 @@ class Agent:
 		The messages the call was the first to send are withheld from every later call, the fallback's answer to
 		them this turn aside: sent again, they would be blocked again.
 		"""
-		history = self.ctx.history
-		blocked = history.block()
+		blocked = self.ctx.history.block()
 		if blocked:
 			what = "the last message" if blocked == 1 else f"the last {blocked} messages"
 			yield Ai(content=f"Withheld from later turns: the provider blocked {what}.", ai_type="message_blocked",
 			         model=reply.model)
 		state = yield from self._unusable(reply, "blocked")
-		history.answering = state is State.MODEL
+		self.ctx.answering = state is State.MODEL
 		return state
 
 	def _on_unavailable(self, reply):
@@ -750,7 +751,7 @@ class Agent:
 				"from": ctx.model_override, "reason": "cleared", "until": "turn"})
 			ctx.model_override, ctx.override_reason = "", ""
 			ctx.history.model = ctx.model  # trim and count against the chosen model's window again
-			ctx.history.answering = False  # what the fallback answered and the provider blocked is withheld from now on
+			ctx.answering = False  # what the fallback answered and the provider blocked is withheld from now on
 		previous, ctx.prompt = (ctx.mode, ctx.mode_is_auto), answer.text
 		turn = self._user_turn(answer.text, content=answer.text)
 		if answer.mode or ctx.mode_is_auto:

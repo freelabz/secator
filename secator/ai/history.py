@@ -8,7 +8,6 @@ from secator.output_types import Warning
 from secator.rich import console
 from secator.utils import debug
 
-OUTPUT_TOKEN_RESERVATION = CONFIG.addons.ai.max_output_tokens  # kept free for the model's reply
 COMPACTION_THRESHOLD_PCT = 85    # of the usable window
 MAX_ACTION_TOKENS = 10_000       # per tool result
 COMPACTION_KEEP_LAST = 4         # messages left as they are after the summary
@@ -157,9 +156,14 @@ def get_context_window(model: str) -> int:
 	return info.get("max_input_tokens") or info.get("max_tokens") or CONFIG.addons.ai.context_window
 
 
+def output_token_reservation() -> int:
+	"""Tokens of the context window kept free for the model's reply."""
+	return CONFIG.addons.ai.max_output_tokens
+
+
 def _usable_tokens(model: str) -> int:
 	"""The model's context window minus the room kept for its reply."""
-	return get_context_window(model) - OUTPUT_TOKEN_RESERVATION
+	return get_context_window(model) - output_token_reservation()
 
 
 def truncate_to_tokens(content: str, max_tokens: int, model: str, hint: str = "") -> str:
@@ -173,7 +177,7 @@ def truncate_to_tokens(content: str, max_tokens: int, model: str, hint: str = ""
 	return content[:int(len(content) * max_tokens / current * 0.9)] + f"\n\n[TRUNCATED]{hint}"
 
 
-def blocked_tail(messages):
+def _blocked_tail(messages):
 	"""The messages after the last reply a blocked call was the first to send: neither the system prompt, nor a
 	summary, nor a message an earlier block flagged."""
 	start = next((i + 1 for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "assistant"), 0)
@@ -181,11 +185,23 @@ def blocked_tail(messages):
 	        and not str(m.get("content") or "").startswith(SUMMARY_PREFIX)]
 
 
-def _withheld(messages, answering=False):
-	"""The messages with a stub in place of the content of the blocked ones, but the last blocked while
-	``answering``. A stub, not a drop: a result stays paired with its call, and the turns keep their order."""
-	return [dict(m, content=BLOCKED_STUB) if m.get("_blocked") and not (answering and m["_blocked"] == "last") else m
-	        for m in messages]
+def last_block(messages) -> int:
+	"""The generation of the latest provider block (``_blocked`` of the messages it flagged); 0 when none."""
+	return max((m["_blocked"] for m in messages if type(m.get("_blocked")) in (int, bool)), default=0)
+
+
+def block(messages) -> int:
+	"""Flag the messages after the last reply as blocked by the provider, with the next block generation; how many."""
+	tail, generation = _blocked_tail(messages), last_block(messages) + 1
+	for msg in tail:
+		msg["_blocked"] = generation
+	return len(tail)
+
+
+def _withheld(messages, sent=None):
+	"""The messages with a stub in place of the content of the blocked ones, but those of block generation ``sent``.
+	A stub, not a drop: a result stays paired with its call, and the turns keep their order."""
+	return [dict(m, content=BLOCKED_STUB) if m.get("_blocked") and m["_blocked"] != sent else m for m in messages]
 
 
 def _forget_token_count(msg):
@@ -199,7 +215,6 @@ class ChatHistory:
 
 	messages: List[Dict[str, str]] = field(default_factory=list)
 	model: Optional[str] = None
-	answering: bool = False  # the last blocked messages are still sent: the fallback model answers them
 
 	def set_system(self, content: str) -> None:
 		"""Replace the system message, or insert one first."""
@@ -227,20 +242,18 @@ class ChatHistory:
 
 	def block(self) -> int:
 		"""Flag the messages after the last reply as blocked by the provider; how many. They are withheld from
-		every later call, but sent while ``answering``: the fallback model answers them in the turn of the block."""
-		tail = blocked_tail(self.messages)
-		for msg in self.messages:
-			if msg.get("_blocked"):
-				msg["_blocked"] = True
-		for msg in tail:
-			msg["_blocked"] = "last"
-		return len(tail)
+		every later call, but the one the fallback model answers in the turn of the block (see ``to_messages``)."""
+		return block(self.messages)
 
-	def to_messages(self, max_tokens_total: int = 0) -> List[Dict[str, str]]:
-		"""The messages to send: trimmed to the budget, blocked ones withheld, every tool call paired with a result."""
+	def to_messages(self, max_tokens_total: int = 0, answering: bool = False) -> List[Dict[str, str]]:
+		"""The messages to send: trimmed to the budget, blocked ones withheld, every tool call paired with a result.
+
+		``answering``: the fallback model answers the latest block, whose messages are sent.
+		"""
 		budget = self._trim_budget(max_tokens_total)
 		# A copy: a result made up here is not history.
-		msgs = _withheld(self.trim(budget) if budget > 0 else self.messages, self.answering)
+		sent = last_block(self.messages) if answering else None
+		msgs = _withheld(self.trim(budget) if budget > 0 else self.messages, sent)
 		_repair_orphan_tool_uses(msgs)
 		return msgs
 
