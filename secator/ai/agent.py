@@ -785,8 +785,7 @@ class Agent:
 		return State.WAIT
 
 	def _reset_iterations(self, answer):
-		"""``/iterations reset``: the run goes on with a fresh batch of iterations (the mode's cap), counted from
-		zero."""
+		"""``/iterations reset``: the run goes on, its count back at zero under the cap it started with."""
 		ctx, limit = self.ctx, self._mode_limit()
 		if not ctx.budget.grant("extension"):
 			yield Warning(message=EXTENSIONS_SPENT)

@@ -63,9 +63,9 @@ COMMANDS = {
 	                 args="<name>"),
 	"/iterations": Command(
 		"grant a fresh batch of iterations and continue",
-		"At the end-of-turn prompt after the run reached its iteration cap, `/iterations reset` grants a fresh "
-		"batch (the mode's cap) and continues with no message. Sending any message continues too; this is the "
-		"no-message way to let the run keep going.",
+		"At the end-of-turn prompt after the run reached its iteration cap, `/iterations reset` restarts "
+		"the count at 0 with the cap the run started with, and continues with no message. Sending any "
+		"message continues too; this is the no-message way to let the run keep going.",
 		keyword="reset", action=Action.RESET),
 	"/help": Command(
 		"list the commands and keys, or show one command's details",
