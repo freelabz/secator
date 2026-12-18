@@ -52,7 +52,8 @@ def test_non_interactive_run_waits_for_jobs_then_gets_one_turn(run_ai):
 	assert len(run.requests) == 4, [r.last_user()[:80] for r in run.requests]
 	turn = run.requests[2]
 	assert turn.t - run.requests[1].t >= 3, 'the turn came before the job ended'
-	assert 'bg-1 [done' in turn.text() and 'ENDED since you last read them: bg-1' in turn.text()
+	text = turn.text()   # the wake tells the end once: no ENDED instruction beside it
+	assert '<background_wake>' in text and 'bg-1 [done' in text and 'ENDED since' not in text
 	assert 'wait-out-66' in run.tool_result('chk')
 
 

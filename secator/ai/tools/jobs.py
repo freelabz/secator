@@ -31,6 +31,7 @@ class Job:
 	recorded: str = ""        # status of the last record stored
 	seen: bool = False        # the model read it after it ended: it leaves the status block
 	announced: bool = False   # the model got a turn for its end (a wake, or the user's next message)
+	woken: bool = False       # that turn was a wake: it told the model the job ended
 	thread: threading.Thread = None
 
 	@property
@@ -177,11 +178,11 @@ class Jobs:
 			pause(1)
 		return self.ready()
 
-	def announce(self):
-		"""The facts of the jobs that ended unannounced; the model is told about them now."""
+	def announce(self, woken=False):
+		"""The facts of the jobs that ended unannounced; the model is told about them now, by a wake when ``woken``."""
 		ended = self._unannounced()
 		for job in ended:
-			job.announced = True
+			job.announced, job.woken = True, woken
 		return [job.end() for job in ended]
 
 	def close(self, ctx):
@@ -211,7 +212,7 @@ class Jobs:
 	def status(self):
 		"""The block the model gets at the start of each turn about the jobs it has not read to their end."""
 		jobs = [job for job in self.jobs.values() if not job.seen]
-		ended = [job.id for job in jobs if not job.running]
+		ended = [job.id for job in jobs if not job.running and not job.woken]  # a wake already told it
 		if not jobs:
 			return self.lost
 		block = "<background_jobs>\n" + "\n".join(job.line() for job in jobs) + "\n"

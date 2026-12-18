@@ -805,7 +805,7 @@ class Agent:
 
 	def _wake(self):
 		"""Tell the model about the jobs that ended; the ``wake`` item that records it in the conversation."""
-		ctx, ends = self.ctx, self.ctx.jobs.announce()
+		ctx, ends = self.ctx, self.ctx.jobs.announce(woken=True)
 		content, text = wake(ends)
 		message = {"role": "user", "content": ctx.encryptor.encrypt(text)}
 		ctx.history.messages.append(message)

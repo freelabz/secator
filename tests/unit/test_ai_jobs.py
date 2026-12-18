@@ -519,6 +519,15 @@ class TestWake:
 		assert ai_types(items) == ['stopped', 'wake']
 		assert [job['job_id'] for job in items[-1].extra_data['jobs']] == ['bg-1', 'bg-2']
 
+	def test_a_wake_tells_the_end_once(self, tmp_path, slow):
+		"""The wake is what tells the model a job ended: the status block lists the job, but no second instruction."""
+		agent, ctx = waiting(tmp_path)
+		end_in_background(ctx, slow)
+		step(agent, State.WAIT)
+		status = ctx.jobs.status()
+		assert 'bg-1 [done' in status and 'ENDED since' not in status
+		assert sum('bg-1' in m['content'] for m in ctx.history.messages if m['role'] == 'user') == 1
+
 	def test_a_wake_waits_the_debounce_while_jobs_still_run(self, slow):
 		jobs = Jobs()
 		jobs.debounce = 10
