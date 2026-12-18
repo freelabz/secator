@@ -36,7 +36,7 @@ from secator.tui.render import finding_text, message_text, severity_rank, severi
 from secator.tui.widgets import (
 	BackBar, BlockPanel, ChoicePrompt, ContextMeter, ConversationScroll, Grip, KeysScreen, LevelLine, MetaBar,
 	PermissionPrompt, PromptInput, RunnerPanel, RunningStrip, SelectableStatic, StatusLine, SlashCommand,
-	slash_command_help, slash_help)
+	shown_text, slash_command_help, slash_help, unfold_around)
 from secator.utils import format_elapsed
 
 
@@ -61,13 +61,13 @@ FINDINGS_LATE = 60    # seconds back each refresh reads again, for a finding sto
 FINDINGS_REDRAW = 0.3   # seconds a burst of findings has to arrive before the list is redrawn
 
 
-def _plain(widget):
-	"""The text a widget shows, for /find."""
-	try:
-		shown = widget.render()
-	except Exception:  # noqa: BLE001 - not laid out yet
-		return ""
-	return getattr(shown, "plain", "") or (shown if isinstance(shown, str) else "")
+def take_mouse_down(app, widget) -> bool:
+	"""Whether ``widget`` took the last mouse down, forgotten so its mouse up makes no Click. Textual keeps it
+	on a private attribute: tests pin it."""
+	if widget is None or app._mouse_down_widget is not widget:
+		return False
+	app._mouse_down_widget = None
+	return True
 
 
 def _rejected(result):
@@ -849,7 +849,7 @@ class TUIApp(App):
 		panels = list(self.query(RunnerPanel))
 		if not panels:
 			return
-		expand = any(p._collapsed for p in panels)
+		expand = any(p.collapsed for p in panels)
 		for p in panels:
 			p.set_collapsed(not expand)
 
@@ -1486,8 +1486,7 @@ class TUIApp(App):
 		if isinstance(event, events.MouseUp) and event.ctrl and not event.is_forwarded:
 			x, y = event.screen_offset
 			target = self._link_at(x, y)
-			if target and self._mouse_down_widget is self.screen.get_widget_at(x, y)[0]:
-				self._mouse_down_widget = None
+			if target and take_mouse_down(self, self.screen.get_widget_at(x, y)[0]):
 				try:
 					open_target(target)
 				except OSError as exc:
@@ -1649,13 +1648,10 @@ class TUIApp(App):
 			return
 		needle, view = query.casefold(), self._active_view()
 		for panel in view.query(RunnerPanel):   # what a folded card holds is searched too
-			if panel._raw_static is not None and needle in panel._raw_text.plain.casefold():
-				panel._raw_static.update(panel._raw_text)   # hidden raw output is repainted only on reveal
-			if any(needle in _plain(w).casefold() for w in panel.pending_widgets()):
-				mounting = panel.flush_pending()
-				if mounting is not None:
-					await mounting
-		hits = [(w, i) for w in view.query(Static) for i, line in enumerate(_plain(w).splitlines())
+			mounting = panel.reveal(needle)
+			if mounting is not None:
+				await mounting
+		hits = [(w, i) for w in view.query(Static) for i, line in enumerate(shown_text(w).splitlines())
 		        if needle in line.casefold()]
 		if not hits:
 			self._find = (query, None)
@@ -1668,11 +1664,7 @@ class TUIApp(App):
 			last[0].remove_class("find-hit")
 		hit.add_class("find-hit")
 		self._find = (query, (hit, line))
-		for node in hit.ancestors:   # unfold the cards around it, and the raw output it is in
-			if getattr(node, "_collapsed", False) and hasattr(node, "toggle"):
-				node.toggle()
-			if isinstance(node, RunnerPanel) and node._raw_collapsed and hit is node._raw_static:
-				node.toggle_raw()
+		unfold_around(hit)
 
 		def scroll():
 			view.scroll_to_widget(hit, top=True, animate=False)

@@ -12,6 +12,7 @@ from textual.widgets import Static  # noqa: E402
 
 from secator.output_types import Vulnerability  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
+from secator.tui.app import take_mouse_down  # noqa: E402
 from secator.tui.links import target_at  # noqa: E402
 from secator.tui.render import finding_text  # noqa: E402
 from secator.tui.widgets import ActionPanel, LevelLine, SelectableStatic, ToolCallPanel  # noqa: E402
@@ -123,3 +124,21 @@ async def _finding_body(monkeypatch):
 
 def test_ctrl_click_opens_a_finding_reference_and_url(monkeypatch):
 	asyncio.run(_finding_body(monkeypatch))
+
+
+async def _mouse_down_body():
+	app = AITUI(None, session="ai", mode="auto")
+	async with app.run_test(size=(60, 30)) as pilot:
+		line = Static("some text")
+		await app._convo().mount(line)
+		await pilot.pause(0.05)
+		x, y = line.region.offset
+		pilot.app.post_message(events.MouseDown(None, x, y, 0, 0, 1, False, False, False, screen_x=x, screen_y=y))
+		await pilot.pause()
+		return take_mouse_down(app, Static("other")), take_mouse_down(app, line), take_mouse_down(app, line)
+
+
+def test_take_mouse_down_pins_textuals_private_attribute():
+	"""Ctrl+click relies on Textual's private record of the widget that took the mouse down: an upgrade that
+	renames it fails here."""
+	assert asyncio.run(_mouse_down_body()) == (False, True, False)

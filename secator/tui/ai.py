@@ -480,10 +480,10 @@ class AITUI(TUIApp):
 			super().action_expand_all()
 			panels = self.query(RunnerPanel)
 			for group in self.query(RunGroup):   # a folded run hides its cards: unfold it with them
-				group.set_collapsed(panels.first()._collapsed)
+				group.set_collapsed(panels.first().collapsed)
 			return
 		panels = self._model_view().query(ModelMessagePanel)
-		expand = any(p._collapsed for p in panels)
+		expand = any(p.collapsed for p in panels)
 		for p in panels:
 			p.set_collapsed(not expand)
 

@@ -88,7 +88,8 @@ async def _find_body():
 		panel.add_raw("raw admin banner")
 		await convo.mount(Static("unrelated line", classes="ai"))
 		await pilot.pause(0.05)
-		assert panel._collapsed and len(panel.pending_widgets()) == 1
+		assert panel.collapsed and len(panel._pending) == 1
+		assert panel.reveal("nowhere") is None and len(panel._pending) == 1   # nothing to mount for a miss
 
 		async def find(text):
 			await app._slash_find(text)
@@ -225,10 +226,10 @@ async def _lazy_body():
 		for i in range(50):
 			panel.add_finding(Text(f"line {i}"))
 		await pilot.pause(0.05)
-		assert len(panel.pending_widgets()) == 50 and not panel.query(".out-line")
+		assert len(panel._pending) == 50 and not panel.query(".out-line")
 		panel.toggle()
 		await pilot.pause(0.1)
-		assert not panel.pending_widgets() and len(panel.query(".out-line")) == 50
+		assert not panel._pending and len(panel.query(".out-line")) == 50
 
 
 def test_a_folded_card_mounts_its_lines_when_first_unfolded():

@@ -40,6 +40,24 @@ ToggleButton.BUTTON_INNER = "●"
 ToggleButton.BUTTON_RIGHT = ""
 
 
+def shown_text(widget) -> str:
+	"""The text a widget shows, for /find."""
+	try:
+		shown = widget.render()
+	except Exception:  # noqa: BLE001 - not laid out yet
+		return ""
+	return getattr(shown, "plain", "") or (shown if isinstance(shown, str) else "")
+
+
+def unfold_around(widget) -> None:
+	"""Unfold the cards around a widget, and the raw output of a command it is part of."""
+	for node in widget.ancestors:
+		if getattr(node, "_collapsed", False) and hasattr(node, "toggle"):
+			node.toggle()
+		if isinstance(node, RunnerPanel) and node._raw_collapsed and widget is node._raw_static:
+			node.toggle_raw()
+
+
 class SelectableStatic(Static):
 	"""A ``Static`` for a non-text Rich renderable (e.g. the Markdown AI replies) that stays
 	mouse-selectable.
@@ -234,6 +252,10 @@ class ModelMessagePanel(Vertical):
 		self.body = body or ""
 		self._collapsed = bool(collapsed)
 		self._json = bool(json_body)
+
+	@property
+	def collapsed(self) -> bool:
+		return self._collapsed
 
 	def _header(self) -> Text:
 		arrow = "▸" if self._collapsed else "▾"
@@ -639,8 +661,18 @@ class RunnerPanel(Vertical):
 		pending, self._pending = self._pending, []
 		return self.query_one(".runner-out", Vertical).mount_all(pending) if pending else None
 
-	def pending_widgets(self) -> list:
-		return list(self._pending)
+	@property
+	def collapsed(self) -> bool:
+		return self._collapsed
+
+	def reveal(self, needle: str):
+		"""Make what the folded card holds searchable for ``needle`` (casefolded): repaint its hidden raw output,
+		mount its lines kept aside. Returns the mount to await, or None."""
+		if self._raw_static is not None and needle in self._raw_text.plain.casefold():
+			self._raw_static.update(self._raw_text)   # hidden raw output is repainted only on reveal
+		if any(needle in shown_text(w).casefold() for w in self._pending):
+			return self.flush_pending()
+		return None
 
 	def set_collapsed(self, collapsed: bool) -> None:
 		if self._collapsed != collapsed:
