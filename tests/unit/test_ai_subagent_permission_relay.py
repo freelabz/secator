@@ -4,7 +4,6 @@ when asked, comes back as an approval. The model of the parent alone can only de
 What needs nobody is answered at once on the subagent's side: what the parent's rules allow is approved, and with
 nobody to approve it in the parent's run it is denied as before (unanswered). The rest waits for the parent."""
 import threading
-from unittest import mock
 
 import pytest
 
@@ -17,11 +16,10 @@ from secator.ai.agent import State
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import Answer, Frontend, ParentChannel, Prompt, Subagent
 from secator.ai.tools.base import Call, ToolError, lookup
-from secator.ai.tools.jobs import Jobs
 from secator.ai.tools.permissions import UNANSWERED_ASK, ask
 from secator.ai.tools.pipeline import dispatch
-from secator.ai.tools.subagent import parent_decision, subagent_requests
-from secator.output_types import Ai, Error
+from secator.ai.tools.subagent import SubagentHandle, parent_decision, request_notes, requests_block, subagent_requests
+from secator.output_types import Error
 from tests.unit.test_ai_agent import make_run, started
 
 RULES = {"allow": ["target({targets})"], "deny": [], "ask": ["target(*)"]}
@@ -93,16 +91,16 @@ class TestRequest:
 	def test_the_call_waits_and_its_parent_sees_the_request(self, tmp_path):
 		parent = _parent(tmp_path, frontend=User('allow'))
 		child = Asking(tmp_path, '10.9.9.9', parent)
-		parent.subagents[SA] = child.channel
+		parent.subagents[SA] = SubagentHandle(SA, 'session', 'scan', channel=child.channel)
 		assert child.thread.is_alive()   # the call waits
 		assert child.items[0].content == 'Asked the parent agent: Target 10.9.9.9 requires approval'
 		assert subagent_requests(parent) == [(SA, child.request)]
-		parent.jobs.jobs = {'bg-1': mock.MagicMock(running=True, seen=False, line=lambda: f'bg-1 subagent {SA}')}
-		status = parent.jobs.status(subagent_requests(parent))
-		assert f'PERMISSION REQUEST r-1 from {SA}, waiting: Target 10.9.9.9 requires approval (httpx 10.9.9.9)' in status
-		notes = [i for i in Jobs.drain(parent.jobs, parent) if isinstance(i, Ai) and i.ai_type == 'note']
-		assert [n.content for n in notes] == [f'Permission request from subagent {SA}: Target 10.9.9.9 requires approval']
-		assert not [i for i in Jobs.drain(parent.jobs, parent) if isinstance(i, Ai) and i.ai_type == 'note']  # once
+		block = requests_block(parent)
+		assert f'PERMISSION REQUEST r-1 from {SA}, waiting: Target 10.9.9.9 requires approval (httpx 10.9.9.9)' in block
+		assert block.startswith('<subagent_requests>') and 'message_subagent(subagent_id, request_id' in block
+		assert [n.content for n in request_notes(parent)] == [
+			f'Permission request from subagent {SA}: Target 10.9.9.9 requires approval']
+		assert not list(request_notes(parent))  # once
 		child.request.resolve(None)
 		child.result()
 
@@ -134,7 +132,7 @@ class TestGuardrail:
 		frontend = User('deny')
 		parent = _parent(tmp_path, frontend=frontend)
 		child = Asking(tmp_path, '10.9.9.9', parent)
-		parent.subagents[SA] = child.channel
+		parent.subagents[SA] = SubagentHandle(SA, 'session', 'scan', channel=child.channel)
 		parent.permission_engine.add_runtime_allow([('target', '10.9.9.9')])   # e.g. approved for another call meanwhile
 		_, result = _answer(parent, request_id='r-1', decision='allow')
 		assert not frontend.asked
@@ -146,7 +144,7 @@ class TestGuardrail:
 	def test_model_allow_without_the_permission_and_nobody_to_ask_is_a_denial(self, tmp_path):
 		parent = _parent(tmp_path)
 		child = Asking(tmp_path, '10.9.9.9')   # pending (e.g. its parent lost its user since)
-		parent.subagents[SA] = child.channel
+		parent.subagents[SA] = SubagentHandle(SA, 'session', 'scan', channel=child.channel)
 		_, result = _answer(parent, request_id='r-1', decision='allow')
 		assert result.startswith('Denied: you do not have this permission yourself and no user can approve it')
 		denial = child.result()
@@ -159,7 +157,7 @@ class TestGuardrail:
 		frontend = User(user)
 		parent = _parent(tmp_path, frontend=frontend)
 		child = Asking(tmp_path, '10.9.9.9', parent)
-		parent.subagents[SA] = child.channel
+		parent.subagents[SA] = SubagentHandle(SA, 'session', 'scan', channel=child.channel)
 		_, result = _answer(parent, request_id='r-1', decision='allow')
 		[asked] = frontend.asked
 		assert (asked.kind, asked.ptype, asked.value) == ('permission', 'target', '10.9.9.9')
@@ -175,7 +173,7 @@ class TestGuardrail:
 		frontend = User('allow')
 		parent = _parent(tmp_path, frontend=frontend)
 		child = Asking(tmp_path, '10.9.9.9', parent)
-		parent.subagents[SA] = child.channel
+		parent.subagents[SA] = SubagentHandle(SA, 'session', 'scan', channel=child.channel)
 		child.request.prompt = Prompt('permission', 'Run python3 -c "print(1)"?', ptype='shell',
 		                              value='python3 -c "print(1)"', command='python3 -c "print(1)"')
 		_, result = _answer(parent, request_id='r-1', decision='allow')
@@ -186,10 +184,10 @@ class TestGuardrail:
 	def test_an_answer_to_a_request_answered_meanwhile_sends_nothing(self, tmp_path):
 		parent = _parent(tmp_path, frontend=User('allow'))
 		child = Asking(tmp_path, '10.9.9.9', parent)
-		parent.subagents[SA] = child.channel
+		parent.subagents[SA] = SubagentHandle(SA, 'session', 'scan', channel=child.channel)
 		call = Call('message_subagent', {'subagent_id': SA, 'request_id': 'r-1', 'decision': 'deny', 'text': 'x'}, id='m')
 		admitted = list(lookup('message_subagent').preflight(call, parent) or [])
-		assert admitted == [] and call.state[1] == 'deny'
+		assert admitted == [] and call.state.outcome == 'deny'
 		child.request.resolve(None)   # e.g. a second answer of the same batch won
 		with pytest.raises(ToolError, match='no longer waits'):
 			list(lookup('message_subagent').run(call, parent))
@@ -200,7 +198,7 @@ class TestGuardrail:
 		frontend = User('allow')
 		parent = _parent(tmp_path, frontend=frontend)
 		child = Asking(tmp_path, '10.9.9.9', parent)
-		parent.subagents[SA] = child.channel
+		parent.subagents[SA] = SubagentHandle(SA, 'session', 'scan', channel=child.channel)
 		_, result = _answer(parent, request_id='r-1', decision='deny', text='Use the in-scope host instead')
 		assert result == f'Denied: {SA} is told its call was not approved.' and not frontend.asked
 		assert child.result() == 'Action denied: target 10.9.9.9 not approved'
@@ -214,7 +212,7 @@ class TestGuardrail:
 	def test_refused_answers_leave_it_pending(self, tmp_path, args, error):
 		parent = _parent(tmp_path, frontend=User('allow'))
 		child = Asking(tmp_path, '10.9.9.9', parent)
-		parent.subagents[SA] = child.channel
+		parent.subagents[SA] = SubagentHandle(SA, 'session', 'scan', channel=child.channel)
 		_, result = _answer(parent, **args)
 		assert error in result and not child.request.done.is_set()
 		child.request.resolve(None)
@@ -226,7 +224,7 @@ class TestEnd:
 	def test_a_stopped_subagent_denies_its_own_request(self, tmp_path):
 		parent = _parent(tmp_path, frontend=User('allow'))
 		child = Asking(tmp_path, '10.9.9.9', parent)
-		parent.subagents[SA] = child.channel
+		parent.subagents[SA] = SubagentHandle(SA, 'session', 'scan', channel=child.channel)
 		child.aborted.set()
 		denial = child.result()
 		assert denial.unanswered and UNANSWERED_ASK in denial
@@ -237,7 +235,7 @@ class TestEnd:
 	def test_an_allow_that_arrives_after_the_stop_is_a_denial(self, tmp_path):
 		parent = _parent(tmp_path, frontend=User('allow'))
 		child = Asking(tmp_path, '10.9.9.9', parent)
-		parent.subagents[SA] = child.channel
+		parent.subagents[SA] = SubagentHandle(SA, 'session', 'scan', channel=child.channel)
 		child.aborted.set()   # stopped, then the parent's allow comes in before the child sees the stop
 		child.request.resolve(Answer('allow'))
 		denial = child.result()
@@ -247,7 +245,7 @@ class TestEnd:
 	def test_the_parent_ending_denies_what_waits(self, tmp_path):
 		parent = _parent(tmp_path, frontend=User('allow'))
 		child = Asking(tmp_path, '10.9.9.9', parent)
-		parent.subagents[SA] = child.channel
+		parent.subagents[SA] = SubagentHandle(SA, 'session', 'scan', channel=child.channel)
 		started(parent).finish(State.DONE)
 		assert child.result().unanswered
 		assert child.items[-1].content == 'Parent denied: Target 10.9.9.9 requires approval'

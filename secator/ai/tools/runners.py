@@ -2,7 +2,7 @@
 import json
 import signal
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from secator.ai.prompts import AI_MAX_RESULTS
 from secator.ai.tools.base import (
@@ -34,6 +34,7 @@ class Child:
 	template: TemplateLoader
 	runner_cls: type
 	opts: dict
+	private_opts: dict = field(default_factory=dict)   # run options its card never shows: credentials, wiring
 
 
 def resolves_to_ai_task(name):
@@ -211,6 +212,7 @@ def build_runner(child, targets, call, ctx, context=None):
 		"print_cmd_icon": "└",
 		"tty": not ctx.subagent and ctx.sync and not ctx.backend.owns_display,
 		**child.opts,
+		**child.private_opts,
 		"description": call.description,
 	}
 	if child.runner_type == "workflow":
@@ -234,8 +236,7 @@ def runner_card(child, targets, call, runner_id, context, **extra):
 	"""The item that shows a child runner starting."""
 	return Ai(content=child.name, ai_type=child.runner_type, _context=context, extra_data={
 		"targets": targets,
-		"opts": {k: v for k, v in child.opts.items()
-		         if k not in ("api_key", "api_base", "pii_map", "parent_channel", "sync")},
+		"opts": dict(child.opts),
 		"runner_id": runner_id,
 		"runner_type": child.runner_type,
 		"description": call.description,

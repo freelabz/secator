@@ -721,7 +721,7 @@ class TestRunSubagent(unittest.TestCase):
 		self.assertNotEqual(runner_ctx.get('session_id'), 'parent-sess')
 		self.assertTrue(runner_ctx.get('session_id'))
 		self.assertEqual(runner_ctx.get('parent_session_id'), 'parent-sess')
-		self.assertEqual(ctx.subagent_sessions, {runner_ctx['session_id']})
+		self.assertEqual([h.session for h in ctx.subagents.values()], [runner_ctx['session_id']])
 		card = next(r for r in results if getattr(r, 'ai_type', None) == 'task')
 		self.assertEqual(card._context.get('session_id'), 'parent-sess')
 		self.assertEqual(card.extra_data.get('subagent'), 'Exploit Y')

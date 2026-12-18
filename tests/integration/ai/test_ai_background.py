@@ -70,7 +70,8 @@ def test_heavy_run_is_a_background_job_by_default(run_ai, lab):
 	r1 = run.requests[1]
 	assert 'Started background job bg-1' in r1.tool_result('wf')
 	assert 'Started background job' not in r1.tool_result('t') and 'Lab home' in r1.tool_result('t')
-	assert 'ENDED since you last read them: bg-1' in run.requests[2].text()
+	text = run.requests[2].text()   # the wake tells the end once: no ENDED instruction beside it
+	assert '<background_wake>' in text and 'bg-1 [done' in text and 'ENDED since' not in text
 	result = run.tool_result('chk')
 	assert 'Slow 3.0' in result and '"status":"done"' in result.replace(' ', ''), result
 	assert run.status == 'SUCCESS'

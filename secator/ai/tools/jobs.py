@@ -32,6 +32,7 @@ class Job:
 	recorded: str = ""        # status of the last record stored
 	seen: bool = False        # the model read it after it ended: it leaves the status block
 	announced: bool = False   # the model got a turn for its end (a wake, or the user's next message)
+	woken: bool = False       # that turn was a wake: it told the model the job ended
 	thread: threading.Thread = None
 
 	@property
@@ -148,10 +149,8 @@ class Jobs:
 		return [item for item in new if _reads(item, ctx)]
 
 	def drain(self, ctx):
-		"""Pass on what the jobs produced since the last drain, a record of each job whose status changed, and the
-		new permission requests of subagents."""
+		"""Pass on what the jobs produced since the last drain, and a record of each job whose status changed."""
 		from secator.ai.tools.pipeline import _keep, as_dicts
-		from secator.ai.tools.subagent import subagent_requests
 		seen = len(ctx.results)
 		for job in list(self.jobs.values()):
 			new = job.items[job.drained:]
@@ -162,13 +161,6 @@ class Jobs:
 			if job.recorded != job.status:
 				job.recorded = job.status
 				yield job.record(result_context(job.call, ctx))
-		for subagent_id, request in subagent_requests(ctx):
-			if not request.shown:
-				request.shown = True
-				yield Ai(content=f"Permission request from subagent {subagent_id}: {request.prompt.question}",
-				         ai_type="note", _context=dict(ctx.context), extra_data={
-					         "subagent_id": subagent_id, "request_id": request.id,
-					         "command": request.prompt.command or request.prompt.value})
 		as_dicts(ctx.results, seen)
 
 	def ready(self):
@@ -187,11 +179,11 @@ class Jobs:
 			pause(1)
 		return self.ready()
 
-	def announce(self):
-		"""The facts of the jobs that ended unannounced; the model is told about them now."""
+	def announce(self, woken=False):
+		"""The facts of the jobs that ended unannounced; the model is told about them now, by a wake when ``woken``."""
 		ended = self._unannounced()
 		for job in ended:
-			job.announced = True
+			job.announced, job.woken = True, woken
 		return [job.end() for job in ended]
 
 	def close(self, ctx):
@@ -218,21 +210,13 @@ class Jobs:
 			"query_workspace and {\"_context.tool_call_id\": \"<id>\"}. A job dispatched to a worker may still run: "
 			"check with list_runners or get_runner before you run it again.\n</lost_background_jobs>")
 
-	def status(self, requests=()):
-		"""The block the model gets at the start of each turn about the jobs it has not read to their end, and the
-		permission ``requests`` of its subagents that wait for an answer."""
+	def status(self):
+		"""The block the model gets at the start of each turn about the jobs it has not read to their end."""
 		jobs = [job for job in self.jobs.values() if not job.seen]
-		ended = [job.id for job in jobs if not job.running]
+		ended = [job.id for job in jobs if not job.running and not job.woken]  # a wake already told it
 		if not jobs:
 			return self.lost
 		block = "<background_jobs>\n" + "\n".join(job.line() for job in jobs) + "\n"
-		for subagent_id, request in requests:
-			prompt = request.prompt
-			shown = f" ({prompt.command})" if prompt.command and prompt.command != prompt.question else ""
-			block += f"PERMISSION REQUEST {request.id} from {subagent_id}, waiting: {prompt.question}{shown}\n"
-		if requests:
-			block += ("Answer each with message_subagent(subagent_id, request_id, decision='allow' or 'deny'): an allow "
-			          "asks the user.\n")
 		if ended:
 			block += (f"ENDED since you last read them: {', '.join(ended)}. Read them with check_background_jobs "
 			          "now, then tell the user in your message what each one found, with your analysis. Never let a "
