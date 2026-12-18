@@ -106,7 +106,6 @@ class TestPagination(unittest.TestCase):
 		out = list(_handle_query({'query': {'_type': 'vulnerability'}, 'limit': 3}, _ctx(engine)))
 		self.assertEqual([o for o in out if isinstance(o, Info)], [])
 
-
 	def test_offset_past_the_end_returns_nothing_and_no_note(self):
 		engine = _FakeEngine([_vuln(str(i), f'v{i}', f'h{i}') for i in range(3)])
 		out = list(_handle_query({'query': {'_type': 'vulnerability'}, 'limit': 2, 'offset': 10}, _ctx(engine)))

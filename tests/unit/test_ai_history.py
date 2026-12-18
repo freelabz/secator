@@ -843,7 +843,8 @@ def test_blocked_messages_are_sent_while_the_fallback_answers_them_only():
 	assert [m["_blocked"] for m in history.messages if m.get("_blocked")] == [1, 1, 2]
 	assert [m.get("content") for m in history.to_messages(answering=True)][-4:] == [
 		"[message withheld: the provider blocked it]", "[message withheld: the provider blocked it]", "done", "next"]
-	assert [m.get("content") for m in history.to_messages()][-2:] == ["done", "[message withheld: the provider blocked it]"]
+	assert [m.get("content") for m in history.to_messages()][-2:] == [
+		"done", "[message withheld: the provider blocked it]"]
 
 
 def test_a_new_block_flags_only_new_messages_and_never_a_summary():
