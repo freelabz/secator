@@ -114,8 +114,8 @@ class TUIApp(App):
 	.handback-title { margin: 0 0 1 0; }
 	.handback-usage { color: #6b7187; margin: 1 0 0 0; }
 	.ai { color: #cdd6e4; }
-	/* the user's messages carry an accent bar, so the turns of a long session are easy to find */
-	/* the user's messages: a slightly raised background (no side bar), behind their `›` marker */
+	/* the user's messages: a slightly raised background behind their `›` marker, so the turns of a long session
+	   are easy to find */
 	.user { color: #7fd1e0; margin: 1 0; background: #262b3a; padding: 0 1; }
 	/* the end of a turn: a rule with its time, duration and cost */
 	.turn-rule { color: #5b6070; border-top: solid #2b3245; margin: 1 0 0 0; text-align: right; height: 2; }
@@ -123,7 +123,7 @@ class TUIApp(App):
 	.action { margin: 1 0; }
 	.note { margin: 1 0; }
 
-	/* Claude-like runner entry: dim one-line header, arrow right after the text */
+	/* runner entry: dim one-line header, arrow right after the text */
 	.runner-panel { margin: 1 0; height: auto; }
 	/* the header text is padded to the card width: the count and duration sit at its right end */
 	.runner-head { height: 1; width: auto; }
@@ -734,10 +734,9 @@ class TUIApp(App):
 
 	# ---- clipboard: copy-on-select + selection-aware Ctrl+C ----
 	# Textual captures the mouse, so the terminal's own selection only works with Shift held,
-	# and the terminal's Ctrl+C then reaches the app (which used to quit). Instead, the
-	# in-app mouse selection copies itself on release (copy_to_clipboard below: OSC 52, which
-	# also works over SSH, plus a native clipboard command when one is reachable), and Ctrl+C
-	# with a selection copies instead of quitting.
+	# and the terminal's Ctrl+C would quit the app. So the in-app mouse selection copies itself
+	# on release (copy_to_clipboard below: OSC 52, which also works over SSH, plus a native
+	# clipboard command when one is reachable), and Ctrl+C with a selection copies instead of quitting.
 	def _selected_text(self) -> str:
 		"""The current selection: a mouse selection in the views, else a focused text
 		area's own selection (the prompt input). Empty when nothing is selected."""
@@ -1136,9 +1135,8 @@ class TUIApp(App):
 	@classmethod
 	def _ctx_bar(cls, pct: int, color: str, cells: int = 5) -> str:
 		"""A smooth block-gradient context bar: ``cells`` solid blocks, the fill in ``color`` over a
-		dim track, with the boundary cell partially filled by an eighth-block for sub-cell resolution
-		(like Claude Code's context meter) instead of the old on/off gauge. Kept to the old five-cell
-		footprint so the meta bar still fits a narrow terminal; the eighth-blocks carry the smoothness."""
+		dim track, the boundary cell partially filled by an eighth-block: sub-cell resolution in five cells,
+		so the meta bar still fits a narrow terminal."""
 		frac = max(0.0, min(1.0, pct / 100)) * cells
 		full = int(frac)
 		out = f"[{color}]{'█' * full}[/]" if full else ""
@@ -1162,11 +1160,10 @@ class TUIApp(App):
 
 	@staticmethod
 	def _iters_text(iteration, max_iterations) -> str:
-		"""The 'iterations: n/max' segment shown before the context %, in a calm teal that reads
+		"""The 'iterations: n/max' segment shown before the context %, in a soft blue that reads
 		apart from the context %'s grey/amber/red. Empty (hidden) when the budget isn't known yet."""
 		if not max_iterations or iteration is None:
 			return ""
-		# a soft blue, distinct from the context %'s grey/amber/red, and with a light-terminal counterpart
 		return f"[#7aa2d6]iterations: {int(iteration)}/{int(max_iterations)}[/]   [#3a4150]·[/]   "
 
 	@staticmethod

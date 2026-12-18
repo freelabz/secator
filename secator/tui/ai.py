@@ -608,8 +608,8 @@ class AITUI(TUIApp):
 			row = self._active_subagents.pop(sid, None)
 			if row is not None:
 				row.mark_done()
-				# a dim handback line in the main conversation, styled like Claude Code's: the
-				# subagent name brighter than the surrounding two-tone grey, elapsed as the cards show it
+				# a dim handback line in the main conversation: the subagent name brighter than the
+				# grey around it, so it stands out of a busy conversation; elapsed as the cards show it
 				await self._append(Static(Text.from_markup(
 					f"[#6b7187]Background subagent completed · [/][#9aa3b8]{escape(row.label)}[/]"
 					f"[#6b7187] · took {escape(row.elapsed_text())}[/]"), classes="note"))

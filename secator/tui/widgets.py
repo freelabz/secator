@@ -455,12 +455,12 @@ class _CmdLine(Static):
 
 
 class RunnerPanel(Vertical):
-	"""A Claude-like collapsible runner entry: a dim one-line header ("Running …" /
+	"""A collapsible runner entry: a dim one-line header ("Running …" /
 	"Ran …") with the disclosure arrow immediately after the text (ellipsised if it
 	doesn't fit), and a bordered box (hidden until expanded) holding the command and
 	its output/findings. Workflow/scan panels nest child task panels in ``subpanels``."""
 
-	# status icons replace the old "Running"/"Ran" verbs: an animated orange spinner while
+	# status icons, readable at a glance: an animated orange spinner while
 	# running/pending, a green check on success, a red cross on failure.
 	_SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 	_RUN_COLOR = "#e0882e"
