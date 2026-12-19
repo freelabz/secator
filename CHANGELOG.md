@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.67.0](https://github.com/freelabz/secator/compare/v0.66.0...v0.67.0) (2026-12-19)
+
+
+### Features
+
+* **cli:** secator ai command with setup, test and resume ([#1935](https://github.com/freelabz/secator/issues/1935)) ([2f38e35](https://github.com/freelabz/secator/commit/2f38e35adecb67a59447b238f66ed22129a9b4ab))
+* **data:** add .NET Framework to the technology catalog ([#1937](https://github.com/freelabz/secator/issues/1937)) ([d84374e](https://github.com/freelabz/secator/commit/d84374e68e13b7d33fff1c01b39f3c792b796193))
+* **scans:** add an AI agents scan ([#1931](https://github.com/freelabz/secator/issues/1931)) ([92e8ffe](https://github.com/freelabz/secator/commit/92e8ffee0b0c19198363fa08d059192a8c7b2f0d))
+
+
+### Reverts
+
+* feat(cli): secator ai command with setup, test and resume ([#1941](https://github.com/freelabz/secator/issues/1941)) ([f59de90](https://github.com/freelabz/secator/commit/f59de902a1c019462d4a88653b80672a550d9889))
+
+
+### Documentation
+
+* **ai:** external tools are offered only through extra_tools ([#1940](https://github.com/freelabz/secator/issues/1940)) ([fee25f7](https://github.com/freelabz/secator/commit/fee25f7b953b5610c48c59470116eab367f49adf))
+
 ## [0.66.0](https://github.com/freelabz/secator/compare/v0.65.0...v0.66.0) (2026-12-14)
 
 
