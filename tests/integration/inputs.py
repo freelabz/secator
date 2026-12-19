@@ -9,6 +9,7 @@ INPUTS_TASKS = {
 	'getasn': 'tesla',
 	'arjun': 'https://xss-game.appspot.com/level1/frame',
 	'bbot': False,  # disable bbot test
+	'manspider': False,  # no SMB share fixture; its first input type (a CIDR range) would crawl a whole /24
 	'bup': 'http://localhost:3000/ftp/coupons_2013.md.bak',
 	'dalfox': 'https://xss-game.appspot.com/level1/frame?query=',
 	'dnsx': 'wikipedia.org',

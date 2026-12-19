@@ -4,10 +4,9 @@ import re
 from pathlib import Path
 
 from secator.decorators import task
-from secator.definitions import HOST, HOST_PORT, IP, SLUG, STRING
+from secator.definitions import HOST, HOST_PORT, IP
 from secator.output_types import Error, Vulnerability, Tag
 from secator.runners import Command
-from secator.utils import autodetect_type
 
 
 HTTP_PROXY = os.environ.get('http_proxy')
@@ -91,7 +90,7 @@ class zabbix_get(Command):
 	input_flag = '-s'
 	file_flag = None
 	input_chunk_size = 1
-	input_types = [HOST, HOST_PORT, IP, SLUG, STRING]
+	input_types = [HOST, HOST_PORT, IP]
 	output_types = [Vulnerability, Tag]
 	opts = {
 		'key': {'type': str, 'default': r"system.run[ls]", 'help': 'Key of the item to retrieve value for (e.g: system.run with ls, or vfs.file.contents of a path)'},  # noqa: E501
@@ -105,16 +104,7 @@ class zabbix_get(Command):
 
 	@staticmethod
 	def on_cmd_opts(self, opts):
-		if len(self.inputs) > 1:  # parent
-			return opts
-		self.full_target = self.inputs[0]
-		if self.inputs and autodetect_type(self.inputs[0]) == HOST_PORT:
-			host, port = tuple(self.inputs[0].split(':'))
-			self.cmd = self.cmd.replace(self.inputs[0], host)
-			self.full_target = self.inputs[0]
-			self.inputs[0] = host
-			opts['zabbix_port']['value'] = int(port)
-		return opts
+		return self.split_port_input(opts, 'zabbix_port')
 
 	@staticmethod
 	def on_cmd_done(self):

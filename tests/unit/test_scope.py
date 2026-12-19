@@ -225,6 +225,13 @@ class TestUnderscoreHostnameScope(unittest.TestCase):
 		self.assertTrue(host_in_scope('a.vps592398.ovh.net', self.IN_SCOPE, []))
 		self.assertFalse(host_in_scope('evil.com', self.IN_SCOPE, []))
 
+	def test_as_host_scopes_a_bare_name(self):
+		# A bare name is a non-network token (kept), unless checked as a host.
+		self.assertTrue(host_in_scope('dc01', ['corp.local'], []))
+		self.assertFalse(host_in_scope('dc01', ['corp.local'], [], as_host=True))
+		self.assertTrue(host_in_scope('DC01.', ['dc01'], [], as_host=True))
+		self.assertFalse(host_in_scope('dc01', [], ['dc01'], as_host=True))
+
 
 class TestPathScopedCarveOut(unittest.TestCase):
 	"""A path-scoped in-scope entry (host/path) carves a sub-tree out of a broader
