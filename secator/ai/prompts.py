@@ -440,9 +440,11 @@ def build_shell_environment(isolated: bool) -> str:
 		return Template(load_prompt("constraints/shell_host.md")).safe_substitute(shell_proxy=proxy)
 	from secator.ai.tools.shell import _sandbox_image
 	image = _sandbox_image()
+	tools = CONFIG.addons.ai.isolated_container_notes.strip() or Template(
+		load_prompt("constraints/shell_sandbox_tools.md").rstrip()).safe_substitute(
+		sandbox_packages=build_sandbox_packages(image))
 	return Template(load_prompt("constraints/shell_sandbox.md")).safe_substitute(
-		sandbox_image=image, sandbox_packages=build_sandbox_packages(image),
-		sandbox_loopback=build_sandbox_loopback(), shell_proxy=proxy)
+		sandbox_image=image, sandbox_tools=tools, sandbox_loopback=build_sandbox_loopback(), shell_proxy=proxy)
 
 
 def build_subagent_permissions(engine, isolated: bool = False, max_unapproved: int = 0) -> str:

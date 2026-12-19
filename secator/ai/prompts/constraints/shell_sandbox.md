@@ -9,10 +9,7 @@ sandbox container dedicated to this run (image `$sandbox_image`), separate from 
 run_shell directly; a hostile PoC cannot touch the host. Docker is not available inside the
 sandbox, so stand up labs and tools directly in it.
 
-The sandbox is rebuilt each run and ships only a few base tools, so INSTALL WHATEVER YOU NEED to
-get the job done — do not give up, and never mark a finding unexploitable just because a tool or
-runtime is missing.
-$sandbox_packages
+$sandbox_tools
 - Python packages:   run_shell(command="pip install -q --user --break-system-packages impacket") or run_shell(command="pipx install netexec")
 - Rust / Go tools:   run_shell(command="cargo install -q <crate>") / run_shell(command="go install <module>@latest")
 
