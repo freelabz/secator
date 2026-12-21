@@ -36,25 +36,31 @@ def _ssl_verify():
 
 
 class OAuth2TokenCache:
-	"""The OAuth2 client-credentials token of the configured endpoint: kept in memory, refetched before it expires."""
+	"""OAuth2 client-credentials tokens, one per (token URL, client, scope): in memory, refetched before they expire."""
 
 	REFRESH_MARGIN = 30  # seconds before expiry to refetch
 
 	def __init__(self):
 		self._lock = threading.Lock()
-		self._key = None
-		self._token = None
-		self._expires_at = 0.0
+		self._tokens = {}  # settings -> (token, monotonic expiry)
 
-	def get(self, force=False):
-		cfg = CONFIG.addons.ai
-		key = (cfg.oauth2_endpoint, cfg.oauth2_client_id, cfg.oauth2_client_secret, cfg.oauth2_scope)
+	def get(self, force=False, settings=None):
+		"""The token of ``settings`` (token URL, client id, client secret, scope); the addons.ai ones by default."""
+		if settings is None:
+			cfg = CONFIG.addons.ai
+			settings = (cfg.oauth2_endpoint, cfg.oauth2_client_id, cfg.oauth2_client_secret, cfg.oauth2_scope)
+		settings = tuple(settings)
 		with self._lock:
-			if force or key != self._key or time.monotonic() >= self._expires_at:
-				self._token, ttl = self._fetch(*key)
-				self._key = key
-				self._expires_at = time.monotonic() + max(ttl - self.REFRESH_MARGIN, ttl / 2)
-			return self._token
+			token, expires_at = self._tokens.get(settings, (None, 0.0))
+			if force or time.monotonic() >= expires_at:
+				token, ttl = self._fetch(*settings)
+				self._tokens[settings] = (token, time.monotonic() + max(ttl - self.REFRESH_MARGIN, ttl / 2))
+			return token
+
+	def drop(self, settings):
+		"""Forget the token of ``settings`` (e.g. after a logout)."""
+		with self._lock:
+			self._tokens.pop(tuple(settings), None)
 
 	@staticmethod
 	def _fetch(endpoint, client_id, client_secret, scope):
