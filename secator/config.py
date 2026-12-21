@@ -5,7 +5,7 @@ import re
 from collections.abc import MutableMapping
 from pathlib import Path
 from subprocess import call, DEVNULL
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from typing_extensions import Annotated, Self
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -543,6 +543,14 @@ class AiAddon(StrictModel):
 	# tag (`freelabz/secator:<version>-lite`, see publish.yml). Env:
 	# SECATOR_ADDONS_AI_ISOLATED_CONTAINER_IMAGE.
 	isolated_container_image: str = 'freelabz/secator:{version}-lite'
+	# Extra `docker run --mount` specs for the sandbox (e.g. read-only tool or wordlist dirs).
+	# Specs contain commas, so the env value is a JSON list. Env: SECATOR_ADDONS_AI_ISOLATED_CONTAINER_MOUNTS.
+	isolated_container_mounts: List[str] = []
+	# `never`: the image must exist locally (no registry pull). Env: SECATOR_ADDONS_AI_ISOLATED_CONTAINER_PULL.
+	isolated_container_pull: Literal['missing', 'never'] = 'missing'
+	# What the sandbox image ships (preinstalled tools, read-only paths). Replaces the default install
+	# guidance in the AI prompt. Env: SECATOR_ADDONS_AI_ISOLATED_CONTAINER_NOTES.
+	isolated_container_notes: str = ''
 	permissions: Dict = {
 		'allow': [
 			# Code hosts (GitHub, GitLab, Bitbucket) need no rule: the engine allows them unless a

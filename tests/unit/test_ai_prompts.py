@@ -579,6 +579,19 @@ class TestIsolationPrompts(unittest.TestCase):
 		self.assertIn("Tasks and workflows do NOT run in the sandbox", blk)
 		self.assertIn("/tmp/ws/.outputs/poc", blk)  # $runner_dir substituted
 
+	def test_sandbox_notes_replace_the_install_guidance(self):
+		from secator.config import CONFIG
+		notes = "Tools are preinstalled under /opt/tools, which is read-only."
+		with patch.dict(CONFIG.addons.ai, isolated_container_notes=notes):
+			blk = self._block(self._prompt("exploit", True, image="freelabz/secator:1.2.3-lite"))
+		self.assertIn(notes + "\n- Python packages:", blk)
+		self.assertNotIn("INSTALL WHATEVER YOU NEED", blk)
+		self.assertNotIn("sudo apk add", blk)
+		self.assertIn("image `freelabz/secator:1.2.3-lite`", blk)
+		default = self._block(self._prompt("exploit", True, image="freelabz/secator:1.2.3-lite"))
+		self.assertIn("INSTALL WHATEVER YOU NEED", default)
+		self.assertIn("runtime is missing.\n- System packages / runtimes (Alpine", default)
+
 	def test_host_block(self):
 		blk = self._block(self._prompt("contribute", False))
 		self.assertIn("run_shell executes directly on THIS host", blk)
