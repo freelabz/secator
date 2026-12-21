@@ -347,6 +347,10 @@ class HTTP(StrictModel):
 	proxychains_command: str = 'proxychains'
 	freeproxy_timeout: int = 1
 	default_header: str = 'User-Agent: ' + USER_AGENTS['chrome_134.0_win10']
+	# Named egress profiles built by `secator proxy setup`. Each is a dict describing one way
+	# traffic leaves the machine (upstream + enforcement + DNS + on-unsupported); a run then
+	# selects one with `--proxy <name>`. See secator/proxy.py for the schema and resolution.
+	egress_profiles: Dict[str, Dict[str, Any]] = {}
 
 
 # The json driver writes each runner's report.json live (findings + execution types), so the

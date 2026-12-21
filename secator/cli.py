@@ -241,6 +241,60 @@ def worker(hostname, concurrency, reload, queue, pool, quiet, loglevel, check, d
 # -------#
 
 
+@cli.group(cls=OrderedGroup, name='proxy')
+def proxy_group():
+	"""Set up and manage egress proxy profiles"""
+	pass
+
+
+@proxy_group.command('setup')
+def proxy_setup():
+	"""Guided setup: build a named egress profile."""
+	from secator.proxy import run_setup
+	run_setup()
+
+
+@proxy_group.command('list')
+def proxy_list():
+	"""List saved egress profiles."""
+	from secator.proxy import list_profiles, needs_fence
+	profiles = list_profiles()
+	if not profiles:
+		console.print('[dim]No egress profiles yet. Run [bold]secator proxy setup[/] to create one.[/]')
+		return
+	table = Table(show_header=True, header_style='bold', box=None)
+	for col in ('Name', 'Upstream', 'Enforce', 'DNS', ''):
+		table.add_column(col)
+	for name, profile in profiles.items():
+		note = '[yellow]needs sealed backend[/]' if needs_fence(profile) else ''
+		table.add_row(name, profile.get('upstream', ''), profile.get('enforce', ''),
+			profile.get('dns', ''), note)
+	console.print(table)
+
+
+@proxy_group.command('show')
+@click.argument('name', type=str)
+def proxy_show(name):
+	"""Show one profile's full config."""
+	from secator.proxy import get_profile
+	if get_profile(name) is None:
+		console.print(Error(message=f'No egress profile named "{name}".'))
+		sys.exit(1)
+	CONFIG.get(f'http.egress_profiles.{name}')
+
+
+@proxy_group.command('rm')
+@click.argument('name', type=str)
+def proxy_rm(name):
+	"""Delete a saved profile."""
+	from secator.proxy import delete_profile
+	if delete_profile(name):
+		console.print(f'[green]✓[/] Removed egress profile [bold]{name}[/].')
+	else:
+		console.print(Error(message=f'No egress profile named "{name}".'))
+		sys.exit(1)
+
+
 @cli.group(aliases=['u'])
 def util():
 	"""Run a utility"""
