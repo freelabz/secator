@@ -557,6 +557,7 @@
       "cancel_background_job",
       "change_mode",
       "check_background_jobs",
+      "describe_workflow",
       "fetch_url",
       "get_runner",
       "list_runners",
@@ -625,7 +626,6 @@
       {
        "content": {
         "continue": {
-         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
          "iteration": 2,
          "max": 20
         }
@@ -657,7 +657,6 @@
       {
        "content": {
         "continue": {
-         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
          "iteration": 3,
          "max": 20
         }
@@ -689,7 +688,6 @@
       {
        "content": {
         "continue": {
-         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
          "iteration": 4,
          "max": 20
         }
@@ -721,7 +719,6 @@
       {
        "content": {
         "continue": {
-         "instruction": "<tool_result_analysis>\nAnalyze the tool ",
          "iteration": 5,
          "max": 20
         }

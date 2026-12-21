@@ -4,7 +4,7 @@ import signal
 import uuid
 from dataclasses import dataclass
 
-from secator.ai.prompts import AI_MAX_RESULTS
+from secator.ai.prompts import AI_MAX_RESULTS, build_runner_line
 from secator.ai.tools.base import (
 	BaseTool, ToolError, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA, _function, _param, result_context)
 from secator.config import CONFIG
@@ -381,3 +381,17 @@ class RunWorkflow(RunTask):
 
 	def resolve(self, name):
 		return resolve_workflow(name)
+
+
+class DescribeWorkflow(BaseTool):
+	name = "describe_workflow"
+	auto_allow = True
+	schema = _function("describe_workflow", (
+		"Get the options of a secator workflow (the system prompt lists workflows without them), as "
+		"name|description|[tags]|options|meta:shared_options. Example: describe_workflow(name='url_crawl')."
+	), {"name": _param("string", "The workflow name.")}, ["name"])
+
+	def run(self, call, ctx):
+		child = resolve_workflow(str(call.get("name") or "").strip())
+		yield {"_type": "workflow_options", "options": build_runner_line(child.template, width=300),
+		       "_context": {**result_context(call, ctx), "ai_query_result": True}}

@@ -9,7 +9,7 @@ When a secator task wraps the tool you want, use run_task, not run_shell: the ta
 Prefer lightweight tools (curl, nslookup, httpx) over slow, noisy ones (nuclei, ffuf, feroxbuster) unless you absolutely need them.
 Only use run_workflow when the workflow to use truly fit the task, or the user explicitly requests comprehensive/full/deep scans or recon.
 For run_task or run_workflow tools:
-* only use options listed in the task reference above otherwise the tasks will fail.
+* only use options listed in the task reference above (for a workflow: from describe_workflow) otherwise the tasks will fail.
 * use multi-targets inputs (available to all tasks / workflows)
 * search_vulns targets are "<asset matched_at>~<product> <version>" (or ~<CPE>), never a bare product
 * to name the service on an open non-HTTP port, run nerva on "<host>:<port>" targets
