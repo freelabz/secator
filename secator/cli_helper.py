@@ -49,6 +49,8 @@ CLI_EXEC_OPTS = {
 	'profiles': {'type': str, 'help': f'Profiles [{PROFILES_STR}] [dim orange4](comma-separated)[/]', 'default': PROFILE_DEFAULTS_STR, 'short': 'pf', 'shell_complete': complete_profiles},  # noqa: E501
 	'driver': {'type': str, 'help': f'Drivers [{DRIVERS_STR}] [dim orange4](comma-separated)[/]', 'default': DRIVER_DEFAULTS_STR, 'shell_complete': complete_drivers},  # noqa: E501
 	'sync': {'is_flag': True, 'help': 'Run tasks locally or in worker', 'opposite': 'worker'},
+	'remote': {'is_flag': True, 'default': False, 'help': 'Run on the workers behind the configured API [dim](api addon)[/]'},  # noqa: E501
+	'detach': {'is_flag': True, 'default': False, 'help': 'With --remote: print the run id and return without following the run'},  # noqa: E501
 	'no_poll': {'is_flag': True, 'short': 'np', 'default': False, 'help': 'Do not live poll for tasks results when running in worker'},  # noqa: E501
 	'enable_pyinstrument': {'is_flag': True, 'short': 'pyinstrument', 'default': False, 'help': 'Enable pyinstrument profiling'},  # noqa: E501
 	'enable_memray': {'is_flag': True, 'short': 'memray', 'default': False, 'help': 'Enable memray profiling'},
@@ -279,6 +281,25 @@ def register_runner(cli_endpoint, config):
 		# Expand input (`ai --show-map` takes none: never wait on stdin for it)
 		inputs = opts.pop('inputs')
 		inputs = [] if opts.get('show_map', False) else expand_input(inputs, ctx)
+
+		# Run on the workers behind the configured API: nothing runs locally, no local driver or hook.
+		remote, detach = opts.pop('remote'), opts.pop('detach')
+		if detach and not remote:
+			console.print('[bold red]--detach can only be used with --remote.[/]')
+			sys.exit(1)
+		if remote:
+			from click.core import ParameterSource
+			from secator.remote import run_remote
+
+			# Only what was passed on the command line travels: local defaults stay local.
+			local_opts = {conf.get('internal_name', name) for name, conf in {**CLI_OUTPUT_OPTS, **CLI_EXEC_OPTS}.items()}
+			run_opts = {
+				k: v for k, v in opts.items()
+				if k not in local_opts and ctx.get_parameter_source(k) == ParameterSource.COMMANDLINE
+			}
+			if ctx.get_parameter_source('profiles') == ParameterSource.COMMANDLINE:
+				run_opts['profiles'] = [p.strip() for p in opts['profiles'].split(',') if p.strip()]
+			sys.exit(run_remote(config, inputs, opts, run_opts, ws, detach=detach))
 
 		# Build hooks from driver name
 		hooks = []
