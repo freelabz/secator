@@ -21,6 +21,17 @@ SUMMARY_FIELDS = (
 	'results_count', 'errors_count', 'progress',
 )
 
+# The `_context` keys shown to the model: the ids of the task, workflow and scan behind a run or a
+# finding, the drivers it was stored with, and the site it ran from. The rest is run plumbing (Celery,
+# workflow wiring, chunks, report paths, AI session state) or the workspace, which every query fixes.
+MODEL_CONTEXT_KEYS = ('task_id', 'workflow_id', 'scan_id', 'drivers', 'site')
+
+
+def model_context(context):
+	"""The part of a run's or a finding's ``_context`` the model can reason on (``MODEL_CONTEXT_KEYS``)."""
+	context = context or {}
+	return {k: context[k] for k in MODEL_CONTEXT_KEYS if context.get(k) not in (None, '', [], {})}
+
 
 def parse_dt(value):
 	"""Parse a runner timestamp into an aware UTC ``datetime``, or None.
@@ -81,6 +92,9 @@ def summarize_runner(runner):
 	scope_id = context.get(f'{rtype}_id') if rtype else None
 	if scope_id:
 		out['run_id'] = scope_id
+	shown = {k: v for k, v in model_context(context).items() if k != f'{rtype}_id'}
+	if shown:
+		out['context'] = shown
 	return out
 
 

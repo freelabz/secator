@@ -179,6 +179,29 @@ class TestHandleQuery(unittest.TestCase):
 			{'_type': 'url', 'verified': True}, limit=100, offset=0)
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')
+	def test_query_result_shows_context_without_run_plumbing(self, mock_get_engine):
+		"""A query result keeps the run ids and drivers of `_context`, not its plumbing or other keys."""
+		mock_engine = MagicMock()
+		mock_engine.search.return_value = [
+			{'_type': 'port', 'port': 443, '_uuid': 'u1', '_context': {
+				'task_id': 'task-1', 'workflow_id': 'wf-1', 'scan_id': 'scan-1', 'drivers': ['mongodb'],
+				'inventory': {'owner': 'ops'}, 'ancestor_id': 'anc-1', 'node_id': 'node-1', 'celery_id': 'celery-1',
+				'workspace_id': 'ws1', 'session_id': 'sess-1', 'ai_mode_is_auto': True, '_thread': 'th-1'}},
+			{'_type': 'port', 'port': 80, '_uuid': 'u2', '_context': {'celery_id': 'celery-2', 'ancestor_id': None}},
+		]
+		mock_get_engine.return_value = mock_engine
+		ctx = ActionContext(targets=['t.com'], model='m', context={'workspace_id': 'ws1'}, tools={'query_workspace'})
+
+		results = list(execute([_model_call('query_workspace', {'query': {'_type': 'port'}})], ctx))
+
+		content = next(r for r in results if isinstance(r, Ai) and r.ai_type == 'tool_result').message['content']
+		self.assertIn('"_context":{"task_id":"task-1","workflow_id":"wf-1","scan_id":"scan-1","drivers":["mongodb"]}',
+		              content)
+		for hidden in ('inventory', 'anc-1', 'node-1', 'celery-', 'ws1', 'sess-1', 'ai_mode', 'th-1'):
+			self.assertNotIn(hidden, content)
+		self.assertEqual(content.count('_context'), 1)  # an item with only plumbing shows no `_context`
+
+	@patch('secator.ai.actions.ActionContext.get_query_engine')
 	def test_query_string_with_trailing_junk_is_recovered(self, mock_get_engine):
 		"""A stringified query followed by a stray brace is not valid JSON: the tool still reads its object."""
 		mock_engine = MagicMock()
