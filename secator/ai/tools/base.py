@@ -210,6 +210,7 @@ class ActionContext:
 	in_scope: List = field(default_factory=list)
 	out_of_scope: List = field(default_factory=list)
 	dangerous: bool = False   # the operator bypasses the permission engine and the scope of children
+	all_workspaces: bool = False   # the read tools search every workspace; writes and children stay in this one
 	permission_engine: Any = field(default=None, repr=False)
 	run_item_update_hooks: Optional[Callable] = field(default=None, repr=False)
 	tools: set = field(default_factory=set)   # names offered to the model for this turn: no other tool runs
@@ -220,6 +221,7 @@ class ActionContext:
 	unapproved_streak: int = 0    # subagent: denials in a row that nobody could approve
 	blocked: Dict = field(default_factory=lambda: {"unapproved": {}, "denied": {}}, repr=False)
 	_query_engine: Any = field(default=None, repr=False)
+	_read_engine: Any = field(default=None, repr=False)
 
 	@property
 	def active_model(self):
@@ -242,6 +244,20 @@ class ActionContext:
 			from secator.query import QueryEngine
 			self._query_engine = QueryEngine(self.context.get("workspace_id", ""), context=dict(self.context))
 		return self._query_engine
+
+	def get_read_engine(self):
+		"""The engine of the read tools: across every workspace with ``all_workspaces`` (read-only), else the run's."""
+		if not self.all_workspaces:
+			return self.get_query_engine()
+		if self._read_engine is None:
+			from secator.query import QueryEngine
+			self._read_engine = QueryEngine(
+				self.context.get("workspace_id", ""), context=dict(self.context), all_workspaces=True)
+		return self._read_engine
+
+	def read_workspace_id(self):
+		"""The workspace a read tool filters runners on: None (every workspace) with ``all_workspaces``."""
+		return None if self.all_workspaces else (self.context.get("workspace_id") or None)
 
 
 def clip(text, max_chars):

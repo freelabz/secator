@@ -24,9 +24,13 @@ class QueryEngine:
         'local': JsonBackend,
     }
 
-    def __init__(self, workspace_id: str, context: dict = None):
+    def __init__(self, workspace_id: str, context: dict = None, all_workspaces: bool = False):
+        """``all_workspaces``: read every workspace the backend can reach, not only ``workspace_id``.
+        A read-only engine: updates, note writes and internal reads raise ``PermissionError``. Only
+        this explicit argument turns it on (never the context), for the ai task's --all-workspaces."""
         self.workspace_id = workspace_id
         self.context = context or {}
+        self.all_workspaces = bool(all_workspaces)
         self.backend = self._select_backend()
 
     @classmethod
@@ -61,8 +65,8 @@ class QueryEngine:
             # The JSON backend reads from the workspace_name directory (reports are
             # saved by name), not the workspace id.
             workspace_name = self.context.get('workspace_name', self.workspace_id)
-            return JsonBackend(workspace_name, context=self.context)
-        return self.BACKENDS[backend_name](self.workspace_id, context=self.context)
+            return JsonBackend(workspace_name, context=self.context, all_workspaces=self.all_workspaces)
+        return self.BACKENDS[backend_name](self.workspace_id, context=self.context, all_workspaces=self.all_workspaces)
 
     def search(self, query: dict, limit: int = 0, dedupe: bool = False,
                exclude_fields: List[str] = None, scope_only: bool = False,

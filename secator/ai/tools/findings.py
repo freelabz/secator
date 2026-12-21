@@ -259,6 +259,16 @@ def _union_live_results(persisted, live, query, limit):
 	return persisted[:limit] if limit else persisted
 
 
+def _by_workspace(results):
+	"""``results`` split by the workspace of each finding, in order of first appearance."""
+	parts = {}
+	for result in results:
+		context = (result.get("_context") if isinstance(result, dict) else result._context) or {}
+		# the id is the workspace's identity (two workspaces may share a name); the name only when there is no id
+		parts.setdefault(context.get("workspace_id") or context.get("workspace_name") or "", []).append(result)
+	return list(parts.values())
+
+
 def _integer(value, default):
 	return int(value) if isinstance(value, (int, float)) else default
 
@@ -324,7 +334,7 @@ class QueryWorkspace(BaseTool):
 		limit = _integer(call.get("limit"), AI_MAX_RESULTS)
 		offset = max(_integer(call.get("offset"), 0), 0)
 		group = bool(call.get("group", False))
-		engine = ctx.get_query_engine()
+		engine = ctx.get_read_engine()
 		# The local driver answers from this run's own findings; any other needs a workspace to read.
 		is_local = engine.backend.name == "json"
 		if not is_local and not ctx.context.get("workspace_id"):
@@ -347,7 +357,10 @@ class QueryWorkspace(BaseTool):
 				results = [r for r in results
 				           if not ((r.get("_context") if isinstance(r, dict) else r._context) or {}).get("workspace_duplicate")]
 			if group and group_cls._group_by:
-				results = group_findings(results, list(group_cls._group_by), group_cls._group_aggregate, with_members=True)
+				# Across workspaces, a group never merges findings of two workspaces.
+				parts = _by_workspace(results) if ctx.all_workspaces else [results]
+				results = [row for part in parts for row in group_findings(
+					part, list(group_cls._group_by), group_cls._group_aggregate, with_members=True)]
 			elif group:
 				results = [_single_row(result) for result in results]
 			yield Ai(content=shown, ai_type="query", extra_data={
@@ -364,6 +377,12 @@ class QueryWorkspace(BaseTool):
 			for result in results:
 				if isinstance(result, OutputType):
 					result = result.toDict()
+				if ctx.all_workspaces:  # the model does not see `_context`: name the workspace each result is from
+					source = result.get("_context") or {}
+					name, workspace_id = source.get("workspace_name"), source.get("workspace_id")
+					result["_workspace"] = name or workspace_id or ""
+					if workspace_id and workspace_id != result["_workspace"]:  # names are not unique: the id tells them apart
+						result["_workspace_id"] = workspace_id
 				result["_context"].update(context)
 				yield result
 		except Exception as e:

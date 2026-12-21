@@ -69,6 +69,9 @@ OPTS = [
 	('async_tasks', FLAG, 'Run tasks/workflows asynchronously (via Celery worker)'),
 	('show_prompt', FLAG, 'Write the rendered system prompt to stdout, then exit'),
 	('dangerous', FLAG, 'Skip all permission engine checks (dangerous!)'),
+	('all_workspaces', FLAG,
+	 'Let the AI read data from EVERY workspace (dangerous!): query_workspace, list_runners and get_runner search '
+	 'all workspaces. Runners it starts, findings it adds and every write stay in the current workspace'),
 	('isolated', {'is_flag': True, 'default': CONFIG.security.shell_isolated},
 	 'Run every run_shell command inside a per-runner Docker container (DinD). Drops path/command permission '
 	 'prompts (the container is the boundary); target prompts remain.'),
@@ -124,8 +127,8 @@ def wire(task):
 
 class TestOptions:
 
-	def test_the_29_options_in_order(self):
-		assert list(ai.opts) == [name for name, _, _ in OPTS] and len(OPTS) == 29
+	def test_the_30_options_in_order(self):
+		assert list(ai.opts) == [name for name, _, _ in OPTS] and len(OPTS) == 30
 
 	@pytest.mark.parametrize('name, definition, text', OPTS, ids=[name for name, _, _ in OPTS])
 	def test_option(self, name, definition, text):

@@ -33,8 +33,9 @@ class MongoDBBackend(QueryBackend):
 
 	name = 'mongodb'
 
-	def __init__(self, workspace_id: str, config: Optional[dict] = None, context: Optional[dict] = None):
-		super().__init__(workspace_id, config, context=context)
+	def __init__(self, workspace_id: str, config: Optional[dict] = None, context: Optional[dict] = None,
+	             all_workspaces: bool = False):
+		super().__init__(workspace_id, config, context=context, all_workspaces=all_workspaces)
 		self._client = None
 
 	def _get_client(self):
