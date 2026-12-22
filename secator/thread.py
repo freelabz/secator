@@ -12,7 +12,7 @@ class Thread(threading.Thread):
 
 	def run(self):
 		try:
-			if hasattr(self, '_target'):
+			if self._target is not None:
 				self._target(*self._args, **self._kwargs)
 		except Exception as e:
 			self.error = Error.from_exception(e)
