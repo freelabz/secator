@@ -298,6 +298,20 @@ def _as_dict(value):
 	return value if isinstance(value, dict) else {}
 
 
+def _decrypt_for_display(text, pii_map):
+	"""A label with its placeholder tokens (``[HOST:xxxx]`` …) replaced by their real values, for display only.
+
+	The picker never resumes from these fields, so showing the real targets is safe and far more readable than
+	the stored placeholders. Longest placeholders first, so one that contains another is replaced whole.
+	"""
+	if not text or not pii_map:
+		return text
+	for placeholder, value in sorted(pii_map.items(), key=lambda kv: len(kv[0]), reverse=True):
+		if placeholder in text:
+			text = text.replace(placeholder, str(value))
+	return text
+
+
 def list_sessions(max_sessions=20, workspace=None):
 	"""Resumable local sessions (one per saved history that holds a conversation), most recent first."""
 	workspace_folder = glob.escape(get_workspace_folder_name(workspace)) if workspace else '*'
@@ -330,6 +344,10 @@ def _load_session(history_path, mtime):
 	report_path = compat.report_path(folder)
 	data = _as_dict(_read_json(report_path))
 	info = _as_dict(data.get('info'))
+	context = _as_dict(info.get('context'))
+	# A subagent's session is internal and cannot be resumed on its own, so it stays out of the picker.
+	if context.get('parent_session_id') or context.get('subagent') or _as_dict(info.get('run_opts')).get('subagent'):
+		return None
 	ai_items = [i for i in _as_dict(data.get('results')).get('ai') or [] if isinstance(i, dict)] \
 		if isinstance(_as_dict(data.get('results')).get('ai'), list) else []
 	first = next((i for i in ai_items if i.get('ai_type') == 'prompt' and i.get('content')), {})
@@ -338,17 +356,28 @@ def _load_session(history_path, mtime):
 	prompt = first.get('content') or _as_dict(info.get('run_opts')).get('prompt') \
 		or next((m.get('content') or '' for m in turns if m.get('role') == 'user'), '')
 	targets = info.get('targets')
+	# Decrypt the picker's display fields: the stored prompt and name carry placeholder tokens, not real values.
+	pii_map = {}
+	for item in ai_items:
+		if item.get('ai_type') == 'pii_map':
+			pii_map.update(_as_dict(item.get('extra_data')).get('pii_map') or {})
+
+	def show(text):
+		return _decrypt_for_display(text, pii_map)
+
+	clean_targets = [show(t) for t in targets] if isinstance(targets, list) and all(
+		isinstance(t, str) for t in targets) else []
 	return {
 		'folder': str(folder),
 		'history_path': str(history_path),
 		'report_path': str(report_path) if report_path else '',
-		'name': first_context.get('session_name', '') or first_context.get('name', ''),
-		'prompt': prompt if isinstance(prompt, str) else '',
+		'name': show(first_context.get('session_name', '') or first_context.get('name', '')),
+		'prompt': show(prompt) if isinstance(prompt, str) else '',
 		'session_id': session_id,
 		# The id its store docs carry: from the report, else from the file saved next to the history.
-		'store_session_id': (session_id or _as_dict(info.get('context')).get('session_id')
+		'store_session_id': (session_id or context.get('session_id')
 		                     or _as_dict(_read_json(folder / SESSION_FILE)).get('session_id') or ''),
-		'targets': targets if isinstance(targets, list) and all(isinstance(t, str) for t in targets) else [],
+		'targets': clean_targets,
 		'timestamp': info.get('end_time') or info.get('start_time') or 0,
 		'mtime': mtime,
 	}
@@ -365,7 +394,8 @@ def _session_label(session, max_label=None):
 	ts = datetime.fromtimestamp(session['mtime']).strftime('%Y-%m-%d %H:%M')
 	targets = ', '.join(session['targets'][:2]) if session['targets'] else 'no target'
 	workspace = session['folder'].split('/tasks/')[0].split('/')[-1] if '/tasks/' in session['folder'] else ''
-	return label, f"{ts} - {workspace} - {targets}"
+	parts = [ts] + ([workspace] if workspace else []) + [targets]
+	return label, ' · '.join(parts)
 
 
 def session_choices(sessions, width):

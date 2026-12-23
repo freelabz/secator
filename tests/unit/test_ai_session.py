@@ -1142,5 +1142,50 @@ class TestListSessionsRobustness(unittest.TestCase):
 			self.assertEqual(session.history.messages, _ONE_TURN_HISTORY)
 
 
+class TestListSessionsFiltersSubagentsAndDecrypts(unittest.TestCase):
+	"""The picker drops subagent sessions (not user-resumable) and shows decrypted targets, not placeholders."""
+
+	def _write(self, tmp_root, name, ai_items, info=None):
+		task_dir = Path(tmp_root) / 'ws1' / 'tasks' / name
+		task_dir.mkdir(parents=True)
+		(task_dir / 'history.json').write_text(json.dumps(_ONE_TURN_HISTORY))
+		(task_dir / 'report.json').write_text(json.dumps({"info": info or {}, "results": {"ai": ai_items}}))
+		return str(task_dir / 'history.json')
+
+	@patch('secator.ai.session.glob.glob')
+	def test_subagent_sessions_are_filtered_out(self, mock_glob):
+		from secator.ai.session import list_sessions
+		tmp_root = tempfile.mkdtemp(prefix="secator-test-reports-")
+		prompt = [{"ai_type": "prompt", "content": "recon", "_context": {}}]
+		parent = self._write(tmp_root, 'parent', prompt)
+		by_context = self._write(tmp_root, 'child_ctx', prompt, info={"context": {"parent_session_id": "P-1"}})
+		by_objective = self._write(tmp_root, 'child_obj', prompt, info={"context": {"subagent": "## Objective ..."}})
+		by_opt = self._write(tmp_root, 'child_opt', prompt, info={"run_opts": {"subagent": True}})
+		mock_glob.return_value = [parent, by_context, by_objective, by_opt]
+
+		sessions = list_sessions()
+
+		self.assertEqual([s['folder'].rsplit('/', 1)[-1] for s in sessions], ['parent'])
+
+	@patch('secator.ai.session.glob.glob')
+	def test_labels_decrypt_placeholder_targets(self, mock_glob):
+		from secator.ai.session import _session_label, list_sessions
+		tmp_root = tempfile.mkdtemp(prefix="secator-test-reports-")
+		history_path = self._write(tmp_root, 'task1', [
+			{"ai_type": "prompt", "content": "scan [HOST:abcd]", "_context": {"session_name": "scan [HOST:abcd]"}},
+			{"ai_type": "pii_map", "extra_data": {"pii_map": {"[HOST:abcd]": "example.com"}}},
+		], info={"targets": ["[HOST:abcd]"]})
+		mock_glob.return_value = [history_path]
+
+		sessions = list_sessions()
+
+		self.assertEqual(sessions[0]['prompt'], "scan example.com")
+		self.assertEqual(sessions[0]['targets'], ["example.com"])
+		label, description = _session_label(sessions[0])
+		self.assertIn("example.com", label)
+		self.assertNotIn("[HOST:", label)
+		self.assertIn("example.com", description)
+
+
 if __name__ == "__main__":
 	unittest.main()
