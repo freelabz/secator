@@ -431,5 +431,44 @@ class TestToolArgsDecryptToCommand(unittest.TestCase):
 		self.assertEqual(items[0].extra_data["reason"], "unresolved placeholder(s): [HOST:0123456789ab]")
 
 
+@pytest.mark.parametrize("command, secret, kept", [
+	("curl -u admin:demo-pass https://example.com", "demo-pass", "curl -u admin:"),
+	('curl -u "admin:pass with spaces" https://example.com', "pass with spaces", 'curl -u "admin:'),
+	("hydra --password 'pass with spaces' ssh://example.com", "pass with spaces", "hydra --password '"),
+	("mysql --password=s3cr3t-pw -h example.com", "s3cr3t-pw", "mysql --password="),
+	("curl --proxy-user bob:hunter22 https://example.com", "hunter22", "--proxy-user bob:"),
+])
+def test_command_line_credentials_are_masked(command, secret, kept):
+	from secator.ai.encryption import SECRET_MASK, mask_secrets
+	encrypted = SensitiveDataEncryptor(salt="test").encrypt(command)
+	assert secret not in encrypted and "[PASSWORD:" in encrypted
+	masked = mask_secrets(command)
+	assert secret not in masked and kept + SECRET_MASK in masked
+
+
+@pytest.mark.parametrize("command", [
+	"ffuf -u https://example.com/FUZZ -w words.txt",
+	'sqlmap -u "http://example.com/?id=1" --batch',
+	"ps -u root",
+])
+def test_a_url_or_a_bare_user_after_u_is_no_credential(command):
+	from secator.ai.encryption import mask_secrets
+	assert mask_secrets(command) == command
+	assert "[PASSWORD:" not in SensitiveDataEncryptor(salt="test").encrypt(command)
+
+
+def test_mask_secrets_leaves_placeholders_it_did_not_mint():
+	from secator.ai.encryption import mask_secrets
+	text = "curl -u admin:[PASSWORD:0123456789ab] https://example.com password=abcdefgh123"
+	assert mask_secrets(text) == "curl -u admin:[PASSWORD:0123456789ab] https://example.com password=[REDACTED]"
+
+
+def test_mask_secrets_masks_secret_environment_values(monkeypatch):
+	from secator.ai.encryption import mask_secrets
+	monkeypatch.setenv("SOME_API_TOKEN", "s3cr3t-value")
+	monkeypatch.setenv("SHORT_TOKEN", "abc")
+	assert mask_secrets("X-Key: s3cr3t-value abc") == "X-Key: [REDACTED] abc"
+
+
 if __name__ == "__main__":
 	unittest.main()

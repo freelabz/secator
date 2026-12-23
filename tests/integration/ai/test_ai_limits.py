@@ -70,14 +70,14 @@ def test_usage_and_cost_are_accounted(run_ai):
 def test_context_compaction(run_ai, monkeypatch):
 	"""A long history is summarized by a side call once it nears the context window."""
 	from secator.config import CONFIG
-	from secator.ai.history import OUTPUT_TOKEN_RESERVATION, COMPACTION_THRESHOLD_PCT
+	from secator.ai.history import output_token_reservation, COMPACTION_THRESHOLD_PCT
 
 	def shrink_window(req):
 		# Size the window off the real prompt: ~3k tokens of headroom before compaction.
 		import litellm
 		used = litellm.token_counter(model='gpt-4o-mini', messages=req.messages)
 		monkeypatch.setattr(CONFIG.addons.ai, 'context_window',
-		                    OUTPUT_TOKEN_RESERVATION + int((used + 3000) * 100 / COMPACTION_THRESHOLD_PCT))
+		                    output_token_reservation() + int((used + 3000) * 100 / COMPACTION_THRESHOLD_PCT))
 		return tools(call('run_shell', id='big0', command='seq 1 1500', description='Big output'))
 
 	turns = [shrink_window] + [

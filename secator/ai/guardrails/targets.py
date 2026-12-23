@@ -136,12 +136,25 @@ def is_share(arg):
 	return arg.startswith('//') and not arg.startswith('///')
 
 
+def _debracket_authority(url):
+	"""Strip an UNBALANCED ``[``/``]`` from an http(s) URL's authority. A stray bracket (e.g. a model that
+	wrote ``https://[host/path``) makes the whole target unparseable, which hides the real host from the
+	scope check; a valid ``[IPv6]`` authority is balanced, so it is left untouched."""
+	match = re.match(r'(https?://)([^/?#]*)(.*)', url, re.I)
+	if not match:
+		return url
+	scheme, authority, rest = match.groups()
+	if authority.count('[') == authority.count(']'):
+		return url
+	return scheme + authority.replace('[', '').replace(']', '') + rest
+
+
 def normalize_target(value):
 	"""The form a target is shown, approved and checked in: UNC and non-HTTP URLs collapse to their authority."""
 	value = (value or '').strip()
 	scheme = _SCHEME_RE.match(value)
 	if scheme and scheme.group(1).lower() in ('http', 'https'):
-		return scheme.group().lower() + value[scheme.end():]
+		return _debracket_authority(scheme.group().lower() + value[scheme.end():])
 	return _scheme_authority(value) or value
 
 

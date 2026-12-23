@@ -22,7 +22,7 @@ AI_TYPES = [
 	'pii_map', 'turn_completed', 'mode_changed', 'chat_compacted', 'note', 'plan', 'shell', 'shell_output', 'query',
 	'add_finding', 'update_finding', 'mark_vuln_exploited', 'mark_vuln_false_positive', 'mark_vuln_exploit_failed',
 	'mark_vuln_fixed', 'mark_vuln_exploit_in_progress', 'add_note', 'list_runners', 'web_search', 'fetch_url', 'steer',
-	'title', 'error', 'follow_up', 'add_vuln_poc', 'model_changed', 'background_job', 'some_plugin_tool',
+	'title', 'error', 'follow_up', 'add_vuln_poc', 'model_changed', 'background_job', 'wake', 'some_plugin_tool',
 ]
 
 USAGE = {'iteration': 2, 'max_iterations': 10, 'tokens': 1234, 'cost': 0.0123, 'context_window': 200000,
@@ -65,7 +65,7 @@ DYNAMIC_AI_TYPES = {'permission', 'stopped', 'task', 'workflow', 'scan'}
 # yield none of their own.
 TOOLS_WITHOUT_OWN_TYPE = {
 	'run_subagent', 'update_plan', 'change_mode', 'stop', 'get_runner', 'stop_runner', 'check_background_jobs',
-	'cancel_background_job'}
+	'cancel_background_job', 'message_subagent'}
 # How the TUI handles the types outside its tables: drawn inline, or not drawn (prompts and bookkeeping).
 TUI_OTHER_TYPES = {
 	'prompt', 'steer', 'response', 'background_job', 'task', 'workflow', 'scan', 'query', 'shell', 'shell_output',
@@ -111,11 +111,12 @@ class TestAiReprSnapshot(unittest.TestCase):
 	def test_every_yielded_ai_type_has_a_renderer(self):
 		"""A new tool or item type fails here until the console and the TUI render it (or hide it on purpose)."""
 		from secator.output_types.ai import AI_TYPES as CONSOLE, HIDDEN_TYPES
-		from secator.tui.ai import _ACTION_VERBS, _NOTICES, _TOOL_CARDS
+		from secator.tui.ai import _NOTICES, _TOOL_CARDS
+		from secator.ai.tools.verdicts import FINDING_ACTIONS
 		types = yielded_ai_types()
 		self.assertLessEqual({'plan', 'fetch_url', 'mark_vuln_exploit_in_progress', 'task'}, types)
 		self.assertEqual(sorted(types - set(CONSOLE) - set(HIDDEN_TYPES)), [], 'no console rendering')
-		tui = set(_ACTION_VERBS) | set(_NOTICES) | set(_TOOL_CARDS) | TUI_OTHER_TYPES
+		tui = set(FINDING_ACTIONS) | set(_NOTICES) | set(_TOOL_CARDS) | TUI_OTHER_TYPES
 		self.assertEqual(sorted(types - tui), [], 'no TUI rendering')
 
 	def test_repr_matches_the_snapshot(self):

@@ -15,7 +15,7 @@ it yields; the runner stores and prints items like those of any other task.
 | `history.py` | The messages, the copy sent to the model (trim, call / result pairing), compaction |
 | `session.py` | What a run saves, and `load()`: what it starts or resumes from |
 | `compat.py` | Reading sessions stored by earlier versions |
-| `interactivity.py` | The front ends: `Cli`, `Tui`, `Remote`, and `Frontend` itself when nobody answers |
+| `interactivity.py` | The front ends: `Cli`, `Tui`, `Remote`, `Subagent`, and `Frontend` itself when nobody answers |
 | `mode.py` | Which mode a user message asks for, which tools a mode offers |
 | `prompts.py` | Modes, system prompt, tool-result formatting |
 | `encryption.py` | Placeholders for sensitive values |
@@ -140,22 +140,50 @@ context built by hand) runs every call in the foreground.
   freezes its idle timer while a job runs. With nobody to answer, SETTLE goes to WAIT while
   jobs run or ended unreported, unless the model stopped the run or the budget is spent; WAIT
   waits for a job to end, then gives the model one more turn.
+- **Wake.** A job that ends while the run waits at its end-of-turn prompt wakes the model:
+  the remote and TUI front ends withdraw the prompt (the TUI only while its input is empty),
+  and WAIT stores a `wake` item whose message (a `<background_wake>` block, one line per job)
+  starts the turn, so a resumed session has it too. Jobs that end within
+  `background_wake_debounce` seconds of the first make one turn (no wait once none still
+  runs). A user message in the meantime wins: its turn's status block carries the ended jobs.
+  A permission prompt is never interrupted, the plain terminal menu is not either, and there
+  are at most `background_max_wakes` wakes per user message, none once the budget is spent.
+  A run with nobody to answer stores the same item.
 - **Cancel.** `cancel_background_job` stops the children of the job's call; the job thread
   stops at its next item. `finish()` cancels what still runs, gives the threads a few seconds,
   and stores what they produced: a stop, a spent budget, a revoke and an error end the jobs
   the same way. A stopped child ends `REVOKED`; an in-process subagent stops at its next step.
+- **Messages to a subagent.** A subagent gets an id `sa-<first 8 hex of its session id>`, shown in
+  its job's records. `message_subagent` appends to the `ParentChannel` the parent handed the child in
+  process (an opt that is never stored; a run option that is not a live channel opens none). The
+  child's `Subagent` front end serves those messages as steers, read at its next PREPARE or SETTLE as
+  `[Message from your parent agent]: ...`; a child waiting on its own jobs wakes for one. A message to
+  a finished subagent is refused; messages that arrived too late are counted in its handback.
+- **Permission requests of a subagent.** A subagent's `Subagent` front end puts each approval its
+  guardrails ask for to the parent. What needs nobody is answered at once, on the child's thread
+  (`parent_decision`): approved when the parent's own engine allows that exact value (live
+  inheritance), denied as unanswered when the parent's run has no user (the parent's model alone could
+  only deny; it counts toward `subagent_max_unapproved`, as before). Otherwise a `Request` is added to
+  the channel and the call waits (polling its own revoke). The parent shows it (`Permission request
+  from subagent sa-…`, from `Jobs.drain`, also while the TUI waits for the user) and lists it in the
+  `<background_jobs>` block; the model answers with `message_subagent(subagent_id, request_id,
+  decision)`. **A deny needs nobody; an allow is relayed only when the parent's engine allows that exact
+  value, or when the parent's user approves it in a normal approval prompt of the parent** (its front
+  end's `ask`, whose grant goes to the parent's engine, read live by its subagents). The child applies
+  an allow as its own approval and sees a deny as any denial. A request still waiting when the
+  subagent is stopped or the parent ends is an unanswered denial.
 - **Lost jobs.** A job whose last stored record is `running` was never seen to end (its
   process died). The next run of the session stores it as `lost` and tells the model once,
   with the call id that finds what it stored.
-- **Not built.** A job that ends does not wake a model waiting for the user: turns come from
-  the user, and the status block tells what ended. Event-driven wake is for later.
+- **Not built.** A job that outlives its run (the process ended first) wakes nothing: the
+  next run of the session reports it as lost.
 
 ## Permissions
 
 Layers, all evaluated, any deny wins: explicit deny rules, the scope of the run (`in_scope`,
 `out_of_scope`), the targets and paths a call touches, the allow rules (configured, approved by
 the user during the run, or handed to a subagent at its spawn). What no rule covers is asked to
-the user when there is one, and denied otherwise.
+the user when there is one (a subagent asks its parent), and denied otherwise.
 
 The check of a shell command reads its text. It is **sound about what it allows, not
 complete**: a command is allowed only when everything in it was read and matched (a command it

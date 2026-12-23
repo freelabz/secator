@@ -173,3 +173,77 @@ class TestWeirdReplies:
 		holder = turn[[m['role'] for m in turn].index('tool') - 1]
 		assert (holder['role'], [tc['id'] for tc in holder['tool_calls']]) == ('assistant', ['call_1'])
 		assert all(tc['type'] == 'function' for tc in holder['tool_calls']) and holder.get('content') is None
+
+
+class TestNonStreamingSSE:
+	"""Some OpenRouter routes answer a non-streaming request with an SSE stream. The call must not
+	fail the run: it retries once as the stream the endpoint wants and builds the same response."""
+
+	def test_sse_on_a_non_streaming_call_falls_back_to_streaming(self):
+		import litellm
+		from secator.ai.llm import _complete
+		resp = litellm.ModelResponse(
+			choices=[{'index': 0, 'message': {'role': 'assistant', 'content': 'ok'}, 'finish_reason': 'stop'}],
+			usage={'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2})
+		streamed = []
+
+		def completion(**kwargs):
+			streamed.append(bool(kwargs.get('stream')))
+			if kwargs.get('stream'):   # a ModelResponse (no __next__) is returned as one piece
+				return resp
+			raise litellm.APIError(
+				status_code=500, message='could not parse: data: {"choices":[]}', llm_provider='openrouter', model='m')
+
+		with mock.patch('litellm.completion', side_effect=completion):
+			out = _complete({'model': 'm', 'messages': []}, 'main', False, lambda *_: None, lambda *_: None)
+		assert out is resp and streamed == [False, True]   # plain call, then the streaming fallback
+
+	def test_sse_fallback_that_also_fails_raises_the_clear_error(self):
+		import litellm
+		from secator.ai.llm import _complete
+
+		def completion(**kwargs):
+			raise litellm.APIError(
+				status_code=500, message='data: {"x":1}', llm_provider='openrouter', model='m')
+
+		with mock.patch('litellm.completion', side_effect=completion):
+			with pytest.raises(ValueError, match='is not an OpenAI chat completion'):
+				_complete({'model': 'm', 'messages': []}, 'main', False, lambda *_: None, lambda *_: None)
+class TestTruncatedReasoning:
+	"""A reasoning model can burn its whole output budget thinking and return nothing (finish_reason=length).
+	The call gives it more room once rather than counting an empty reply toward the give-up limit."""
+
+	def _resp(self, finish_reason, content):
+		import litellm
+		return litellm.ModelResponse(
+			choices=[{'index': 0, 'message': {'role': 'assistant', 'content': content}, 'finish_reason': finish_reason}],
+			usage={'prompt_tokens': 10, 'completion_tokens': 10, 'total_tokens': 20})
+
+	def test_empty_length_reply_retries_with_more_output_room(self):
+		from secator.ai.llm import call_llm
+		caps = []
+
+		def completion(**kwargs):
+			caps.append(kwargs['max_tokens'])
+			return self._resp('length', '') if len(caps) == 1 else self._resp('stop', 'done thinking')
+
+		cost = mock.patch('litellm.completion_cost', return_value=0.0)
+		with mock.patch('litellm.completion', side_effect=completion), cost:
+			reply = call_llm([{'role': 'user', 'content': 'hi'}], 'openrouter/z-ai/glm-5.4', 1.0, None, 'key',
+			                 wait=lambda *_: None, notify=lambda *_: None)
+		assert reply.content == 'done thinking' and reply.stop == 'end'
+		assert len(caps) == 2 and caps[1] == caps[0] * 3   # the retry asked for three times the room
+
+	def test_non_empty_length_reply_is_kept_not_retried(self):
+		from secator.ai.llm import call_llm
+		calls = []
+
+		def completion(**kwargs):
+			calls.append(1)
+			return self._resp('length', 'partial answer')   # truncated but it did write content
+
+		cost = mock.patch('litellm.completion_cost', return_value=0.0)
+		with mock.patch('litellm.completion', side_effect=completion), cost:
+			reply = call_llm([{'role': 'user', 'content': 'hi'}], 'm', 1.0, None, 'key',
+			                 wait=lambda *_: None, notify=lambda *_: None)
+		assert reply.content == 'partial answer' and reply.stop == 'length' and len(calls) == 1

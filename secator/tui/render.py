@@ -10,6 +10,7 @@ import re
 from rich.markup import escape
 from rich.text import Text
 
+from secator.tui.palette import COLORS
 from secator.utils import rich_from_markup
 
 
@@ -110,9 +111,9 @@ def finding_text(item, d: dict) -> Text:
 
 # info / warning / error: (marker, marker style, message colour)
 LEVEL_STYLES = {
-	"info": ("ℹ", "bold #7aa2d6", "#9aa3b8"),
-	"warning": ("!", "bold #e0b050", "#e0b050"),
-	"error": ("✗", "bold #ff6b6b", "#ff6b6b"),
+	"info": ("ℹ", f"bold {COLORS.info}", COLORS.muted),
+	"warning": ("!", f"bold {COLORS.warn}", COLORS.warn),
+	"error": ("✗", f"bold {COLORS.error}", COLORS.error),
 }
 
 
@@ -132,8 +133,29 @@ def message_text(item, d: dict, show_source: bool = True) -> Text:
 	text.append_text(body)
 	src = (d.get("_context") or {}).get("node_id") or d.get("_source") or ""
 	if src and show_source:
-		text.append(f"  ({src})", style="#5b6070")
+		text.append(f"  ({src})", style=COLORS.faint)
 	return text
+
+
+# severity of a finding -> (rank in the findings panel, the color secator's console shows it in)
+SEVERITIES = {
+	"critical": (0, "bold red"), "high": (1, "red"), "medium": (2, "yellow"), "low": (3, "green"),
+	"info": (4, "magenta"), "unknown": (5, "dim magenta"),
+}
+
+
+def severity_rank(severity: str) -> int:
+	"""Where a finding of this severity sorts: worst first, findings without one (ports, URLs) last."""
+	return SEVERITIES.get(severity, (len(SEVERITIES), ""))[0]
+
+
+def severity_strip(counts) -> Text:
+	"""``● 2 critical  ● 5 high …``: the findings by severity, worst first; empty when none has one."""
+	strip = Text()
+	for severity, (_, color) in SEVERITIES.items():
+		if counts.get(severity):
+			strip.append("  " if strip else "").append("● ", style=color).append(f"{counts[severity]} {severity}", style=color)
+	return strip
 
 
 def finding_markup(d: dict) -> str:

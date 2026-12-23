@@ -415,3 +415,16 @@ class TestCertificateExtraData(unittest.TestCase):
 		certs = [r for r in httpx.on_json_loaded(fake, item) if isinstance(r, Certificate)]
 		self.assertEqual(len(certs), 1)
 		self.assertEqual(certs[0].extra_data, {'tls_version': 'tls13', 'cipher': 'TLS_AES_128_GCM_SHA256'})
+
+
+class TestNamesAreNotMarkup(unittest.TestCase):
+
+	def test_bracketed_names_print_as_written(self):
+		"""A name holding brackets or a trailing backslash prints literally, and the line keeps its styles."""
+		from secator.output_types import Exploit
+		for name in ('Server [/ecp] token leak', 'Server [bold] x', 'a [/] b', 'ends with \\'):
+			for item in (Vulnerability(name=name, id='CVE-2026-0001', matched_at='https://app.example.com', severity='critical'),
+			             Exploit(name=name, provider='p', id='E-1', matched_at='https://app.example.com')):
+				text = Text.from_markup(item.__rich__())
+				self.assertIn(name, text.plain)
+				self.assertIn('bold red', [span.style for span in text.spans])

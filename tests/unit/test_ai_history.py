@@ -400,9 +400,9 @@ class TestChatHistory(unittest.TestCase):
 
 	def test_constants_defined(self):
 		"""Verify constants are defined."""
-		from secator.ai.history import OUTPUT_TOKEN_RESERVATION, COMPACTION_THRESHOLD_PCT
+		from secator.ai.history import output_token_reservation, COMPACTION_THRESHOLD_PCT
 
-		self.assertEqual(OUTPUT_TOKEN_RESERVATION, 8192)
+		self.assertEqual(output_token_reservation(), 16384)
 		self.assertEqual(COMPACTION_THRESHOLD_PCT, 85)
 
 	@patch('secator.ai.history.get_context_window')
@@ -450,8 +450,8 @@ class TestChatHistory(unittest.TestCase):
 	@patch('litellm.token_counter')
 	def test_get_action_budget_uses_half_available(self, mock_token_counter, mock_get_ctx):
 		"""get_action_budget uses 50% of available when constrained."""
-		mock_get_ctx.return_value = 50000
-		# Usable = 50000 - 8192 = 41808
+		mock_get_ctx.return_value = 58192
+		# Usable = 58192 - 16384 = 41808
 		# Used = 35000
 		# Available = 41808 - 35000 = 6808
 		# Half = 3404
@@ -724,7 +724,7 @@ def test_compact_summary_prompt_fits_the_window():
 	history = _conversation(3)
 	history.messages[2]["content"] = "port 443 is open. " * 20000
 	summarize = _Summarizer()
-	with patch("secator.ai.history.get_context_window", return_value=8192 + 2000):  # 2000 usable tokens
+	with patch("secator.ai.history.get_context_window", return_value=16384 + 2000):  # 2000 usable tokens
 		summary, _, error = history.compact(MODEL, summarize, force=True)
 	prompt, = summarize.prompts
 	assert summary is not None and error == ""
@@ -809,6 +809,75 @@ def test_compact_stubs_only_results_of_child_runners():
 	history.messages.append({"role": "assistant", "tool_calls": [_call("s1", "run_shell")]})
 	history.add_tool_result("run_shell", "s1", json.dumps({"results": "x" * 500}))  # no runner to read it from
 	assert history._stub_recoverable_tool_results([m for m in history.messages if m["role"] == "tool"]) == 0
+
+
+def _blocked_history():
+	"""A user turn, a call and its result, then the instruction to go on: what a blocked call sent last."""
+	history = ChatHistory(model=MODEL)
+	history.set_system("SYS")
+	history.add_user("scan example.com")
+	history.messages.append({"role": "assistant", "tool_calls": [_call("c1", "run_shell")]})
+	history.add_tool_result("run_shell", "c1", "flagged output")
+	history.add_user("continue")
+	return history
+
+
+def test_block_withholds_the_messages_after_the_last_reply_and_keeps_the_pairing():
+	from secator.ai.history import BLOCKED_STUB
+	history = _blocked_history()
+	assert history.block() == 2
+	sent = history.to_messages()
+	assert [(m["role"], m.get("tool_call_id"), m.get("content")) for m in sent] == [
+		("system", None, "SYS"), ("user", None, "scan example.com"), ("assistant", None, None),
+		("tool", "c1", BLOCKED_STUB), ("user", None, BLOCKED_STUB)]
+	assert history.messages[3]["content"] == "flagged output"  # the history keeps what the user can read
+
+
+def test_blocked_messages_are_sent_while_the_fallback_answers_them_only():
+	history = _blocked_history()
+	history.block()
+	assert [m.get("content") for m in history.to_messages(answering=True)][-2:] == ["flagged output", "continue"]
+	history.add_assistant("done")
+	history.add_user("next")
+	history.block()  # a new block: the earlier one is withheld even from the fallback
+	assert [m["_blocked"] for m in history.messages if m.get("_blocked")] == [1, 1, 2]
+	assert [m.get("content") for m in history.to_messages(answering=True)][-4:] == [
+		"[message withheld: the provider blocked it]", "[message withheld: the provider blocked it]", "done", "next"]
+	assert [m.get("content") for m in history.to_messages()][-2:] == [
+		"done", "[message withheld: the provider blocked it]"]
+
+
+def test_a_new_block_flags_only_new_messages_and_never_a_summary():
+	from secator.ai.history import SUMMARY_PREFIX
+	history = ChatHistory(model=MODEL)
+	history.add_user("first")
+	history.block()
+	history.add_user(f"{SUMMARY_PREFIX} so far")
+	history.add_user("second")
+	assert history.block() == 1  # no reply in between: the first stays withheld, even from the fallback
+	assert [m["content"] for m in history.to_messages(answering=True)] == [
+		"[message withheld: the provider blocked it]", f"{SUMMARY_PREFIX} so far", "second"]
+
+
+def test_a_block_restored_from_an_older_session_is_never_answered():
+	"""Flags saved by an earlier version (``True``, ``"last"``) stay withheld; a new block counts after them."""
+	history = ChatHistory(model=MODEL)
+	history.messages = [{"role": "user", "content": "old", "_blocked": True},
+	                    {"role": "user", "content": "older", "_blocked": "last"},
+	                    {"role": "assistant", "content": "ok"}, {"role": "user", "content": "new"}]
+	assert history.block() == 1 and history.messages[-1]["_blocked"] == 2
+	assert [m["content"] for m in history.to_messages(answering=True)] == [
+		"[message withheld: the provider blocked it]", "[message withheld: the provider blocked it]", "ok", "new"]
+
+
+def test_compaction_does_not_send_blocked_messages_to_the_summary():
+	history, summarize = _blocked_history(), _Summarizer()
+	history.block()
+	for n in range(3):
+		history.add_assistant(f"answer {n}")
+		history.add_user(f"question {n}")
+	history.compact(MODEL, summarize, force=True)
+	assert "flagged output" not in summarize.prompts[0]
 
 
 if __name__ == '__main__':

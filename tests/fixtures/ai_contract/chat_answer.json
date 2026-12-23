@@ -62,18 +62,15 @@
       "content": "The lab has two ports."
      },
      "roles": "su",
-     "tools": [
-      "cancel_background_job",
-      "check_background_jobs",
-      "fetch_url",
-      "get_runner",
-      "list_runners",
-      "query_workspace",
-      "run_subagent",
-      "stop",
-      "update_plan",
-      "web_search"
-     ]
+     "tools": {
+      "+": [
+       "stop"
+      ],
+      "-": [
+       "change_mode"
+      ],
+      "as": "chat"
+     }
     }
    ]
   },

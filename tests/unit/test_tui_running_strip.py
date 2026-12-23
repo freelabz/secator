@@ -13,6 +13,7 @@ import pytest
 pytest.importorskip("textual")
 
 from secator.tui.ai import AITUI  # noqa: E402
+from secator.tui.app import PendingAsk  # noqa: E402
 from secator.tui.widgets import RunningStrip  # noqa: E402
 
 
@@ -202,7 +203,7 @@ async def _focus_back_to_choice_body():
 		app._tick_running()
 		await pilot.pause(0.05)
 		# a choice prompt takes the composer slot (the input box is hidden while it is up)
-		app._show_prompt("Pick one", (None, {}, ["a", "b"], "choice"), multiple=False)
+		app._show_prompt("Pick one", PendingAsk(None, {}, ["a", "b"], "choice"), multiple=False)
 		await pilot.pause(0.1)
 		assert app.query_one("#choice-host").display and not app.query_one("#input-box").display
 		app.action_focus_running()

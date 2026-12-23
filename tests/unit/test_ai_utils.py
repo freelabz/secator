@@ -96,7 +96,7 @@ def _error(cls, message, **kwargs):
 
 
 @pytest.fixture
-def completion():
+def completion(monkeypatch):
 	"""litellm.completion, scripted; a retry that slept for real would fail the test."""
 	with patch("time.sleep", side_effect=AssertionError("call_llm slept instead of using `wait`")):
 		with patch("litellm.completion", return_value=_response()) as mock:
@@ -140,20 +140,44 @@ def test_native_tool_call_keeps_its_id(completion):
 	assert _call(tools=TOOLS)[0].tool_calls[0].id == "call_abc123"
 
 
-@pytest.mark.parametrize("finish_reason, stop, category, error", [
-	(None, "end", "", "empty response from the provider (finish_reason=unknown)"),
-	("stop", "end", "", "empty response from the provider (finish_reason=stop)"),
-	("length", "length", "", "the model hit its output-token cap"),
-	("refusal", "refusal", "refusal", "The model declined this turn (finish_reason=refusal)."),
-	("content_filter", "refusal", "content_filter", "content filter blocked this response"),
+@pytest.mark.parametrize("finish_reason, stop, category, error, calls", [
+	(None, "end", "", "empty response from the provider (finish_reason=unknown)", 1),
+	("stop", "end", "", "empty response from the provider (finish_reason=stop)", 1),
+	("length", "length", "", "the model hit its output-token cap", 2),   # retried once with more output room
+	("refusal", "refusal", "refusal", "The model declined this turn (finish_reason=refusal).", 1),
+	("content_filter", "refusal", "content_filter", "content filter blocked this response", 1),
 ])
-def test_reply_of_an_empty_answer(completion, finish_reason, stop, category, error):
+def test_reply_of_an_empty_answer(completion, finish_reason, stop, category, error, calls):
 	completion.return_value = _response(None, finish_reason=finish_reason)
 	reply, waits = _call()
 	assert (reply.content, reply.tool_calls, reply.stop, reply.category) == ("", [], stop, category)
 	assert error in reply.error
-	assert reply.usage["tokens"] == 150  # an empty answer was still generated: it is metered
-	assert waits == [] and completion.call_count == 1
+	assert reply.usage["tokens"] == 150 * calls  # an empty answer was still generated: it is metered, retry included
+	assert waits == [] and completion.call_count == calls
+
+
+def test_a_raised_output_cap_is_kept_for_the_run(completion):
+	"""Once its reasoning filled the cap, a model keeps the cap that gave it room in the run: no truncated call each
+	turn. Another run, or another endpoint serving the same model name, starts from the default cap."""
+	completion.side_effect = [_response(None, finish_reason="length"), _response("ok"), _response("again"),
+	                          _response("other endpoint"), _response("other run")]
+	caps = {}
+	assert _call(output_caps=caps)[0].content == "ok"
+	assert _call(output_caps=caps)[0].content == "again"
+	assert _call(output_caps=caps, api_base="https://other.example.com")[0].content == "other endpoint"
+	assert _call(output_caps={})[0].content == "other run"
+	sent = [c.kwargs["max_tokens"] for c in completion.call_args_list]
+	assert sent == [sent[0], sent[0] * 3, sent[0] * 3, sent[0], sent[0]]
+	assert caps == {("", MODEL): sent[0] * 3}
+
+
+def test_a_length_retry_of_a_streamed_turn_is_streamed(completion):
+	"""The retry with more output room streams like the call it replaces, from the start."""
+	completion.side_effect = [_response(None, finish_reason="length"), _response("ok")]
+	seen = []
+	assert _call(on_text=seen.append)[0].content == "ok"
+	assert [c.kwargs.get("stream") for c in completion.call_args_list] == [True, True]
+	assert seen.count("") == 2   # each call writes its reply from the start
 
 
 # --- usage -----------------------------------------------------------------------------------------------
@@ -211,7 +235,7 @@ def test_request_arguments(completion):
 	_call(api_base="http://localhost:8000")
 	completion.assert_called_once_with(
 		model=MODEL, messages=HI, temperature=0.7, drop_params=True, api_base="http://localhost:8000",
-		max_tokens=8192, timeout=300)
+		max_tokens=16384, timeout=300)
 
 
 def test_tools_are_sent_without_a_tool_choice(completion):
@@ -273,7 +297,7 @@ def _real_completion():
 GATEWAY = "https://gw.example.com/v1"
 
 
-@pytest.mark.parametrize("model, expected", [("openai/my-local-model", 8192), ("gpt-4o", 16384)])
+@pytest.mark.parametrize("model, expected", [("openai/my-local-model", 16384), ("gpt-4o", 16384)])
 def test_max_tokens_is_always_sent(model, expected):
 	"""Also for a model litellm does not know, so an endpoint never derives it from its own window."""
 	with _real_completion() as calls:
@@ -498,7 +522,8 @@ LEAKY_BODY = _body(
 RESPONSES = {
 	# id: (model, body, stop, category, texts in the error, texts never in it)
 	"anthropic_shape": ("openai/claude-opus-5-5", ANTHROPIC_BODY, "error", "", ["Anthropic Messages format"], []),
-	"stream": ("openai/m", SSE_BODY, "error", "", ["stream"], []),
+	# an SSE body on a non-streaming request is retried as a stream (not an error); this empty stream yields "end"
+	"stream": ("openai/m", SSE_BODY, "end", "", ["empty response from the provider"], []),
 	"nothing_generated": ("openai/m", _body(usage=_usage(57420)), "error", "", [
 		"ValueError: LLM returned no choices", "generated nothing"], []),
 	"no_choices": ("openai/qwen3", _body(), "error", "", ["no choices for model openai/qwen3 (main call)"], []),
@@ -579,11 +604,11 @@ class _Menu:
 
 def _prompt_user(pick, value="", choices=None, used=0, max_iterations=10):
 	"""``(result, option labels)`` of prompt_user for a history filling ``used`` percent of the usable window."""
-	from secator.ai.history import OUTPUT_TOKEN_RESERVATION, ChatHistory
+	from secator.ai.history import output_token_reservation, ChatHistory
 	from secator.ai.interactivity import prompt_user
 	history = ChatHistory(messages=[{"role": "user", "content": "x", "_token_count": used * 10, "_token_model": MODEL}])
 	_Menu.shown, _Menu.script = [], (pick, value)
-	window = patch("secator.ai.interactivity.get_context_window", return_value=OUTPUT_TOKEN_RESERVATION + 1000)
+	window = patch("secator.ai.interactivity.get_context_window", return_value=output_token_reservation() + 1000)
 	with patch("secator.rich.InteractiveMenu", _Menu), window:
 		result = prompt_user(history, max_iterations=max_iterations, choices=choices, mode="scan", model=MODEL)
 	return result, [option["label"] for option in _Menu.shown[0].options]
@@ -860,18 +885,19 @@ class TestSecretGuards(unittest.TestCase):
 		):
 			self.assertIsNone(secret_read(cmd), cmd)
 
-	def test_scrubs_connection_string_and_key_values(self):
-		from secator.ai.tools.shell import _scrub_secrets
+	def test_shell_output_masks_connection_string_and_key_values(self):
+		from secator.ai.encryption import mask_secrets
+		from secator.ai.tools.shell import _OUTPUT_SECRET_TYPES
 		env = {"SECATOR_ADDONS_MONGODB_URL": "mongodb://secator:s3cr3tpw@mongo-svc:27017?authSource=admin",
 			   "OPENAI_API_KEY": "sk-abcdef123456"}
 		with patch("os.environ", env):
-			out = _scrub_secrets(
+			out = mask_secrets(
 				"url=mongodb://secator:s3cr3tpw@mongo-svc:27017?authSource=admin key=sk-abcdef123456 "
-				"broker=amqp://user:pass@rabbit:5672//")
+				"broker=amqp://user:pass1234@rabbit:5672// password=found-on-target", _OUTPUT_SECRET_TYPES)
 		self.assertNotIn("s3cr3tpw", out)
 		self.assertNotIn("sk-abcdef123456", out)
-		self.assertNotIn("user:pass", out)   # credentialed URL redacted even if not in env
-		self.assertIn("[REDACTED]", out)
+		self.assertIn("amqp://user:[REDACTED]@rabbit", out)   # credentialed URL masked even if not in env
+		self.assertIn("password=found-on-target", out)   # left to the run's encryptor: the model can still use it
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')

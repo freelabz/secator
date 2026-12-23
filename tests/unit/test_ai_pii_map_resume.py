@@ -204,9 +204,9 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 		self.assertNotIn(HOST, json.dumps(calls))
 
 	def test_placeholder_map_survives_a_resume_that_exits_without_a_turn(self):
-		"""A report-less resume runs under a fresh id and the session file then points at it.
+		"""A report-less resume takes over the id of the session file, which keeps pointing at it.
 		If that resume ends at the first prompt (no new placeholder minted), the NEXT resume
-		must still find the map: it is re-keyed under the new id as soon as it is restored."""
+		must still find the map."""
 		placeholder = SensitiveDataEncryptor().encrypt(HOST)
 
 		def llm_a(messages, *a, **k):
@@ -223,7 +223,7 @@ class TestPlaceholderMapSurvivesResume(unittest.TestCase):
 			# resume, then quit at the follow-up prompt without sending anything
 			self._run(_Backend(""), llm_a, resume=True)
 			drop_reports(tmp)
-			self.assertNotEqual(list_sessions()[0]["store_session_id"], first_id)
+			self.assertEqual(list_sessions()[0]["store_session_id"], first_id)
 
 			calls = []
 

@@ -338,3 +338,8 @@ def test_remove_duplicates_dicts():
 	d3 = {'_type': 'domain', 'name': 'other.com'}
 	result = remove_duplicates([d1, d2, d3])
 	assert len(result) == 2
+
+
+def test_format_elapsed():
+	from secator.utils import format_elapsed
+	assert [format_elapsed(s) for s in (-3, 0, 59.9, 60, 403, 3600)] == ["0s", "0s", "59s", "1m00s", "6m43s", "60m00s"]
