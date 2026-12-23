@@ -128,7 +128,9 @@ def _take_slot(ctx):
 	with _SLOT_LOCK:
 		total = int(ctx.context.get("ai_subagent_count", 0) or 0)
 		turn = int(ctx.context.get("ai_subagent_turn_count", 0) or 0)
-		if total >= max_total:
+		if max_total == 0:
+			raise ToolError("Subagent spawn denied: subagents are disabled on this run.", "warning")
+		if max_total > 0 and total >= max_total:
 			raise ToolError(
 				f"Subagent spawn denied: this run already spawned its maximum of {max_total} "
 				f"subagents. Do NOT call run_subagent again; carry out the remaining work yourself.", "warning")

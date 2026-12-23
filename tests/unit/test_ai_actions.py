@@ -1290,6 +1290,25 @@ class TestSubagentFanoutCap(unittest.TestCase):
 		self.assertIn('maximum of 2 subagents', results[0].message)
 		self.assertEqual(run_context['ai_subagent_count'], 2)
 
+	def test_uncapped_run_spawns_past_any_ceiling(self):
+		"""The default (-1) places no run-total cap: a run keeps spawning past the old ceiling
+		(the per-turn fan-out cap and the iteration budget still bound it)."""
+		run_context = {'ai_subagent_count': 50}  # well past any former limit
+		results, task_cls = self._spawn(run_context, cap=-1)
+		self.assertFalse([r for r in results if isinstance(r, Warning)])
+		task_cls.assert_called_once()
+		self.assertEqual(run_context['ai_subagent_count'], 51)
+
+	def test_zero_cap_disables_subagents(self):
+		"""0 turns subagents off entirely: the first spawn is refused and nothing is built."""
+		run_context = {}
+		results, task_cls = self._spawn(run_context, cap=0)
+		task_cls.assert_not_called()
+		self.assertEqual(len(results), 1)
+		self.assertIsInstance(results[0], Warning)
+		self.assertIn('disabled', results[0].message)
+		self.assertEqual(run_context.get('ai_subagent_count', 0), 0)
+
 	def test_spawn_refused_by_child_setup_releases_its_slot(self):
 		"""Admitted, then refused before the child is built (the driver hooks failed):
 		the slot is given back, so a later spawn still fits a cap of 1."""

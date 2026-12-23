@@ -545,10 +545,11 @@ class AiAddon(StrictModel):
 	# unwrap and re-check, on top of the built-in ones (sudo, timeout, env, ...).
 	# Env: SECATOR_ADDONS_AI_EXEC_WRAPPERS.
 	exec_wrappers: List[str] = []
-	# Max subagents ONE AI run may spawn in total, across all its turns (on top of the
-	# per-turn fan-out cap). Past it, `run_subagent` is refused and the model is told to
-	# do the remaining work itself. 0 disables subagents. Env: SECATOR_ADDONS_AI_MAX_SUBAGENTS.
-	max_subagents: int = Field(default=10, ge=0)
+	# Cap on the subagents ONE AI run may spawn in total, across all its turns (on top of the
+	# per-turn fan-out cap and the iteration budget). -1 (default) is uncapped; a positive N
+	# refuses `run_subagent` past N and tells the model to do the rest itself; 0 disables
+	# subagents entirely. Env: SECATOR_ADDONS_AI_MAX_SUBAGENTS.
+	max_subagents: int = Field(default=-1, ge=-1)
 	# A subagent runs non-interactively: an action needing approval is denied there. After this
 	# many such denials in a row it stops and hands back what was blocked, so its parent can get
 	# them approved (or do the work) instead of the subagent spending turns on actions that can
