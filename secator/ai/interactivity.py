@@ -19,7 +19,7 @@ from secator.ai.session import (  # noqa: F401
 	DISMISS_ANSWER, Session, claim_turn, load, print_session_results, read_events, release_turn, save, session_choices,
 	show_session_picker, shown_history)
 from secator.ai.tools import STOP_TOOL_SCHEMA, STOP_TOOL_SCHEMA_SIMPLE
-from secator.ai.tools.subagent import request_notes
+from secator.ai.tools.subagent import awaiting_decision, request_notes
 from secator.ai.tools.verdicts import FINDING_ACTIONS
 from secator.definitions import IN_WORKER, LLM_SPINNER_MESSAGES
 from secator.output_types import Ai, Error, Info, Warning
@@ -244,6 +244,7 @@ class Request:
 	prompt: Prompt
 	answer: Any = None          # the parent's ``Answer``; None when it ended unanswered (a denial)
 	shown: bool = False         # the parent's front end showed it
+	offered: bool = False       # the parent model was given a turn with it in <subagent_requests>
 	done: threading.Event = field(default_factory=threading.Event, repr=False)
 	lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -510,7 +511,9 @@ class Tui(Frontend):
 	def _poll(self, prompt):
 		"""While the user is asked: show what the jobs produce; whether ended jobs may take the turn."""
 		self._drain_jobs()
-		return prompt.wake and self.run.jobs.ready()
+		# A subagent waiting for a permission decision takes the turn too, so the parent answers it instead
+		# of blocking until a job happens to end.
+		return (prompt.wake and self.run.jobs.ready()) or awaiting_decision(self.run)
 
 	def _drain_jobs(self):
 		"""Show what the background jobs produce while the user is asked, not only at the next turn."""
@@ -701,7 +704,7 @@ class Remote(Frontend):
 			if docs and docs[-1].get("answer") is not None:
 				return Answer(docs[-1]["answer"], mode=self._mode_of(docs[-1]))
 			steers = self.steers()
-			woken = not steers and prompt.wake and self.run.jobs.ready()
+			woken = not steers and ((prompt.wake and self.run.jobs.ready()) or awaiting_decision(self.run))
 			if steers or woken:
 				if waited:
 					self._expire(prompt.kind, **{"extra_data.prompt_uuid": prompt.uuid})

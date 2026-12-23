@@ -17,7 +17,8 @@ from secator.ai.tools.base import USAGE_COUNTERS, ActionContext
 from secator.ai.tools.jobs import Jobs, wake
 from secator.ai.tools.pipeline import STOPPED_BY_USER, execute
 from secator.ai.tools.runners import stop_children
-from secator.ai.tools.subagent import blocked_handback, request_notes, requests_block, subagent_requests
+from secator.ai.tools.subagent import (
+	awaiting_decision, blocked_handback, request_notes, requests_block, subagent_requests)
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, Warning
 from secator.utils import debug, format_token_count
@@ -714,8 +715,8 @@ class Agent:
 
 	def wait(self):
 		ctx = self.ctx
-		if not self.frontend.interactive:  # a job to report, or a message to read: one more turn
-			if ctx.jobs.wait(self.pause, wake=self.frontend.steers):
+		if not self.frontend.interactive:  # a job to report, a message to read, or a subagent to answer: one more turn
+			if ctx.jobs.wait(self.pause, wake=lambda: self.frontend.steers() or awaiting_decision(ctx)):
 				yield self._wake()
 			return State.PREPARE
 		stop = ctx.stop
@@ -765,11 +766,12 @@ class Agent:
 		return State.PREPARE
 
 	def _woken(self, answer):
-		"""The front end withdrew the prompt for the background jobs that ended: the model reports them, then asks
-		again."""
+		"""The front end withdrew the prompt to take a turn: for the background jobs that ended, the model reports
+		them; for a subagent waiting on a permission, it answers the request. Then it asks again."""
 		self.ctx.stop, self.ctx.question = None, ""
 		self.ctx.budget.grant("wake", CONFIG.addons.ai.background_max_wakes)
-		yield self._wake()
+		if self.ctx.jobs.ready():  # jobs actually ended; a request-only wake just takes the turn to answer it
+			yield self._wake()
 		return State.PREPARE
 
 	def _interjected(self, answer):

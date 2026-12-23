@@ -427,12 +427,20 @@ def requests_block(ctx):
 	lines = []
 	for subagent_id, request in subagent_requests(ctx):
 		prompt = request.prompt
+		request.offered = True   # it reaches the model this turn: it no longer wakes the parent on its own
 		shown = f" ({prompt.command})" if prompt.command and prompt.command != prompt.question else ""
 		lines.append(f"PERMISSION REQUEST {request.id} from {subagent_id}, waiting: {prompt.question}{shown}")
 	if not lines:
 		return ""
 	return ("<subagent_requests>\n" + "\n".join(lines) + "\nAnswer each with message_subagent(subagent_id, request_id, "
 	        "decision='allow' or 'deny'): an allow asks the user.\n</subagent_requests>")
+
+
+def awaiting_decision(ctx):
+	"""Whether a subagent waits for a permission the parent has not yet been given a turn to decide. A request is
+	marked offered once it reaches the model (see ``requests_block``), so this wakes a parked parent once per
+	request, not on every poll."""
+	return any(not request.offered for _, request in subagent_requests(ctx))
 
 
 def _allows(engine, ptype, value):
