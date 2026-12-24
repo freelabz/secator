@@ -951,9 +951,11 @@ class TestSessionChoices(unittest.TestCase):
 
 	def _sessions(self):
 		return [
+			# A user-given name (not the start of the prompt): the heading is the name, never the prompt after it.
 			{"name": "recon", "prompt": "scan the target\nthen report", "mtime": 1700000000,
 			 "targets": ["example.com"], "folder": "/w/ws1/tasks/ai/recon", "session_id": "s1"},
-			{"name": "chat", "prompt": "chat about results", "mtime": 1700001000,
+			# An automatic name (the prompt's start): the heading is the prompt.
+			{"name": "chat about", "prompt": "chat about results", "mtime": 1700001000,
 			 "targets": [], "folder": "/w/ws1/tasks/ai/chat", "session_id": "s2"},
 		]
 
@@ -965,9 +967,11 @@ class TestSessionChoices(unittest.TestCase):
 		self.assertEqual(len(choices), 2)
 		self.assertIs(by_choice[choices[0]], sessions[0])
 		self.assertIs(by_choice[choices[1]], sessions[1])
-		self.assertIn("scan the target then report", choices[0])
+		# A named session shows its name alone, not the first message after it.
+		self.assertIn("recon", choices[0])
+		self.assertNotIn("scan the target", choices[0])
 		self.assertIn("example.com", choices[0])
-		self.assertIn("no target", choices[1])
+		self.assertIn("chat about results", choices[1])
 		self.assertTrue(all(c.startswith("> ") and "\n" not in c for c in choices))
 
 	def test_no_sessions_no_choices(self):
@@ -976,7 +980,9 @@ class TestSessionChoices(unittest.TestCase):
 
 	def test_choice_is_cut_to_the_width(self):
 		from secator.ai.session import session_choices
-		choices = list(session_choices(self._sessions(), 40))
+		longs = [{"name": "", "prompt": "scan " + "a.example.com " * 20, "mtime": 1700000000,
+		          "targets": ["a.example.com"], "folder": "/w/ws1/tasks/ai/x", "session_id": "x"}]
+		choices = list(session_choices(longs, 40))
 		self.assertTrue(all(len(c) == 40 and c.endswith("…") for c in choices))
 
 	def test_identical_labels_stay_distinct_and_map_to_their_session(self):
@@ -1185,6 +1191,70 @@ class TestListSessionsFiltersSubagentsAndDecrypts(unittest.TestCase):
 		self.assertIn("example.com", label)
 		self.assertNotIn("[HOST:", label)
 		self.assertIn("example.com", description)
+
+
+class TestSessionDetailFields(unittest.TestCase):
+	"""The picker reads the detail each session carries: message count, model, mode and the dangerous flag."""
+
+	def _write(self, tmp_root, name, *, ai_items, info, history):
+		task_dir = Path(tmp_root) / 'ws1' / 'tasks' / name
+		task_dir.mkdir(parents=True)
+		(task_dir / 'history.json').write_text(json.dumps(history))
+		(task_dir / 'report.json').write_text(json.dumps({"info": info, "results": {"ai": ai_items}}))
+		return str(task_dir / 'history.json')
+
+	@patch('secator.ai.session.glob.glob')
+	def test_load_session_reads_count_model_mode_and_danger(self, mock_glob):
+		from secator.ai.session import list_sessions
+		tmp_root = tempfile.mkdtemp(prefix="secator-test-reports-")
+		history = [{"role": "user", "content": "go"}, {"role": "assistant", "content": "ok"},
+		           {"role": "user", "content": "more"}, {"role": "tool", "content": "noise"}]
+		ai = [
+			{"ai_type": "prompt", "content": "go", "model": "openai/gpt", "mode": "chat", "_context": {}},
+			# The latest turn is what the session is 'at' now: a newer model and mode win.
+			{"ai_type": "response", "content": "ok", "model": "z-ai/glm-5.3", "mode": "scan",
+			 "_context": {"ai_mode_is_auto": False}},
+		]
+		hp = self._write(tmp_root, 'task1', ai_items=ai, history=history,
+		                 info={"run_opts": {"dangerous": True, "model": "ignored"}})
+		mock_glob.return_value = [hp]
+
+		s = list_sessions()[0]
+
+		self.assertEqual(s['message_count'], 3)  # user + assistant turns only, not the tool line
+		self.assertEqual(s['model'], "z-ai/glm-5.3")
+		self.assertEqual(s['mode'], "scan")
+		self.assertTrue(s['dangerous'])
+
+	def test_title_is_the_name_alone_when_user_named_it(self):
+		from secator.ai.session import _session_title
+		named = {"name": "Nightly recon", "prompt": "enumerate the staging hosts"}
+		auto = {"name": "enumerate the", "prompt": "enumerate the staging hosts"}
+		self.assertEqual(_session_title(named), "Nightly recon")
+		self.assertEqual(_session_title(auto), "enumerate the staging hosts")
+
+	def test_detail_markup_colours_mode_danger_and_shortens_model(self):
+		from secator.ai.session import _session_detail_markup, _session_label
+		session = {"name": "", "prompt": "scan it", "mtime": 1700000000, "message_count": 5,
+		           "model": "anthropic/claude-sonnet-5-5", "mode": "exploit", "mode_is_auto": False,
+		           "dangerous": True, "targets": ["example.com"], "folder": "/w/ws1/tasks/ai/x"}
+		markup = _session_detail_markup(session)
+		self.assertIn("5 msgs", markup)
+		self.assertIn("[cyan]exploit[/]", markup)
+		self.assertIn("claude-sonnet-5-5", markup)          # provider prefix dropped
+		self.assertNotIn("anthropic/", markup)
+		self.assertIn("[bold red]⚠ dangerous[/]", markup)
+		# The plain detail line carries the same facts without markup.
+		_, detail = _session_label(session)
+		self.assertIn("exploit", detail)
+		self.assertIn("⚠ dangerous", detail)
+		self.assertNotIn("[cyan]", detail)
+
+	def test_auto_mode_is_marked(self):
+		from secator.ai.session import _session_meta
+		chips = dict((style, text) for text, style in _session_meta(
+			{"mode": "chat", "mode_is_auto": True, "mtime": 1700000000, "folder": "/w/x/tasks/ai/y"}))
+		self.assertEqual(chips.get('mode'), "auto·chat")
 
 
 if __name__ == "__main__":

@@ -367,6 +367,13 @@ def _load_session(history_path, mtime):
 
 	clean_targets = [show(t) for t in targets] if isinstance(targets, list) and all(
 		isinstance(t, str) for t in targets) else []
+	run_opts = _as_dict(info.get('run_opts'))
+	# Model and mode as the session stands now: the latest turn that recorded them, else how it was launched.
+	model = next((m for i in reversed(ai_items) if (m := i.get('model') or _as_dict(i.get('_context')).get('ai_model'))),
+	             run_opts.get('model') or '')
+	mode = next((m for i in reversed(ai_items) if (m := i.get('mode'))), run_opts.get('mode') or '')
+	mode_is_auto = next((bool(a) for i in reversed(ai_items)
+	                     if (a := _as_dict(i.get('_context')).get('ai_mode_is_auto')) is not None), False)
 	return {
 		'folder': str(folder),
 		'history_path': str(history_path),
@@ -378,24 +385,83 @@ def _load_session(history_path, mtime):
 		'store_session_id': (session_id or context.get('session_id')
 		                     or _as_dict(_read_json(folder / SESSION_FILE)).get('session_id') or ''),
 		'targets': clean_targets,
+		'message_count': sum(1 for m in turns if m.get('role') in ('user', 'assistant')),
+		'model': model,
+		'mode': normalize_mode(mode),
+		'mode_is_auto': mode_is_auto,
+		'dangerous': bool(run_opts.get('dangerous')),
 		'timestamp': info.get('end_time') or info.get('start_time') or 0,
 		'mtime': mtime,
 	}
 
 
-def _session_label(session, max_label=None):
-	"""``(label, description)`` of a session in a picker: its name and prompt, then when, where and on what."""
+def _relative_time(ts):
+	"""A short, human 'time since' for a session timestamp (``3m``, ``5h``, ``2d`` ago, then the date)."""
+	try:
+		delta = max(0, int(datetime.now().timestamp() - ts))
+	except (TypeError, ValueError, OverflowError):
+		return ''
+	if delta < 60:
+		return 'just now'
+	if delta < 3600:
+		return f'{delta // 60}m ago'
+	if delta < 86400:
+		return f'{delta // 3600}h ago'
+	days = delta // 86400
+	return f'{days}d ago' if days < 7 else ''  # older than a week: the caller shows the date instead
+
+
+def _session_title(session):
+	"""The one-line heading of a session: its user-given name, else the first prompt (never both)."""
 	name, prompt = session.get('name', ''), session.get('prompt', '')
-	# A name is shown only when the user gave one: an automatic name is the start of the prompt.
-	custom = name and prompt and name != prompt and not prompt.startswith(name.rstrip('.'))
-	label = ' '.join((f"[{name}] {prompt}" if custom else prompt or name).split())
-	if max_label is not None and len(label) > max_label:
-		label = label[:max_label] + '...'
-	ts = datetime.fromtimestamp(session['mtime']).strftime('%Y-%m-%d %H:%M')
-	targets = ', '.join(session['targets'][:2]) if session['targets'] else 'no target'
-	workspace = session['folder'].split('/tasks/')[0].split('/')[-1] if '/tasks/' in session['folder'] else ''
-	parts = [ts] + ([workspace] if workspace else []) + [targets]
-	return label, ' · '.join(parts)
+	# An automatic name is just the start of the prompt; a real name replaces the prompt rather than prefixing it.
+	custom = bool(name) and (not prompt or not prompt.startswith(name.rstrip('.')))
+	return ' '.join((name if custom else (prompt or name)).split())
+
+
+def _session_meta(session):
+	"""Ordered ``(text, style)`` detail chips for a session: how recent, how long, model, mode, risk, targets."""
+	chips = []
+	n = session.get('message_count') or 0
+	if n:
+		chips.append((f"{n} msg" + ("s" if n != 1 else ""), 'dim'))
+	rel = _relative_time(session.get('mtime') or 0) or datetime.fromtimestamp(
+		session.get('mtime') or 0).strftime('%Y-%m-%d')
+	chips.append((rel, 'dim'))
+	mode = session.get('mode') or ''
+	if session.get('mode_is_auto'):
+		mode = f"auto·{mode}" if mode and mode != 'auto' else 'auto'
+	if mode:
+		chips.append((mode, 'mode'))
+	model = session.get('model') or ''
+	if model:
+		chips.append((model.split('/')[-1], 'model'))
+	if session.get('dangerous'):
+		chips.append(("⚠ dangerous", 'danger'))
+	targets = session.get('targets') or []
+	if targets:
+		shown = ', '.join(targets[:2]) + (f" +{len(targets) - 2}" if len(targets) > 2 else '')
+		chips.append((shown, 'target'))
+	return chips
+
+
+def _session_label(session, max_label=None):
+	"""``(title, detail)`` of a session in a picker: its heading, then a plain ``·``-joined detail line."""
+	title = _session_title(session)
+	if max_label is not None and len(title) > max_label:
+		title = title[:max_label - 1] + '…'
+	return title, ' · '.join(text for text, _ in _session_meta(session))
+
+
+# Rich style per detail-chip kind, for the front ends that colour the detail line.
+_CHIP_STYLES = {'danger': 'bold red', 'mode': 'cyan', 'model': 'dim', 'target': 'green', 'dim': 'dim'}
+
+
+def _session_detail_markup(session):
+	"""The detail line as Rich markup: the same chips as :func:`_session_meta`, each in its style."""
+	from rich.markup import escape
+	return ' [dim]·[/] '.join(
+		f"[{_CHIP_STYLES.get(style, 'dim')}]{escape(text)}[/]" for text, style in _session_meta(session))
 
 
 def session_choices(sessions, width):
@@ -416,7 +482,8 @@ def show_session_picker(sessions=None):
 		console.print(Warning(message='No previous AI sessions found.'))
 		return None
 	max_label = shutil.get_terminal_size().columns - 10  # room for the menu prefix
-	options = [dict(zip(("label", "description"), _session_label(s, max_label=max_label))) for s in sessions]
+	options = [{"label": _session_title(s)[:max_label] or '(unnamed session)',
+	            "description": _session_detail_markup(s)} for s in sessions]
 	picked = InteractiveMenu("Resume a session", options + [{"label": "Cancel"}]).show()
 	return sessions[picked[0]] if picked is not None and picked[0] < len(sessions) else None
 

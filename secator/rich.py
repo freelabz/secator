@@ -547,15 +547,18 @@ class InteractiveMenu:
 		"""Render the menu to a string using Rich, with scrolling viewport."""
 		import shutil
 		from io import StringIO
+		from rich.markup import escape
 
 		buf = StringIO()
 		render_console = Console(file=buf, force_terminal=True, width=console.width)
 		w = console.width
 
-		# Calculate viewport: reserve lines for chrome (title, footer, separators)
+		# Calculate viewport: reserve lines for chrome (title, footer, separators). An option that carries a
+		# `description` is drawn on two rows, so the window then holds half as many options.
 		term_height = shutil.get_terminal_size().lines
 		chrome_lines = 6  # top separator + title + blank + footer + hints + bottom separator
-		max_visible = max(3, (term_height - chrome_lines))
+		rows_per_option = 2 if any(o.get('description') for o in self.options) else 1
+		max_visible = max(2, (term_height - chrome_lines) // rows_per_option)
 
 		# Compute visible window around selected item
 		total = len(self.options)
@@ -587,22 +590,17 @@ class InteractiveMenu:
 			prefix = '[bold cyan]❯[/]' if is_selected else ' '
 			check = '[bold green]✓[/] ' if is_checked else '  ' if self.checked else ''
 			num = f'[bold]{i + 1}.[/]'
-			if opt.get('input'):
-				if is_selected and self.in_input_mode:
-					if self.typed:
-						label = f'{prefix} {num} {check}[bold]{self.typed}[/][dim]▎[/]'
-					else:
-						label = f'{prefix} {num} {check}[gray42]{opt["label"]}[/][dim]▎[/]'
-				elif is_selected:
-					label = f'{prefix} {num} {check}[bold]{opt["label"]}[/]'
-				else:
-					label = f'{prefix} {num} {check}[dim]{opt["label"]}[/]'
+			# The label is user/model text, so it is escaped: brackets in it are not Rich markup.
+			typing = opt.get('input') and is_selected and self.in_input_mode
+			text = escape(self.typed) if (typing and self.typed) else escape(opt['label'])
+			if typing:
+				body = f'[bold]{text}[/][dim]▎[/]' if self.typed else f'[gray42]{text}[/][dim]▎[/]'
 			else:
-				if is_selected:
-					label = f'{prefix} {num} {check}[bold]{opt["label"]}[/]'
-				else:
-					label = f'{prefix} {num} {check}[dim]{opt["label"]}[/]'
-			render_console.print(label)
+				body = f'[bold]{text}[/]' if is_selected else f'[dim]{text}[/]'
+			render_console.print(f'{prefix} {num} {check}{body}')
+			# A detail line under the option (already Rich markup built by the caller), aligned under its label.
+			if opt.get('description') and not typing:
+				render_console.print(f'{" " * (len(str(i + 1)) + 4)}{opt["description"]}')
 
 		if win_end < total:
 			render_console.print(f'  [dim]↓ {total - win_end} more[/]')
