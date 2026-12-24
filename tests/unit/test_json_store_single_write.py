@@ -21,6 +21,7 @@ from unittest import mock
 
 import orjson
 
+from secator.definitions import ADDONS_ENABLED
 from secator.runners import Task
 from secator.template import TemplateLoader
 
@@ -76,6 +77,7 @@ class TestSyncRunWritesEachResultOnce(_SingleWrite, unittest.TestCase):
 		self.assertEachResultWrittenOnce(folder, tags=2)
 
 
+@unittest.skipUnless(ADDONS_ENABLED['worker'], 'worker addon not installed')
 class TestWorkerRunWritesEachResultOnce(_SingleWrite, unittest.TestCase):
 
 	@classmethod
