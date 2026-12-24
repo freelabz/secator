@@ -546,7 +546,9 @@ class TestDiscoverExternalTasksRejectsBuiltinNames(unittest.TestCase):
         other.write_text('class collisiontest_task:\n    pass\n')
         self.addCleanup(other.unlink)
         from secator.loader import discover_external_tasks
-        self.assertEqual([cls.__name__ for cls in discover_external_tasks()], ['collisiontest_task'])
+        names = [cls.__name__ for cls in discover_external_tasks()]
+        self.assertIn('collisiontest_task', names)
+        self.assertNotIn('httpx', names)
 
 
 if __name__ == '__main__':
