@@ -5,7 +5,6 @@ menus and the TUI behave the same.
 """
 import io
 import json
-import os
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -136,14 +135,15 @@ def export(run, fmt="md"):
 			lines += ["**Result**", "", "```", text, "```", ""]
 	markdown = "\n".join(lines)
 	path = Path(run.workspace) / f"session.{'html' if fmt == 'html' else 'md'}"
+	# A whole transcript: for its owner only, and a link left at that name is replaced, not written through.
+	path.unlink(missing_ok=True)
+	path.touch(mode=0o600, exist_ok=False)
 	if fmt == "html":
 		from rich.console import Console
 		from rich.markdown import Markdown
 		console = Console(record=True, width=110, file=io.StringIO())   # recorded, not printed
 		console.print(Markdown(markdown))
-		markdown = console.export_html(inline_styles=True)
-	# A whole transcript: for its owner only, and a link left at that name is replaced, not written through.
-	path.unlink(missing_ok=True)
-	with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
-		file.write(markdown)
+		path.write_text(console.export_html(inline_styles=True))
+	else:
+		path.write_text(markdown)
 	return path
