@@ -1,7 +1,9 @@
 import json
 import os
+import time
 import unittest
 import unittest.mock
+from datetime import datetime, timezone
 
 from secator.output_types import (
 	Certificate, Error, Info, Ip, Port, Record, Subdomain, Tag, Technology, Url, Vulnerability, Warning
@@ -18,6 +20,10 @@ def _fixture(name):
 
 def _of(results, cls):
 	return [r for r in results if isinstance(r, cls)]
+
+
+def _utc(*args):
+	return datetime(*args, tzinfo=timezone.utc).timestamp()
 
 
 class APIError(Exception):
@@ -129,6 +135,22 @@ class TestShodanHostMapping(unittest.TestCase):
 		self.assertEqual(inferred.matched_at, '10.0.0.1')
 		self.assertEqual(inferred.confidence, 'low')
 
+	def test_findings_are_dated_when_shodan_saw_them(self):
+		self.assertEqual(_of(self.results, Ip)[0]._timestamp, _utc(2026, 11, 30, 8, 49, 35, 190817))
+		seen = {p.port: p._timestamp for p in _of(self.results, Port)}
+		self.assertEqual(sorted(seen.values()), [
+			_utc(2026, 11, 28, 10), _utc(2026, 11, 29, 10), _utc(2026, 11, 29, 10, 5)])
+		# what a banner yields besides its port has the same date
+		self.assertEqual(_of(self.results, Certificate)[0]._timestamp, seen[443])
+		for item in self.results:
+			self.assertFalse({'last_seen', 'last_update'} & set(getattr(item, 'extra_data', {})))
+
+	def test_missing_or_invalid_date_falls_back_to_now(self):
+		for value in (None, '', 'not a date'):
+			before = time.time()
+			port = next(_task()._map_banner({'port': 80, 'timestamp': value}, '10.0.0.1', ''))
+			self.assertGreaterEqual(port._timestamp, before)
+
 	def test_notable_tags_only(self):
 		tags = [(t.name, t.value) for t in _of(self.results, Tag)]
 		self.assertEqual(tags, [('shodan', 'self-signed')])
@@ -163,6 +185,11 @@ class TestShodanDnsMapping(unittest.TestCase):
 		self.assertIn(('example.com', 'MX', 'mail.example.com'), records)
 		self.assertIn(('www.example.com', 'A', '10.0.0.1'), records)
 		self.assertIn(('example.com', 'TXT', 'v=spf1 -all'), records)
+
+	def test_records_are_dated_when_shodan_saw_them(self):
+		dated = _of(self.results, Record) + _of(self.results, Ip)
+		self.assertEqual({r._timestamp for r in dated}, {_utc(2026, 11, 1)})
+		self.assertTrue(all('last_seen' not in r.extra_data for r in dated))
 
 	def test_ips_from_a_and_aaaa(self):
 		ips = sorted(i.ip for i in _of(self.results, Ip))

@@ -2,6 +2,7 @@ import contextlib
 import ipaddress
 import os
 import socket
+import time
 import unittest.mock
 
 from secator.config import CONFIG
@@ -12,7 +13,7 @@ from secator.output_types import (
 )
 from secator.output_types.ip import IpProtocol
 from secator.runners import PythonRunner
-from secator.utils import extract_domain_info
+from secator.utils import extract_domain_info, to_datetime
 
 OPERATIONS = ('host', 'dns', 'search')
 DNS_RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'SOA']
@@ -169,12 +170,21 @@ class shodan(PythonRunner):
 			'org': data.get('org'), 'isp': data.get('isp'), 'asn': data.get('asn'), 'os': data.get('os'),
 			'country': location.get('country_name'), 'city': location.get('city'),
 			'hostnames': data.get('hostnames'), 'domains': data.get('domains'), 'shodan_tags': data.get('tags'),
-			'last_update': data.get('last_update'),
 		})
 		protocol = IpProtocol.IPv6 if ':' in ip else IpProtocol.IPv4
-		return Ip(ip=ip, host=host, alive=True, protocol=protocol, extra_data=extra_data, tags=['shodan'])
+		return Ip(
+			ip=ip, host=host, alive=True, protocol=protocol, extra_data=extra_data, tags=['shodan'],
+			_timestamp=self._epoch(data.get('last_update') or data.get('timestamp')),
+		)
 
 	def _map_banner(self, banner, ip, host):
+		"""Findings of one banner, dated when Shodan saw it rather than when the task ran."""
+		seen = self._epoch(banner.get('timestamp'))
+		for item in self._banner_items(banner, ip, host):
+			item._timestamp = seen
+			yield item
+
+	def _banner_items(self, banner, ip, host):
 		try:
 			port = int(banner.get('port'))
 		except (TypeError, ValueError):
@@ -190,7 +200,7 @@ class shodan(PythonRunner):
 			cpes=cpes,
 			confidence='low', service_confidence='low',
 			extra_data=self._compact({
-				'product': product, 'version': version, 'module': module, 'last_seen': banner.get('timestamp'),
+				'product': product, 'version': version, 'module': module,
 				'banner': (banner.get('data') or '')[:500], 'shodan_tags': banner.get('tags'),
 			}),
 			tags=['shodan'] + (['tls'] if banner.get('ssl') else []),
@@ -275,16 +285,17 @@ class shodan(PythonRunner):
 			value = r.get('value')
 			if not value or (record_types and rtype not in record_types):
 				continue
+			seen = self._epoch(r.get('last_seen'))
 			sub = r.get('subdomain') or ''
 			fqdn = f'{sub}.{domain}' if sub else domain
 			yield Record(
 				host=fqdn, name=str(value), type=rtype,
-				extra_data=self._compact({'last_seen': r.get('last_seen'), 'ports': r.get('ports')}),
-				tags=['shodan'],
+				extra_data=self._compact({'ports': r.get('ports')}),
+				tags=['shodan'], _timestamp=seen,
 			)
 			if rtype in ('A', 'AAAA') and self._is_ip(value):
 				protocol = IpProtocol.IPv6 if rtype == 'AAAA' else IpProtocol.IPv4
-				yield Ip(ip=value, host=fqdn, alive=False, protocol=protocol, tags=['shodan'])
+				yield Ip(ip=value, host=fqdn, alive=False, protocol=protocol, tags=['shodan'], _timestamp=seen)
 		for sub in dict.fromkeys(info.get('subdomains') or []):
 			if sub and sub != '*':
 				yield Subdomain(host=f'{sub}.{domain}', domain=domain, sources=['shodan'], tags=['shodan'])
@@ -311,6 +322,12 @@ class shodan(PythonRunner):
 			return True
 		except ValueError:
 			return False
+
+	@staticmethod
+	def _epoch(value):
+		"""Epoch seconds of a Shodan date (UTC, without an offset), or now when it is missing or invalid."""
+		seen = to_datetime(value)
+		return seen.timestamp() if seen else time.time()
 
 	@staticmethod
 	def _float(value):
