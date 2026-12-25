@@ -19,6 +19,17 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# NetExec (nxc_*): create ~/.nxc once, up front. The nxc tasks run concurrently, and
+# NetExec's first-run setup is not concurrency-safe: some of them crash before scanning.
+# `nxc --version` exits 1 even on success, so check the last file the setup writes instead.
+# ---------------------------------------------------------------------------
+if command -v nxc >/dev/null 2>&1; then
+	echo "Initializing NetExec home ..."
+	nxc --version >/dev/null 2>&1
+	[ -f "$HOME/.nxc/nxc.conf" ] || echo "WARN: could not initialize NetExec (nxc_* tests may fail)"
+fi
+
+# ---------------------------------------------------------------------------
 # Docker Registry (dockerregistrygrabber): seed one repo, then check the
 # registry's /v2/_catalog actually lists it. dockerregistrygrabber only reports a
 # Vulnerability when the registry answers as an open v2 registry with >=1 repo.
