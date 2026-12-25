@@ -3,9 +3,10 @@
 Kinds of an argument: ``data`` (a literal), ``loose`` (role unknown: its shape decides), ``target``, ``targets``
 (comma list), ``pieces`` (``:`` / ``,`` separated, hosts among them), ``resolver``, ``read``, ``write``, ``move``,
 ``list`` (a file of targets), ``exec`` (a program it runs), ``script`` (a command line it runs), ``ask`` (not
-modelled), ``named`` (a name, or a file that is run), ``env`` (a variable passed by name), and the positional-only
-``command`` / ``fed`` (the rest is a command, given unseen arguments for ``fed``), ``assigns`` (``NAME=value``
-then a command) and ``rest`` (anything). Other kinds belong to one command and are read by the shell module.
+modelled), ``named`` (a name, or a file that is run), ``env`` (a variable passed by name), ``cwd`` (the directory
+the command it runs starts in), and the positional-only ``command`` / ``fed`` (the rest is a command, given unseen
+arguments for ``fed``), ``assigns`` (``NAME=value`` then a command) and ``rest`` (anything). Other kinds belong to
+one command and are read by the shell module.
 """
 from typing import NamedTuple
 
@@ -205,8 +206,8 @@ COMMANDS = {
 	**_named('echo printf true false pwd id whoami sleep which test [ uname hostname netstat tr cd :', _PLAIN),
 	# -- commands that run a command --
 	'timeout': _spec('data command', data='-s --signal -k --kill-after'),
-	'env': _spec('assigns', data='-u --unset', read='-C --chdir', script='-S --split-string'),
-	'sudo': _spec('assigns', data='-u --user -g --group -U -C -p -r -t -T -D'),
+	'env': _spec('assigns', data='-u --unset', cwd='-C --chdir', script='-S --split-string'),
+	'sudo': _spec('assigns', data='-u --user -g --group -U -C -p -r -t -T', cwd='-D --chdir'),
 	'xargs': _spec(
 		'fed', read='-a --arg-file', data='-I -E --eof -n --max-args -P --max-procs -s --max-chars -L --max-lines '
 		'-d --delimiter --process-slot-var'),

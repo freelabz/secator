@@ -1,4 +1,5 @@
 """Tool contract of the ai task: the call, the tool, the context tools run in, the registry."""
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
@@ -7,6 +8,10 @@ from secator.ai.history import TOOL_ACK_RESULT
 from secator.output_types import Ai, Warning
 from secator.output_types.ai import AI_TYPES
 from secator.rich import console
+
+# the `<` of a wrapper tag inside untrusted text, whatever its case or spacing (escaped as `\u003c`)
+_WRAPPER_TAG_RE = re.compile(
+	r"<(?=\s*(?:/\s*)?(?:workspace_data|background_wake|(?:lost_)?background_jobs))", re.IGNORECASE)
 
 _TARGETS_SCHEMA = {
 	"type": "array",
@@ -246,6 +251,11 @@ class ActionContext:
 			from secator.query import QueryEngine
 			self._query_engine = QueryEngine(self.context.get("workspace_id", ""), context=dict(self.context))
 		return self._query_engine
+
+
+def escape_wrappers(text):
+	"""Untrusted ``text`` that can no longer open or close the tag the model gets it in."""
+	return _WRAPPER_TAG_RE.sub(r"\\u003c", text)
 
 
 def clip(text, max_chars):

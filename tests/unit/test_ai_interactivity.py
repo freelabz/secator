@@ -1143,6 +1143,24 @@ def test_export_writes_real_values_with_credentials_masked(tmp_path):
 	assert html.name == "session.html" and "<html" in html.read_text().lower()
 
 
+def test_export_is_private_and_replaces_a_link(tmp_path):
+	from secator.ai.commands import export
+	kept, reports = tmp_path / "kept.txt", tmp_path / "reports"
+	kept.write_text("kept")
+	reports.mkdir()
+	(reports / "session.md").symlink_to(kept)
+	run = make_run(Cli(), workspace=str(reports))
+	run.history = ChatHistory(messages=[{"role": "user", "content": "hello"}])
+	path = export(run)
+	assert kept.read_text() == "kept" and not path.is_symlink() and "hello" in path.read_text()
+	assert path.stat().st_mode & 0o777 == 0o600
+	path.chmod(0o644)
+	with patch.object(type(path), "write_text", side_effect=OSError("disk full")), pytest.raises(OSError):
+		export(run)
+	assert "hello" in path.read_text()   # a failed export leaves the last one
+	assert export(run).stat().st_mode & 0o777 == 0o600 and [p.name for p in reports.iterdir()] == ["session.md"]
+
+
 def test_tui_approvals_labelled_alike_grant_the_one_picked(tui, tmp_path):
 	"""A file named like the wording of the folder-wide approval: the first row still grants the file only."""
 	frontend = Tui()

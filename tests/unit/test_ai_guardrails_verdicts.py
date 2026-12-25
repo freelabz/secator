@@ -1,6 +1,7 @@
 """Behaviour of the permission engine verdicts: typed kinds, deny first, rule matching, extraction."""
 import os
 import posixpath
+import pwd
 import shutil
 import subprocess
 import tempfile
@@ -572,6 +573,63 @@ class TestPathPositions(VerdictCase):
 			self.assertEqual(self.check('(cd /tmp) && cat shadow').kind, 'rule_deny')
 			self.assertEqual(self.paths_of('cd /tmp && cat x'), [('/tmp/x', 'read')])
 
+	def test_directory_change_that_may_not_happen_keeps_the_previous_directory(self):
+		os.makedirs(os.path.join(self.home, '.ssh'))
+		with mock.patch('os.getcwd', return_value=self.home):
+			for command in ('cd /tmp x; cat .ssh/id_rsa', 'cd -e /tmp x; cat .ssh/id_rsa', 'cd -x /tmp; cat .ssh/id_rsa',
+			                'cd /tmp < /tmp/missing; cat .ssh/id_rsa', 'cd /tmp > /tmp/out; cat .ssh/id_rsa',
+			                'chmod 000 /tmp; cd /tmp; cat .ssh/id_rsa', '/bin/chmod 000 /tmp; cd /tmp; cat .ssh/id_rsa',
+			                'chmod 000 /tmp; eval "cd /tmp; cat .ssh/id_rsa"', 'builtin -p cd /tmp; cat .ssh/id_rsa',
+			                'command -- -p cd /tmp; cat .ssh/id_rsa', 'env -C /tmp -C .ssh cat id_rsa',
+			                'if false; then cd /tmp; fi; cat .ssh/id_rsa', 'for x in; do cd /tmp; done; cat .ssh/id_rsa',
+			                'case a in b) cd /tmp;; esac; cat .ssh/id_rsa', '{ cd /tmp; } < /tmp/missing; cat .ssh/id_rsa'):
+				self.assertEqual(self.check(command).kind, 'rule_deny', command)
+			# a plain `cd` into a folder that exists, first on the line, is still taken for granted
+			self.assertEqual(self.paths_of('cd /tmp; cat x'), [('/tmp/x', 'read')])
+			self.assertEqual(self.paths_of('cd -P -- /tmp; cat x'), [('/tmp/x', 'read')])
+
+	def test_directory_changes_through_other_commands_are_followed(self):
+		os.makedirs(os.path.join(self.home, '.ssh'))
+		for command in ('builtin cd ~/.ssh && cat id_rsa', 'command cd ~/.ssh; cat id_rsa',
+		                'command -p cd ~/.ssh; cat id_rsa', 'command cd ~/.ssh && cat < id_rsa',
+		                'builtin command cd ~/.ssh; cat id_rsa', 'env -C ~/.ssh cat id_rsa',
+		                'env --chdir ~/.ssh cat id_rsa', 'sudo -D ~/.ssh cat id_rsa',
+		                'for i in 1 2; do cat id_rsa; cd ~/.ssh; done'):
+			with mock.patch('os.getcwd', return_value='/ws'):
+				self.assertEqual(self.check(command).kind, 'rule_deny', command)
+		with mock.patch('os.getcwd', return_value=f'{self.home}/a/b'):
+			self.assertEqual(self.check('for i in 1 2 3; do cat .ssh/id_rsa; cd ..; done').decision, 'ask')
+		with mock.patch('os.getcwd', return_value=self.home):
+			for command in ('cd /tmp; command cd; cat .ssh/id_rsa', 'cd /tmp; builtin cd ~; cat .ssh/id_rsa',
+			                'cd /tmp; command -p cd ~; cat .ssh/id_rsa', 'cd /tmp; env -C ~ cat .ssh/id_rsa',
+			                'cd /tmp; env --chdir=$HOME cat .ssh/id_rsa'):
+				self.assertEqual(self.check(command).kind, 'rule_deny', command)
+			user = pwd.getpwuid(os.getuid())
+			self.assertIn((f'{user.pw_dir}/x', 'read'), self.paths_of(f'cd /tmp; cd ~{user.pw_name}; cat x'))
+
+	def test_directory_only_the_shell_knows_is_put_to_the_user(self):
+		with mock.patch('os.getcwd', return_value=self.home):
+			for command in ('cd /tmp; cd ~-; cat x', 'cd /tmp; cd ~+; cat x', 'cd /tmp; cd ~-/..; cat x',
+			                'cd /tmp; cd ~2; cat x', 'cd /tmp; eval cd ~; cat x', 'cd /tmp; pushd ~; cat x',
+			                'cd /tmp; popd; cat x', 'cd /tmp; builtin pushd ~; cat x'):
+				self.assertEqual(self.check(command).decision, 'ask', command)
+				self.assertIn(('<unverified path x>', 'read'), self.paths_of(command), command)
+			self.assertEqual(self.asked(self.check('cd /tmp; cat ~-/x'), 'read'), ['<unverified path ~-/x>'])
+
+	def test_writes_follow_directory_changes_the_same_way(self):
+		with mock.patch('os.getcwd', return_value='/ws'):
+			for command in ('builtin cd /etc && touch x', 'command cd /etc; echo x > y', 'command -p cd /etc; tee x',
+			                'env -C /etc touch x', 'cd /tmp; builtin cd /etc; cp /tmp/a b'):
+				verdict = self.check(command)
+				self.assertEqual((verdict.kind, verdict.ptype), ('rule_deny', 'write'), command)
+		with mock.patch('os.getcwd', return_value='/etc'):
+			for command in ('cd /tmp x; touch y', 'cd /tmp > /tmp/out; echo x > y', 'chmod 000 /tmp; cd /tmp; tee y',
+			                'if false; then cd /tmp; fi; touch y', 'cd /tmp; command cd /etc; touch y',
+			                'cd /tmp > passwd.bak'):  # a redirect is opened before the `cd` runs
+				verdict = self.check(command)
+				self.assertEqual((verdict.kind, verdict.ptype), ('rule_deny', 'write'), command)
+			self.assertEqual(self.asked(self.check('cd /tmp; cd ~-; touch y'), 'write'), ['<unverified path y>'])
+
 	def test_quoting_and_escapes_are_removed_before_the_check(self):
 		for command in ('cat \\/etc/shadow', "cat $'\\057etc\\057shadow'", "cat $'\\x2fetc/shadow'",
 			'cat /etc/sha\\dow',
@@ -661,6 +719,21 @@ class TestContainerOptions(VerdictCase):
 
 
 class TestSecretsAndEnvironment(VerdictCase):
+
+	def test_secret_files_are_refused_after_any_directory_change(self):
+		os.makedirs(os.path.join(self.home, '.secator'))
+		with mock.patch('os.getcwd', return_value=self.home):
+			for command in ('cd /tmp x; cat .secator/config.yml', 'cd /tmp < /tmp/missing; cat .secator/config.yml',
+			                'chmod 000 /tmp; cd /tmp; cat .secator/config.yml', 'cd /tmp; command cd; cat .secator/config.yml',
+			                'cd /tmp; builtin cd ~; cat .secator/config.yml',
+			                'if false; then cd /tmp; fi; cat .secator/config.yml'):
+				self.assertIsNotNone(shell.secret_read(command), command)
+		with mock.patch('os.getcwd', return_value='/ws'):
+			for command in ('builtin cd ~/.secator && cat config.yml', 'command cd ~/.secator; cat config.yml',
+			                'command -p cd ~/.secator && cat < config.yml', 'cd /tmp; builtin cd ~/.secator; cat config.yml',
+			                'for i in 1 2; do cat config.yml; cd ~/.secator; done'):
+				self.assertIsNotNone(shell.secret_read(command), command)
+			self.assertIsNone(shell.secret_read('builtin cd /tmp && cat config.yml'))
 
 	def test_secret_files_are_refused_however_the_path_is_written(self):
 		os.makedirs(os.path.join(self.home, '.secator'))

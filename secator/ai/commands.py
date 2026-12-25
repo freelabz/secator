@@ -134,7 +134,11 @@ def export(run, fmt="md"):
 				text = text[:RESULT_CHARS] + f"\n… ({len(text) - RESULT_CHARS} more characters)"
 			lines += ["**Result**", "", "```", text, "```", ""]
 	markdown = "\n".join(lines)
-	path = Path(run.workspace) / f"session.{'html' if fmt == 'html' else 'md'}"
+	final = Path(run.workspace) / f"session.{'html' if fmt == 'html' else 'md'}"
+	# A whole transcript: written aside for its owner only, then moved over the last export (or a link left there).
+	path = final.with_name(final.name + ".part")
+	path.unlink(missing_ok=True)
+	path.touch(mode=0o600, exist_ok=False)
 	if fmt == "html":
 		from rich.console import Console
 		from rich.markdown import Markdown
@@ -143,4 +147,4 @@ def export(run, fmt="md"):
 		path.write_text(console.export_html(inline_styles=True))
 	else:
 		path.write_text(markdown)
-	return path
+	return path.replace(final)
