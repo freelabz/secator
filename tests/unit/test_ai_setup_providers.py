@@ -8,6 +8,7 @@ import pytest
 
 from secator.config import CONFIG
 from secator.ai import setup as u
+from secator.ai.llm import Reply
 
 
 class TestNormalizeApiBase:
@@ -183,7 +184,7 @@ def _run_wizard(monkeypatch, tmp_path, answers, config=None, **patches):
 	cfg = 'secator.config.Config'
 	with patch.object(u, 'console', rec), \
 		patch('rich.prompt.Prompt.ask', side_effect=_asker(answers)), \
-		patch.object(u, 'call_llm', patches.pop('call_llm', MagicMock(return_value={'content': 'OK'}))) as llm, \
+		patch('secator.ai.check.call_llm', patches.pop('call_llm', MagicMock(return_value=Reply(content='OK')))) as llm, \
 		patch(f'{cfg}.set') as cfg_set, patch(f'{cfg}.validate', return_value=True), \
 		patch(f'{cfg}.save') as cfg_save:
 		for name, value in patches.items():
@@ -274,6 +275,19 @@ class TestSetupWizard:
 		assert result is None and not saved
 		save.assert_not_called()
 		assert 'saved setup is unchanged' in text
+
+	def test_model_that_does_not_reply_fails_the_verify(self, tmp_path, monkeypatch):
+		# call_llm never raises: a failed reply is a failed check, not a "replied".
+		answers = [('Provider', 'Anthropic'), ('API key', 'sk-ant-test'), ('Model', '1'), ('Intent model', ''),
+		           ('Pick something else?', 'n'), ('Save anyway?', '')]
+		failed = Reply(model='anthropic/m', stop='auth', error='AuthenticationError: invalid x-api-key (401)')
+		result, saved, save, _, text = _run_wizard(
+			monkeypatch, tmp_path, answers, _list_provider_models=MagicMock(return_value=['anthropic/m']),
+			call_llm=MagicMock(return_value=failed))
+		assert result is None and not saved
+		save.assert_not_called()
+		assert 'Key rejected by Anthropic (401)' in text
+		assert 'replied' not in text
 
 	def test_failed_verify_can_save_anyway(self, tmp_path, monkeypatch):
 		answers = [('Provider', 'Anthropic'), ('API key', 'k'), ('Model', '1'), ('Intent model', ''),
@@ -387,8 +401,8 @@ class TestSetupWizard:
 
 	def test_same_named_model_on_a_gateway_gets_the_gateway_route(self, tmp_path, monkeypatch):
 		# The saved `claude-sonnet-4-6` routes to Anthropic: on a gateway it must be saved with its route.
-		answers = [('Provider', 'OrcaRouter'), ('Choice', ''), ('API key', 'k'), ('Model', 'claude-sonnet-4-6'),
-		           ('Intent model', '')]
+		answers = [('Choice', '2'), ('Provider', 'OrcaRouter'), ('Choice', ''), ('API key', 'k'),
+		           ('Model', 'claude-sonnet-4-6'), ('Intent model', '')]
 		result, saved, _, llm, text = _run_wizard(
 			monkeypatch, tmp_path, answers, config={'default_model': 'claude-sonnet-4-6', 'intent_model': 'claude-sonnet-4-6'},
 			fetch_openai_compatible_models=MagicMock(return_value=['claude-sonnet-4-6']))
@@ -695,6 +709,16 @@ class TestReRun:
 		live.assert_called_once_with('anthropic', 'sk-ant-saved-key-1234567890')
 		assert llm.call_args.kwargs['api_key'] == 'sk-ant-saved-key-1234567890'
 		assert saved == {'addons.ai.default_model': 'anthropic/claude-y'}
+
+	def test_test_configuration_pings_the_saved_model_and_saves_nothing(self, tmp_path, monkeypatch):
+		answers = [('Choice', 'Test configuration')]
+		result, saved, save, llm, _ = _run_wizard(
+			monkeypatch, tmp_path, answers,
+			config={'api_key': 'sk-ant-saved-key-1234567890', 'default_model': 'anthropic/claude-x'})
+		assert result is None and not saved
+		save.assert_not_called()
+		assert llm.call_args.args[1] == 'anthropic/claude-x'
+		assert llm.call_args.kwargs['api_key'] == 'sk-ant-saved-key-1234567890'
 
 	@pytest.mark.parametrize('answers', [
 		[('Choice', ''), ('Model', '')],

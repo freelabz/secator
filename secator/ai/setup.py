@@ -1,4 +1,4 @@
-"""The `ai setup` wizard: pick a provider, sign in, choose a model."""
+"""The `ai --setup` wizard: pick a provider, sign in, choose a model."""
 import json
 import os
 import re
@@ -6,7 +6,8 @@ import re
 from rich.markup import escape
 
 from secator.ai.endpoint import OAuth2TokenCache, _normalize_api_base, _ssl_verify
-from secator.ai.llm import _model_info, call_llm
+from secator.ai.check import check_ai, ping_model
+from secator.ai.llm import _model_info
 from secator.config import CONFIG, mask_secret, mask_url
 from secator.rich import console, maybe_status
 
@@ -69,7 +70,7 @@ def fetch_openai_compatible_models(api_base, api_key, timeout=15):
 
 
 def load_ai_providers():
-	"""Named OpenAI-compatible providers offered in `ai setup`, on top of LiteLLM.
+	"""Named OpenAI-compatible providers offered in `ai --setup`, on top of LiteLLM.
 
 	Merges a bundled registry (``secator/ai/providers.json``) with an optional user
 	file (``<SECATOR_DIRS_DATA>/ai_providers.json``); the user file overrides bundled
@@ -120,7 +121,7 @@ def pretty_provider(provider_id):
 
 
 # Model modes (litellm metadata) that are NOT text chat: such models are hidden from
-# `ai setup`, and so are providers whose every known model is one of these.
+# `ai --setup`, and so are providers whose every known model is one of these.
 _NON_CHAT_MODES = {
 	'audio_transcription', 'audio_speech', 'image_generation', 'embedding',
 	'rerank', 'moderation',
@@ -131,7 +132,7 @@ _NON_CHAT_MODES = {
 _MODEL_ROWS = 40
 
 
-# Credential fields of the `ai setup` state, and the config key each one is saved to.
+# Credential fields of the `ai --setup` state, and the config key each one is saved to.
 _CRED_KEYS = {
 	'api_key': 'api_key', 'endpoint': 'oauth2_endpoint', 'client_id': 'oauth2_client_id',
 	'client_secret': 'oauth2_client_secret', 'scope': 'oauth2_scope',
@@ -301,10 +302,10 @@ def _fmt_flag(value):
 	return {True: '✓', False: '✗'}.get(value, '—')
 
 
-def _print_models(models, default=None, title='', start=0):
+def _print_models(models, default=None, title='', start=0, rows=_MODEL_ROWS):
 	"""Print ``models`` as a numbered table: context, price per 1M tokens, tool / reasoning support.
 
-	Prints one page of rows from ``start``; numbers continue across pages. Returns how many rows are now shown.
+	Prints one page of ``rows`` from ``start``; numbers continue across pages. Returns how many rows are now shown.
 	"""
 	from rich.table import Table
 	table = Table(box=None, padding=(0, 1), header_style='dim')
@@ -314,7 +315,7 @@ def _print_models(models, default=None, title='', start=0):
 		table.add_column(col, justify='right')
 	table.add_column('Tools', justify='center')
 	table.add_column('Reasoning', justify='center')
-	end = min(len(models), start + _MODEL_ROWS)
+	end = min(len(models), start + rows)
 	for i, m in enumerate(models[start:end], start + 1):
 		info = _model_info(m)
 		route, _, rest = m.rpartition('/')
@@ -474,13 +475,14 @@ def _step_menu(state, saved):
 		('Change provider / API base', [_step_provider, _step_auth, _step_model, _step_intent, _step_save]),
 		('Change credentials', [_step_auth, _step_save]),
 		('Change intent model', [_step_intent, _step_save]),
+		('Test configuration', [_step_test]),
 		('Done', []),
 	]
 	picked = _choose('What do you want to change?', [a[0] for a in actions])
 	steps = actions[picked][1]
 	# OAuth2 without a saved token URL: the secret is only sent once the user confirmed one.
 	cred = state['cred']
-	if cred['method'] == 'oauth2' and not cred['endpoint'] and steps and _step_auth not in steps:
+	if cred['method'] == 'oauth2' and not cred['endpoint'] and _step_save in steps and _step_auth not in steps:
 		console.print("  [yellow]Your OAuth2 setup has no token URL yet: confirm it first.[/]")
 		steps = [_step_auth] + steps
 	return steps
@@ -671,9 +673,14 @@ def _step_intent(state, saved):
 		state['models'], state['route'], default, 'Intent model', shown=state.get('shown'))
 
 
+def _step_test(state, saved):
+	"""The saved setup answers a ping, as `secator ai --test` checks it."""
+	console.print()
+	check_ai()
+
+
 def _step_save(state, saved):
 	"""Verify what changed, then save it; on failure the saved setup is kept."""
-	import litellm
 	cred = state['cred']
 	oauth2 = cred['method'] == 'oauth2'
 	# OAuth2 keeps the saved API key until the user confirms its removal below.
@@ -700,16 +707,12 @@ def _step_save(state, saved):
 	for m in checks if not failed else []:
 		console.print(f"  [dim]Checking {escape(m)}…[/]")
 		try:
-			with console.capture():  # call_llm's own retry / auth logs would bury the result
-				call_llm([{"role": "user", "content": "Reply with only: OK"}], m, temperature=0,
-				         api_base=state['base'], api_key=token, purpose='setup check')
+			ping_model(m, api_base=state['base'], api_key=token)
 			console.print(f"  [green]✓ {escape(m)} replied.[/]")
 		except Exception as e:  # noqa: BLE001 - explained to the user, who decides
 			failed.append(m)
 			back_to = back_to or (_step_model if m == model else _step_intent)
 			console.print(f"  [red]✗ {escape(m)}: {_explain_error(e, state, token, cred['client_secret'])}[/]")
-		finally:
-			litellm.api_key = None  # the setup token / key must not linger in the process
 	if failed:
 		console.print("  [yellow]Your saved setup is unchanged.[/]")
 		if _yes('Pick something else?', default=True):
@@ -747,7 +750,7 @@ def _step_save(state, saved):
 
 
 def setup_ai():
-	"""Entry point for ``ai setup``: ``q``, Ctrl+C and EOF leave cleanly, saving nothing."""
+	"""Entry point for ``ai --setup``: ``q``, Ctrl+C and EOF leave cleanly, saving nothing."""
 	try:
 		return _setup_ai_interactive()
 	except (_Quit, KeyboardInterrupt, EOFError):
@@ -784,12 +787,10 @@ def _setup_ai_interactive():
 	LiteLLM's bundled list; a gateway or custom base lists ``<base>/models``. ``b`` at any
 	prompt goes back one step. Returns the saved model, or ``None`` when nothing was saved.
 	"""
-	from secator.config import AiAddon
 	saved = _saved_setup()
 	cred = saved['cred']
-	# Anything set beyond the defaults (env-var keys included: a model was picked) is a re-run.
-	first_run = not (saved['base'] or cred['api_key'] or cred['client_id']
-	                 or saved['model'] not in ('', AiAddon.model_fields['default_model'].default))
+	# Anything set (env-var keys included: a model was picked) is a re-run.
+	first_run = not (saved['base'] or cred['api_key'] or cred['client_id'] or saved['model'])
 	if first_run:
 		console.print("\n  [bold cyan]AI setup[/] [dim]· pick a provider, sign in, choose a model.[/]")
 		plan = [_step_provider, _step_auth, _step_model, _step_intent, _step_save]
@@ -817,3 +818,53 @@ def _setup_ai_interactive():
 		elif i == len(plan) - 1:
 			return result
 		i += 1
+
+
+def _entry_name(entry):
+	kind, val, label = entry
+	return val['name'] if kind == 'gateway' else val or label
+
+
+def print_providers():
+	"""`secator ai --providers`: the providers the setup offers, the configured one marked with its credentials."""
+	from rich.table import Table
+	saved = _saved_setup()
+	entries = _provider_entries()
+	current = _saved_entry(entries, saved)
+	cred = saved['cred']
+	table = Table(header_style='dim')
+	for col in ('Provider', 'Type', 'API base', 'Credentials'):
+		table.add_column(col)
+	for entry in entries:
+		if entry[0] == 'custom' and entry != current:  # a setup choice, not a provider
+			continue
+		base = _entry_state(entry, saved['base'])['base']
+		name, creds = escape(_entry_name(entry)), ''
+		if entry == current:
+			name = f'[bold cyan]{name}[/] [cyan]● current[/]'
+			creds = escape(mask_secret(cred['api_key'])) if cred['api_key'] else "[dim]provider's env vars[/]"
+			if cred['method'] == 'oauth2':
+				creds = f"OAuth2 client {escape(cred['client_id'])}"
+		kind = {'lite': 'LiteLLM', 'gateway': 'gateway', 'custom': 'custom'}[entry[0]]
+		table.add_row(name, kind, escape(mask_url(base)) if base else '[dim]default[/]', creds)
+	console.print(table, highlight=False)
+	console.print('  [dim]Models of one: secator ai --models <provider> · change the provider: secator ai --setup[/]')
+
+
+def print_models(provider=''):
+	"""`secator ai --models [provider]`: LiteLLM's bundled models of a provider (the configured one by default)."""
+	saved = state = _saved_setup()
+	if provider:
+		entry = next((e for e in _provider_entries() if e[0] != 'custom' and provider.lower() in (
+			_entry_name(e).lower(), str(e[2]).lower())), None)
+		if entry is None:
+			raise ValueError(f'Unknown provider {escape(provider)!r}: see `secator ai --providers`.')
+		state = _entry_state(entry)
+	elif not (saved['route'] or saved['base']):
+		raise ValueError('No AI provider configured: run `secator ai --setup`, or name one with --models <provider>.')
+	if not state['catalog']:
+		console.print(f"  [yellow]{state['label']} has no bundled model list: `secator ai --setup` lists its models live.[/]")
+		return
+	models = _newest_first(m for m in _provider_catalog(state['catalog']) if _is_chat_model(m))
+	default = next((m for m in models if _same_model(m, saved['model'])), None) if _same_target(state, saved) else None
+	_print_models(models, default, f" of {state['label']}", rows=len(models))
