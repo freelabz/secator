@@ -3,7 +3,7 @@ name: chat
 type: mode
 modes: [chat]
 description: "read-only — read and explain workspace data; you cannot scan, attack or write findings"
-tools: [query_workspace, fetch_url, list_runners, get_runner, update_plan, web_search, run_subagent, check_background_jobs, cancel_background_job, change_mode, stop]
+tools: [query_workspace, fetch_url, list_runners, get_runner, update_plan, web_search, run_subagent, check_background_jobs, cancel_background_job, message_subagent, change_mode, stop]
 max_iterations: 5
 order: 2
 ---

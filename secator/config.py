@@ -493,6 +493,12 @@ class AiAddon(StrictModel):
 	# `tools: ["!name"]`. Set with `secator config set addons.ai.extra_tools "sysreptor_*"`
 	# (a comma-separated value sets several). Env: SECATOR_ADDONS_AI_EXTRA_TOOLS.
 	extra_tools: List[str] = []
+	# Show the model's reply as it is written (streamed). Off for an endpoint that does not stream.
+	stream: bool = True
+	# TUI: ring the terminal bell when an approval is asked, or when a turn of 10 s or more ends.
+	tui_bell: bool = True
+	# TUI colors: 'dark', 'light', or 'auto' (light when the terminal's COLORFGBG says its background is white).
+	tui_theme: str = 'auto'
 	temperature: float = 0.7
 	# Model a turn the main model declines (safety refusal) is retried on once, with a notice.
 	# Empty: no fallback. Uses the same api_base / credentials as the main model.
@@ -513,12 +519,22 @@ class AiAddon(StrictModel):
 	dispatch_profiles: List[str] = ['large', 'extra_large']
 	inline_max_targets: int = Field(default=10, ge=1)
 	context_window: int = Field(default=128_000, ge=1)
+	# Output-token budget: the reply cap sent to a model whose own limit litellm does not know, and the room kept
+	# free for the reply when trimming. 8192 is too low for a reasoning model (it spends the budget thinking and
+	# returns an empty, finish_reason=length reply), so the default is higher.
+	max_output_tokens: int = Field(default=16_384, ge=1)
 	user_response_timeout: int = 600
 	# Total seconds one LLM request may take before it is retried (not idle time: it caps the whole call, so a slow
 	# local model answering a long turn may need this raised). A backstop for a hung connection.
 	request_timeout: int = Field(default=300, ge=1)
 	# Background jobs (background tool calls and subagents) running at once. Jobs have no timeout of their own.
 	background_max_jobs: int = Field(default=3, ge=1)
+	# A run waiting for its user gives the model a turn when background jobs end ("wake"). Jobs that end within
+	# `background_wake_debounce` seconds of the first make one turn; at most `background_max_wakes` wakes per user
+	# message. A run with nobody to answer always gets a turn once its jobs end.
+	background_wake: bool = True
+	background_wake_debounce: int = Field(default=10, ge=0)
+	background_max_wakes: int = Field(default=5, ge=0)
 	# Times a reply with text but no tool call is sent back once to the model ("make the tool
 	# calls you announced, or call `stop`") before it ends the turn. Some models announce work
 	# in text and stop there. Each nudge is one more LLM call, also after a real final answer.
@@ -529,10 +545,11 @@ class AiAddon(StrictModel):
 	# unwrap and re-check, on top of the built-in ones (sudo, timeout, env, ...).
 	# Env: SECATOR_ADDONS_AI_EXEC_WRAPPERS.
 	exec_wrappers: List[str] = []
-	# Max subagents ONE AI run may spawn in total, across all its turns (on top of the
-	# per-turn fan-out cap). Past it, `run_subagent` is refused and the model is told to
-	# do the remaining work itself. 0 disables subagents. Env: SECATOR_ADDONS_AI_MAX_SUBAGENTS.
-	max_subagents: int = Field(default=10, ge=0)
+	# Cap on the subagents ONE AI run may spawn in total, across all its turns (on top of the
+	# per-turn fan-out cap and the iteration budget). -1 (default) is uncapped; a positive N
+	# refuses `run_subagent` past N and tells the model to do the rest itself; 0 disables
+	# subagents entirely. Env: SECATOR_ADDONS_AI_MAX_SUBAGENTS.
+	max_subagents: int = Field(default=-1, ge=-1)
 	# A subagent runs non-interactively: an action needing approval is denied there. After this
 	# many such denials in a row it stops and hands back what was blocked, so its parent can get
 	# them approved (or do the work) instead of the subagent spending turns on actions that can

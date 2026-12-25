@@ -353,14 +353,18 @@ class PermissionEngine:
 		named = action.get('targets') or []
 		for value in [named] if isinstance(named, str) else named:
 			text = value.strip() if isinstance(value, str) else ''
-			separated = re.search(r'\s', text) or ('://' not in text and _SEPARATOR_RE.search(text))
-			if not text or text.startswith('-') or (hosts and separated):
+			# A host-taking task may receive secator's fan-in join `<asset>~<tech/version>` (search_vulns,
+			# searchsploit): the asset before `~` is the target to scope-check; the qualifier after it is
+			# associated data, not a host, and may hold spaces. A leading `~` is a home path, not this join.
+			host = text.split('~', 1)[0] if hosts and '~' in text[1:] else text
+			separated = re.search(r'\s', host) or ('://' not in host and _SEPARATOR_RE.search(host))
+			if not host or host.startswith('-') or (hosts and separated):
 				invalid.append(Verdict('deny', 'bad_target', 'target', str(value), f'Invalid target: {value}'))
 			elif targets.is_path(text):
 				paths.append((shell.resolve_path(text), 'read'))
 				found += [unverified(f'targets from {text}')] if hosts else []
 			elif hosts:
-				found.append(targets.arg_target(text, labels=True) or unverified(f'target {text}'))
+				found.append(targets.arg_target(host, labels=True) or unverified(f'target {host}'))
 			else:
 				found += filter(None, [self._loose_target(text)])
 		for key, text in _strings(action.get('opts'), ''):

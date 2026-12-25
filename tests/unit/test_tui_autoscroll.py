@@ -13,6 +13,7 @@ import pytest
 pytest.importorskip("textual")
 
 from secator.tui.ai import AITUI  # noqa: E402
+from secator.tui.app import PendingAsk  # noqa: E402
 from secator.tui.widgets import PromptInput, RunnerPanel  # noqa: E402
 
 
@@ -114,7 +115,7 @@ async def _choice_box_keeps_bottom_body():
 		await _fill(app, pilot)
 		assert _at_bottom(convo)
 		# the end-of-turn choice box takes the input slot and is taller: the view shrinks
-		app._show_prompt("next?", (threading.Event(), {}, ["Continue", "Stop", "Other"], "follow_up"))
+		app._show_prompt("next?", PendingAsk(threading.Event(), {}, ["Continue", "Stop", "Other"], "follow_up"))
 		await _settle(pilot)
 		assert _at_bottom(convo)
 

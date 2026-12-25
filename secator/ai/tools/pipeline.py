@@ -10,19 +10,19 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 
-from secator.ai.encryption import _decrypt_dict, find_placeholders
+from secator.ai.encryption import _decrypt_dict, find_placeholders, mask_secrets
 from secator.ai.history import MAX_ACTION_TOKENS, cap_message, truncate_to_tokens
 from secator.ai.interactivity import Aborted, UserInputTimeout
 from secator.ai.llm import UNNAMED_TOOL
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
 from secator.ai.tools.base import Call, Denial, ToolError, clip, lookup, result_context
 from secator.ai.tools.permissions import UNANSWERED_ASK, Interjected, authorize
-from secator.ai.tools.shell import _scrub_secrets
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, OutputType, Progress, Stat, State, Warning, INTERNAL_FIELDS
 from secator.utils import debug, strip_ansi_deep
 
 _DONE = object()
+STOPPED_BY_USER = "Stopped by the user."
 _POLL = 1   # seconds between two looks at whether the run was revoked while its tools produce nothing
 # Ai items the model reads back; every other Ai item is display only.
 _MODEL_AI_TYPES = ("shell_output", "response", "mode_changed", "background_job")
@@ -82,6 +82,11 @@ def execute(tool_calls, ctx):
 			try:
 				if out.kind == "interjected":
 					raise Interjected(out.steers)
+				if ctx.backend.interrupted():  # the user stopped the turn: this call and the ones after it are not run
+					yield _answer(out, ctx, Call(tool_call.function.name, id=tool_call.id),
+					              json.dumps({"error": STOPPED_BY_USER}), STOPPED_BY_USER, "interrupted")
+					out.results[-1].index = index   # in call order, like the results of the calls that ran
+					continue
 				call = yield from _admit(tool_call, ctx, out)
 			except Interjected as e:  # this call and the ones after it are not run
 				out.kind, out.steers = "interjected", e.steers
@@ -260,7 +265,7 @@ def _answer(out, ctx, call, content, reason, kind, blocked=False, command=""):
 def _deny(out, ctx, tool, call, denial):
 	"""Show a denial, count it toward a subagent's limit, and answer the call with it."""
 	from secator.rich import display_denial
-	shown = _scrub_secrets(tool.display(call))
+	shown = mask_secrets(tool.display(call))
 	display_denial(call.description, denial, shown, subagent=ctx.session_id if ctx.subagent else None)
 	if ctx.subagent:
 		if denial.unanswered:
@@ -317,11 +322,12 @@ def _run_all(calls, ctx):
 	"""(call, item) pairs of the admitted calls.
 
 	One call runs on this thread (terminal, menus, Ctrl-C). Several run in a pool, and so does one call whose
-	wait must be able to end before it does: in a worker (a revoke), in a subagent (its parent may cancel it), or
-	when its tool declares a timeout.
+	wait must be able to end before it does: in a worker (a revoke), in a subagent (its parent may cancel it),
+	under a front end the user can stop a turn from, or when its tool declares a timeout.
 	"""
 	from secator.definitions import IN_WORKER
-	if len(calls) > 1 or (calls and (IN_WORKER or ctx.subagent or lookup(calls[0].name).timeout)):
+	if len(calls) > 1 or (calls and (IN_WORKER or ctx.subagent or ctx.backend.interruptible
+	                                 or lookup(calls[0].name).timeout)):
 		yield from _run_pool(calls, ctx)
 	else:
 		for call in calls:
@@ -341,7 +347,7 @@ def _run_pool(calls, ctx):
 	panel = None if live or ctx.subagent else batch_progress()
 	kept, results, stopped = {id(call): [] for call in calls}, queue.Queue(), threading.Event()
 	deadlines = {id(call): time.monotonic() + tool.timeout for call in calls if (tool := lookup(call.name)).timeout}
-	waiting, abandoned = {id(call) for call in calls}, False
+	waiting, abandoned, halted, futures = {id(call) for call in calls}, False, False, {}
 	# The calls of a batch run quietly, under the cap on subagents of one turn. Set on the run itself, which
 	# waits here meanwhile: a copy would lose what a tool leaves on it.
 	flags = ctx.silent, ctx.in_batch
@@ -350,6 +356,9 @@ def _run_pool(calls, ctx):
 		ctx.context["ai_subagent_turn_count"] = 0
 
 	def work(call):
+		if stopped.is_set():  # the turn was stopped while this call waited for a worker: it never starts
+			results.put((call, _DONE))
+			return
 		items = _run(call, ctx)
 		try:
 			for item in items:
@@ -371,6 +380,19 @@ def _run_pool(calls, ctx):
 			results.put((call, _DONE))
 		return bool(late)
 
+	def interrupt():
+		"""Answer the calls still running: the user stopped the turn. Their threads may never return."""
+		stopped.set()  # a call still queued for a worker does not start
+		running = [c for c in calls if id(c) in waiting]
+		for call in running:  # answered first: what a stopped child still sends after this is not read
+			futures[id(call)].cancel()
+			deadlines.pop(id(call), None)
+			results.put((call, Warning(message=f"{call.name}: {STOPPED_BY_USER}", _context=result_context(call, ctx))))
+			results.put((call, _DONE))
+		for call in running:
+			stop_children(ctx, call.id)
+		return True
+
 	for call in calls if panel else ():
 		tool = lookup(call.name)
 		if tool.runner_type:  # the card of a child runner; any other call is named by its row
@@ -381,11 +403,13 @@ def _run_pool(calls, ctx):
 	try:
 		with panel or nullcontext():
 			for call in calls:
-				pool.submit(work, call)
+				futures[id(call)] = pool.submit(work, call)
 			while waiting:
 				if ctx.aborted():
 					raise Aborted()
 				abandoned = bool(deadlines) and expire() or abandoned
+				if not halted and ctx.backend.interrupted():
+					halted = abandoned = interrupt()
 				try:
 					call, item = results.get(timeout=_POLL)
 				except queue.Empty:
@@ -405,7 +429,8 @@ def _run_pool(calls, ctx):
 					kept[id(call)].append(item)
 	finally:
 		stopped.set()  # the threads stop at their next item
-		pool.shutdown(wait=not (abandoned or ctx.aborted()))  # a thread that may never return is not waited for
+		# a thread that may never return is not waited for; a call still queued is dropped
+		pool.shutdown(wait=not (abandoned or ctx.aborted()), cancel_futures=True)
 		ctx.silent, ctx.in_batch = flags
 	for call in calls:
 		for item in kept[id(call)]:

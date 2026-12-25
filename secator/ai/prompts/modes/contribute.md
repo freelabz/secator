@@ -3,7 +3,7 @@ name: contribute
 type: mode
 modes: [contribute]
 description: "author new secator tasks / workflows / scans (or framework code) and prove them with real, reproducible tests"
-tools: ["run_*", query_workspace, fetch_url, update_plan, web_search, list_runners, get_runner, stop_runner, check_background_jobs, cancel_background_job, stop]
+tools: ["run_*", query_workspace, fetch_url, update_plan, web_search, list_runners, get_runner, stop_runner, check_background_jobs, cancel_background_job, message_subagent, stop]
 max_iterations: 20
 order: 4
 ---

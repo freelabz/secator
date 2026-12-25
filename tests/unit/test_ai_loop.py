@@ -171,7 +171,7 @@ class TestSubagentPolicy:
 		"""Dispatch `run_subagent` as a dry run: (the mode settled for the child, what would run, the errors)."""
 		call = Call('run_subagent', {'objective': 'o', 'targets': ['x'], 'description': 'd', **args})
 		items = list(dispatch(call, replace(ctx, dry_run=True)))
-		return ((call.state or {}).get('mode'), [i.message for i in items if isinstance(i, Info)],
+		return (call.state.mode if call.state else None, [i.message for i in items if isinstance(i, Info)],
 		        [i.message for i in items if isinstance(i, Error)])
 
 	@pytest.mark.parametrize('mode, auto, asked, settled', [

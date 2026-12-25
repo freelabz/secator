@@ -15,6 +15,7 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai.interactivity import Answer, Cli, Frontend, Prompt
 	from secator.ai.tools.base import ActionContext, Call
 	from secator.ai.tools.pipeline import dispatch
+	from secator.ai.tools.subagent import SubagentHandle
 	from secator.output_types import Error, Warning
 	from secator.query import QueryEngine
 
@@ -300,7 +301,7 @@ class TestStopRunner(unittest.TestCase):
 
 	@patch("secator.celery.revoke_task")
 	def test_subagent_runner_is_owned(self, revoke):
-		self.ctx.subagent_sessions.add("sub-1")
+		self.ctx.subagents["sa-1"] = SubagentHandle("sa-1", "sub-1", "scan")
 		self._foreign(session_id="sub-1")
 		backend = _Answering()
 		dicts, _ = self._stop("scan-9", backend)

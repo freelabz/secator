@@ -327,6 +327,10 @@
       "verified": false,
       "verified_at": 0,
       "verified_by": ""
+     },
+     "previous": {
+      "extra_data.checked": null,
+      "severity": "medium"
      }
     },
     "message": null,
@@ -442,7 +446,9 @@
       "verified_at": 0,
       "verified_by": ""
      },
-     "previous_status": ""
+     "previous_status": "",
+     "reason": "Patched in 1.2",
+     "status": "FIXED"
     },
     "message": null,
     "status": "",
@@ -506,31 +512,12 @@
       "content": ""
      },
      "roles": "su",
-     "tools": [
-      "add_finding",
-      "add_note",
-      "cancel_background_job",
-      "change_mode",
-      "check_background_jobs",
-      "fetch_url",
-      "get_runner",
-      "list_runners",
-      "mark_vuln_exploit_failed",
-      "mark_vuln_exploit_in_progress",
-      "mark_vuln_exploited",
-      "mark_vuln_false_positive",
-      "mark_vuln_fixed",
-      "query_workspace",
-      "run_shell",
-      "run_subagent",
-      "run_task",
-      "run_workflow",
-      "stop",
-      "stop_runner",
-      "update_finding",
-      "update_plan",
-      "web_search"
-     ]
+     "tools": {
+      "+": [
+       "stop"
+      ],
+      "as": "scan"
+     }
     },
     {
      "new": [

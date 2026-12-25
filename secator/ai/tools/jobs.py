@@ -1,17 +1,33 @@
 """Background jobs: calls admitted like any other, then run in a thread while the agent goes on."""
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from secator.ai.tools.base import BaseTool, ToolError, _function, _param, lookup, result_context
+from secator.ai.tools.findings import _FINDING_TYPE_NAMES
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, OutputType
+from secator.utils import format_elapsed
 
 RUNNING, DONE, FAILED, CANCELLED, LOST = "running", "done", "failed", "cancelled", "lost"
 _JOIN_TIMEOUT = 10   # seconds a cancel gives its jobs to unwind
-ENDED = (
-	"A background job ended while you waited. Read it with check_background_jobs and report what it found, "
-	"cancel the jobs you no longer need, then go on or stop.")
+WAKE = (
+	"<background_wake>\nBackground jobs ended while you waited:\n{lines}\nRead them with check_background_jobs, "
+	"report what each found and what to do next, then stop. Start new work only if the user's request still needs "
+	"it.\n</background_wake>")
+
+
+@dataclass(frozen=True)
+class JobEnd:
+	"""What a background job's end reports: its facts, and the count of findings it produced by type."""
+	job_id: str
+	tool: str
+	name: str
+	status: str
+	elapsed: int
+	counts: dict
+	error: str = ""          # the last error's message when the job failed, else ""
 
 
 @dataclass
@@ -27,7 +43,8 @@ class Job:
 	read: int = 0             # items the model read
 	recorded: str = ""        # status of the last record stored
 	seen: bool = False        # the model read it after it ended: it leaves the status block
-	announced: bool = False   # a run with nobody to answer gave the model a turn for its end
+	announced: bool = False   # the model got a turn for its end (a wake, or the user's next message)
+	woken: bool = False       # that turn was a wake: it told the model the job ended
 	thread: threading.Thread = None
 
 	@property
@@ -47,12 +64,23 @@ class Job:
 		          extra_data={"job_id": self.id, "status": self.status, "tool": self.call.name,
 		                      "description": self.call.description})
 
+	def end(self):
+		"""What a wake says about the job's end: its facts, and how many findings of each type it produced."""
+		types = [item.get("_type") if isinstance(item, dict) else getattr(item, "_type", "") for item in self.items]
+		errors = [item for item in self.items if isinstance(item, Error)]
+		return JobEnd(
+			job_id=self.id, tool=self.call.name, name=lookup(self.call.name).label(self.call), status=self.status,
+			elapsed=int(self.ended - self.started),
+			counts=dict(Counter(t for t in types if t in _FINDING_TYPE_NAMES)),
+			error=errors[-1].message[-300:] if self.status == FAILED and errors else "")
+
 
 class Jobs:
 	"""The background jobs of one run."""
 
 	def __init__(self):
 		self.limit = CONFIG.addons.ai.background_max_jobs
+		self.debounce = CONFIG.addons.ai.background_wake_debounce
 		self.jobs = {}
 		self.lost = ""        # note about the jobs of an earlier run that never ended, until the model answers it
 		self.lock = threading.Lock()   # the calls of a batch submit and read from their own threads
@@ -74,6 +102,7 @@ class Jobs:
 				raise ToolError(
 					f"Too many background jobs running ({len(self.running())}/{self.limit}). Cancel one you no longer "
 					"need with cancel_background_job, or start this call once a job has ended.")
+			lookup(call.name).reserve(call, ctx)   # here, not in the job: the job runs out of the batch
 			job_id = f"bg-{len(self.jobs) + 1}"
 			job = Job(job_id, call, recorded=RUNNING)
 			# Quiet, and out of any batch: the job outlives the turn that started it. Set before the job is
@@ -131,7 +160,7 @@ class Jobs:
 		return [item for item in new if _reads(item, ctx)]
 
 	def drain(self, ctx):
-		"""Pass on what the jobs produced since the last drain, then a record of each job whose status changed."""
+		"""Pass on what the jobs produced since the last drain, and a record of each job whose status changed."""
 		from secator.ai.tools.pipeline import _keep, as_dicts
 		seen = len(ctx.results)
 		for job in list(self.jobs.values()):
@@ -145,12 +174,28 @@ class Jobs:
 				yield job.record(result_context(job.call, ctx))
 		as_dicts(ctx.results, seen)
 
-	def wait(self, pause):
-		"""Wait until a job ends, unless one already ended that the model was not told about."""
-		while self.running() and not self._unannounced():
+	def ready(self):
+		"""Whether the jobs that ended unannounced are due for a wake: ``debounce`` seconds after the first of them
+		ended, so that jobs ending close together make one turn, or at once when no job still runs."""
+		ended = self._unannounced()
+		return bool(ended) and (
+			not self.running() or time.monotonic() - min(job.ended for job in ended) >= self.debounce)
+
+	def wait(self, pause, wake=lambda: False):
+		"""Wait until ended jobs are due for a wake, unless ``wake()`` says so first (a message to read).
+
+		Returns whether ended jobs are due for a wake.
+		"""
+		while self.running() and not self.ready() and not wake():
 			pause(1)
-		for job in self._unannounced():
-			job.announced = True
+		return self.ready()
+
+	def announce(self, woken=False):
+		"""The facts of the jobs that ended unannounced; the model is told about them now, by a wake when ``woken``."""
+		ended = self._unannounced()
+		for job in ended:
+			job.announced, job.woken = True, woken
+		return [job.end() for job in ended]
 
 	def close(self, ctx):
 		"""The run ends: its running jobs are cancelled, and what they produced is stored."""
@@ -179,7 +224,7 @@ class Jobs:
 	def status(self):
 		"""The block the model gets at the start of each turn about the jobs it has not read to their end."""
 		jobs = [job for job in self.jobs.values() if not job.seen]
-		ended = [job.id for job in jobs if not job.running]
+		ended = [job.id for job in jobs if not job.running and not job.woken]  # a wake already told it
 		if not jobs:
 			return self.lost
 		block = "<background_jobs>\n" + "\n".join(job.line() for job in jobs) + "\n"
@@ -190,6 +235,18 @@ class Jobs:
 		block += ("Do not comment on jobs still running. Read results with check_background_jobs; stop a job you no "
 		          "longer need with cancel_background_job.\n</background_jobs>")
 		return "\n\n".join(filter(None, (self.lost, block)))
+
+
+def wake(ends):
+	"""The display lines and the model text of a wake for the ``ends`` of jobs (``JobEnd``)."""
+	shown, told = [], []
+	for end in ends:
+		elapsed = format_elapsed(end.elapsed)
+		findings = ", ".join(f"{n} {t}" for t, n in end.counts.items()) or "no findings"
+		shown.append(f"{end.job_id} {end.name} {end.status} ({sum(end.counts.values())} findings, {elapsed})")
+		told.append(f"- {end.job_id} {end.tool} ({end.name}): {end.status} after {elapsed}, {findings}"
+		            + (f", last error: {end.error}" if end.error else ""))
+	return "\n".join(shown), WAKE.format(lines="\n".join(told))
 
 
 def _registry(ctx):

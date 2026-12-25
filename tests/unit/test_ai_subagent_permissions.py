@@ -225,7 +225,7 @@ class TestSpawnPreflight(unittest.TestCase):
 			args['commands'] = commands
 		call = Call("run_subagent", args, id=id)
 		denial = _check(call, ctx)
-		return denial, (call.state or {}).get("granted", []), backend, engine
+		return denial, (call.state.granted if call.state else []), backend, engine
 
 	def test_one_prompt_then_child_scoped_grants(self):
 		denial, granted, backend, engine = self._check(['curl', 'python3', 'perl'], targets=['10.0.0.5', '10.9.9.9'])

@@ -23,7 +23,8 @@ _ASSIGNMENT_RE = re.compile(r'[A-Za-z_]\w*=', re.A)
 _NUMBERS_RE = re.compile(r'[\d,\-]*')
 _URL_ORIGIN_RE = re.compile(r'https?://[^/?#\s]+/')
 _PIECE_RE = re.compile(r'\[[^\]]*\]|[^:,]+')
-_FORM_FILE_RE = re.compile(r'[^=@<]*(?:=[@<]|@)([^;,]+)')
+_FORM_FILE_RE = re.compile(r'[^=@<]*(?:=[@<]|@)([^;,]+)')   # curl -F: name=@file / name=<file / @file
+_URLENCODE_FILE_RE = re.compile(r'[^=@]*@(.+)', re.DOTALL)   # curl --data-urlencode: @file / name@file only
 _DIG_WORD_RE = re.compile(
 	r'\+.*|a|aaaa|any|axfr|caa|cname|dnskey|ds|hinfo|ixfr|mx|naptr|ns|nsec|ptr|rrsig|soa|srv|sshfp|tlsa|txt|uri|in|ch|'
 	r'type\d+', re.I | re.S)
@@ -480,6 +481,9 @@ _PLACERS = {
 	'inputs': _inputs,
 	'atfile': lambda value: [('read', tail(value, value[1:]))] if value.startswith('@') and value != '@-' else [],
 	'form': lambda value: [('read', word(m.group(1))) for m in [_FORM_FILE_RE.match(value)] if m],
+	# --data-urlencode reads a file only as `@file` or `name@file`; a `<`/`=@` in the value is literal content.
+	'urlencode': lambda value: [
+		('read', word(m.group(1))) for m in [_URLENCODE_FILE_RE.match(value)] if m and m.group(1) != '-'],
 	'cookie': lambda value: [] if '=' in value else [('read', value)],
 	'sshopt': _keyed(_SSH_OPTIONS, 'data'), 'wgetrc': _keyed(_WGETRC, 'ask'), 'gitconf': _gitconf,
 	'sed': _program(_sed, 'a sed script built at run time'), 'awk': _program(_awk, 'an awk program built at run time'),
