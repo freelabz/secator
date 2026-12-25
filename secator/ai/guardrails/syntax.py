@@ -226,7 +226,9 @@ def _assigned(node):
 def _builtin(words):
 	"""The words of a command without the `builtin` / `command` it is run through."""
 	while words[0] in _BUILTIN_RUNNERS:
-		words = list(itertools.dropwhile(lambda arg: arg in ('-p', '--'), words[1:])) or ['']
+		options = ('-p',) if words[0] == 'command' else ()
+		rest = list(itertools.dropwhile(lambda arg: arg in options, words[1:]))
+		words = rest[rest[:1] == ['--']:] or ['']
 	return words
 
 

@@ -183,6 +183,7 @@ def _unfold(cmd, parsed, contained, depth, fed=False):
 		parsed.env += [name for token in words for name in _IDENTIFIER_RE.findall(token) if _SENSITIVE_RE.search(name)]
 	if fed and not wrapper:
 		facts += _fed(spec, cmd.stdin)
+	cwds, chdirs = cmd.cwds, ()   # where the command a wrapper runs starts
 	for kind, value in facts:
 		if kind == 'target':
 			parsed.targets.append(value)
@@ -200,14 +201,15 @@ def _unfold(cmd, parsed, contained, depth, fed=False):
 		elif kind == 'assign':
 			_assignment(value.partition('=')[0], tail(value, value.partition('=')[2]), parsed)
 		elif kind == 'cwd':
-			cmd = replace(cmd, cwds=syntax.enter(value, cmd.cwds))
+			chdirs += syntax.enter(value, cmd.cwds)  # given twice, one is kept: all are possible
+			cwds = tuple(dict.fromkeys(chdirs))
 		elif kind in ('command', 'fed', 'contained'):
-			inner = replace(cmd, words=value, assigns=())
+			inner = replace(cmd, words=value, assigns=(), cwds=cwds)
 			_unfold(inner, parsed, contained or kind == 'contained', depth + 1, fed or kind == 'fed')
 		elif kind == 'script' and value.dynamic:
 			parsed.unknown.append('a command line built at run time')
 		elif kind == 'script':
-			script = syntax.read(value, cmd.cwds, nested=True)
+			script = syntax.read(value, cwds, nested=True)
 			if not script.exact:
 				parsed.unknown.append('a command line that could not be parsed')
 			_absorb(script, parsed, contained, depth + 1)

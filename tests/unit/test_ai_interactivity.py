@@ -1155,7 +1155,10 @@ def test_export_is_private_and_replaces_a_link(tmp_path):
 	assert kept.read_text() == "kept" and not path.is_symlink() and "hello" in path.read_text()
 	assert path.stat().st_mode & 0o777 == 0o600
 	path.chmod(0o644)
-	assert export(run).stat().st_mode & 0o777 == 0o600
+	with patch.object(type(path), "write_text", side_effect=OSError("disk full")), pytest.raises(OSError):
+		export(run)
+	assert "hello" in path.read_text()   # a failed export leaves the last one
+	assert export(run).stat().st_mode & 0o777 == 0o600 and [p.name for p in reports.iterdir()] == ["session.md"]
 
 
 def test_tui_approvals_labelled_alike_grant_the_one_picked(tui, tmp_path):

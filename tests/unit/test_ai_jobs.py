@@ -114,7 +114,7 @@ def check(ctx, call_id='chk', **args):
 
 def tags(text):
 	"""The wrapper tags a model would read in a text."""
-	return [re.sub(r'\s', '', tag).lower() for tag in re.findall(r'<\s*/?\s*(?:lost_)?background_\w+\s*>', text)]
+	return [re.sub(r'\s', '', tag).lower() for tag in re.findall(r'<\s*/?\s*(?:lost_)?background_\w+\s*>', text, re.I)]
 
 
 def job_saying(text):

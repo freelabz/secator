@@ -579,7 +579,8 @@ class TestPathPositions(VerdictCase):
 			for command in ('cd /tmp x; cat .ssh/id_rsa', 'cd -e /tmp x; cat .ssh/id_rsa', 'cd -x /tmp; cat .ssh/id_rsa',
 			                'cd /tmp < /tmp/missing; cat .ssh/id_rsa', 'cd /tmp > /tmp/out; cat .ssh/id_rsa',
 			                'chmod 000 /tmp; cd /tmp; cat .ssh/id_rsa', '/bin/chmod 000 /tmp; cd /tmp; cat .ssh/id_rsa',
-			                'chmod 000 /tmp; eval "cd /tmp; cat .ssh/id_rsa"',
+			                'chmod 000 /tmp; eval "cd /tmp; cat .ssh/id_rsa"', 'builtin -p cd /tmp; cat .ssh/id_rsa',
+			                'command -- -p cd /tmp; cat .ssh/id_rsa', 'env -C /tmp -C .ssh cat id_rsa',
 			                'if false; then cd /tmp; fi; cat .ssh/id_rsa', 'for x in; do cd /tmp; done; cat .ssh/id_rsa',
 			                'case a in b) cd /tmp;; esac; cat .ssh/id_rsa', '{ cd /tmp; } < /tmp/missing; cat .ssh/id_rsa'):
 				self.assertEqual(self.check(command).kind, 'rule_deny', command)
