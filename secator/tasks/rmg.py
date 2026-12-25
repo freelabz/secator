@@ -58,30 +58,23 @@ class rmg(Command):
 	)
 
 	@staticmethod
+	def on_cmd_opts(self, opts):
+		return self.split_port_input(opts, 'rmi_port')
+
+	@staticmethod
 	def on_cmd(self):
-		if len(self.inputs) > 1 or len(self.inputs) == 0:
+		if len(self.inputs) != 1:
 			return
-
-		split = self.inputs[0].split(':')
-		if len(split) == 2:
-			replaced = self.inputs[0].replace(':', ' ')
-		elif len(split) == 1:
-			host = split[0]
-			port = self.get_opt_value('rmi_port')
-			replaced = f'{host} {port}'
-
 		mode = shlex.quote(self.get_opt_value('mode'))
 		self.cmd = self.cmd.replace('rmg ', f'rmg {mode} ')
-		self.cmd = self.cmd.replace(self.inputs[0], replaced)
+		self.cmd = self.cmd.replace(self.inputs[0], f"{self.inputs[0]} {self.get_opt_value('rmi_port')}")
 
 	@staticmethod
 	def on_cmd_done(self):
 		cleaned_output = _strip_ansi(self.output)
 		mode = self.get_opt_value('mode')
 
-		target = self.inputs[0]
-		if ':' not in self.inputs[0]:
-			target = self.inputs[0] + ':' + str(self.get_opt_value('rmi_port'))
+		target = f"{self.inputs[0]}:{self.get_opt_value('rmi_port')}"
 
 		if mode == 'scan':
 			json_output = parse_rmg_scan_output(cleaned_output)
