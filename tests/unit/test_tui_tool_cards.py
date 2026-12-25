@@ -71,8 +71,26 @@ def test_web_search_call_renders_a_tool_card():
 def test_fetch_url_call_renders_a_tool_card():
 	items = _tool_items("fetch_url", url="https://example.com/")
 	cards = asyncio.run(_render(items))
-	assert cards == [("fetch_url", "https://example.com/ · 200 Example Domain", True, {},
-	                  "Example Domain\nThis domain is for use in examples.")]
+	assert cards == [("fetch_url", "https://example.com/", True, {},
+	                  "200 Example Domain\n\nExample Domain\nThis domain is for use in examples.")]
+
+
+async def _verb_row_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		card = ToolCallPanel("fetch_url", {"url": "https://example.com/a", "max_chars": 500}, "page text")
+		card.done = False
+		assert card._desc() == "Fetching web page · https://example.com/a"
+		await app._convo().mount(card)
+		await pilot.pause(0.05)
+		head = card._header()
+		assert head.plain.startswith("✓ Fetched web page · https://example.com/a") and "(tool" not in head.plain
+		assert card._args == {"max_chars": 500}
+		assert any(getattr(span.style, "link", None) == "https://example.com/a" for span in head.spans)
+
+
+def test_fetch_url_card_reads_as_a_verb_row():
+	asyncio.run(_verb_row_body())
 
 
 def test_plan_renders_a_tool_card():
@@ -80,7 +98,7 @@ def test_plan_renders_a_tool_card():
 	steps = [{"text": "Map hosts", "status": "done"}, {"text": "Probe web", "status": "in_progress"}]
 	items = _tool_items("update_plan", items=steps)
 	cards = asyncio.run(_render(items))
-	assert cards == [("plan", "Probe web · 1/2 done", True, {}, "done · Map hosts\nin_progress · Probe web")]
+	assert cards == [("plan", "Probe web · 1/2 done", True, {}, "✓ Map hosts\n◐ Probe web")]
 
 
 def test_list_runners_and_note_render_tool_cards():

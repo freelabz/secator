@@ -9,23 +9,28 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timezone
+from functools import partial
 
 from rich.markup import escape
 from rich.text import Text
 from textual.containers import VerticalScroll
 from textual.widgets import Static
 
+from secator.ai import commands
+from secator.ai.interactivity import Answer
 from secator.ai.runner_history import parse_dt
+from secator.ai.tools.verdicts import FINDING_ACTIONS
 from secator.output_types.ai import AI_TYPES
 from secator.tui.app import TUIApp
 from secator.tui.model_view import (
 	MODEL_VIEW_OFF, MODEL_VIEW_ON, message_signature, model_view_entries, model_view_summary)
-from secator.tui.render import finding_text, markdown_text, user_markdown
+from secator.tui.palette import COLORS
+from secator.tui.render import markdown_text, user_markdown
 from secator.tui.widgets import (
-	ActionPanel, ConversationScroll, HandbackPanel, ModelMessagePanel, RunnerPanel, SelectableStatic, SlashCommand,
-	SubagentRow, ToolCallPanel, query_results)
+	ConversationScroll, HandbackPanel, ModelMessagePanel, RunGroup, RunnerPanel,
+	SelectableStatic, SubagentRow, TOOL_VERBS, ToolCallPanel, action_row, query_results)
 
 
 def _finding_sig(d: dict) -> tuple:
@@ -35,18 +40,6 @@ def _finding_sig(d: dict) -> tuple:
 		d.get("ip"), d.get("host"), d.get("port"), d.get("severity"),
 	)
 
-
-# AI finding-action verbs — rendered as an expandable "<Verb> <finding name>" row (no icon).
-_ACTION_VERBS = {
-	"add_finding": "Added",
-	"update_finding": "Updated",
-	"add_vuln_poc": "Added PoC",
-	"mark_vuln_exploited": "Exploited",
-	"mark_vuln_exploit_in_progress": "Exploiting",
-	"mark_vuln_exploit_failed": "Failed to exploit",
-	"mark_vuln_false_positive": "Marked false positive",
-	"mark_vuln_fixed": "Marked fixed",
-}
 
 # A built-in tool's own item -> what its card shows expanded: the extra_data value of that key (the content when
 # empty), for a list these keys of each entry. Its title is the summary of its console card (see AI_TYPES).
@@ -63,7 +56,9 @@ _NOTICES = {
 	"error": ("[red]✖ {}[/]", "err"),
 	"mode_changed": ("[dim]↻ Switched to [b]{}[/] mode[/]", "note"),
 	"model_changed": ("[dim]↻ Model → [b]{}[/] for this turn[/]", "note"),
+	"message_blocked": ("[orange3]⛔ {}[/]", "note"),
 	"note": ("[dim]{}[/]", "note"),
+	"wake": ("[dim]⏰ Woken: {}[/]", "note"),
 	"chat_compacted": ("[dim]{}[/]", "note"),
 }
 
@@ -95,31 +90,30 @@ class _RunItem:
 class AITUI(TUIApp):
 	SLASH_COMMANDS = {
 		**TUIApp.SLASH_COMMANDS,
-		"/model-view": SlashCommand(
-			"", "toggle the model view: the conversation as the model receives it",
+		"/model-view": commands.Command(
+			"toggle the model view: the conversation as the model receives it",
 			"Shows the model-facing history as sent: the system prompt (folded), user turns and "
 			"the loop's injected instructions, assistant replies with their raw tool calls, and "
 			"every tool result. With sensitive-data encryption on, hosts, IPs and emails appear "
 			"as the [TYPE:hash] placeholders the model received. Display only: nothing sent or "
 			"saved changes. Run it again to return to the conversation."),
-		"/fallback": SlashCommand(
-			"", "re-run the last turn on the fallback model",
-			"Sends the last turn again, with the whole conversation, to the fallback model "
-			"(--fallback-model / addons.ai.fallback_model), without the reply the model declined it with. "
-			"The fallback stays on for the rest of this turn; your next message goes back to your model. "
-			"Most refusals, content blocks and outages already fail over on their own — this is the manual "
-			"escape hatch for the ones that do not."),
-		"/retry-fallback": SlashCommand(
-			"", "re-run the last turn on the fallback model (alias of /fallback)",
-			"Deprecated alias of /fallback.", hidden=True),
+		**commands.COMMANDS,
+		**{alias: replace(commands.COMMANDS[name], summary=f"alias of {name}",
+		                  details=f"Deprecated alias of {name}.", hidden=True)
+		   for alias, name in commands.ALIASES.items()},
 	}
 	CSS = TUIApp.CSS + """
 	#model-view, #usage-view { display: none; }
-	.model-banner { color: #c2a0ff; margin: 0 0 1 0; }
+	.model-banner { color: $tui-model; margin: 0 0 1 0; }
 	.model-msg { height: auto; margin: 0 0 1 0; }
 	.model-msg-head { height: 1; }
 	.model-msg-head:hover { text-style: bold; }
-	.model-msg-body { height: auto; margin: 0 0 0 2; padding: 0 0 0 1; border-left: solid #2b3245; }
+	.model-msg-body { height: auto; margin: 0 0 0 2; padding: 0 0 0 1; border-left: solid $tui-line; }
+	/* a folded run of runner cards: one row, its cards indented under it when unfolded */
+	.run-group { height: 1; width: auto; margin: 1 0; }
+	.run-group:hover { text-style: bold; }
+	.run-group:focus { background: $tui-hover-bg; }
+	.runner-panel.run-member { margin: 1 0 1 2; }
 	"""
 
 	def __init__(self, runner_builder=None, session="ai", mode="chat", initial_prompt="",
@@ -161,11 +155,15 @@ class AITUI(TUIApp):
 		self._model_view_on = False
 		self._mv_sigs: list = []       # signature of each history message rendered, for incremental refresh
 		self._usage_source = None      # callable returning the context use by kind of content (see Tui._usage)
+		self._exporter = None          # callable writing the conversation to a file (see commands.export)
 		self._last_call: dict = {}     # usage of the main conversation's latest model call (its response item)
 		self._subagent_usage: dict = {}   # subagent session id -> _SUBAGENT_USAGE totals of its model calls
 		self._decrypt = None           # the run's decrypt: shows placeholders of model-facing text as real values
 		self._decrypts: dict = {}      # session id -> the decrypt of a subagent: its own placeholders
 		self._query_cards: dict = {}   # tool call id -> its query card, filled with the results of its tool_result
+		# View -> the runner cards mounted in a row there with no narration between them (the open
+		# run). Any other item closes it: a run of two or more folds into one "Ran N commands" row.
+		self._runs: dict = {}
 
 	def tui_set_saver(self, save) -> None:
 		"""Register the callable that saves the session (any thread)."""
@@ -208,7 +206,7 @@ class AITUI(TUIApp):
 	def _model_banner(self, messages, encrypted) -> Text:
 		sub = model_view_summary(messages, encrypted) if self._model_source else "no conversation with the model yet"
 		return Text.assemble(
-			(f"◉ {MODEL_VIEW_ON}", "bold #c2a0ff"), "\n", (f"{sub} · /model-view to turn off", "#6b7187"))
+			(f"◉ {MODEL_VIEW_ON}", f"bold {COLORS.model}"), "\n", (f"{sub} · /model-view to turn off", COLORS.dim))
 
 	async def _refresh_model_view(self) -> None:
 		"""Show the messages added to the history since the last refresh."""
@@ -236,7 +234,9 @@ class AITUI(TUIApp):
 			self.query_one("#model-banner", Static).update(banner)
 		self._mv_sigs = sigs
 		entries = model_view_entries(messages if rewritten else messages[n:])
-		await view.mount_all([ModelMessagePanel(e["role"], e["label"], e["body"], e["collapsed"]) for e in entries])
+		await view.mount_all([
+			ModelMessagePanel(e["role"], e["label"], e["body"], e["collapsed"], e.get("json", False))
+			for e in entries])
 		if full or at_end:
 			view.scroll_end(animate=False)
 
@@ -244,21 +244,47 @@ class AITUI(TUIApp):
 		"""`/model-view`: toggle the model view (display only: nothing sent or stored changes)."""
 		await self._set_model_view(not self._model_view_on)
 
-	async def _slash_fallback(self, text: str) -> None:
-		"""`/fallback`: answer the end-of-turn prompt so the run re-runs the last turn on the fallback model."""
-		pend, (messages, _, _) = self._pending_ask, self._model_snapshot() or ([], [], False)
-		if pend is None or pend[3] != "stopped" or not any(m.get("role") == "assistant" for m in messages):
-			await self._append_note(Text(
-				"Nothing to retry: /fallback re-runs the last turn on the fallback model once this turn ends.",
-				style="#6b7187"))
-			return
-		if self._active_choice is not None:
-			self._restore_input()
-		self._resolve_pending(text)
+	def slash_handler(self, cmd: str):
+		parsed = commands.parse(cmd)
+		if parsed is not None and commands.COMMANDS[parsed[0]].action is not None:
+			return partial(self._slash_action, parsed[0])
+		return super().slash_handler(cmd)
 
-	async def _slash_retry_fallback(self, text: str) -> None:
-		"""Deprecated alias of `/fallback`."""
-		await self._slash_fallback(text)
+	async def _slash_action(self, name: str, text: str) -> None:
+		"""A command the run carries out (see ``commands``): the answer to its end-of-turn prompt. ``/compact``
+		asked while the agent works runs at its next step."""
+		command, arg = commands.COMMANDS[name], (text.split(None, 1)[1:] or [""])[0].strip()
+		pend, misuse = self._pending_ask, commands.misuse(name, arg)
+		if misuse:
+			await self._append_note(Text(misuse, style=COLORS.dim))
+		elif pend is not None and pend.commands:
+			if self._active_choice is not None:
+				self._restore_input()
+			self._resolve_pending(Answer("", action=command.action))
+		elif command.action is commands.Action.COMPACT:
+			with self._control_lock:
+				self._control["compact"] = True
+			await self._append_note(Text("Compacting the conversation at the next step.", style=COLORS.dim))
+		else:
+			await self._append_note(Text(f"{name} answers the end-of-turn prompt: wait for this turn to end.",
+			                             style=COLORS.dim))
+
+	async def _slash_export(self, text: str) -> None:
+		"""`/export [md|html]`: save the conversation, secrets masked, to the session's reports folder."""
+		fmt = (text.split(None, 1)[1:] or ["md"])[0].strip().lower()
+		if self._exporter is None:
+			await self._append_note(Text("Nothing to export yet.", style=COLORS.dim))
+			return
+		try:
+			path = await asyncio.to_thread(self._exporter, fmt)
+		except (OSError, ValueError) as e:
+			await self._append_note(Text(f"Export failed: {e}", style=COLORS.error))
+			return
+		await self._append_note(Text(f"Conversation saved to {path}", style=COLORS.dim))
+
+	def tui_set_exporter(self, exporter) -> None:
+		"""Register the callable that writes the conversation to a file (any thread)."""
+		self._exporter = exporter
 
 	async def _set_model_view(self, on: bool) -> None:
 		view = self._model_view()
@@ -277,17 +303,17 @@ class AITUI(TUIApp):
 				self._convo().display = True
 		self._render_meta()
 		if not on:
-			await self._append_note(Text(f"◉ {MODEL_VIEW_OFF}", style="#6b7187"))
+			await self._append_note(Text(f"◉ {MODEL_VIEW_OFF}", style=COLORS.dim))
 
-	def _show_prompt(self, question, pending, multiple=False, command="", solo=False) -> None:
+	def _show_prompt(self, question, pending, multiple=False, command="", solo=False, ask_type="") -> None:
 		# A choice list or an approval needs the conversation's context (the reply explaining
 		# it renders there): leave the model view so the question isn't answered blind.
-		if self._model_view_on and (pending[3] == "permission" or pending[2]):
+		if self._model_view_on and (pending.kind == "permission" or pending.choices):
 			self.call_later(self._set_model_view, False)
-		super()._show_prompt(question, pending, multiple, command, solo)
+		super()._show_prompt(question, pending, multiple, command, solo, ask_type)
 
 	def _meta_extra(self) -> str:
-		return "[b #c2a0ff]◉ model view[/] [#5b6070](/model-view)[/]" if self._model_view_on else ""
+		return f"[b {COLORS.model}]◉ model view[/] [{COLORS.faint}](/model-view)[/]" if self._model_view_on else ""
 
 	# ---- context usage view (ctrl+l / a click on the context %) ----
 	def tui_set_usage_source(self, source) -> None:
@@ -390,6 +416,9 @@ class AITUI(TUIApp):
 			self._close_running()
 			self._show_main()   # the card is in the conversation: leave the usage view or a subagent view
 			try:
+				for group in self.query(RunGroup):   # a folded run hides the card
+					if item.panel in group.cards:
+						group.set_collapsed(False)
 				item.panel.set_collapsed(False)
 				self._convo().scroll_to_widget(item.panel)
 			except Exception:  # noqa: BLE001 - the card may be gone
@@ -403,22 +432,63 @@ class AITUI(TUIApp):
 		text = super()._running_row_text(item)
 		usage = self._subagent_usage.get(item.sid) if item.sid else None
 		if usage:
-			text.append(f" · {usage['tokens']:,} tokens · ${usage['cost']:.4f}", style="#6b7187")
+			text.append(f" · {usage['tokens']:,} tokens · ${usage['cost']:.4f}", style=COLORS.dim)
 		if item.detail:
 			detail = item.detail.splitlines()[0]
-			text.append(f"\n  {detail[:117] + '…' if len(detail) > 118 else detail}", style="#6b7187")
+			text.append(f"\n  {detail[:117] + '…' if len(detail) > 118 else detail}", style=COLORS.dim)
 		return text
 
 	def action_expand_all(self) -> None:
 		# ctrl+o in the model view folds/unfolds its messages instead of the (hidden) runner cards
 		if not self._model_view().display:
-			return super().action_expand_all()
+			super().action_expand_all()
+			panels = self.query(RunnerPanel)
+			for group in self.query(RunGroup):   # a folded run hides its cards: unfold it with them
+				group.set_collapsed(panels.first().collapsed)
+			return
 		panels = self._model_view().query(ModelMessagePanel)
-		expand = any(p._collapsed for p in panels)
+		expand = any(p.collapsed for p in panels)
 		for p in panels:
 			p.set_collapsed(not expand)
 
 	# ---- item rendering ----
+	async def _append(self, widget) -> None:
+		# Any item but a runner card ends the run of cards before it (see _append_card).
+		self._close_run(self._write or self._convo())
+		await super()._append(widget)
+
+	async def _append_card(self, panel) -> None:
+		"""Mount a runner card, adding it to the open run of the view when it directly follows its last card."""
+		target = self._write or self._convo()
+		run = self._runs.get(target)
+		if run and target.children and target.children[-1] is not run[-1]:
+			self._close_run(target)   # something was mounted since without closing the run (e.g. a block)
+			run = None
+		if run:
+			run.append(panel)
+		else:
+			self._runs[target] = [panel]
+		await target.mount(panel)
+
+	def _close_run(self, target) -> None:
+		"""Close the open run of ``target``: fold two or more cards under one row. The cards stream live and
+		expanded while the run is open; a single card stays an ordinary card."""
+		run = self._runs.pop(target, None)
+		if run and len(run) > 1 and run[0].parent is target:
+			target.mount(RunGroup(run), before=run[0])
+
+	async def _render_block(self, description, reason="", command="", subagent=None) -> None:
+		self._close_run(await self._ensure_subview(subagent) if subagent else self._convo())
+		await super()._render_block(description, reason, command, subagent)
+
+	def _echo_user(self, text, markdown=True) -> None:
+		self._close_run(self._convo())
+		super()._echo_user(text, markdown)
+
+	def _card_for_note(self, d: dict):
+		"""The query card of the tool call a note is about, while it still waits for its results."""
+		return self._query_cards.get((d.get("_context") or {}).get("tool_call_id"))
+
 	def _should_skip_finding(self, d: dict) -> bool:
 		"""True for a finding already shown as an add_finding row."""
 		sig = _finding_sig(d)
@@ -463,6 +533,9 @@ class AITUI(TUIApp):
 		content = d.get("content", "") or ""
 		ed = d.get("extra_data") or {}
 		ctx = d.get("_context") or {}
+		if at == "steer" and ed.get("from") == "parent":   # a subagent's view: what its parent told it
+			await self._append(Static(Text.from_markup(f"[dim]✉ Message from parent: {escape(content)}[/]"), classes="note"))
+			return
 		if at == "steer" or (at == "prompt" and not ctx.get("subagent")):   # the user's own: echoed on submit
 			return
 		# Display hooks at several runner levels can feed the same item more than once (a
@@ -480,11 +553,18 @@ class AITUI(TUIApp):
 			self._finish_current()
 			sid = ed.get("subagent_session_id")
 			if not sid:
+				# a response item carries this turn's iteration budget (used / limit): feed the meta
+				# bar's "iterations: n/max" segment, for the right view's own counters
+				self._feed_iterations(ed, subagent=ctx.get("subagent"))
 				if ctx.get("subagent"):   # a subagent's own call: its usage so far, on its jobs panel row
 					self._add_subagent_usage(ed)
 				else:   # the usage view reports the main conversation's latest call
 					self._last_call = {k: ed.get(k) or 0 for k in ("prompt_tokens", "cached_tokens", "cache_write_tokens")}
-				await self._append(SelectableStatic(markdown_text(content), classes="ai"))
+					self._drop_partial()   # the reply as it was written gives way to the full one
+				# The model narrates meaningful steps only: a call with no text adds no blank line and
+				# keeps the run of cards before it open, so routine steps fold into one row.
+				if content.strip():
+					await self._append(SelectableStatic(markdown_text(content), classes="ai"))
 				return
 			# A subagent's handback carries its own session id: mark that row "Ran" (parallel
 			# subagents hand back independently) and show the verdict at the end of that
@@ -492,11 +572,17 @@ class AITUI(TUIApp):
 			row = self._active_subagents.pop(sid, None)
 			if row is not None:
 				row.mark_done()
+				# a dim handback line in the main conversation: the subagent name brighter than the
+				# grey around it, so it stands out of a busy conversation; elapsed as the cards show it
+				await self._append(Static(Text.from_markup(
+					f"[{COLORS.dim}]Background subagent completed · [/][{COLORS.muted}]{escape(row.label)}[/]"
+					f"[{COLORS.dim}] · took {escape(row.elapsed_text())}[/]"), classes="note"))
 			self._running_remove(key=ctx.get("tool_call_id"), sid=sid)   # it ended: out of the jobs panel
 			usage = ed.get("usage") or {}
 			if usage:   # its final totals, for the session totals of the usage view
 				self._subagent_usage[sid] = {key: usage.get(key) or 0 for key in _SUBAGENT_USAGE}
 			sv = await self._ensure_subview(sid)
+			self._close_run(sv)
 			await sv.mount(HandbackPanel(content, usage))
 			sv.scroll_end(animate=False)
 		elif at == "background_job":
@@ -526,15 +612,12 @@ class AITUI(TUIApp):
 			panel = self._leaf_panels.get(ed.get("runner_id"), self._current)
 			if panel is not None:
 				panel.add_output(content)
-		elif at in _ACTION_VERBS:
-			# A neutral "<Verb> <name>" row that expands to the finding it refers to.
-			fd = ed.get("finding") or {}
-			name = fd.get("name") or fd.get("id") or fd.get("matched_at") or content
+		elif at in FINDING_ACTIONS:
 			if at == "add_finding":
 				# The finding itself is yielded right after: skip its standalone card. It has no
 				# _uuid before it is persisted, so it is matched on a field signature.
-				self._pending_finding_sigs.add(_finding_sig(fd))
-			await self._append(ActionPanel(_ACTION_VERBS[at], name, finding_text(None, fd) if fd else None))
+				self._pending_finding_sigs.add(_finding_sig(ed.get("finding") or {}))
+			await self._append(action_row(d))
 		elif at in _NOTICES:
 			markup, css = _NOTICES[at]
 			await self._append(Static(Text.from_markup(markup.format(escape(content))), classes=css))
@@ -570,14 +653,15 @@ class AITUI(TUIApp):
 			# A subagent reports its token count each turn: feed the read-only meta bar shown
 			# while its view is open with the share of the usable context.
 			if self._in_subagent:
-				from secator.ai.history import OUTPUT_TOKEN_RESERVATION
-				usable = (ed.get("context_window") or 0) - OUTPUT_TOKEN_RESERVATION
+				from secator.ai.history import output_token_reservation
+				usable = (ed.get("context_window") or 0) - output_token_reservation()
 				pct = (ed.get("tokens") or 0) / usable * 100 if usable > 0 else None
 				self._set_meta(None, None, None, pct, True, self._in_subagent)
 		elif at == "stopped":
 			# End of turn: show the reason as Markdown, then go idle (the prompt that follows
 			# renders the next-step choices).
 			self._finish_current()
+			self._close_run(self._write or self._convo())   # the turn ended: fold its run even without a reason
 			if content:
 				await self._append(SelectableStatic(markdown_text(content), classes="ai"))
 			self._set_status("stopped", False)
@@ -596,6 +680,16 @@ class AITUI(TUIApp):
 		usage = self._subagent_usage.setdefault(self._in_subagent, dict.fromkeys(_SUBAGENT_USAGE, 0))
 		for key in _SUBAGENT_USAGE:
 			usage[key] += ed.get(key) or 0
+
+	def _feed_iterations(self, ed: dict, subagent=False) -> None:
+		"""Store the iteration budget (``iteration`` / ``max_iterations``) a response item carries, for
+		the meta bar's iterations segment: on the subagent's own meta while inside one, else the main."""
+		if ed.get("max_iterations") is None:   # not every response reports it (compaction, older sessions)
+			return
+		target = self._subagent_meta.setdefault(self._in_subagent, {}) if (subagent and self._in_subagent) else self._meta
+		target["iteration"] = ed.get("iteration")
+		target["max_iterations"] = ed.get("max_iterations")
+		self._render_meta()
 
 	async def _render_runner(self, at: str, content: str, ed: dict, ctx: dict = None) -> None:
 		"""Mount a runner card (task, workflow, scan, query, shell) or the row that opens a subagent's view."""
@@ -627,19 +721,20 @@ class AITUI(TUIApp):
 			panel.source = "command"   # the unique name of the command task that runs it
 		elif at == "query":
 			bits = []
-			if ed.get("offset"):
-				bits.append(f"skip={ed.get('offset')}")
-			if ed.get("limit") is not None:
-				bits.append(f"limit={ed.get('limit')}")
+			limit = ed.get("limit")
+			if limit is not None:
+				bits.append(f"limit={limit}")
+			if isinstance(limit, int) and limit > 0:
+				bits.append(f"page={(ed.get('offset') or 0) // limit + 1}")
 			if ed.get("group"):
-				bits.append("grouped")
+				bits.append("Grouped")
 			panel = RunnerPanel("query", desc or content, command=content, runner_id=rid,
 			                    meta="  ·  ".join(bits), result_count=ed.get("results", 0))
 		else:
 			name = content or ed.get("name") or ""   # the config that runs, shown in the header
 			panel = RunnerPanel(at, desc or name, runner_id=rid, config_name=name)
 			panel.source = content
-		await self._append(panel)
+		await self._append_card(panel)
 		if at == "query" and ctx.get("tool_call_id"):
 			self._query_cards[ctx["tool_call_id"]] = panel
 		# Workflows and scans are containers: their interleaved children route to them by id.
@@ -660,47 +755,54 @@ def usage_text(usage, last_call, subagents, width) -> Text:
 	"""The context usage view: one bar per kind of content, largest first, with its tokens and its share
 	of the usable context window (the window less the room kept for the reply, as the meta bar's %);
 	then the provider cache use of the latest model call and the session's totals, its subagents' included."""
-	from secator.ai.history import OUTPUT_TOKEN_RESERVATION
+	from secator.ai.history import output_token_reservation
 	out = Text()
-	out.append("Context usage\n", style="bold #c2a0ff")
+	out.append("Context usage\n", style=f"bold {COLORS.model}")
 	if not usage:
-		return out.append("no conversation with the model yet", style="#6b7187")
+		return out.append("no conversation with the model yet", style=COLORS.dim)
 	window = usage.get("window") or 0
-	usable = max(window - OUTPUT_TOKEN_RESERVATION, 1)
+	usable = max(window - output_token_reservation(), 1)
 	rows = dict(usage.get("categories") or {})
 	used = sum(rows.values())
 	model = str(usage.get("model") or "").rsplit("/", 1)[-1]
 	out.append(
 		f"{model} · {used:,} of {usable:,} usable tokens ({used / usable:.0%}) · window {window:,}, "
-		f"{OUTPUT_TOKEN_RESERVATION:,} kept for the reply\n\n", style="#6b7187")
+		f"{output_token_reservation():,} kept for the reply\n\n", style=COLORS.dim)
 	label_w = max((len(k) for k in rows), default=0)
 	bar_w = max(10, min(60, width - label_w - 20))
 	for name, tokens in sorted(rows.items(), key=lambda kv: -kv[1]):
 		share = tokens / usable
 		filled = min(bar_w, round(share * bar_w))
-		out.append(f"{name:<{label_w}}  ", style="#cdd6e4")
-		out.append("━" * filled, style="#7fd1e0")
-		out.append("━" * (bar_w - filled), style="#2b3245")
-		out.append(f"  {tokens:>9,}  {share:>6.1%}\n", style="#9aa3b8")
+		out.append(f"{name:<{label_w}}  ", style=COLORS.text)
+		out.append("━" * filled, style=COLORS.accent)
+		out.append("━" * (bar_w - filled), style=COLORS.line)
+		out.append(f"  {tokens:>9,}  {share:>6.1%}\n", style=COLORS.muted)
 	totals = usage.get("totals") or {}
 	prompt, cached = last_call.get("prompt_tokens") or 0, last_call.get("cached_tokens") or 0
 	out.append("\n")
 	if prompt:
 		out.append(
 			f"latest call: {cached / prompt:.0%} of the prompt read from cache · "
-			f"{last_call.get('cache_write_tokens') or 0:,} written\n", style="#9aa3b8")
+			f"{last_call.get('cache_write_tokens') or 0:,} written\n", style=COLORS.muted)
 	tokens, cached, written, cost = (
 		(totals.get(f"ai_{key}") or 0) + (subagents.get(key) or 0) for key in _SUBAGENT_USAGE)
 	out.append(
 		f"this session, subagents included: {tokens:,} tokens billed · {cached:,} read from cache · "
-		f"{written:,} written to cache · ${cost:.4f}\n", style="#6b7187")
-	out.append("esc / ctrl+l: back to the conversation", style="#5b6070")
+		f"{written:,} written to cache · ${cost:.4f}\n", style=COLORS.dim)
+	out.append("esc / ctrl+l: back to the conversation", style=COLORS.faint)
 	return out
 
 
+# A plan step's status -> the icon its card shows in front of the step.
+_PLAN_ICONS = {"done": "✓", "in_progress": "◐", "pending": "○", "skipped": "–"}
+
+
 def _entry_field(entry, field):
-	"""One field of a list entry on a tool card: a list joined, a start time as UTC, empty when unset."""
+	"""One field of a list entry on a tool card: a list joined, a start time as UTC, a plan step's status as its
+	icon, empty when unset."""
 	value = entry.get(field)
+	if field == "status" and value in _PLAN_ICONS:
+		return _PLAN_ICONS[value]
 	if field == "start_time":
 		dt = parse_dt(value)
 		return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if dt else ""
@@ -713,13 +815,17 @@ def _tool_card(at, content, ed):
 	"""The finished card of a built-in tool's own item, titled like its console card; expanded, what it returned."""
 	cfg, (key, fields) = AI_TYPES[at], _TOOL_CARDS[at]
 	title = str(ed.get(cfg.get("field")) or content)
-	if "result" in cfg:
-		title += f" · {cfg['result'].format_map(defaultdict(str, ed)).strip()}"
+	summary = cfg["result"].format_map(defaultdict(str, ed)).strip() if "result" in cfg else ""
 	detail = ed.get(key) if key else content
 	if isinstance(detail, list):
+		sep = " " if at == "plan" else " · "   # a plan step reads "<icon> <text>"
 		detail = "\n".join(
-			" · ".join(v for v in (_entry_field(entry, f) for f in fields) if v)
+			sep.join(v for v in (_entry_field(entry, f) for f in fields) if v)
 			for entry in detail if isinstance(entry, dict))
+	if at in TOOL_VERBS:   # "Fetched web page · <url>": what came back heads the body instead
+		detail = "\n\n".join(part for part in (summary, str(detail or "")) if part)
+	elif summary:
+		title += f" · {summary}"
 	# The item of a call that succeeded: its detail (a note body, a fetched page) is shown as is, never read
 	# as a tool result envelope whose `error` key would mark the card failed.
 	return ToolCallPanel(at, {"description": title}, str(detail or ""), plain=True)

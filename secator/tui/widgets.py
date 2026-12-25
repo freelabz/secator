@@ -8,28 +8,54 @@ from __future__ import annotations
 
 import json
 import re
-from typing import NamedTuple
+import time
 
 from rich.markup import escape
+from rich.segment import Segment
+from rich.style import Style
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, HorizontalGroup, Vertical, VerticalScroll
 from textual.message import Message
+from textual.screen import ModalScreen
+from textual.strip import Strip
 from textual.widget import Widget
 from textual.widgets import OptionList, SelectionList, Static, TextArea
 from textual.widgets._toggle_button import ToggleButton
 from textual.widgets.option_list import Option
 
 from secator.ai.interactivity import DISMISS_ANSWER
+from secator.ai.tools.verdicts import EXPLOIT_FAILED, EXPLOITED, EXPLOITING, FALSE_POSITIVE, FIXED, vuln_status
+from secator.tui.links import TRAILING, URL
+from secator.tui.palette import COLORS
 from secator.tui.render import command_text, finding_text, flatten_renderable, markdown_text, rehydrate
+from secator.utils import format_elapsed
 
-# Refine the multi-select checkbox: drop Textual's heavy "▐X▌" bars for a single dot that
-# reads empty/filled purely by colour (styled via the .selection-list--button* classes).
+# Refine the multi-select checkbox: drop Textual's heavy "▐X▌" bars for a single glyph
+# that _ChoiceSelections draws as ✓ (chosen) or ○, coloured via the .selection-list--button* classes.
 # SelectionList references ToggleButton.BUTTON_* directly, so this is set on the class; it's
 # only reached on the (optional) TUI import path, where SelectionList is our only toggle.
 ToggleButton.BUTTON_LEFT = ""
 ToggleButton.BUTTON_INNER = "●"
 ToggleButton.BUTTON_RIGHT = ""
+
+
+def shown_text(widget) -> str:
+	"""The text a widget shows, for /find."""
+	try:
+		shown = widget.render()
+	except Exception:  # noqa: BLE001 - not laid out yet
+		return ""
+	return getattr(shown, "plain", "") or (shown if isinstance(shown, str) else "")
+
+
+def unfold_around(widget) -> None:
+	"""Unfold the cards around a widget, and the raw output of a command it is part of."""
+	for node in widget.ancestors:
+		if getattr(node, "_collapsed", False) and hasattr(node, "toggle"):
+			node.toggle()
+		if isinstance(node, RunnerPanel) and node._raw_collapsed and widget is node._raw_static:
+			node.toggle_raw()
 
 
 class SelectableStatic(Static):
@@ -42,23 +68,29 @@ class SelectableStatic(Static):
 	per width, re-flowed on resize), so it looks the same but can be selected and copied.
 	"""
 
+	# widths kept flattened: opening and closing a side panel switches between two, and each switch would
+	# otherwise re-render every reply of the conversation
+	WIDTHS_KEPT = 4
+
 	def __init__(self, renderable, **kwargs):
 		super().__init__("", **kwargs)
 		self._renderable = renderable
-		self._flat_width = None
-		self._flat = (Text(""), 0)
+		self._flats: dict = {}   # width -> (Text, height), oldest first
 		self._target_width = 0
 
 	def _flatten(self, width: int) -> "tuple[Text, int]":
 		width = max(int(width or 0), 1)
-		if width != self._flat_width:
+		flat = self._flats.pop(width, None)
+		if flat is None:
 			try:
 				console = self.app.console
 			except Exception:  # noqa: BLE001 - not attached to an app (tests)
 				console = None
-			self._flat = flatten_renderable(self._renderable, width, console)
-			self._flat_width = width
-		return self._flat
+			flat = flatten_renderable(self._renderable, width, console)
+			while len(self._flats) >= self.WIDTHS_KEPT:
+				self._flats.pop(next(iter(self._flats)))
+		self._flats[width] = flat   # the most recent last
+		return flat
 
 	def get_content_height(self, container, viewport, width: int) -> int:
 		# The layout hands us the width it will give the content: flatten at that width so
@@ -126,17 +158,16 @@ def _hold_scroll(widget) -> None:
 
 
 def complete_slash(text: str, commands: dict) -> "tuple[str, list]":
-	"""Complete a slash-command prefix against ``commands`` ({"/cmd": (args, help)}).
+	"""Complete a slash-command prefix against ``commands`` ({"/cmd": ``Command``}).
 
 	Returns ``(new_text, candidates)``: a unique match is completed (with a trailing space
 	when the command takes arguments), several matches are completed to their common prefix
 	and returned as candidates, no match leaves the text as is.
 	"""
-	candidates = sorted(c for c in commands if c.startswith(text) and not getattr(commands[c], "hidden", False))
+	candidates = sorted(c for c in commands if c.startswith(text) and not commands[c].hidden)
 	if len(candidates) == 1:
 		cmd = candidates[0]
-		args = (commands.get(cmd) or ("", ""))[0]
-		return (cmd + " " if args else cmd), candidates
+		return (cmd + " " if commands[cmd].synopsis else cmd), candidates
 	if candidates:
 		prefix = candidates[0]
 		for c in candidates[1:]:
@@ -146,37 +177,28 @@ def complete_slash(text: str, commands: dict) -> "tuple[str, list]":
 	return text, []
 
 
-class SlashCommand(NamedTuple):
-	"""One client slash command in a TUI's ``SLASH_COMMANDS`` registry. The registry is the
-	single source for dispatch (``_slash_<name>``), ``/help`` and Tab completion."""
-	args: str       # argument synopsis, e.g. "<name>" ("" when it takes none)
-	summary: str    # one line, shown by /help
-	details: str = ""   # longer text, shown by /help <command>
-	hidden: bool = False  # a deprecated alias: still dispatched, but kept out of /help and Tab completion
-
-
-def _usage(cmd: str, args: str) -> str:
-	return f"{cmd} {args}" if args else cmd
+def _usage(cmd: str, synopsis: str) -> str:
+	return f"{cmd} {synopsis}" if synopsis else cmd
 
 
 def slash_help(commands: dict, keys=()) -> Text:
 	"""The ``/help`` listing: every command (usage + one-line summary), then the key bindings."""
 	out = Text()
-	out.append("Commands", style="bold #c2a0ff")
-	shown = {c: v for c, v in commands.items() if not getattr(v, "hidden", False)}
-	width = max((len(_usage(c, v[0])) for c, v in shown.items()), default=0)
+	out.append("Commands", style=f"bold {COLORS.model}")
+	shown = {c: v for c, v in commands.items() if not v.hidden}
+	width = max((len(_usage(c, v.synopsis)) for c, v in shown.items()), default=0)
 	for cmd, entry in sorted(shown.items()):
 		out.append("\n")
-		out.append(_usage(cmd, entry[0]).ljust(width), style="#7fd1e0")
-		out.append(f"  {entry[1]}", style="#6b7187")
+		out.append(_usage(cmd, entry.synopsis).ljust(width), style=COLORS.accent)
+		out.append(f"  {entry.summary}", style=COLORS.dim)
 	if keys:
-		out.append("\n\nKeys", style="bold #c2a0ff")
+		out.append("\n\nKeys", style=f"bold {COLORS.model}")
 		kwidth = max(len(k) for k, _ in keys)
 		for key, desc in keys:
 			out.append("\n")
-			out.append(key.ljust(kwidth), style="#7fd1e0")
-			out.append(f"  {desc}", style="#6b7187")
-	out.append("\n\n/help <command> for details", style="#5b6070")
+			out.append(key.ljust(kwidth), style=COLORS.accent)
+			out.append(f"  {desc}", style=COLORS.dim)
+	out.append("\n\n/help <command> for details", style=COLORS.faint)
 	return out
 
 
@@ -185,13 +207,12 @@ def slash_command_help(cmd: str, commands: dict) -> Text:
 	cmd = cmd if cmd.startswith("/") else f"/{cmd}"
 	entry = commands.get(cmd)
 	if entry is None:
-		return Text(f"unknown command {cmd} · /help lists them", style="#ff6b6b")
+		return Text(f"unknown command {cmd} · /help lists them", style=COLORS.error)
 	out = Text()
-	out.append(_usage(cmd, entry[0]), style="bold #7fd1e0")
-	out.append(f"\n{entry[1]}", style="#cdd6e4")
-	details = entry[2] if len(entry) > 2 else ""
-	if details:
-		out.append(f"\n{details}", style="#6b7187")
+	out.append(_usage(cmd, entry.synopsis), style=f"bold {COLORS.accent}")
+	out.append(f"\n{entry.summary}", style=COLORS.text)
+	if entry.details:
+		out.append(f"\n{entry.details}", style=COLORS.dim)
 	return out
 
 
@@ -209,26 +230,33 @@ class ModelMessagePanel(Vertical):
 	shown is byte-for-byte the message content."""
 
 	_ROLE_COLORS = {
-		"system": "#c2a0ff", "user": "#7fd1e0", "assistant": "#cdd6e4",
-		"tool_call": "#e0b050", "tool": "#9aa3b8",
+		"system": COLORS.model, "user": COLORS.accent, "assistant": COLORS.text,
+		"tool_call": COLORS.warn, "tool": COLORS.muted,
 	}
 
-	def __init__(self, role: str, label: str, body: str, collapsed: bool = False):
+	def __init__(self, role: str, label: str, body: str, collapsed: bool = False, json_body: bool = False):
 		super().__init__(classes="model-msg")
 		self.role = role
 		self.label = label
 		self.body = body or ""
 		self._collapsed = bool(collapsed)
+		self._json = bool(json_body)
+
+	@property
+	def collapsed(self) -> bool:
+		return self._collapsed
 
 	def _header(self) -> Text:
 		arrow = "▸" if self._collapsed else "▾"
-		color = self._ROLE_COLORS.get(self.role, "#cdd6e4")
-		return Text.assemble((f"{arrow} ", "#5b6070"), (self.label, f"bold {color}"))
+		color = self._ROLE_COLORS.get(self.role, COLORS.text)
+		return Text.assemble((f"{arrow} ", COLORS.faint), (self.label, f"bold {color}"))
 
 	def compose(self) -> ComposeResult:
 		from secator.tui.model_view import highlight_placeholders
 		yield ModelMessageHead(self._header(), classes="model-msg-head")
-		body = Static(highlight_placeholders(self.body or "(empty)", style="#cdd6e4"), classes="model-msg-body")
+		body = Static(
+			highlight_placeholders(self.body or "(empty)", style=COLORS.text, json_syntax=self._json),
+			classes="model-msg-body")
 		body.display = not self._collapsed
 		yield body
 
@@ -263,6 +291,9 @@ class PromptInput(TextArea):
 
 	class CycleMode(Message):
 		"""Posted on Ctrl+T — request to cycle the AI mode (auto/scan/chat/exploit)."""
+
+	class ShowKeys(Message):
+		"""Posted on ? in an empty input — request to show the keys and commands."""
 
 	def __init__(self, **kwargs):
 		super().__init__(soft_wrap=True, tab_behavior="focus", show_line_numbers=False, **kwargs)
@@ -305,13 +336,36 @@ class PromptInput(TextArea):
 			event.prevent_default()
 			self.post_message(self.CycleMode())
 			return
+		if event.character == "?" and not self.text:   # a ? in a message is typed as usual
+			event.stop()
+			event.prevent_default()
+			self.post_message(self.ShowKeys())
+			return
 		# Tab on a lone slash-command prefix completes it (see complete_slash); otherwise Tab
 		# keeps its usual focus behaviour.
 		if event.key == "tab" and self._complete_slash():
 			event.stop()
 			event.prevent_default()
 			return
+		# Up on the first line / down on the last one recall the messages sent (see TUIApp.recall_message).
+		if event.key in ("up", "down") and self._recall(older=event.key == "up"):
+			event.stop()
+			event.prevent_default()
+			return
 		await super()._on_key(event)
+
+	def _recall(self, older: bool) -> bool:
+		# on the first / last VISUAL row: a long line wraps, and up / down move inside it first
+		edge = self.navigator.is_first_wrapped_line if older else self.navigator.is_last_wrapped_line
+		recall = getattr(self.app, "recall_message", None)
+		if recall is None or not edge(self.cursor_location):
+			return False
+		text = recall(self.text, older)
+		if text is None:
+			return False
+		self.text = text
+		self.move_cursor(self.document.end)
+		return True
 
 	def _complete_slash(self) -> bool:
 		"""Complete the typed slash command from the app's ``SLASH_COMMANDS``. Returns True
@@ -347,7 +401,7 @@ def _usage_line(usage: dict) -> "Text | None":
 		parts.append(f"{tokens:,} tokens")
 	if cost:
 		parts.append(f"${cost:.4f}")
-	return Text.from_markup(f"[#6b7187]subagent usage: {escape(' · '.join(parts))}[/]")
+	return Text.from_markup(f"[{COLORS.dim}]subagent usage: {escape(' · '.join(parts))}[/]")
 
 
 class HandbackPanel(Vertical):
@@ -360,7 +414,7 @@ class HandbackPanel(Vertical):
 		self._usage = usage or {}
 
 	def compose(self) -> ComposeResult:
-		yield Static(Text.from_markup("[b #d98a7a]Verdict — subagent complete[/]"), classes="handback-title")
+		yield Static(Text.from_markup(f"[b {COLORS.verdict}]Verdict — subagent complete[/]"), classes="handback-title")
 		yield SelectableStatic(markdown_text(self._content))
 		line = _usage_line(self._usage)
 		if line is not None:
@@ -390,17 +444,20 @@ class _CmdLine(Static):
 
 
 class RunnerPanel(Vertical):
-	"""A Claude-like collapsible runner entry: a dim one-line header ("Running …" /
+	"""A collapsible runner entry: a dim one-line header ("Running …" /
 	"Ran …") with the disclosure arrow immediately after the text (ellipsised if it
 	doesn't fit), and a bordered box (hidden until expanded) holding the command and
 	its output/findings. Workflow/scan panels nest child task panels in ``subpanels``."""
 
-	# status icons replace the old "Running"/"Ran" verbs: an animated orange spinner while
+	# status icons, readable at a glance: an animated orange spinner while
 	# running/pending, a green check on success, a red cross on failure.
 	_SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-	_RUN_COLOR = "#e0882e"
-	_OK_COLOR = "#3fb950"
-	_FAIL_COLOR = "#ff6b6b"
+	_RUN_COLOR = COLORS.running
+	_OK_COLOR = COLORS.ok
+	_FAIL_COLOR = COLORS.error
+
+	# (running, done) verbs of a card titled "<verb> · <rname>", with no "(kind • config)" suffix
+	verbs = None
 
 	def __init__(self, kind: str, rname: str, command: str = "", runner_id: str = "", meta: str = "",
 	             result_count=None, config_name=None):
@@ -427,6 +484,10 @@ class RunnerPanel(Vertical):
 		self._raw_static = None
 		self._cmd_hl = None          # (command, highlighted Text) cache for _cmd_render
 		self.subpanels: dict = {}   # source -> nested RunnerPanel (workflow/scan children)
+		self._pending: list = []    # lines of a folded card, mounted when it is first unfolded
+		self.branch = ""            # a workflow / scan child's tree branch: "├─ ", or "└─ " for its last child
+		self._started, self._ended = time.monotonic(), None   # how long it ran, shown on its header
+		self._head_width = 0
 
 	def compose(self) -> ComposeResult:
 		# Level 1: the header (click to expand). Level 2 (box): the command + secator
@@ -439,7 +500,7 @@ class RunnerPanel(Vertical):
 				if self.command:
 					yield _CmdLine(self._cmd_render(), classes="runner-cmd")
 			if self.meta:
-				yield Static(Text.from_markup(f"[#6b7187]{escape(self.meta)}[/]"), classes="runner-meta")
+				yield Static(Text.from_markup(f"[{COLORS.dim}]{escape(self.meta)}[/]"), classes="runner-meta")
 			raw = Vertical(classes="runner-raw")
 			raw.display = False
 			yield raw
@@ -453,7 +514,7 @@ class RunnerPanel(Vertical):
 		t = self._cmd_hl[1].copy()
 		if self.raw_lines:               # only offer the reveal arrow if there IS raw output
 			arrow = "▼" if not self._raw_collapsed else "▶"
-			t.append(f"  {arrow}", style="#6b7187")
+			t.append(f"  {arrow}", style=COLORS.dim)
 		return t
 
 	def _refresh_cmd(self) -> None:
@@ -471,6 +532,8 @@ class RunnerPanel(Vertical):
 		self._refresh_cmd()
 
 	def _desc(self) -> str:
+		if self.verbs:
+			return f"{self.verbs[self.done]} · {self.rname}"
 		return self.rname or self.command or self.kind
 
 	def _status_icon(self):
@@ -489,23 +552,43 @@ class RunnerPanel(Vertical):
 			# a query shows its result count inline, e.g. "<description> (7 results)"
 			kind = f"  ({self.result_count} results)" if self.result_count is not None else "  (query)"
 			tail = ""
+		elif self.verbs:
+			kind, tail = "", ""
 		else:
 			# runner type + the config used, e.g. "(task • nmap)", so it's clear which ran
 			kind = f" ({self.kind} • {self.config_name})" if self.config_name else f" ({self.kind})"
-			tail = f"  ·  {self.count} findings" if self.count else ""
+			tail = f"{self.count} findings" if self.count else ""
+		if self._started is not None:   # a replayed card does not know how long it ran
+			tail += (" · " if tail else "") + format_elapsed((self._ended or time.monotonic()) - self._started)
 		desc = self._desc()
-		# ellipsise only the description so the icon + type + arrow stay on one line
-		width = self.app.size.width if self.app else 100
-		budget = max(12, width - len(kind) - len(tail) - 10)
-		if len(desc) > budget:
+		# the width the header has (its own once laid out); the count and duration sit at its right end
+		width = self.size.width or ((self.app.size.width if self.app else 100) - 4)
+		fixed = len(self.branch) + 2 + len(kind) + 3 + (len(tail) + 2 if tail else 0)
+		budget = max(12, width - fixed)
+		if len(desc) > budget:   # ellipsise only the description so the rest stays on one line
 			desc = desc[: budget - 1] + "…"
 		t = Text()
+		t.append(self.branch, style=COLORS.separator)
 		t.append(f"{glyph} ", style=gstyle)
-		t.append(desc, style="#8a8fa3")
-		t.append(kind, style="#5b6070")
-		t.append(tail, style="#6b7187")
-		t.append(f"  {arrow}", style="#6b7187")
+		# a verb card's subject (a URL) stays whole for Ctrl+click when the title is ellipsised
+		t.append(desc, style=Style(color=COLORS.subtle, link=self.rname if self.verbs else None))
+		t.append(kind, style=COLORS.faint)
+		t.append(f"  {arrow}", style=COLORS.dim)
+		if tail:
+			t.append(" " * max(2, width - t.cell_len - len(tail)))
+			t.append(tail, style=COLORS.dim)
 		return t
+
+	def on_resize(self, event) -> None:
+		# the count and duration follow the right edge: the header keeps its one-line size, no relayout
+		if event.size.width != self._head_width:
+			self._head_width = event.size.width
+			if not self.count and self._started is None:   # nothing at the right end: the header is the same
+				return
+			try:
+				self.query_one(".runner-head", Head).update(self._header(), layout=False)
+			except Exception:  # noqa: BLE001 - not composed yet
+				pass
 
 	def on_mount(self) -> None:
 		# animate the spinner while the runner is pending/running; stops at finish(). A panel
@@ -549,8 +632,36 @@ class RunnerPanel(Vertical):
 	def toggle(self) -> None:
 		_hold_scroll(self)
 		self._collapsed = not self._collapsed
+		if not self._collapsed:
+			self.flush_pending()
 		self.query_one(".runner-box", Vertical).display = not self._collapsed
 		self._refresh_head()
+
+	def _out(self, widget) -> None:
+		"""Add a line to the card's body: kept aside while the card is folded, so a long scan mounts only what is
+		looked at (every layout pass walks all mounted widgets)."""
+		if self._collapsed:
+			self._pending.append(widget)
+		else:
+			self.query_one(".runner-out", Vertical).mount(widget)
+
+	def flush_pending(self):
+		"""Mount the lines kept aside, in one go; returns the mount to await, or None."""
+		pending, self._pending = self._pending, []
+		return self.query_one(".runner-out", Vertical).mount_all(pending) if pending else None
+
+	@property
+	def collapsed(self) -> bool:
+		return self._collapsed
+
+	def reveal(self, needle: str):
+		"""Make what the folded card holds searchable for ``needle`` (casefolded): repaint its hidden raw output,
+		mount its lines kept aside. Returns the mount to await, or None."""
+		if self._raw_static is not None and needle in self._raw_text.plain.casefold():
+			self._raw_static.update(self._raw_text)   # hidden raw output is repainted only on reveal
+		if any(needle in shown_text(w).casefold() for w in self._pending):
+			return self.flush_pending()
+		return None
 
 	def set_collapsed(self, collapsed: bool) -> None:
 		if self._collapsed != collapsed:
@@ -559,7 +670,7 @@ class RunnerPanel(Vertical):
 	def add_finding(self, renderable) -> None:
 		self._clear_empty_note()
 		self.count += 1
-		self.query_one(".runner-out", Vertical).mount(Static(renderable, classes="out-line"))
+		self._out(Static(renderable, classes="out-line"))
 		self._refresh_head(defer=True)
 
 	def bump(self) -> None:
@@ -575,7 +686,7 @@ class RunnerPanel(Vertical):
 		self.lines += 1
 		if not isinstance(note, Widget):
 			note = Static(note, classes="out-line")
-		self.query_one(".runner-out", Vertical).mount(note)
+		self._out(note)
 
 	def add_output(self, text: str) -> None:
 		# VISIBLE output (e.g. a shell command's stdout — it IS the result, not hidden
@@ -586,7 +697,7 @@ class RunnerPanel(Vertical):
 		self.lines += 1
 		if self.lines == 500:
 			text = "… (output truncated)"
-		self.query_one(".runner-out", Vertical).mount(Static(Text(text), classes="out-raw"))
+		self._out(Static(Text(text), classes="out-raw"))
 
 	async def subpanel(self, source: str) -> "RunnerPanel":
 		# get/create a nested task panel for a workflow/scan child, keyed by task name.
@@ -597,7 +708,14 @@ class RunnerPanel(Vertical):
 			self._clear_empty_note()
 			sp = RunnerPanel("task", source)
 			sp.done = self.done
+			sp.branch = "└─ "   # the last child so far; the one before it now has a sibling below
+			for before in reversed(list(self.subpanels.values())[-1:]):
+				before.branch = "├─ "
+				before._refresh_head(defer=True)
 			self.subpanels[source] = sp
+			waiting = self.flush_pending()   # the lines before it stay before it
+			if waiting is not None:
+				await waiting
 			await self.query_one(".runner-out", Vertical).mount(sp)
 		return sp
 
@@ -635,6 +753,7 @@ class RunnerPanel(Vertical):
 	def _clear_empty_note(self) -> None:
 		# drop the "(no output)" placeholder once ANY real content arrives — it may have been
 		# added by finish() before a buffered command/finding flushed in (parallel-batch race).
+		self._pending = [w for w in self._pending if not w.has_class("empty-note")]
 		try:
 			for n in self.query_one(".runner-out", Vertical).query(".empty-note"):
 				n.remove()
@@ -643,6 +762,7 @@ class RunnerPanel(Vertical):
 
 	def finish(self) -> None:
 		self.done = True
+		self._ended = self._ended or time.monotonic()
 		if self._spin_timer is not None:
 			self._spin_timer.stop()   # stop animating: the icon is now a check/cross
 			self._spin_timer = None
@@ -654,8 +774,7 @@ class RunnerPanel(Vertical):
 		# "(no output)" only when the task produced NOTHING to look at — no findings, no output,
 		# no command (the command itself is a task log, so its presence means there's something)
 		if not self.count and not self.lines and not self.command and not self.subpanels:
-			self.query_one(".runner-out", Vertical).mount(
-				Static(Text.from_markup("[dim i](no output)[/]"), classes="out-line empty-note"))
+			self._out(Static(Text.from_markup("[dim i](no output)[/]"), classes="out-line empty-note"))
 		self._refresh_head()
 
 
@@ -664,6 +783,8 @@ _TOOL_KINDS = {
 	"run_task": "task", "run_workflow": "workflow", "run_scan": "scan",
 	"run_shell": "shell", "query_workspace": "query",
 }
+# Tools whose card reads "<verb> · <the argument>": (running verb, done verb, argument).
+TOOL_VERBS = {"fetch_url": ("Fetching web page", "Fetched web page", "url")}
 _REPLAY_RESULT_LINES = 200
 
 
@@ -721,9 +842,8 @@ def _restore(value, decrypt):
 	return value
 
 
-def query_results(result, decrypt=None) -> "Text | None":
-	"""A query's results as the console prints them (a compact JSON line for an item that is not a finding), then
-	how many the model did not get; None for a result without results.
+def result_items(result, decrypt=None) -> "tuple[int, list] | None":
+	"""(count, items) of a tool result's results; None for a result without results.
 
 	A result cut to fit the model's context (or a saved message) is no longer valid JSON: its results are read one
 	at a time, up to the cut. ``decrypt`` restores the real values of each item once it is decoded: a value can
@@ -733,21 +853,32 @@ def query_results(result, decrypt=None) -> "Text | None":
 	m = _RESULTS_RE.search(text)
 	if m is None:
 		return None
-	count, decoder, pos, rows = int(m.group(1)), json.JSONDecoder(), m.end(), []
+	count, decoder, pos, items = int(m.group(1)), json.JSONDecoder(), m.end(), []
 	try:
 		while text[pos] != "]":
 			item, pos = decoder.raw_decode(text, pos)
-			item = _restore(item, decrypt) if decrypt else item
-			finding = rehydrate(item) if isinstance(item, dict) else None
-			rows.append(finding_text(finding, item) if finding else Text(json.dumps(item, ensure_ascii=False, default=str)))
+			items.append(_restore(item, decrypt) if decrypt else item)
 			if text[pos] == ",":
 				pos += 1
 	except (ValueError, IndexError):   # the cut
 		pass
+	return count, items
+
+
+def query_results(result, decrypt=None) -> "Text | None":
+	"""A query's results as the console prints them (a compact JSON line for an item that is not a finding), then
+	how many the model did not get; None for a result without results."""
+	parsed = result_items(result, decrypt)
+	if parsed is None:
+		return None
+	count, rows = parsed[0], []
+	for item in parsed[1]:
+		finding = rehydrate(item) if isinstance(item, dict) else None
+		rows.append(finding_text(finding, item) if finding else Text(json.dumps(item, ensure_ascii=False, default=str)))
 	if not rows and not count:
 		return None
 	if count > len(rows):
-		rows.append(Text(f"+{count - len(rows)} more", style="#6b7187"))
+		rows.append(Text(f"+{count - len(rows)} more", style=COLORS.dim))
 	return Text("\n").join(rows)
 
 
@@ -760,7 +891,8 @@ class ToolCallPanel(RunnerPanel):
 	def __init__(self, name: str, args=None, result=None, plain=False, decrypt=None):
 		args = args if isinstance(args, dict) else {}
 		kind = _TOOL_KINDS.get(name, "tool")
-		desc = str(args.get("description") or "")
+		verbs = TOOL_VERBS.get(name)
+		desc = str(args.get("description") or (verbs and args.get(verbs[2])) or "")
 		command, config_name = "", None
 		if kind == "shell":
 			command = str(args.get("command") or "")
@@ -778,24 +910,27 @@ class ToolCallPanel(RunnerPanel):
 		super().__init__(kind, desc or name, command=command, config_name=config_name,
 		                 result_count=count if kind == "query" else None)
 		self.tool_name = name
-		skip = {"description"} | ({"command"} if kind == "shell" else set()) | ({"query"} if kind == "query" else set())
+		self.verbs = verbs[:2] if verbs and desc else None
+		self._started = None   # replayed: how long it ran is not known
+		skip = {"description", verbs and verbs[2]} | ({"command"} if kind == "shell" else set())
+		skip |= {"query"} if kind == "query" else set()
 		self._args = {k: v for k, v in args.items() if k not in skip}
 		self._result_text = text
 		self._results = query_results(result, decrypt) if kind == "query" else None
 		self.failed = failed
 
 	def on_mount(self) -> None:
-		out = self.query_one(".runner-out", Vertical)
+		# the body is kept aside while the card is folded (see _out): a resumed session mounts only headers
 		if self._args:
 			self.lines += 1
-			out.mount(Static(Text("args: " + json.dumps(self._args, ensure_ascii=False, default=str), style="#7b8296"),
+			self._out(Static(Text("args: " + json.dumps(self._args, ensure_ascii=False, default=str), style=COLORS.command),
 			                 classes="out-line tool-args"))
 		if self._results is not None:
 			self.lines += 1
-			out.mount(Static(self._results, classes="out-line tool-result"))
+			self._out(Static(self._results, classes="out-line tool-result"))
 		elif self._result_text:
 			self.lines += 1
-			out.mount(Static(Text(self._result_text), classes="out-raw tool-result"))
+			self._out(Static(Text(self._result_text), classes="out-raw tool-result"))
 		self.finish()   # replayed: already done — no spinner
 
 
@@ -826,20 +961,22 @@ class BlockPanel(Vertical):
 			if self.command:
 				yield Static(command_text(self.command), classes="runner-cmd")
 			if self.reason:
-				yield Static(Text.from_markup(f"[#d98a7a]{escape(self.reason)}[/]"), classes="out-line")
+				yield Static(Text.from_markup(f"[{COLORS.verdict}]{escape(self.reason)}[/]"), classes="out-line")
 		yield box
 
 	def _header(self) -> Text:
 		arrow = "▼" if not self._collapsed else "▶"
 		desc = self.description
 		width = self.app.size.width if self.app else 100
-		budget = max(12, width - 20)
+		budget = max(12, width - 23)   # reserve for the shield + "Blocked " + the arrow
 		if len(desc) > budget:
 			desc = desc[: budget - 1] + "…"
 		t = Text()
+		# a shield before the word, so a guardrail denial reads as a guard stopping the action
+		t.append("🛡 ", style="bold red")
 		t.append("Blocked ", style="bold red")
-		t.append(desc, style="#8a8fa3")
-		t.append(f"  {arrow}", style="#6b7187")
+		t.append(desc, style=COLORS.subtle)
+		t.append(f"  {arrow}", style=COLORS.dim)
 		return t
 
 	def toggle(self) -> None:
@@ -847,6 +984,62 @@ class BlockPanel(Vertical):
 		self._collapsed = not self._collapsed
 		self.query_one(".runner-box", Vertical).display = not self._collapsed
 		self.query_one(".runner-head", _BlockHead).update(self._header())
+
+
+# Actions adding a finding (or a PoC): marked '+'; every other one changes a finding in place: '~'.
+_ADDED_ACTIONS = frozenset({"add_finding", "add_vuln_poc"})
+_STATUS_COLORS = {
+	EXPLOITED: COLORS.error, EXPLOITING: COLORS.running, EXPLOIT_FAILED: COLORS.warn, FALSE_POSITIVE: COLORS.subtle,
+	FIXED: COLORS.ok,
+}
+_DERIVED_FIELDS = ("confidence_nb", "severity_nb")
+
+
+def action_mark(tool: str) -> str:
+	"""The diff mark for a finding action: '+' added, '~' changed in place."""
+	return "+" if tool in _ADDED_ACTIONS else "~"
+
+
+def finding_field(doc: dict, key: str):
+	"""The value of a finding field, ``extra_data.<key>`` included."""
+	if key.startswith("extra_data."):
+		return (doc.get("extra_data") or {}).get(key[len("extra_data."):])
+	return doc.get(key)
+
+
+def _dict(value) -> dict:
+	return value if isinstance(value, dict) else {}
+
+
+def action_row(item: dict) -> "ActionPanel":
+	"""The row of a finding action, from its Ai item: the finding after it, then what changed (the fields an update
+	set, a verdict's status before and after) and the text it recorded (a PoC, a reason)."""
+	tool, extra = item.get("ai_type") or "", _dict(item.get("extra_data"))
+	finding, attempt, previous = _dict(extra.get("finding")), _dict(extra.get("attempt")), _dict(extra.get("previous"))
+	if tool == "add_finding":
+		changes = []
+	elif tool == "add_vuln_poc":
+		changes = [("PoC added", None, None)]
+	elif tool == "update_finding":
+		changes = [(f, finding_field(previous, f), finding_field(finding, f)) for f in previous if f not in _DERIVED_FIELDS]
+	else:   # a verdict; an item without its status after (an older session) shows the finding's
+		changes = [("status", extra.get("previous_status"), extra.get("status") or vuln_status(finding))]
+	poc = (attempt.get("poc") or finding.get("poc") or "") if tool in ("mark_vuln_exploited", "add_vuln_poc") else ""
+	reason = extra.get("reason") or attempt.get("reason") or ""
+	details = []
+	if poc:
+		details.append(SelectableStatic(markdown_text(str(poc)), classes="out-line"))
+	if reason:
+		details.append(Static(Text.assemble(("reason: ", COLORS.subtle), str(reason)), classes="out-line"))
+	label = item.get("content") or finding.get("_uuid") or tool
+	row = finding_text(None, finding) if finding.get("_type") else Text(str(label))
+	return ActionPanel(action_mark(tool), row, changes, details)
+
+
+def _short(value, size=40) -> str:
+	text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+	text = " ".join(text.split())
+	return text if len(text) <= size else text[:size - 1] + "…"
 
 
 class _ActionHead(Static):
@@ -858,36 +1051,80 @@ class _ActionHead(Static):
 
 
 class ActionPanel(Vertical):
-	"""A collapsible AI finding-action row: '<Verb> <name>' (neutral), expand to see the
-	referenced finding rendered richly (its __rich__). Non-collapsible if no finding."""
+	"""An AI finding-action row: a diff mark ('+' added, '~' changed), the finding as its own one-line
+	rendering, then what changed (' · field: old → new'), on one line ellipsised from the finding. It expands to the
+	whole finding and the text the action recorded (a PoC, a reason) when the row does not show all of it."""
 
-	def __init__(self, verb: str, name: str, finding_renderable=None):
+	# green add, amber change: reads at a glance like a unified diff
+	MARKS = {"+": f"bold {COLORS.ok}", "~": f"bold {COLORS.change}"}
+
+	def __init__(self, mark: str, finding_renderable: Text, changes=(), details=()):
 		super().__init__(classes="runner-panel")
-		self.verb = verb
-		self.aname = name
-		self.finding = finding_renderable   # a Rich renderable (Text) or None
+		self.mark = mark
+		self.finding = finding_renderable
+		self.changes = list(changes)   # (field, old, new): old None when unknown, new None for a field-less note
+		self.details = list(details)   # widgets shown under the finding once expanded
 		self._collapsed = True
+		self._truncated = False
+		self._head_width = 0
+
+	@property
+	def expandable(self) -> bool:
+		return bool(self.details) or self._truncated
 
 	def compose(self) -> ComposeResult:
-		yield _ActionHead(self._header(), classes="runner-head")
+		head = self._header()
+		yield _ActionHead(head, classes="runner-head")
 		box = Vertical(classes="runner-box")
 		box.display = False
 		with box:
-			if self.finding is not None:
-				yield Static(self.finding, classes="out-line")
+			yield Static(self.finding, classes="out-line")
+			yield from self.details
 		yield box
 
-	def _header(self) -> Text:
+	def _suffix(self) -> Text:
 		t = Text()
-		t.append(f"{self.verb} ", style="bold #9aa3b8")
-		t.append(str(self.aname), style="#8a8fa3")
-		if self.finding is not None:
-			arrow = "▼" if not self._collapsed else "▶"
-			t.append(f"  {arrow}", style="#6b7187")
+		for field, old, new in self.changes:
+			t.append(" · ", style=COLORS.hint)
+			t.append(field, style=COLORS.subtle)
+			if new is None:
+				continue
+			if old not in (None, "") and old != new:
+				t.append(f": {_short(old)}", style=COLORS.subtle)
+			t.append(" → ", style=COLORS.hint)
+			color = _STATUS_COLORS.get(str(new), COLORS.text) if field == "status" else COLORS.text
+			t.append(_short(new), style=f"bold {color}" if field == "status" else color)
 		return t
 
+	def _header(self) -> Text:
+		width = self.size.width or ((self.app.size.width if self.app else 100) - 4)
+		body = Text(" ").join(self.finding.split("\n"))
+		for match in URL.finditer(body.plain):   # a URL the ellipsis cuts still opens whole on Ctrl+click
+			url = match.group().rstrip(TRAILING)
+			body.stylize(Style(link=url), match.start(), match.start() + len(url))
+		suffix = self._suffix()
+		budget = max(12, width - 2 - suffix.cell_len - 3)
+		self._truncated = body.cell_len > budget
+		if self._truncated:
+			body.truncate(budget, overflow="ellipsis")
+		t = Text(f"{self.mark} ", style=self.MARKS.get(self.mark, ""))
+		t.append_text(body)
+		t.append_text(suffix)
+		if self.expandable:
+			t.append(f"  {'▼' if not self._collapsed else '▶'}", style=COLORS.dim)
+		t.truncate(width, overflow="ellipsis")
+		return t
+
+	def on_resize(self, event) -> None:
+		if event.size.width != self._head_width:
+			self._head_width = event.size.width
+			try:
+				self.query_one(".runner-head", _ActionHead).update(self._header())
+			except Exception:  # noqa: BLE001 - not composed yet
+				pass
+
 	def toggle(self) -> None:
-		if self.finding is None:
+		if not self.expandable:
 			return
 		_hold_scroll(self)
 		self._collapsed = not self._collapsed
@@ -895,16 +1132,71 @@ class ActionPanel(Vertical):
 		self.query_one(".runner-head", _ActionHead).update(self._header())
 
 
+class RunGroup(Static):
+	"""A one-line 'Ran N commands' row folding a run of runner cards the model ran without
+	narrating between them. A mounted widget cannot move to another parent, so the cards stay
+	where they streamed live: the row is mounted above the first one and hides or shows them.
+	Folded on mount; click (or Enter when focused) toggles it."""
+
+	BINDINGS = [("enter", "toggle", "Toggle commands")]
+
+	def __init__(self, cards: list):
+		super().__init__(classes="run-group")
+		self.cards = list(cards)
+		self._collapsed = True
+		self.can_focus = True
+
+	def _text(self) -> Text:
+		failed = sum(1 for card in self.cards if card.failed)
+		t = Text()
+		t.append("Ran ", style=f"bold {COLORS.muted}")
+		t.append(f"{len(self.cards)} commands", style=COLORS.subtle)
+		if failed:
+			t.append(f"  ·  {failed} failed", style=COLORS.verdict)
+		t.append(f"  {'▶' if self._collapsed else '▼'}", style=COLORS.dim)
+		return t
+
+	def on_mount(self) -> None:
+		for card in self.cards:
+			card.add_class("run-member")   # indented under the row when unfolded
+		self._apply()
+
+	def _apply(self) -> None:
+		for card in self.cards:
+			card.display = not self._collapsed
+		self.update(self._text())
+
+	def toggle(self) -> None:
+		_hold_scroll(self)
+		self._collapsed = not self._collapsed
+		self._apply()
+
+	def set_collapsed(self, collapsed: bool) -> None:
+		if self._collapsed != collapsed:
+			self.toggle()
+
+	def action_toggle(self) -> None:
+		self.toggle()
+
+	def focus_on_click(self) -> bool:
+		return False   # a click toggles but leaves focus in the prompt; Tab + Enter still work
+
+	def on_click(self) -> None:
+		self.toggle()
+
+
 class LevelLine(Static):
 	"""An info / warning / error line. An error's traceback stays folded under a dim
-	'show traceback' toggle (click, or Enter when focused)."""
+	'show traceback' toggle (click, or Enter when focused); ``label`` names another folded text."""
 
 	BINDINGS = [("enter", "toggle", "Toggle traceback")]
 
-	def __init__(self, line: Text, traceback: str = "", title: str = "", classes: str = "out-line"):
+	def __init__(self, line: Text, traceback: str = "", title: str = "", classes: str = "out-line",
+	             label: str = "traceback"):
 		self._line = line
 		self.traceback = traceback or ""
 		self.tb_title = title or ""
+		self.label = label
 		self._collapsed = True
 		super().__init__(self._content(), classes=f"{classes} level-line")
 		self.can_focus = bool(self.traceback)
@@ -913,11 +1205,11 @@ class LevelLine(Static):
 		t = self._line.copy()
 		if not self.traceback:
 			return t
-		label = "show traceback" if self._collapsed else "hide traceback"
-		t.append(f"  {'▶' if self._collapsed else '▼'} {label}", style="#6b7187")
+		label = f"{'show' if self._collapsed else 'hide'} {self.label}"
+		t.append(f"  {'▶' if self._collapsed else '▼'} {label}", style=COLORS.dim)
 		if not self._collapsed:
 			tb = f"{self.tb_title}:\n{self.traceback}" if self.tb_title else self.traceback
-			t.append("\n" + "\n".join(f"   {ln}" for ln in tb.rstrip("\n").split("\n")), style="#7b8296")
+			t.append("\n" + "\n".join(f"   {ln}" for ln in tb.rstrip("\n").split("\n")), style=COLORS.command)
 		return t
 
 	def toggle(self) -> None:
@@ -976,7 +1268,19 @@ class _ChoiceOptions(_FocusFirstClick, OptionList):
 
 
 class _ChoiceSelections(_FocusFirstClick, SelectionList):
-	pass
+	"""The multi-select list: a ✓ in front of each chosen entry and a ○ in front of the others, so what is
+	selected reads by shape, not only by colour."""
+
+	def render_line(self, y: int) -> Strip:
+		strip = super().render_line(y)
+		segments = []
+		for segment in strip:
+			index = (segment.style.meta or {}).get("option") if segment.style else None
+			if segment.text == ToggleButton.BUTTON_INNER and index is not None:
+				chosen = self.get_option_at_index(index).value in self.selected
+				segment = Segment("✓" if chosen else "○", segment.style, segment.control)
+			segments.append(segment)
+		return Strip(segments, strip.cell_length)
 
 
 def _prompt_hint(focused_hint: str, *extra) -> HorizontalGroup:
@@ -1026,7 +1330,7 @@ class ChoicePrompt(Vertical):
 
 	def compose(self) -> ComposeResult:
 		header = "Pick one or multiple choices" if self._multiple else "Pick one choice"
-		yield Static(Text.from_markup(f"[b #e6c15a]{header}[/]"), classes="choice-q")
+		yield Static(Text.from_markup(f"[b {COLORS.question}]{header}[/]"), classes="choice-q")
 		if self._multiple:
 			yield _ChoiceSelections(*[(Text(str(c)), i) for i, c in enumerate(self._choices)], classes="choice-list")
 			hint = "space to toggle · enter to send · tab to add more details · esc to dismiss"
@@ -1100,22 +1404,38 @@ class PermissionPrompt(Vertical):
 	the input slot (REPLACES the input box, like ChoicePrompt) so the user must act on it, and
 	shows the command/context that needs approval so the decision isn't made blind."""
 
-	_OPTIONS = [("Approve", "allow"), ("Approve all", "allow_all"), ("Deny", "deny")]
+	_options = [("Approve", "allow"), ("Approve all", "allow_all"), ("Deny", "deny")]
+	# what an approval is for (the permission engine's ptype) -> the tag shown on the card
+	_KINDS = {
+		"shell": "shell command", "target": "target out of scope", "read": "file read", "write": "file write",
+		"subagent": "subagent", "stop_runner": "stop a runner",
+	}
 
-	def __init__(self, question: str, resolve, command: str = ""):
-		super().__init__(classes="choice-box")
+	def __init__(self, question: str, resolve, command: str = "", kind: str = "", options=()):
+		super().__init__(classes="choice-box perm-card")
 		self._question = question
 		self._resolve = resolve
 		self._command = command or ""
+		self._kind = kind or ""
 		self._answered = False
+		# the runner's approvals, narrowest first, Deny last: each answers with its position, as two can be
+		# labelled alike (a path that reads like the wording of the other); else the fixed three
+		if options:
+			self._options = list(zip(options, range(len(options))))
 
 	def compose(self) -> ComposeResult:
+		if self._kind:
+			tag = self._KINDS.get(self._kind, self._kind.replace("_", " "))
+			yield Static(Text(f" {tag.upper()} ", style=f"bold {COLORS.on_bright} on {COLORS.warn}"), classes="perm-tag")
 		yield Static(Text.from_markup(f"[b yellow]?[/] {escape(self._question)}"), classes="choice-q")
-		# the command (or target/path) this approval is about — dim, so the user sees what runs
+		# the command (or target/path) this approval is about, so the user sees what runs: a shell
+		# command highlighted like the command line of a task card, anything else dim
 		if self._command:
-			yield Static(Text.from_markup(f"[#7b8296]{escape(self._command)}[/]"), classes="perm-cmd")
-		yield _ChoiceOptions(*[label for label, _ in self._OPTIONS], classes="choice-list")
-		yield _prompt_hint("↑/↓ to move · enter to select")
+			shown = command_text(self._command) if self._kind == "shell" else Text(self._command, style=COLORS.command)
+			yield Static(shown, classes="perm-cmd")
+		# labels hold paths and commands: shown as typed, never read as markup
+		yield _ChoiceOptions(*[Text(label) for label, _ in self._options], classes="choice-list")
+		yield _prompt_hint("↑/↓ to move · enter to select · esc to deny")
 
 	def on_mount(self) -> None:
 		# focus after the first refresh so it reliably takes focus from the input box (no mouse)
@@ -1131,16 +1451,60 @@ class PermissionPrompt(Vertical):
 		if self._answered:
 			return
 		self._answered = True
-		label, value = self._OPTIONS[event.option_index]
+		label, value = self._options[event.option_index]
 		self._resolve(value)
+
+	def on_key(self, event) -> None:
+		if event.key == "escape" and not self._answered:   # Esc denies, like the Deny row
+			event.stop()
+			event.prevent_default()
+			self._answered = True
+			self._resolve(self._options[-1][1])
+
+
+class KeysScreen(ModalScreen):
+	"""The keys and commands over the conversation: the arrows and page keys scroll it, any other key or a
+	click closes it."""
+
+	DEFAULT_CSS = """
+	KeysScreen { align: center middle; background: black 50%; }
+	KeysScreen > VerticalScroll {
+		width: 100; max-width: 96%; height: auto; max-height: 90%;
+		border: round $tui-border; padding: 1 2; background: $tui-on-bright;
+	}
+	"""
+	_SCROLL = ("up", "down", "pageup", "pagedown", "home", "end")
+
+	def __init__(self, body):
+		super().__init__()
+		self._body = body
+
+	def compose(self) -> ComposeResult:
+		with VerticalScroll():
+			yield Static(self._body)
+			yield _prompt_hint("any key to close")
+
+	def on_key(self, event) -> None:
+		if event.key not in self._SCROLL:
+			event.stop()
+			self.dismiss()
+
+	def on_click(self, event) -> None:
+		self.dismiss()
 
 
 class SubagentRow(Static):
-	"""A clickable 'Running/Ran subagent <label>' row that opens the subagent's own
-	conversation view — clickable the moment it appears. Under it, the start of the objective
-	the subagent was given (its view opens on the whole prompt)."""
+	"""A clickable card that opens a subagent's own conversation view — shaped like the runner/tool
+	cards: a robot-head identity glyph, an animated status slot, the subagent label, a ``(subagent)``
+	kind tag and a ``· open`` affordance (clickable the moment it appears). The status slot shows the
+	shared card spinner WHILE the subagent runs and a green check once it hands back; the 🤖 head stays
+	fixed beside it, since a terminal cell can't rotate the emoji itself. Under the card, the start of
+	the objective the subagent was given (its view opens on the whole prompt)."""
 	OBJECTIVE_LINES = 3
 	OBJECTIVE_CHARS = 300
+	_SPIN = RunnerPanel._SPIN            # same frames as the runner cards, so a running subagent reads alike
+	_RUN_COLOR = COLORS.model               # the subagent accent (matches the jobs-panel glyph)
+	_OK_COLOR = COLORS.ok                # the green check the runner cards settle on
 
 	def __init__(self, label: str, sid: str, objective: str = ""):
 		super().__init__(classes="subagent-row")
@@ -1148,23 +1512,61 @@ class SubagentRow(Static):
 		self.sid = sid
 		self.objective = objective.strip()
 		self.done = False
+		self._started = time.monotonic()   # how long it ran, reported on the handback line
+		self._spin_frame = 0
+		self._spin_timer = None
 		self.update(self._text())
 
+	def _status(self) -> "tuple[str, str]":
+		"""(glyph, style) of the head's status slot: the animated spinner while running, a green check once ended."""
+		if self.done:
+			return "✓", f"bold {self._OK_COLOR}"
+		return self._SPIN[self._spin_frame % len(self._SPIN)], f"bold {self._RUN_COLOR}"
+
 	def _text(self) -> Text:
-		verb = "Ran" if self.done else "Running"
-		text = Text.from_markup(
-			f"[b #9aa3b8]{verb} subagent[/] [#8a8fa3]{escape(self.label)}[/]  [#6b7187]▸ open[/]")
+		glyph, gstyle = self._status()
+		text = Text()
+		text.append("🤖 ", style=self._RUN_COLOR)   # robot-head identity, always present
+		text.append(f"{glyph} ", style=gstyle)
+		text.append(self.label, style=COLORS.subtle)
+		text.append(" (subagent)", style=COLORS.faint)
+		text.append("  · open", style=COLORS.dim)
 		if self.objective:
 			lines = self.objective.splitlines()
 			brief = "\n".join(lines[:self.OBJECTIVE_LINES])[:self.OBJECTIVE_CHARS]
 			if len(lines) > self.OBJECTIVE_LINES or len(brief) < len("\n".join(lines)):
 				brief += "…"
-			text.append("\n" + "\n".join(f"  {line}" for line in brief.splitlines()), style="#6b7187")
+			text.append("\n" + "\n".join(f"  {line}" for line in brief.splitlines()), style=COLORS.dim)
 		return text
+
+	def on_mount(self) -> None:
+		# animate the status spinner while the subagent runs; mark_done() stops it (a row created
+		# already done — e.g. never, but defensively — leaves no repeating timer behind)
+		if not self.done:
+			self._spin_timer = self.set_interval(0.12, self._tick)
+
+	def _tick(self) -> None:
+		if self.done:
+			return
+		self._spin_frame += 1
+		try:
+			# repaint only a row in view: refreshing one scrolled away makes Textual map the whole
+			# conversation to find it (same guard the runner cards use). A glyph swap keeps the width.
+			if self.screen.can_view_partial(self):
+				self.update(self._text(), layout=False)
+		except Exception:  # noqa: BLE001 - not mounted / screen gone during teardown
+			pass
 
 	def mark_done(self) -> None:
 		self.done = True
+		if self._spin_timer is not None:
+			self._spin_timer.stop()   # the slot is now a fixed check, not an animation
+			self._spin_timer = None
 		self.update(self._text())
+
+	def elapsed_text(self) -> str:
+		"""How long the subagent ran, formatted as the cards show it (e.g. '6m43s')."""
+		return format_elapsed(time.monotonic() - self._started)
 
 	def on_click(self) -> None:
 		self.app._open_subview(self.sid)

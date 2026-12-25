@@ -1167,6 +1167,12 @@ def parse_raw_http_request(raw_request):
 	return {'method': method, 'url': url, 'headers': headers, 'data': body}
 
 
+def format_elapsed(seconds):
+	"""``42s`` or ``3m07s``: a duration as a status line shows it."""
+	minutes, secs = divmod(max(0, int(seconds)), 60)
+	return f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"
+
+
 def format_token_count(tokens, icon='', compact=False):
 	"""Format a token count as a human-readable string (e.g., '8.5k tokens').
 

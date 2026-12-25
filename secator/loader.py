@@ -100,7 +100,7 @@ def _warn_duplicate_names(entries, _seen=None):
 
 	A second scan/workflow/task with the same ``name`` silently shadows the first (name
 	resolution keeps the first match), which is a confusing footgun — e.g. two workflow files
-	with the same ``name:`` key, or an external task shadowing a built-in one.
+	with the same ``name:`` key, or two external tasks with the same file name.
 
 	Args:
 		entries: iterable of ``(label, source)`` where ``label`` uniquely identifies a config
@@ -253,6 +253,12 @@ def discover_external_tasks():
 		try:
 			task_name = path.stem
 			module_name = f'secator.tasks.{task_name}'
+
+			# A built-in task name is reserved: loading the file would replace the built-in module.
+			builtin = Path(__file__).resolve().parent / 'tasks' / path.name
+			if builtin.exists():
+				console.print(f'[bold red]Could not load external task "{task_name}": name is reserved by the built-in task {builtin}. Rename the file and its class.[/] ({path})')  # noqa: E501
+				continue
 
 			# Idempotent import: reuse an already-registered module instead of re-executing
 			# the file. Re-exec mints a SECOND class object and overwrites sys.modules, so a

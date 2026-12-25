@@ -499,5 +499,57 @@ class TestDiscoverExternalTasksIdempotent(unittest.TestCase):
         pickle.dumps(cls1)
 
 
+class TestDiscoverExternalTasksRejectsBuiltinNames(unittest.TestCase):
+    """An external task file named like a built-in task is rejected: the built-in keeps running."""
+
+    def setUp(self):
+        self.template_dir = CONFIG.dirs.templates
+        self.template_dir.mkdir(parents=True, exist_ok=True)
+        self.task_path = self.template_dir / 'httpx.py'
+        self.task_path.write_text('class httpx:\n    is_external_override = True\n')
+        clear_modules()
+        _clear_loader_caches()
+
+    def tearDown(self):
+        self.task_path.unlink()
+        clear_modules()
+        _clear_loader_caches()
+
+    def _assert_builtin_httpx(self, loader):
+        cls = loader.get_task_class('httpx')
+        self.assertFalse(hasattr(cls, 'is_external_override'))
+        self.assertFalse(cls.__external__)
+        builtin = Path(loader.__file__).parent / 'tasks' / 'httpx.py'
+        self.assertEqual(Path(sys.modules['secator.tasks.httpx'].__file__), builtin)
+
+    def test_colliding_file_is_rejected_with_an_error(self):
+        from secator import loader
+        with mock.patch.object(loader.console, 'print') as printed:
+            external = loader.discover_external_tasks()
+        self.assertNotIn('httpx', [cls.__name__ for cls in external])
+        out = '\n'.join(str(c.args[0]) for c in printed.call_args_list if c.args)
+        self.assertIn('Could not load external task "httpx"', out)
+        self.assertIn(str(self.task_path), out)
+        self.assertIn(str(Path(loader.__file__).parent / 'tasks' / 'httpx.py'), out)
+        self._assert_builtin_httpx(loader)
+
+    def test_colliding_file_is_rejected_when_builtin_is_already_imported(self):
+        from secator import loader
+        loader.discover_tasks()
+        loader.discover_external_tasks.cache_clear()
+        external = loader.discover_external_tasks()
+        self.assertNotIn('httpx', [cls.__name__ for cls in external])
+        self._assert_builtin_httpx(loader)
+
+    def test_other_external_tasks_still_load(self):
+        other = self.template_dir / 'collisiontest_task.py'
+        other.write_text('class collisiontest_task:\n    pass\n')
+        self.addCleanup(other.unlink)
+        from secator.loader import discover_external_tasks
+        names = [cls.__name__ for cls in discover_external_tasks()]
+        self.assertIn('collisiontest_task', names)
+        self.assertNotIn('httpx', names)
+
+
 if __name__ == '__main__':
     unittest.main()

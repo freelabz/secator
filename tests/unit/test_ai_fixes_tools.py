@@ -12,7 +12,8 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai import llm
 	from secator.ai.tools.base import ActionContext, BaseTool, Call
 	from secator.ai.tools.pipeline import dispatch
-	from secator.ai.tools.subagent import RunSubagent
+	from secator.ai.interactivity import ParentChannel
+	from secator.ai.tools.subagent import _handback
 	from secator.output_types import Ai, Error, Warning
 
 
@@ -45,7 +46,7 @@ def test_handback_usage_is_what_the_subagent_spent_in_all():
 		child_item('response', 'done', tokens=40),
 		Warning(message='LLM returned an empty response', _context=child_item('', tokens=55)._context),
 	]
-	[handback] = RunSubagent()._handback(iter(items), 'sub-1', {})
+	[handback] = _handback(iter(items), 'sub-1', {}, ParentChannel())
 	assert handback.extra_data['usage'] == {
 		'tokens': 55, 'prompt_tokens': 55, 'completion_tokens': 0, 'cached_tokens': 27, 'cache_write_tokens': 0,
 		'cost': 0.55}
@@ -53,7 +54,7 @@ def test_handback_usage_is_what_the_subagent_spent_in_all():
 
 
 def test_handback_of_a_subagent_that_yielded_nothing_spent_nothing():
-	[handback] = RunSubagent()._handback(iter([]), 'sub-1', {})
+	[handback] = _handback(iter([]), 'sub-1', {}, ParentChannel())
 	assert handback.extra_data['usage'] == {
 		'tokens': 0, 'prompt_tokens': 0, 'completion_tokens': 0, 'cached_tokens': 0, 'cache_write_tokens': 0, 'cost': 0.0}
 

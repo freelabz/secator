@@ -8,9 +8,10 @@ import pytest
 pytest.importorskip("litellm")
 
 from secator.ai.agent import Agent, Budget, Run, State  # noqa: E402
-from secator.ai.guardrails import PermissionEngine  # noqa: E402
-from secator.ai.history import OUTPUT_TOKEN_RESERVATION, STEER_PREFIX, ChatHistory  # noqa: E402
+from secator.ai.guardrails import PermissionEngine, Rule  # noqa: E402
+from secator.ai.history import output_token_reservation, STEER_PREFIX, ChatHistory  # noqa: E402
 from secator.ai import interactivity  # noqa: E402
+from secator.ai.commands import Action  # noqa: E402
 from secator.ai.interactivity import (  # noqa: E402
 	DISMISS_ANSWER, Aborted, Answer, Cli, Frontend, Prompt, Remote, Steer, Tui, UserInputTimeout, approve,
 	create_frontend, pause)
@@ -102,14 +103,23 @@ class FakeTui:
 	def tui_set_usage_source(self, source):
 		self.usage_source = source
 
+	def tui_set_exporter(self, exporter):
+		self.exporter = exporter
+
+	def tui_note(self, text):
+		self.calls.append(("note", text))
+
 	def tui_set_decrypt(self, decrypt, session_id=None):
 		self.decrypt = decrypt
 
 	def tui_ask_user(self, question, choices, prompt_type="stopped", multiple=False, command="", poll=None, **context):
-		self.calls.append(("ask", question, choices, prompt_type, multiple, command, context))
+		self.calls.append(("ask", question, [str(choice) for choice in choices], prompt_type, multiple, command, context))
 		if poll is not None:  # the user takes a while to answer
 			poll()
-		return self.answers.pop(0)
+		answer = self.answers.pop(0)
+		if answer and "pick" in answer:   # the application answers an approval with the choice at that position
+			return {"answer": choices[answer["pick"]]}
+		return answer
 
 	def tui_render(self, item):
 		self.rendered.append(item)
@@ -121,6 +131,9 @@ class FakeTui:
 	def tui_poll_control(self):
 		control, self.control = self.control, None
 		return control
+
+	def tui_pending_control(self):
+		return dict(self.control or {})
 
 	def tui_replay_history(self, messages, decrypt=None, events=()):
 		self.calls.append(("replay", messages, decrypt, events))
@@ -198,7 +211,7 @@ def remote(timeout=10, **fields):
 
 def usable_window(tokens):
 	"""A context window that leaves ``tokens`` tokens once the room of the reply is taken off."""
-	return patch("secator.ai.interactivity.get_context_window", return_value=OUTPUT_TOKEN_RESERVATION + tokens)
+	return patch("secator.ai.interactivity.get_context_window", return_value=output_token_reservation() + tokens)
 
 
 def history_of(tokens):
@@ -360,7 +373,7 @@ def test_approve_a_shell_command(broad, rules, name_allowed):
 	({"answer": "go on", "extra_iters": 10}, Answer("go on", extend=10)),
 	({"answer": "sum up", "extra_iters": 1, "switch_mode": "chat"}, Answer("sum up", mode="chat")),
 	({"answer": "do x", "extra_iters": 1, "switch_mode": None}, Answer("do x")),
-	({"compact": True}, Answer("", compact=True)),
+	({"compact": True}, Answer("", action=Action.COMPACT)),
 ])
 def test_cli_stopped_prompt_is_the_end_of_turn_menu(picked, answer):
 	frontend = Cli()
@@ -385,15 +398,21 @@ def test_cli_one_shot_permission_is_a_yes_or_no(menu, ptype, labels, pick, answe
 	assert run.permission_engine.runtime_allow == []  # nothing to grant: the answer is for this call
 
 
-@pytest.mark.parametrize("verdict", ["allow", "deny"])
-def test_cli_permission_is_the_approval_menu(verdict):
+@pytest.mark.parametrize("ptype, value, rules, verdict", [
+	("target", "x", [Rule("target", "x")], "allow"),
+	("target", "x", None, "deny"),
+	("shell", "nmap -sV", [], "allow"),   # this command only: approved as a whole, no rule
+])
+def test_cli_permission_is_the_approval_menu(ptype, value, rules, verdict):
 	frontend = Cli()
-	run = make_run(frontend)
-	prompt = Prompt("permission", "Target x requires approval", ANSWERS, ptype="target", value="x", command="curl x")
-	with patch("secator.ai.interactivity.permission_menu", return_value=verdict) as permission_menu:
+	run = make_run(frontend, permission_engine=PermissionEngine(config={}))
+	prompt = Prompt("permission", "Requires approval", ANSWERS, ptype=ptype, value=value, command="the call")
+	with patch("secator.ai.interactivity.permission_menu", return_value=rules) as permission_menu:
 		assert drive(frontend.ask(prompt)) == ([], Answer(verdict))
 	permission_menu.assert_called_once_with(
-		run.permission_engine, "target", "x", question="Target x requires approval", command="curl x")
+		run.permission_engine, ptype, value, question="Requires approval", command="the call")
+	assert run.permission_engine.runtime_allow == (rules or [])
+	assert run.permission_engine.approved_shell_commands == ({value} if ptype == "shell" else set())
 
 
 # The usable window is 1000 tokens: a history of n * 10 tokens fills n percent of it.
@@ -460,35 +479,65 @@ def test_tui_stopped_prompt(tui, picked, answer):
 	tui.answers = [picked]
 	prompt = Prompt("stopped", "What next?", ["A", "B"], multiple=True, solo=True)
 	assert drive(frontend.ask(prompt)) == ([], answer)
-	assert tui.calls[-1] == ("ask", "What next?", ["A", "B"], "stopped", True, "", {"solo": True})
+	assert tui.calls[-1] == (
+		"ask", "What next?", ["A", "B"], "stopped", True, "", {"solo": True, "ask_type": "", "commands": True})
 
 
-@pytest.mark.parametrize("text", ["/fallback", "/retry-fallback"])
-def test_tui_fallback_command_is_a_fallback_answer(tui, text):
-	"""/fallback (and the deprecated /retry-fallback alias) answer the end-of-turn prompt as a fallback request."""
+@pytest.mark.parametrize("action", list(Action))
+def test_tui_command_answer_is_passed_on(tui, action):
+	"""A slash command the application took answers the end-of-turn prompt as a typed request, never as text."""
 	frontend = Tui()
 	make_run(frontend)
-	tui.answers = [{"answer": text}]
-	assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("", fallback=True))
+	tui.answers = [{"answer": Answer("", action=action)}]
+	assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("", action=action))
 
 
-@pytest.mark.parametrize("picked, answer, rules, name_allowed", [
-	("allow", "allow", [], False),
-	("allow_all", "allow", [("shell", "nmap")], True),
-	("deny", "deny", [], False),
-	("something else", "deny", [], False),
+def test_tui_typed_command_text_is_a_message(tui):
+	"""Text that reaches the front end is a message: the application handles the commands it knows."""
+	frontend = Tui()
+	make_run(frontend)
+	tui.answers = [{"answer": "/compact please"}]
+	assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("/compact please"))
+
+
+SHELL_OFFERS = ["Allow this command", "Allow all 'nmap' commands", "Deny"]
+
+
+@pytest.mark.parametrize("picked, answer, rules, name_allowed", [   # the TUI answers with the offer picked
+	({"pick": 0}, "allow", [], False),
+	({"pick": 1}, "allow", [("shell", "nmap")], True),
+	({"pick": 2}, "deny", [], False),
+	({"answer": "1"}, "deny", [], False),   # not an offer
+	({"answer": "Allow this command"}, "deny", [], False),   # a label is not an answer: two can read alike
 ])
-def test_tui_permission_prompt_grants_what_the_answer_allows(tui, picked, answer, rules, name_allowed):
+def test_tui_permission_prompt_offers_the_rules_it_grants(tui, picked, answer, rules, name_allowed):
+	"""The TUI is offered the approvals the terminal menu shows, narrowest first, each named after its rule."""
 	frontend = Tui()
 	run = make_run(frontend, permission_engine=PermissionEngine(config={}))
-	tui.answers = [{"answer": picked}]
+	tui.answers = [picked]
 	prompt = Prompt("permission", "Shell `nmap -sV` requires approval", ANSWERS, ptype="shell", value="nmap -sV")
 	assert drive(frontend.ask(prompt)) == ([], Answer(answer))
 	# the value stands in for the call when the prompt names none
-	assert tui.calls[-1] == ("ask", prompt.question, ANSWERS, "permission", False, "nmap -sV", {"solo": False})
+	assert tui.calls[-1] == (
+		"ask", prompt.question, SHELL_OFFERS, "permission", False, "nmap -sV",
+		{"solo": False, "ask_type": "shell", "commands": False})
 	assert [(rule.ptype, rule.pattern) for rule in run.permission_engine.runtime_allow] == rules
 	assert run.permission_engine.approved_shell_commands == ({"nmap -sV"} if answer == "allow" else set())
 	assert (run.permission_engine.check_value("shell", "nmap").decision == "allow") is name_allowed
+
+
+@pytest.mark.parametrize("ptype, offers", [
+	("subagent", ["Allow this subagent", "Deny"]),     # one-shot: no "always", no rule
+	("stop_runner", ["Stop it", "Deny"]),
+	("target", ["Allow example.com:8443 only", "Allow example.com (any port)", "Deny"]),
+])
+def test_tui_permission_offers_by_kind(tui, ptype, offers):
+	frontend = Tui()
+	make_run(frontend, permission_engine=PermissionEngine(config={}))
+	tui.answers = [{"pick": 0}]
+	value = "example.com:8443" if ptype == "target" else "x"
+	assert drive(frontend.ask(Prompt("permission", "?", ANSWERS, ptype=ptype, value=value))) == ([], Answer("allow"))
+	assert tui.calls[-1][2] == offers
 
 
 def test_tui_end_of_turn_prompt_shows_background_job_items_while_it_waits(tui):
@@ -563,6 +612,39 @@ def test_tui_replay_shows_the_history_of_the_run_with_its_notices(tui, tmp_path)
 		(1, "warning", "LLM call failed (attempt 1/3)")]
 
 
+def test_tui_replay_shows_the_turns_a_summary_stands_for(tui):
+	"""The model resumes from the summary; the user sees the stored turns it stands for before it."""
+	store, summary = Store(), "Summary of previous iterations:\n\nscanned"
+	for ai_type, message in (("prompt", {"role": "user", "content": "scan example.com"}),
+	                         ("response", {"role": "assistant", "content": "port 80 is open"}),
+	                         ("prompt", {"role": "user", "content": "and 192.0.2.1?"}),
+	                         ("chat_compacted", {"role": "user", "content": summary})):
+		store.add(ai_type, "", message=message, extra_data={"kept_from": 0} if ai_type == "chat_compacted" else {})
+	frontend = Tui()
+	history = ChatHistory(messages=[
+		{"role": "system", "content": "sys"}, {"role": "user", "content": "scan example.com"},
+		{"role": "user", "content": summary}, {"role": "user", "content": "go on"}])
+	make_run(frontend, store, history=history)
+	frontend.events = [{"at": 3, "_type": "info", "message": "Using model: x"}]
+	frontend.replay({"name": "saved"})
+	_, messages, _, events = tui.calls[-1]
+	assert [m["content"] for m in messages] == [
+		"scan example.com", "port 80 is open", "and 192.0.2.1?", summary, "go on"]
+	assert [e["at"] for e in events] == [4]   # still before "go on"
+
+
+def test_tui_saves_a_rename_the_run_has_not_taken_yet(tui, tmp_path):
+	"""A rename typed at the prompt is applied at the next step: a quit before it still keeps it."""
+	frontend = Tui()
+	make_run(frontend, history=history_of(10), workspace=str(tmp_path), session_name="hello")
+	tui.control = {"session_name": "Acme recon"}
+	tui.save()
+	assert json.loads((tmp_path / "session.json").read_text()) == {"session_id": SESSION, "name": "Acme recon"}
+	tui.control = None
+	tui.save()
+	assert json.loads((tmp_path / "session.json").read_text())["name"] == "hello"
+
+
 def test_tui_keeps_the_runs_notices_out_of_the_history(tui, tmp_path):
 	"""Notices are saved next to the history, at the number of messages before them; the model never gets them.
 	A compaction summarises the turns they were shown among: they go with them."""
@@ -581,6 +663,18 @@ def test_tui_keeps_the_runs_notices_out_of_the_history(tui, tmp_path):
 	assert json.loads((tmp_path / "history.json").read_text()) == [*messages, {"role": "assistant", "content": "done"}]
 	frontend.shown(Ai(content="compacted", ai_type="chat_compacted"))
 	assert frontend.events == []
+
+
+def test_tui_keeps_the_finding_actions_for_the_replay(tui, tmp_path):
+	"""A finding action is saved with its call id: the replay shows it as its row, the model never gets it."""
+	frontend = Tui()
+	make_run(frontend, history=history_of(10), workspace=str(tmp_path))
+	frontend.shown(Ai(content="Marked", ai_type="mark_vuln_fixed", extra_data={"status": "FIXED"},
+	                  _context={"tool_call_id": "c1"}))
+	frontend.shown(Ai(content="Note added", ai_type="add_note"))
+	(event,) = frontend.events
+	assert (event["ai_type"], event["extra_data"]["status"], event["_context"]["tool_call_id"]) == (
+		"mark_vuln_fixed", "FIXED", "c1")
 
 
 def test_compaction_clears_the_saved_notices_on_every_frontend(tmp_path):
@@ -810,7 +904,7 @@ def test_remote_message_instead_of_an_answer_ends_the_wait(waits, kind):
 	prompt = Prompt(kind, "Allow?", ANSWERS if kind == "permission" else [], ptype="shell", value="nmap")
 	waits.steps = [lambda: store.add("steer", "pending", content="change course now", _uuid="steer-1")]
 	_, answer = drive(frontend.ask(prompt), store)
-	assert answer == Answer("", steers=(Steer("change course now", "steer-1"),))
+	assert answer == Answer("", action=Action.STEERS, steers=(Steer("change course now", "steer-1"),))
 	assert store.status(kind) == ["timed_out"]  # the prompt is over: the message is what comes next
 	assert store.status("steer") == ["pending"]  # read by whoever takes the message
 	assert frontend.run.permission_engine.approved_shell_commands == set()  # a message approves nothing
@@ -826,7 +920,7 @@ def test_remote_after_a_stop_without_choices_only_a_message_is_waited_for(waits)
 	assert all(query["ai_type"] == "steer" for query in store.searches)  # there is no answer to look for
 	waits.steps = [lambda: store.add("steer", "pending", content="one more thing", _uuid="u1")]
 	_, answer = drive(frontend.ask(Prompt("stopped", "All done.", doc=summary)), store)
-	assert answer == Answer("", steers=(Steer("one more thing", "u1"),))
+	assert answer == Answer("", action=Action.STEERS, steers=(Steer("one more thing", "u1"),))
 	frontend.park()
 	assert store.updates == []  # nothing of this run is pending
 
@@ -960,3 +1054,137 @@ def test_wait_on_a_dismissed_or_unanswered_prompt(persistent, answer, state):
 	run = make_run(frontend, Store(), question="Here is my summary.")
 	assert drive(Agent(run).wait()) == ([], state)
 	assert [m for m in run.history.messages if m["role"] == "user"] == []
+
+
+# --- slash commands shared by the front ends ------------------------------------------------------------------
+@pytest.mark.parametrize("typed, answer", [
+	("/compact", Answer("", action=Action.COMPACT)),
+	("/fallback", Answer("", action=Action.FALLBACK)),
+	("/retry-fallback", Answer("", action=Action.FALLBACK)),
+	("/Iterations RESET", Answer("", action=Action.RESET)),
+])
+def test_cli_commands_that_stand_for_an_answer(typed, answer):
+	frontend = Cli()
+	make_run(frontend)
+	with patch("secator.ai.interactivity.prompt_user", return_value={"answer": typed}):
+		assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], answer)
+
+
+def test_cli_commands_carried_out_ask_again():
+	frontend, said = Cli(), []
+	frontend.say = said.append
+	make_run(frontend)
+	picks = [{"answer": "/help"}, {"answer": "/name nightly recon"}, {"answer": "go on"}]
+	with patch("secator.ai.interactivity.prompt_user", side_effect=picks):
+		assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("go on"))
+	out = "\n".join(getattr(item, "message", item) for item in said)
+	assert "/compact" in out and "/export [md|html]" in out and "/iterations reset" in out and "nightly recon" in out
+	assert frontend.run.session_name == frontend.run.context["session_name"] == "nightly recon"
+
+
+@pytest.mark.parametrize("typed, said", [
+	("/iterations", "Usage: /iterations reset"),
+	("/iterations more", "Usage: /iterations reset"),
+	("/name", "Usage: /name <name>"),
+	("/export pdf", "Export failed: Usage: /export [md|html]"),
+])
+def test_cli_commands_misused_show_their_usage_and_ask_again(tmp_path, typed, said):
+	frontend, shown = Cli(), []
+	frontend.say = shown.append
+	make_run(frontend, workspace=str(tmp_path))
+	with patch("secator.ai.interactivity.prompt_user", side_effect=[{"answer": typed}, {"answer": "go on"}]):
+		assert drive(frontend.ask(Prompt("stopped", "What next?"))) == ([], Answer("go on"))
+	assert [getattr(item, "message", item) for item in shown] == [said]
+	assert not list(tmp_path.iterdir())   # nothing exported
+
+
+def test_commands_registry():
+	from secator.ai import commands
+	assert commands.parse("/RETRY-FALLBACK  now ") == ("/fallback", "now")
+	assert commands.parse("/etc/hosts") is None and commands.parse("") is None
+	assert commands.misuse("/iterations", "Reset") == "" and commands.misuse("/compact", "x") == ""
+	assert commands.usage("/compact") == "Usage: /compact"
+	listed = commands.help_text().splitlines()
+	assert len(listed) == len(commands.COMMANDS) and listed[0].startswith("/compact ")
+
+
+def test_tui_context_offer_is_a_note_not_a_question(tui):
+	frontend = Tui()
+	run = make_run(frontend)
+	tui.control = {"mode": "scan"}
+	with usable_window(1000):
+		run.history = history_of(500)
+		assert frontend.control() == {"mode": "scan"}   # the turn goes on
+		run.history = history_of(600)
+		frontend.control()
+	notes = [call[1] for call in tui.calls if call[0] == "note"]
+	assert len(notes) == 1 and notes[0].startswith("Context 50% full") and "/compact" in notes[0]
+
+
+def test_export_writes_real_values_with_credentials_masked(tmp_path):
+	from secator.ai.commands import export
+	from secator.ai.encryption import SensitiveDataEncryptor
+	encryptor = SensitiveDataEncryptor()
+	hidden = encryptor.encrypt("scanme.example.com")
+	frontend = Cli()
+	run = make_run(frontend, workspace=str(tmp_path), encryptor=encryptor)
+	run.history = ChatHistory(messages=[
+		{"role": "system", "content": "you are a pentester"},
+		{"role": "user", "content": f"check {hidden}"},
+		{"role": "assistant", "content": "Running curl.", "tool_calls": [{"id": "c1", "type": "function", "function": {
+			"name": "run_shell", "arguments": '{"command": "curl -H \'Authorization: Bearer s3cr3tT0kenValue\' x"}'}}]},
+		{"role": "tool", "tool_call_id": "c1", "content": "api_key=AKIAFAKEFAKEFAKE1234 " + "x" * 5000},
+	])
+	text = export(run).read_text()
+	assert "check scanme.example.com" in text and "you are a pentester" not in text
+	assert "s3cr3tT0kenValue" not in text and "AKIAFAKEFAKEFAKE1234" not in text
+	assert "Authorization: Bearer [" in text and "more characters)" in text
+	html = export(run, "html")
+	assert html.name == "session.html" and "<html" in html.read_text().lower()
+
+
+def test_export_is_private_and_replaces_a_link(tmp_path):
+	from secator.ai.commands import export
+	kept, reports = tmp_path / "kept.txt", tmp_path / "reports"
+	kept.write_text("kept")
+	reports.mkdir()
+	(reports / "session.md").symlink_to(kept)
+	run = make_run(Cli(), workspace=str(reports))
+	run.history = ChatHistory(messages=[{"role": "user", "content": "hello"}])
+	path = export(run)
+	assert kept.read_text() == "kept" and not path.is_symlink() and "hello" in path.read_text()
+	assert path.stat().st_mode & 0o777 == 0o600
+	path.chmod(0o644)
+	with patch.object(type(path), "write_text", side_effect=OSError("disk full")), pytest.raises(OSError):
+		export(run)
+	assert "hello" in path.read_text()   # a failed export leaves the last one
+	assert export(run).stat().st_mode & 0o777 == 0o600 and [p.name for p in reports.iterdir()] == ["session.md"]
+
+
+def test_tui_approvals_labelled_alike_grant_the_one_picked(tui, tmp_path):
+	"""A file named like the wording of the folder-wide approval: the first row still grants the file only."""
+	frontend = Tui()
+	run = make_run(frontend, permission_engine=PermissionEngine(config={}))
+	folder = tmp_path / "private"
+	folder.mkdir()
+	path = str(folder / "*, sub-folders included")
+	tui.answers = [{"pick": 0}]
+	assert drive(frontend.ask(Prompt("permission", "?", ANSWERS, ptype="read", value=path))) == ([], Answer("allow"))
+	labels = tui.calls[-1][2]
+	assert labels[0] == labels[1]   # the two rows read the same
+	assert run.permission_engine.check_value("read", str(folder / "other.txt")).decision != "allow"
+
+
+def test_export_masks_command_line_credentials(tmp_path):
+	from secator.ai.commands import export
+	frontend = Cli()
+	run = make_run(frontend, workspace=str(tmp_path))
+	run.history = ChatHistory(messages=[
+		{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {
+			"name": "run_shell", "arguments": '{"command": "curl -u admin:demo-pass https://example.com"}'}}]},
+		{"role": "tool", "tool_call_id": "c1", "content": "hydra --password 'pass with spaces' ssh://example.com"},
+	])
+	for fmt in ("md", "html"):
+		text = export(run, fmt).read_text()
+		assert "demo-pass" not in text and "pass with spaces" not in text
+		assert "curl -u admin:[REDACTED] https://" in text   # the user and the destination stay

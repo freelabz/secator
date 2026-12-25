@@ -961,8 +961,9 @@ class Runner:
 		# Fan out to the store via on_item (run above); the `results` view reads it back. When hooks
 		# are off (dry_run, or the build-time Skipped Info emitted while a runner temporarily disables
 		# hooks) on_item didn't fire, so persist to the store directly — no in-memory buffer.
+		# A caller passing hooks=False adds an item its producer already persisted: never write it again.
 		self.uuids.add(item._uuid)
-		if not self.enable_hooks:
+		if hooks and not self.enable_hooks:
 			self._persist_to_store(item)
 		self.results_count += 1
 		# Mirror own errors + findings count in memory: a leaf runner's status/errors_count/findings_count
