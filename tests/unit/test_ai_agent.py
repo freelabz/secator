@@ -664,6 +664,7 @@ class TestPrepare:
 		assert state is State.MODEL
 		assert [(i.ai_type, i.content) for i in got] == items
 		assert (run.mode, run.mode_is_auto, run.dangerous) == after
+		assert run.context.get('ai_dangerous') == control.get('dangerous')   # the session picker reads the last switch
 		assert ('run_shell' in run.tools) is (run.mode == 'scan')
 
 	def test_control_renames_the_session(self, tmp_path):

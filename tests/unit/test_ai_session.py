@@ -1264,6 +1264,54 @@ class TestSessionDetailFields(unittest.TestCase):
 		self.assertEqual(s['mode'], "scan")
 		self.assertTrue(s['dangerous'])
 
+	def _listed(self, ai_items, info=None):
+		from secator.ai.session import list_sessions
+		tmp_root = tempfile.mkdtemp(prefix="secator-test-reports-")
+		path = self._write(tmp_root, 'task1', ai_items=ai_items, info=info or {}, history=_ONE_TURN_HISTORY)
+		with patch('secator.ai.session.glob.glob', return_value=[path]):
+			return list_sessions()[0]
+
+	def test_a_mode_change_after_the_last_reply_wins(self):
+		reply = {"ai_type": "response", "content": "ok", "mode": "chat"}
+		change = {"ai_type": "mode_changed", "content": "scan"}
+		self.assertEqual(self._listed([reply, change])['mode'], "scan")
+		self.assertEqual(self._listed([change, reply])['mode'], "chat")
+		self.assertEqual(self._listed([], info={"run_opts": {"mode": "attack"}})['mode'], "scan")  # launch mode
+
+	def test_a_guardrail_switch_wins_over_the_launch_option(self):
+		for launched, switched, expected in ((True, False, False), (False, True, True), (True, None, True)):
+			context = {} if switched is None else {"ai_dangerous": switched}
+			with self.subTest(launched=launched, switched=switched):
+				session = self._listed([{"ai_type": "note", "content": "x", "_context": context}],
+				                       info={"run_opts": {"dangerous": launched}})
+				self.assertIs(session['dangerous'], expected)
+
+	def test_malformed_details_do_not_break_the_picker(self):
+		from secator.ai.session import _session_label
+		bad = {"ai_type": "response", "model": ["x"], "mode": ["scan"], "_context": {"ai_model": 3, "session_name": {}}}
+		session = self._listed([bad], info={"run_opts": {"model": {"a": 1}, "mode": 7}})
+		self.assertEqual((session['model'], session['mode'], session['name']), ('', '', ''))
+		self.assertEqual(_session_label(session)[0], "hi")
+
+	def test_name_is_kept_as_stored_and_shown_decrypted(self):
+		from secator.ai.session import _session_title
+		session = self._listed([
+			{"ai_type": "prompt", "content": "go", "_context": {"session_name": "recon [HOST:abcd]"}},
+			{"ai_type": "pii_map", "extra_data": {"pii_map": {"[HOST:abcd]": "example.com"}}}])
+		self.assertEqual(session['name'], "recon [HOST:abcd]")
+		self.assertEqual(_session_title(session), "recon example.com")
+
+	def test_menu_draws_each_option_on_two_rows_whatever_its_length(self):
+		from rich.console import Console
+		from secator.rich import InteractiveMenu
+		options = [{"label": "long name " * 20, "description": "[green]a.example.com[/] " * 20} for _ in range(3)]
+		with patch('secator.rich.console', Console(width=60)):
+			def rows(options):
+				return InteractiveMenu("Resume", options)._render().count('\n')
+			self.assertEqual(rows(options), rows([{"label": "a", "description": "b"}] * 3))
+			# Without descriptions a long label still wraps in full: it can be a choice the user has to read.
+			self.assertGreater(rows([{"label": o["label"]} for o in options]), rows([{"label": "a"}] * 3))
+
 	def test_title_is_the_name_alone_when_user_named_it(self):
 		from secator.ai.session import _session_title
 		named = {"name": "Nightly recon", "prompt": "enumerate the staging hosts"}

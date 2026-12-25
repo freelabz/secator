@@ -376,7 +376,7 @@ class Agent:
 		ctx = self.ctx
 		control = self.frontend.control()
 		if "dangerous" in control:
-			ctx.dangerous = bool(control["dangerous"])
+			ctx.dangerous = ctx.context["ai_dangerous"] = bool(control["dangerous"])
 			state = "bypassed — guardrails OFF (scope filtering off)" if ctx.dangerous else "enforced"
 			yield Ai(content=f"Permission guardrails {state} (user toggle).", ai_type="note")
 		requested = normalize_mode(control.get("mode") or "")

@@ -558,6 +558,8 @@ class InteractiveMenu:
 		term_height = shutil.get_terminal_size().lines
 		chrome_lines = 6  # top separator + title + blank + footer + hints + bottom separator
 		rows_per_option = 2 if any(o.get('description') for o in self.options) else 1
+		# Those two rows are cropped, not wrapped, so the menu stays as tall as the window computed from them.
+		one_row = {'no_wrap': True, 'overflow': 'ellipsis'} if rows_per_option == 2 else {}
 		max_visible = max(2, (term_height - chrome_lines) // rows_per_option)
 
 		# Compute visible window around selected item
@@ -597,10 +599,10 @@ class InteractiveMenu:
 				body = f'[bold]{text}[/][dim]▎[/]' if self.typed else f'[gray42]{text}[/][dim]▎[/]'
 			else:
 				body = f'[bold]{text}[/]' if is_selected else f'[dim]{text}[/]'
-			render_console.print(f'{prefix} {num} {check}{body}')
+			render_console.print(f'{prefix} {num} {check}{body}', **({} if typing else one_row))
 			# A detail line under the option (already Rich markup built by the caller), aligned under its label.
 			if opt.get('description') and not typing:
-				render_console.print(f'{" " * (len(str(i + 1)) + 4)}{opt["description"]}')
+				render_console.print(f'{" " * (len(str(i + 1)) + 4)}{opt["description"]}', **one_row)
 
 		if win_end < total:
 			render_console.print(f'  [dim]↓ {total - win_end} more[/]')

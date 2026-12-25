@@ -297,10 +297,15 @@ def load(session_id, engine, encryptor=NullEncryptor(), celery_id='', saved=None
 	pin = next((d["_context"]["ai_mode_is_auto"] for d in reversed(docs)
 	            if "ai_mode_is_auto" in (d.get("_context") or {})), True)
 	session.pinned = pin is False
-	modes = (normalize_mode(d.get("mode") if d.get("ai_type") == "response" else d.get("content"))
-	         for d in reversed(docs) if d.get("ai_type") in ("response", "mode_changed"))
-	session.mode = next((mode for mode in modes if mode in MODES), '')
+	session.mode = _latest_mode(docs)
 	return session
+
+
+def _latest_mode(docs):
+	"""The mode the last reply or mode change recorded (a change carries it as its content), '' when none did."""
+	modes = (normalize_mode(_text(d.get("mode") if d.get("ai_type") == "response" else d.get("content")))
+	         for d in reversed(docs) if d.get("ai_type") in ("response", "mode_changed"))
+	return next((mode for mode in modes if mode in MODES), '')
 
 
 def _lost_jobs(docs):
@@ -335,6 +340,10 @@ def read_events(folder):
 
 def _as_dict(value):
 	return value if isinstance(value, dict) else {}
+
+
+def _text(value):
+	return value if isinstance(value, str) else ''
 
 
 def _decrypt_for_display(text, pii_map):
@@ -408,18 +417,23 @@ def _load_session(history_path, mtime):
 		isinstance(t, str) for t in targets) else []
 	run_opts = _as_dict(info.get('run_opts'))
 	# Model and mode as the session stands now: the latest turn that recorded them, else how it was launched.
-	model = next((m for i in reversed(ai_items) if (m := i.get('model') or _as_dict(i.get('_context')).get('ai_model'))),
-	             run_opts.get('model') or '')
-	mode = next((m for i in reversed(ai_items) if (m := i.get('mode'))), run_opts.get('mode') or '')
+	model = next((m for i in reversed(ai_items)
+	              if (m := _text(i.get('model')) or _text(_as_dict(i.get('_context')).get('ai_model')))),
+	             _text(run_opts.get('model')))
 	mode_is_auto = next((bool(a) for i in reversed(ai_items)
 	                     if (a := _as_dict(i.get('_context')).get('ai_mode_is_auto')) is not None), False)
+	# The guardrails can be switched during the session: the last switch wins over the launch option.
+	dangerous = next((d for i in reversed(ai_items)
+	                  if (d := _as_dict(i.get('_context')).get('ai_dangerous')) is not None), run_opts.get('dangerous'))
 	saved = _as_dict(_read_json(folder / SESSION_FILE))
+	# The latest name the session was given: saved with its history, as it can be given after its last item.
+	name = _text(saved.get('name')) or _text(first_context.get('session_name')) or _text(first_context.get('name'))
 	return {
 		'folder': str(folder),
 		'history_path': str(history_path),
 		'report_path': str(report_path) if report_path else '',
-		# The latest name the session was given: saved with its history, as it can be given after its last item.
-		'name': show(saved.get('name') or first_context.get('session_name', '') or first_context.get('name', '')),
+		'name': name,  # as stored: a resumed run saves it again
+		'display_name': show(name),
 		'prompt': show(prompt) if isinstance(prompt, str) else '',
 		'session_id': session_id,
 		# The id its store docs carry: from the report, else from the file saved next to the history.
@@ -428,9 +442,9 @@ def _load_session(history_path, mtime):
 		'targets': clean_targets,
 		'message_count': sum(1 for m in turns if m.get('role') in ('user', 'assistant')),
 		'model': model,
-		'mode': normalize_mode(mode),
+		'mode': _latest_mode(ai_items) or normalize_mode(_text(run_opts.get('mode'))),
 		'mode_is_auto': mode_is_auto,
-		'dangerous': bool(run_opts.get('dangerous')),
+		'dangerous': bool(dangerous),
 		'timestamp': info.get('end_time') or info.get('start_time') or 0,
 		'mtime': mtime,
 	}
@@ -454,7 +468,7 @@ def _relative_time(ts):
 
 def _session_title(session):
 	"""The one-line heading of a session: its user-given name, else the first prompt (never both)."""
-	name, prompt = session.get('name', ''), session.get('prompt', '')
+	name, prompt = session.get('display_name') or session.get('name', ''), session.get('prompt', '')
 	# An automatic name is just the start of the prompt; a real name replaces the prompt rather than prefixing it.
 	custom = bool(name) and (not prompt or not prompt.startswith(name.rstrip('.')))
 	return ' '.join((name if custom else (prompt or name)).split())
