@@ -9,12 +9,13 @@ from typing import Dict, List, Optional, Tuple
 
 
 from secator.ai import endpoint
-from secator.ai.history import OUTPUT_TOKEN_RESERVATION, _repair_orphan_tool_uses
+from secator.ai.history import _repair_orphan_tool_uses, output_token_reservation
 from secator.config import CONFIG
 from secator.output_types import Error, Warning
 from secator.rich import console
 
 MAX_ATTEMPTS = 3
+_OUTPUT_TOKENS_CEILING = 65_536   # most a length-truncated empty reply is retried up to (reasoning models)
 _llm_initialized = False
 
 
@@ -259,18 +260,43 @@ def _accepted_temperature(model, temperature):
 	return temperature if 'temperature' in sent else 1
 
 
-def _complete(kwargs, purpose, use_oauth2, wait, notify):
+def _completion(kwargs, on_text):
+	"""One litellm.completion. With ``on_text``, streamed: ``on_text(text so far)`` as the reply is written, then
+	the chunks are built into the same response a plain call returns (content, tool calls, usage)."""
+	import litellm
+	if on_text is None:
+		return litellm.completion(**kwargs)
+	chunks, text = [], ""
+	on_text("")   # a retried call writes its reply again from the start
+	deadline = time.monotonic() + CONFIG.addons.ai.request_timeout   # the whole call, not each read
+	stream = litellm.completion(**kwargs, stream=True, stream_options={"include_usage": True})
+	if not hasattr(stream, "__next__"):   # an endpoint (or stand-in) that answered in one piece
+		return stream
+	for chunk in stream:
+		if time.monotonic() > deadline:   # a stream that keeps sending: the same failure as a call that hangs
+			raise litellm.Timeout(
+				f"no complete reply within {CONFIG.addons.ai.request_timeout}s", model=kwargs.get("model", ""),
+				llm_provider="")
+		chunks.append(chunk)
+		delta = chunk.choices[0].delta.content if chunk.choices else None
+		if delta:
+			text += delta
+			on_text(text)
+	return litellm.stream_chunk_builder(chunks, messages=kwargs["messages"])
+
+
+def _complete(kwargs, purpose, use_oauth2, wait, notify, on_text=None):
 	"""litellm.completion with retries: transient errors back off, a transcript the endpoint mangles is split."""
 	import litellm
 	model = kwargs["model"]
 	retryable = (
 		litellm.InternalServerError, litellm.RateLimitError, litellm.ServiceUnavailableError,
 		litellm.APIConnectionError, litellm.APIError, litellm.Timeout)
-	oauth2_retried = False
+	oauth2_retried = sse_retried = False
 	for attempt in range(1, MAX_ATTEMPTS + 1):
 		last = attempt == MAX_ATTEMPTS
 		try:
-			return litellm.completion(**kwargs)
+			return _completion(kwargs, on_text)
 		except litellm.BadRequestError as e:
 			# A 400 is not retried, unless splitting the transcript can fix it.
 			if not last and _split_after(e, kwargs):
@@ -284,7 +310,17 @@ def _complete(kwargs, purpose, use_oauth2, wait, notify):
 			if not last and _split_after(e, kwargs):
 				continue
 			hint = _response_shape_hint(str(e))
-			if hint:  # retrying gets the same body
+			if hint:
+				# A non-streaming request the endpoint answered with an SSE stream (some OpenRouter routes do
+				# this): do the stream it wants ONCE — the chunks build the same response — instead of failing.
+				if on_text is None and not sse_retried and 'SSE' in hint:
+					sse_retried = True
+					notify(Warning(message=f"{model}: endpoint streamed a non-streaming reply; retrying as a stream."))
+					try:
+						return _completion(kwargs, lambda *_: None)
+					except Exception:  # noqa: BLE001 - the stream failed too: fall through to the clear error below
+						pass
+				# retrying the non-streaming call gets the same body
 				raise ValueError(f"LLM response for model {model} ({purpose} call) is not an OpenAI chat completion: {hint}") from e
 			# A prompt over the window fails the same way on every retry: let the caller trim it.
 			if _is_context_overflow(e):
@@ -307,6 +343,11 @@ def _complete(kwargs, purpose, use_oauth2, wait, notify):
 			if use_oauth2:
 				console.print(Error(message='Check addons.ai.oauth2_client_id / oauth2_client_secret / oauth2_scope'))
 			raise
+
+
+def _sum_usage(a, b):
+	"""Two usage values summed; None (not reported) when neither is."""
+	return None if a is None and b is None else (a or 0) + (b or 0)
 
 
 def _usage(response, model, messages, content, tool_calls):
@@ -347,14 +388,16 @@ def _usage(response, model, messages, content, tool_calls):
 
 def call_llm(messages: List[Dict], model: str, temperature: float = 0.7, api_base: Optional[str] = None,
              api_key: Optional[str] = None, tools: Optional[List[Dict]] = None, purpose: str = 'main',
-             wait=time.sleep, notify=console.print) -> Reply:
+             wait=time.sleep, notify=console.print, on_text=None, output_caps: Optional[Dict] = None) -> Reply:
 	"""One model call. Never raises: a failure is a ``Reply`` whose ``stop`` says which.
 
 	``purpose`` names the call in errors; ``wait(seconds)`` is the pause between the retries of a transient error,
-	each announced with ``notify(warning)``.
+	each announced with ``notify(warning)``. With ``on_text``, the reply is streamed: ``on_text(text so far)``.
+	``output_caps`` (the run's): ``(api_base, model)`` -> the output cap a length retry raised, used by later calls.
 	"""
 	try:
-		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify)
+		return _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify, on_text,
+		             {} if output_caps is None else output_caps)
 	except Exception as e:  # noqa: BLE001
 		return _failure(e, model)
 
@@ -409,8 +452,9 @@ def _retry_after(error):
 	return seconds if seconds > 0 else 0  # NaN too
 
 
-def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify):
+def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait, notify, on_text, output_caps):
 	init_llm(api_key=api_key)
+	cap_key = (api_base or '', model)
 	kwargs = dict(
 		model=model,
 		messages=_provider_messages(messages, model, api_base),
@@ -420,7 +464,8 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait,
 		drop_params=True,
 		api_base=api_base,
 		# Always set: without it, some OpenAI-compatible endpoints compute it as window - prompt.
-		max_tokens=_model_info(model).get('max_output_tokens') or OUTPUT_TOKEN_RESERVATION,
+		max_tokens=(output_caps.get(cap_key) or _model_info(model).get('max_output_tokens')
+		            or output_token_reservation()),
 		# A stalled connection fails (and is retried) instead of holding the run for litellm's default of 6000s.
 		timeout=CONFIG.addons.ai.request_timeout,
 	)
@@ -433,9 +478,24 @@ def _call(messages, model, temperature, api_base, api_key, tools, purpose, wait,
 	if tools is not None:
 		kwargs["tools"] = tools  # tool_choice left unset: "auto" is the default with tools
 
-	response = _complete(kwargs, purpose, use_oauth2, wait, notify)
+	response = _complete(kwargs, purpose, use_oauth2, wait, notify, on_text)
 	content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
+	# A reasoning model can spend its whole output budget thinking and return nothing with finish_reason=length.
+	# Re-sending the same cap only truncates again, so give it more room once before counting an empty reply.
+	truncated = None
+	if finish_reason == 'length' and not content and not tool_calls and kwargs['max_tokens'] < _OUTPUT_TOKENS_CEILING:
+		truncated = _usage(response, model, kwargs["messages"], content, tool_calls)   # generated: it is billed too
+		kwargs['max_tokens'] = min(kwargs['max_tokens'] * 3, _OUTPUT_TOKENS_CEILING)
+		notify(Warning(message=(
+			f"{model}: reply truncated with no content (reasoning filled the output budget) — "
+			f"retrying with max_tokens={kwargs['max_tokens']}.")))
+		response = _complete(kwargs, purpose, use_oauth2, wait, notify, on_text)
+		content, tool_calls, finish_reason = _merge_choices(response.choices) if response.choices else ('', [], None)
+		if content or tool_calls:
+			output_caps[cap_key] = kwargs['max_tokens']   # later calls of the run do not truncate (and pay) again
 	usage = _usage(response, model, kwargs["messages"], content, tool_calls)
+	if truncated:
+		usage = {key: _sum_usage(value, truncated.get(key)) for key, value in usage.items()}
 	if tools and not tool_calls:
 		tool_calls, content = parse_text_tool_calls(content)
 	if content or tool_calls:

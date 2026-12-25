@@ -9,16 +9,44 @@ from secator.scope import as_scope_list, host_in_scope
 from secator.utils import deduplicate, debug
 
 
-def get_task_overrides(task_name):
-	"""Return ``tasks.overrides.<task_name>`` as a plain dict (empty when unset).
+def get_task_overrides(task_name, runner_type='task'):
+	"""Return ``tasks.overrides.<task_name>`` (or ``workflows`` / ``scans``) as a plain dict (empty when unset).
 
 	``CONFIG.tasks.overrides`` auto-vivifies missing keys to a truthy empty object, so it is
 	normalized here before any lookup.
 	"""
-	overrides = CONFIG.tasks.overrides.get(task_name, {})
+	overrides = getattr(CONFIG, f'{runner_type}s').overrides.get(task_name, {})
 	if hasattr(overrides, 'toDict'):
 		overrides = overrides.toDict()
 	return overrides
+
+
+def is_disabled(name, runner_type='task'):
+	"""Whether config disables a task, workflow or scan (``<runner_type>s.overrides.<name>.disabled``).
+
+	Args:
+		name (str): Runner name; a variant suffix (``nmap/light``) is ignored.
+		runner_type (str): 'task', 'workflow' or 'scan'.
+
+	Returns:
+		bool: True if disabled.
+	"""
+	return bool(get_task_overrides(str(name).split('/')[0], runner_type).get('disabled'))
+
+
+def disabled_reason(name, runner_type='task'):
+	"""The reason config gives for disabling a runner (``<runner_type>s.overrides.<name>.disabled_reason``), or None."""
+	reason = get_task_overrides(str(name).split('/')[0], runner_type).get('disabled_reason')
+	if isinstance(reason, (list, tuple)):  # an env value with commas is parsed as a list
+		reason = ', '.join(str(r) for r in reason)
+	return str(reason).strip() or None if reason else None
+
+
+def disabled_message(runner_type='task', name=None):
+	"""What a user, or the ai task, is told about a disabled task, workflow or scan: its configured reason, else a
+	generic one."""
+	return (disabled_reason(name, runner_type) if name else None) or (
+		f'This {runner_type} was disabled for security or license reasons.')
 
 
 def chunking_needed(count, sync, input_chunk_size, file_flag=None, is_chunk=False):

@@ -6,7 +6,7 @@ from pathlib import Path
 from secator.ai.agent import Agent, Budget, Run, State
 from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor
 from secator.ai.guardrails import PermissionEngine
-from secator.ai.interactivity import create_frontend
+from secator.ai.interactivity import ParentChannel, Subagent, create_frontend
 from secator.ai.prompts import MODES, normalize_mode, system_prompt
 from secator.ai.session import show_session_picker
 from secator.ai.setup import setup_ai
@@ -59,7 +59,8 @@ class ai(PythonRunner):
 	opts = {
 		"name": {"type": str, "default": "", "short": "n", "internal_name": "session_name", "help": "Name for the AI session or subagent"},  # noqa: E501
 		"prompt": {"type": str, "default": "", "short": "p", "help": "Prompt"},
-		"mode": {"type": str, "default": "", "help": f"Mode: {', '.join(MODES)}"},  # derive from MODES, don't drift
+		# Derived from MODES, so it does not drift.
+		"mode": {"type": str, "default": "", "choices": list(MODES), "help": f"Mode: {', '.join(MODES)}"},
 		"model": {"type": str, "default": CONFIG.addons.ai.default_model, "help": "LLM model"},
 		# Never defaults to the configured key: option defaults are served to clients. Read from the config at run time.
 		"api_key": {"type": str, "default": "", "sensitive": True, "help": "API key for LLM provider (defaults to configured key)"},  # noqa: E501
@@ -210,6 +211,8 @@ class ai(PythonRunner):
 			for item in agent.run():
 				if isinstance(item, OutputType) and item._context.get("subagent"):
 					self.add_result(item, print=False, queue=False)  # a subagent's items are stored, not printed
+				elif isinstance(item, OutputType) and not item._source:  # a runner it started gives its items its source
+					ctx.backend.shown(item)
 				yield item
 		finally:
 			self.revoked = self.revoked or agent.state is State.ABORTED
@@ -222,7 +225,8 @@ class ai(PythonRunner):
 			opt("api_base"), opt("api_key"), config.api_base, config.api_key, config.custom_disallow_config_token)
 		# No mode, or `auto`: the mode follows the conversation. A mode given by the user stays.
 		mode = normalize_mode(opt("mode") or "")
-		auto = mode in ("", "auto")
+		# A subagent of such a run starts in the mode it is given and still switches when its work needs it.
+		auto = mode in ("", "auto") or bool(subagent and context.get("ai_mode_is_auto"))
 		# Hostnames of the scope are resolved once, so a host in scope can be reached by its address too.
 		from secator.scope import resolve_scope_hostnames
 		in_scope, out_of_scope = (resolve_scope_hostnames(v) if v else [] for v in (opt("in_scope"), opt("out_of_scope")))
@@ -230,7 +234,8 @@ class ai(PythonRunner):
 		kind = {True: "local", False: "auto"}.get(interactive, interactive)
 		if subagent:
 			kind = "auto"
-		elif get_tui() is not None and kind != "remote":
+		# A run a workflow or scan started with `auto` is unattended: it never waits on the TUI of the process.
+		elif get_tui() is not None and kind != "remote" and not (kind == "auto" and self.has_parent):
 			kind = "tui"
 		prompt = self.run_opts.get("prompt", "")
 		if kind != "remote" and prompt:  # a prompt that names a local file is that file; never for a remote client
@@ -264,7 +269,9 @@ class ai(PythonRunner):
 		context.update(ai_model=opt("model"), ai_mode_is_auto=auto, session_id=session_id)
 		if includes:
 			context["ai_context_includes"] = includes  # inherited by the subagents of this run
-		frontend = create_frontend(kind, timeout=config.user_response_timeout)
+		# Only a parent in this process opens a channel to its subagent's run.
+		channel = ParentChannel.live.get(session_id) if subagent else None
+		frontend = Subagent(channel) if channel else create_frontend(kind, timeout=config.user_response_timeout)
 		if subagent or frontend.owns_display:
 			self.print_info = self.print_warning = self.print_error = False
 		if frontend.owns_display:
@@ -273,7 +280,7 @@ class ai(PythonRunner):
 			targets=self.inputs, model=opt("model"), api_key=api_key, api_base=api_base,
 			fallback_model=opt("fallback_model"), encryptor=encryptor, dry_run=self.run_opts.get("dry_run", False),
 			verbose=self.run_opts.get("verbose", False), context=context, results=[], max_workers=opt("max_workers"),
-			subagent=subagent, mode="" if auto else mode, mode_is_auto=auto,
+			subagent=subagent, mode="" if mode == "auto" else mode, mode_is_auto=auto,
 			sync=False if opt("async_tasks") else self.sync, backend=frontend, session_id=session_id,
 			isolated=opt("isolated"), in_scope=in_scope, out_of_scope=out_of_scope, dangerous=opt("dangerous"),
 			permission_engine=engine, run_item_update_hooks=partial(self.run_hooks, 'on_item_update', sub='item'),
@@ -285,4 +292,7 @@ class ai(PythonRunner):
 			emit=lambda item: self.add_result(item, print=False),
 			relocate=lambda folder: setattr(self, "_reports_folder", folder))
 		frontend.on_session(ctx)
+		tui = get_tui() if subagent else None
+		if tui is not None and hasattr(tui, "tui_set_decrypt"):  # the placeholders it mints are only in its own map
+			tui.tui_set_decrypt(encryptor.decrypt, session_id=session_id)
 		return ctx, credential_error

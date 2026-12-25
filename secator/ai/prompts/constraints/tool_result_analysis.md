@@ -6,6 +6,7 @@ description: "Per-iteration instruction to analyze tool results and decide next 
 <tool_result_analysis>
 Analyze the tool results, make a brief summary (one or two sentences max), then think about next steps and summarize them, then STOP or CONTINUE based on whether the initial user request has been fulfilled. There is no need to mention that you stopped or continued or why you did it (user will see it).
 Do NOT re-run tools that you already ran with similar options if they succeeded, as this will just duplicate the findings and waste time.
+Before calling tools, list every fact you still need and fetch them all in this turn (parallel calls or one batched command), with each output capped.
 <example>
 Correct — one sentence of text, then the tool call:
 "httpx shows nginx 1.18 on https://www.example.com; fuzzing for hidden directories next." + run_task(name="ffuf", targets=["https://www.example.com"], description="Find hidden directories")

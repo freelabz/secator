@@ -11,21 +11,15 @@
    {
     "_type": "ai",
     "ai_type": "prompt",
-    "content": "[scenario:add_note] run the scenario",
+    "content": "[scenario:add_note] run the scenario\n\nTargets:\n- 127.0.0.1",
     "context": "",
     "extra_data": {},
     "message": {
-     "content": "[scenario:add_note] run the scenario",
+     "content": "[scenario:add_note] run the scenario\n\nTargets:\n- 127.0.0.1",
      "role": "user"
     },
     "status": "",
     "stored": "yes"
-   },
-   {
-    "_type": "info",
-    "context": "",
-    "message": "Using model: gpt-4o-mini, mode: scan",
-    "stored": "no"
    },
    {
     "_type": "ai",
@@ -89,6 +83,7 @@
       "description": "",
       "epss_score": 0.0,
       "extra_data": {},
+      "fixed_at": 0,
       "id": "",
       "impact": "",
       "ip": "",
@@ -105,7 +100,9 @@
       "severity_nb": 2,
       "status": "",
       "tags": [],
-      "verified": false
+      "verified": false,
+      "verified_at": 0,
+      "verified_by": ""
      }
     },
     "message": null,
@@ -330,7 +327,7 @@
     {
      "new": [
       {
-       "content": "[scenario:add_note] run the scenario",
+       "content": "[scenario:add_note] run the scenario\n\nTargets:\n- 127.0.0.1",
        "role": "user"
       }
      ],
@@ -341,31 +338,12 @@
       "content": ""
      },
      "roles": "su",
-     "tools": [
-      "add_finding",
-      "add_note",
-      "cancel_background_job",
-      "change_mode",
-      "check_background_jobs",
-      "fetch_url",
-      "get_runner",
-      "list_runners",
-      "mark_vuln_exploit_failed",
-      "mark_vuln_exploit_in_progress",
-      "mark_vuln_exploited",
-      "mark_vuln_false_positive",
-      "mark_vuln_fixed",
-      "query_workspace",
-      "run_shell",
-      "run_subagent",
-      "run_task",
-      "run_workflow",
-      "stop",
-      "stop_runner",
-      "update_finding",
-      "update_plan",
-      "web_search"
-     ]
+     "tools": {
+      "+": [
+       "stop"
+      ],
+      "as": "scan"
+     }
     },
     {
      "new": [

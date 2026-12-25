@@ -287,10 +287,11 @@ class TestRunShell(unittest.TestCase):
 		ctx = ActionContext(targets=['t.com'], model='m', session_id='sess-123')
 		results = _run("run_shell", {'command': 'echo hello'}, ctx)
 
-		# CommandTask constructed with the raw command line as its sole input (first
-		# positional arg, since the concrete class is instantiated directly).
+		# CommandTask constructed with the raw command line as its `command` option and no
+		# inputs: the shell line is never a target.
 		call_args = mock_task_cls.call_args
-		self.assertEqual(call_args[0][0], ['echo hello'])
+		self.assertEqual(call_args[0][0], [])
+		self.assertEqual(call_args[1]['command'], 'echo hello')
 		captured_context = call_args[1]['context']
 		self.assertEqual(captured_context.get('session_id'), 'sess-123')
 
@@ -353,6 +354,25 @@ class TestRunShell(unittest.TestCase):
 		results = _run("run_shell", {'command': 'true'}, ctx)
 
 		self.assertEqual(results[1].content, '(no output)')
+
+	def test_shell_command_failed_before_start(self):
+		"""A command task that fails before its process starts (here a driver `on_init` hook
+		raises) never reaches the code that sets `timed_out`: the call must still come back
+		failed, with the runner's error in the output instead of an AttributeError."""
+		def failing_hook(runner):
+			raise RuntimeError('driver \x1b[31mrefused\x1b[0m the run')
+
+		ctx = ActionContext(targets=['t.com'], model='m')
+		call = Call("run_shell", {'command': 'echo never-runs'})
+		with patch.object(runners, '_build_hooks_from_context', return_value={Task: {'on_init': [failing_hook]}}):
+			results = list(dispatch(call, ctx))
+
+		self.assertFalse([r for r in results if isinstance(r, Error)], results)
+		out = [r for r in results if isinstance(r, Ai) and r.ai_type == 'shell_output'][-1].content
+		self.assertNotIn('never-runs', out)
+		self.assertIn('driver refused the run', out)
+		self.assertNotIn('\x1b', out)
+		self.assertTrue(call.failed)
 
 	@patch('secator.tasks.command.command')
 	def test_shell_exception(self, mock_task_cls):
@@ -463,7 +483,7 @@ class TestShellCommandTasks(unittest.TestCase):
 
 	def test_command_task_builds_outside_the_ai_task(self):
 		from secator.tasks.command import command
-		task = command('echo hello', sync=True)
+		task = command(command='echo hello', sync=True)
 		self.assertEqual(task.cmd, 'echo hello')
 
 
@@ -701,11 +721,13 @@ class TestRunSubagent(unittest.TestCase):
 		self.assertNotEqual(runner_ctx.get('session_id'), 'parent-sess')
 		self.assertTrue(runner_ctx.get('session_id'))
 		self.assertEqual(runner_ctx.get('parent_session_id'), 'parent-sess')
-		self.assertEqual(ctx.subagent_sessions, {runner_ctx['session_id']})
+		self.assertEqual([h.session for h in ctx.subagents.values()], [runner_ctx['session_id']])
 		card = next(r for r in results if getattr(r, 'ai_type', None) == 'task')
 		self.assertEqual(card._context.get('session_id'), 'parent-sess')
 		self.assertEqual(card.extra_data.get('subagent'), 'Exploit Y')
 		self.assertEqual(card.extra_data.get('subagent_session_id'), runner_ctx.get('session_id'))
+		# The objective it was given, as written, so a front end can show what the subagent was asked.
+		self.assertEqual(card.extra_data.get('objective'), 'obj')
 		# The card is the PARENT's record of the spawn, not an item of the subagent: it must
 		# not carry the `_context.subagent` marker (restore and front ends filter on it).
 		self.assertNotIn('subagent', card._context)
@@ -1232,6 +1254,26 @@ class TestSubagentFanoutCap(unittest.TestCase):
 		self.assertIn('fan-out cap', results[0].message)
 		self.assertEqual(run_context['ai_subagent_count'], 1)
 
+	def test_per_turn_cap_holds_for_background_spawns(self):
+		"""Background spawns of one batch count against the per-turn cap when they start, before
+		their job runs: past the cap the spawn is refused, and each started one counts once."""
+		from types import SimpleNamespace as NS
+		from secator.ai.tools.jobs import Jobs
+		run_context = {}
+		ctx = ActionContext(targets=['t.com'], model='m', context=run_context, budget=Budget(), dangerous=True,
+		                    jobs=Jobs(), tools={'run_subagent'})
+		calls = [NS(id=f'c{i}', function=NS(name='run_subagent', arguments=json.dumps(self.ARGS)))
+		         for i in range(_MAX_SUBAGENTS_PER_TURN + 1)]
+		with _children(), _config(CONFIG.addons.ai, max_subagents=10, background_max_jobs=10):
+			_, items = _drain(execute(calls, ctx))
+			for job in ctx.jobs.jobs.values():
+				job.thread.join(10)
+		self.assertEqual(len(ctx.jobs.jobs), _MAX_SUBAGENTS_PER_TURN)
+		refused = [i for i in items if isinstance(i, Warning)]
+		self.assertEqual(len(refused), 1)
+		self.assertIn('fan-out cap', refused[0].message)
+		self.assertEqual(run_context['ai_subagent_count'], _MAX_SUBAGENTS_PER_TURN)
+
 	def test_per_run_total_cap_refuses_spawn(self):
 		"""Across turns, a run spawns at most `max_subagents` subagents; the next one is
 		refused with a message telling the model to stop delegating."""
@@ -1247,6 +1289,25 @@ class TestSubagentFanoutCap(unittest.TestCase):
 		self.assertIsInstance(results[0], Warning)
 		self.assertIn('maximum of 2 subagents', results[0].message)
 		self.assertEqual(run_context['ai_subagent_count'], 2)
+
+	def test_uncapped_run_spawns_past_any_ceiling(self):
+		"""The default (-1) places no run-total cap: a run keeps spawning past the old ceiling
+		(the per-turn fan-out cap and the iteration budget still bound it)."""
+		run_context = {'ai_subagent_count': 50}  # well past any former limit
+		results, task_cls = self._spawn(run_context, cap=-1)
+		self.assertFalse([r for r in results if isinstance(r, Warning)])
+		task_cls.assert_called_once()
+		self.assertEqual(run_context['ai_subagent_count'], 51)
+
+	def test_zero_cap_disables_subagents(self):
+		"""0 turns subagents off entirely: the first spawn is refused and nothing is built."""
+		run_context = {}
+		results, task_cls = self._spawn(run_context, cap=0)
+		task_cls.assert_not_called()
+		self.assertEqual(len(results), 1)
+		self.assertIsInstance(results[0], Warning)
+		self.assertIn('disabled', results[0].message)
+		self.assertEqual(run_context.get('ai_subagent_count', 0), 0)
 
 	def test_spawn_refused_by_child_setup_releases_its_slot(self):
 		"""Admitted, then refused before the child is built (the driver hooks failed):
@@ -1532,7 +1593,7 @@ class TestCommandTimedOutFlag(unittest.TestCase):
 
 	def test_timed_out_flag_set(self):
 		from secator.tasks.command import command as CommandTask
-		runner = CommandTask(['sleep 5'])
+		runner = CommandTask(command='sleep 5')
 		runner.max_timeout = 1
 		runner.monitor_poll_interval = 0.5  # check sub-cadence so the 1s timeout actually fires
 		runner.run()
@@ -1551,7 +1612,7 @@ class TestCommandTimedOutFlag(unittest.TestCase):
 			calls['n'] += 1
 			return orig(self, procs)
 
-		runner = CommandTask(['sleep 2'])
+		runner = CommandTask(command='sleep 2')
 		runner.max_timeout = 30                 # won't time out
 		runner.monitor_poll_interval = 0.1      # ~20 wakeups over the run
 		with patch.object(Command, '_collect_stats', counting):

@@ -11,21 +11,15 @@
    {
     "_type": "ai",
     "ai_type": "prompt",
-    "content": "[scenario:chat_answer] run the scenario",
+    "content": "[scenario:chat_answer] run the scenario\n\nTargets:\n- 127.0.0.1",
     "context": "",
     "extra_data": {},
     "message": {
-     "content": "[scenario:chat_answer] run the scenario",
+     "content": "[scenario:chat_answer] run the scenario\n\nTargets:\n- 127.0.0.1",
      "role": "user"
     },
     "status": "",
     "stored": "yes"
-   },
-   {
-    "_type": "info",
-    "context": "",
-    "message": "Using model: gpt-4o-mini, mode: chat",
-    "stored": "no"
    },
    {
     "_type": "ai",
@@ -59,7 +53,7 @@
     {
      "new": [
       {
-       "content": "[scenario:chat_answer] run the scenario",
+       "content": "[scenario:chat_answer] run the scenario\n\nTargets:\n- 127.0.0.1",
        "role": "user"
       }
      ],
@@ -68,18 +62,15 @@
       "content": "The lab has two ports."
      },
      "roles": "su",
-     "tools": [
-      "cancel_background_job",
-      "check_background_jobs",
-      "fetch_url",
-      "get_runner",
-      "list_runners",
-      "query_workspace",
-      "run_subagent",
-      "stop",
-      "update_plan",
-      "web_search"
-     ]
+     "tools": {
+      "+": [
+       "stop"
+      ],
+      "-": [
+       "change_mode"
+      ],
+      "as": "chat"
+     }
     }
    ]
   },

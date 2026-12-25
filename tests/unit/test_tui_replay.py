@@ -22,7 +22,7 @@ from secator.ai.history import ChatHistory, classify_user_message  # noqa: E402
 from secator.ai.prompts import format_continue, format_tool_result  # noqa: E402
 from secator.ai.session import save  # noqa: E402
 from secator.tui.ai import AITUI  # noqa: E402
-from secator.tui.widgets import ToolCallPanel  # noqa: E402
+from secator.tui.widgets import LevelLine, ToolCallPanel  # noqa: E402
 
 CONTINUE = "<tool_result_analysis>\nAnalyze the tool results, make a brief summary...\n</tool_result_analysis>"
 
@@ -72,7 +72,9 @@ def _texts(app):
 		if isinstance(w, ToolCallPanel):
 			out.append(("tool", w.tool_name))
 		elif isinstance(w, Static):
-			out.append((sorted(w.classes)[0] if w.classes else "", str(w.render())))
+			# Markdown (replies, user messages) pads each line to the width: compare the text
+			text = "\n".join(line.rstrip() for line in str(w.render()).splitlines())
+			out.append((sorted(w.classes)[0] if w.classes else "", text))
 	return out
 
 
@@ -109,8 +111,8 @@ async def _replay_saved_body():
 		await pilot.pause(0.05)
 		assert not fetch._collapsed
 		body = [str(s.render()) for s in fetch.query(".runner-out Static")]
-		# args, then the result linked by tool_call id
-		assert body == ['args: {"url": "http://example.com"}', "Example Domain page text"]
+		# titled by its URL, then the result linked by tool_call id
+		assert fetch.rname == "http://example.com" and body == ["Example Domain page text"]
 		# a query renders like the live query card: description title, query as command, count
 		assert query.kind == "query" and query.rname == "Known URLs" and query.result_count == 2
 		assert '"_type": "url"' in query.command
@@ -137,8 +139,11 @@ async def _replay_decrypt_body():
 		await app._replay_history(msgs, decrypt=lambda t: t.replace("[HOST:0123456789ab]", "real.example.com"))
 		await pilot.pause(0.05)
 		panel = app._convo().query_one(ToolCallPanel)
+		assert not panel.query(".runner-out Static")   # a folded card's body is mounted when it is unfolded
+		panel.toggle()
+		await pilot.pause(0.05)
 		body = [str(s.render()) for s in panel.query(".runner-out Static")]
-		assert body == ['args: {"url": "http://real.example.com"}', "page of real.example.com"]
+		assert panel.rname == "http://real.example.com" and body == ["page of real.example.com"]
 		assert _texts(app)[-2] == ("user", "› look at real.example.com")
 
 
@@ -148,7 +153,6 @@ def test_replay_decrypts_for_display():
 
 async def _replay_selectable_body():
 	from unittest import mock
-	from secator.tui.widgets import SelectableStatic
 
 	app = AITUI(None, session="ai", mode="chat")
 	async with app.run_test(size=(120, 40)) as pilot:
@@ -162,7 +166,7 @@ async def _replay_selectable_body():
 		await app._replay_history(msgs)
 		await pilot.pause(0.05)
 		convo = app._convo()
-		reply = convo.query_one(SelectableStatic)            # replayed Markdown reply
+		reply = convo.query_one("SelectableStatic.ai")       # replayed Markdown reply
 		bubble = convo.query_one(".user")
 		panel = convo.query_one(ToolCallPanel)
 		panel.toggle()
@@ -177,7 +181,7 @@ async def _replay_selectable_body():
 
 		with mock.patch.object(app, "copy_to_clipboard") as copy, mock.patch.object(app, "notify"):
 			await drag(reply, (14, 0))
-			await drag(bubble, (6, 0))
+			await drag(bubble, (8, 0))   # past the accent bar and its padding
 			await drag(result, (7, 0))
 		copied = [c.args[0] for c in copy.call_args_list]
 		assert len(copied) == 3, copied
@@ -224,3 +228,101 @@ async def _replay_envelope_body():
 
 def test_replay_reads_status_from_saved_result_envelope():
 	asyncio.run(_replay_envelope_body())
+
+
+def test_replayed_subagent_call_shows_its_objective():
+	"""On resume, a run_subagent call replays as a card whose args hold the objective it was given."""
+	panel = ToolCallPanel("run_subagent", {"objective": "Check the login form", "targets": ["x.com"],
+	                                       "description": "Check login"}, "done")
+	assert panel.rname == "Check login"
+	assert panel._args.get("objective") == "Check the login form"
+
+
+async def _replay_events_and_stop_body():
+	from secator.output_types import Error, Warning
+	from secator.tui.widgets import LevelLine
+
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		msgs = [
+			{"role": "system", "content": "sys"},
+			{"role": "user", "content": "scan [HOST:0123456789ab]"},
+			{"role": "assistant", "content": "", "tool_calls": [
+				_tc("c1", "fetch_url", {"url": "http://example.com"})]},
+			{"role": "tool", "tool_call_id": "c1", "content": "page"},
+			{"role": "user", "content": format_continue(1, 101, CONTINUE)},
+			{"role": "assistant", "content": "", "tool_calls": [
+				_tc("c2", "stop", {"reason": "Done with **[HOST:0123456789ab]**.", "choices": ["Go on"]})]},
+		]
+		events = [  # as saved: the number of messages before each one, the item's own fields
+			{"at": 2, **Warning(message="LLM call failed (attempt 1/3): boom. Retrying in 2s...").toDict()},
+			{"at": 3, **Error(message="Action failed", traceback="Traceback ...").toDict()},
+			{"at": 9, **Warning(message="after a history that got shorter").toDict()},
+		]
+		base = len(app._convo().children)
+		await app._replay_history(msgs, decrypt=lambda t: t.replace("[HOST:0123456789ab]", "real.example.com"),
+		                          events=events)
+		await pilot.pause(0.05)
+		rendered = []
+		for w in list(app._convo().children)[base:]:
+			if isinstance(w, ToolCallPanel):
+				rendered.append(("tool", w.tool_name))
+			elif isinstance(w, LevelLine):
+				rendered.append(("level", w.has_class("err"), str(w.render())))
+			else:
+				rendered.append((sorted(w.classes)[0], str(w.render())))
+		assert [r[0] for r in rendered] == ["user", "level", "tool", "level", "ai", "level"], rendered
+		assert "LLM call failed (attempt 1/3)" in rendered[1][2] and not rendered[1][1]
+		assert "Action failed" in rendered[3][2] and rendered[3][1]
+		# the reason a `stop` call ended the turn is the turn's last message, as live; never a card
+		assert rendered[4][1].startswith("Done with real.example.com")
+		assert "after a history" in rendered[5][2]
+
+
+def test_replay_shows_the_runs_notices_and_the_stop_reason_in_place():
+	asyncio.run(_replay_events_and_stop_body())
+
+
+async def _replay_rejected_stop_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		rejection = json.dumps({"error": "Tool call 'c1' rejected: unknown sensitive-data placeholder(s) [HOST:0000]."})
+		msgs = [
+			{"role": "user", "content": "scan it"},
+			{"role": "assistant", "content": "", "tool_calls": [_tc("c1", "stop", {"reason": "Done [HOST:000000000000]"})]},
+			{"role": "tool", "tool_call_id": "c1", "content": rejection},
+		]
+		base = len(app._convo().children)
+		await app._replay_history(msgs)
+		await pilot.pause(0.05)
+		# a rejected `stop` never ended the turn: it stays a card, its error visible, not a reply
+		panels = [w for w in list(app._convo().children)[base:] if isinstance(w, ToolCallPanel)]
+		assert [p.tool_name for p in panels] == ["stop"]
+		assert not [w for w in list(app._convo().children)[base:] if w.has_class("ai")]
+
+
+def test_replay_keeps_a_rejected_stop_as_its_card():
+	asyncio.run(_replay_rejected_stop_body())
+
+
+async def _replay_summary_body():
+	app = AITUI(None, session="ai", mode="chat")
+	async with app.run_test(size=(120, 40)) as pilot:
+		await pilot.pause(0.05)
+		base = len(app._convo().children)
+		await app._replay_history([
+			{"role": "user", "content": "scan example.com"},
+			{"role": "user", "content": "Summary of previous iterations:\n\nPort 80 is open on example.com."},
+			{"role": "user", "content": "go on"}])
+		await pilot.pause(0.05)
+		marker = next(w for w in list(app._convo().children)[base:] if isinstance(w, LevelLine))
+		# the summary folds under the marker: shown on a click
+		assert "earlier conversation summarized" in str(marker.render()) and "Port 80" not in str(marker.render())
+		marker.toggle()
+		assert "Port 80 is open on example.com." in str(marker.render())
+
+
+def test_replay_folds_the_summary_under_its_marker():
+	asyncio.run(_replay_summary_body())

@@ -171,13 +171,14 @@ class TestSubagentPolicy:
 		"""Dispatch `run_subagent` as a dry run: (the mode settled for the child, what would run, the errors)."""
 		call = Call('run_subagent', {'objective': 'o', 'targets': ['x'], 'description': 'd', **args})
 		items = list(dispatch(call, replace(ctx, dry_run=True)))
-		return ((call.state or {}).get('mode'), [i.message for i in items if isinstance(i, Info)],
+		return (call.state.mode if call.state else None, [i.message for i in items if isinstance(i, Info)],
 		        [i.message for i in items if isinstance(i, Error)])
 
 	@pytest.mark.parametrize('mode, auto, asked, settled', [
 		('chat', False, None, 'chat'),      # a chat the user pinned stays read-only
 		('chat', True, 'exploit', 'exploit'),
 		('scan', False, None, 'scan'),      # inherited when not given
+		('chat', True, None, 'chat'),       # an auto child starts where its parent is, and may switch
 	])
 	def test_mode_of_a_subagent(self, mode, auto, asked, settled):
 		ctx = ActionContext(targets=['x'], model='m', mode=mode, mode_is_auto=auto, budget=Budget())

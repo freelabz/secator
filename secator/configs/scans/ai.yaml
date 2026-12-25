@@ -1,0 +1,20 @@
+type: scan
+name: ai
+description: AI agents scan
+friendly_display_name: Scan with AI agents
+friendly_description: "AI agents look for attack paths on any target, fast and light by default"
+long_description: |
+  Points the AI pentest agent at any target (host, IP, domain, URL or network range).
+  The agent does just enough recon, then goes after the highest-yield checks, chains
+  findings into attack paths, records what it finds, and ends with a short attack-path
+  summary. Runs autonomously and non-interactively, within scope. A fast, light default
+  alternative to the fixed-tool scans.
+tags: [ai, pentest, recon, vuln]
+input_types:
+  - host
+  - ip
+  - url
+  - cidr_range
+
+workflows:
+  ai_pentest:

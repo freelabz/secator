@@ -1,5 +1,6 @@
 """Verdicts on a vulnerability: the mark_vuln_* tools, the attempts they record, the status derived from them."""
 import threading
+import time
 from datetime import datetime, timezone
 
 from secator.ai.tools.base import BaseTool, ToolError, _function, _param
@@ -9,10 +10,22 @@ from secator.output_types import Ai, Error, ExploitAttempt
 _NO_VULN = "No vulnerability found with _uuid={} in this workspace. Re-check the `_uuid` from query_workspace results."
 _ATTEMPT_FIELDS = ("technique", "tool", "command", "payload", "evidence")
 _VERDICTS = ("success", "failed", "partial", "false_positive")
+# The statuses the verdict tools set; EXPLOITING is an attempt in progress: its action shows it, the doc does not.
+EXPLOITED, EXPLOITING, EXPLOIT_FAILED, FALSE_POSITIVE, FIXED = (
+	"EXPLOITED", "EXPLOITING", "EXPLOIT FAILED", "FALSE_POSITIVE", "FIXED")
+# Ai item types recording a change to a finding (`add_vuln_poc` only in older sessions).
+FINDING_ACTIONS = (
+	"add_finding", "update_finding", "add_vuln_poc", "mark_vuln_exploited", "mark_vuln_exploit_in_progress",
+	"mark_vuln_exploit_failed", "mark_vuln_false_positive", "mark_vuln_fixed")
 # One lock per vulnerability identity: the calls of a batch run in threads, and a failed attempt must not
 # read the attempts before a concurrent success is stored, then write its stale status over it.
 _ROLLUP_LOCKS = {}
 _ROLLUP_LOCKS_GUARD = threading.Lock()
+
+
+def vuln_status(doc):
+	"""The status a vulnerability shows: a flagged false positive reads as one whatever its stored status."""
+	return FALSE_POSITIVE if doc.get("is_false_positive") else doc.get("status") or ""
 
 
 def _text(description):
@@ -70,12 +83,16 @@ def _recompute_vuln_rollup(ctx, vuln, pending):
 		# A success is never downgraded: neither by a later failure, nor when the status alone records it.
 		if counts["success"]:
 			successes = [a for a in attempts if str(a.get("verdict") or "").lower() == "success"]
-			status, poc = "EXPLOITED", max(successes, key=lambda a: a.get("_timestamp") or 0).get("poc") or ""
-		elif current.get("status") == "EXPLOITED":
-			status, poc = "EXPLOITED", current.get("poc") or ""
+			status, poc = EXPLOITED, max(successes, key=lambda a: a.get("_timestamp") or 0).get("poc") or ""
+		elif current.get("status") == EXPLOITED:
+			status, poc = EXPLOITED, current.get("poc") or ""
 		else:
-			status, poc = "EXPLOIT FAILED", ""
-		update = {"status": status, "verified": status == "EXPLOITED", "poc": poc, "extra_data.exploit_attempts": counts}
+			status, poc = EXPLOIT_FAILED, ""
+		update = {"status": status, "verified": status == EXPLOITED, "poc": poc, "extra_data.exploit_attempts": counts}
+		# Stamped on a successful attempt only (a failure keeps a sticky EXPLOITED, it confirms nothing);
+		# the first confirmation keeps its date: a later success does not move it.
+		if counts["success"] and not current.get("verified_at"):
+			update.update(verified_by="ai", verified_at=int(time.time()))
 		primary = None
 		for occurrence in occurrences:
 			if not occurrence.get("_uuid"):
@@ -91,6 +108,7 @@ class _MarkVuln(BaseTool):
 	auto_allow = True
 	verdict = ""        # verdict of the exploit attempt the call records; none is recorded when empty
 	direct = None       # the `$set` of a verdict the tool owns; None derives the status from the attempts
+	stamp = ""          # field set to the time of the call when the verdict changes the status
 	enrich = ()         # arguments that fill the vulnerability's own fields
 	reason_key = ""     # `extra_data` key keeping the reason
 	failure = ""        # how a failed write names the verdict
@@ -106,6 +124,7 @@ class _MarkVuln(BaseTool):
 		vuln = _lookup_finding(ctx, uuid)
 		if not vuln or vuln.get("_type") != "vulnerability":
 			raise ToolError(_NO_VULN.format(uuid))
+		previous_status = vuln_status(vuln)
 		reason = str(call.get("reason") or "").strip() if self.reason_key else ""
 		verdict = "partial" if self.verdict == "failed" and str(call.get("verdict")).strip().lower() == "partial" \
 			else self.verdict
@@ -124,6 +143,8 @@ class _MarkVuln(BaseTool):
 		confidence = update.pop("confidence", "").lower()
 		if confidence in _CONFIDENCE_NB:
 			update.update(confidence=confidence, confidence_nb=_CONFIDENCE_NB[confidence])
+		if self.stamp and vuln.get("status") != self.direct["status"]:
+			update[self.stamp] = int(time.time())
 		if self.direct and attempt:
 			update["extra_data.exploit_attempts"] = _attempt_counts(_attempts(ctx, vuln, attempt))
 		if reason:
@@ -152,8 +173,11 @@ class _MarkVuln(BaseTool):
 				raise ToolError(f"Failed to mark vulnerability {self.failure}: {e}")
 		content = self.message.format(label=(updated or vuln).get("name") or uuid, verdict=verdict,
 		                              reason=f" ({reason})." if reason else ".")
+		# The status before and after the call: readers of the action show the change without re-deriving it.
 		yield Ai(content=content, ai_type=self.name, extra_data={
-			**({"finding": updated} if updated else {}), **({"attempt": attempt.toDict()} if attempt else {})})
+			**({"finding": updated} if updated else {}), **({"attempt": attempt.toDict()} if attempt else {}),
+			**({"reason": reason} if reason else {}),
+			"previous_status": previous_status, "status": vuln_status(updated or vuln)})
 
 
 class MarkVulnExploited(_MarkVuln):
@@ -253,13 +277,14 @@ class MarkVulnExploitInProgress(BaseTool):
 			vuln_name=vuln.get("name") or "", vuln_id=vuln.get("id") or "", matched_at=vuln.get("matched_at") or "",
 			vulnerability_uuid=uuid, session_id=ctx.context.get("session_id") or ctx.session_id, agent=ctx.active_model)
 		yield attempt
-		yield Ai(content=f"Exploiting {attempt.name}.", ai_type=self.name)
+		yield Ai(content=f"Exploiting {attempt.name}.", ai_type=self.name, extra_data={
+			"finding": vuln, "previous_status": vuln_status(vuln), "status": EXPLOITING})
 
 
 class MarkVulnFalsePositive(_MarkVuln):
 	name = "mark_vuln_false_positive"
 	verdict = "false_positive"
-	direct = {"is_false_positive": True, "status": "FALSE_POSITIVE", "verified": False}
+	direct = {"is_false_positive": True, "status": FALSE_POSITIVE, "verified": False}
 	reason_key = "false_positive_reason"
 	failure = "false positive"
 	message = "Marked {label} as a false positive{reason}"
@@ -278,7 +303,8 @@ class MarkVulnFalsePositive(_MarkVuln):
 
 class MarkVulnFixed(_MarkVuln):
 	name = "mark_vuln_fixed"
-	direct = {"status": "FIXED", "verified": False}
+	direct = {"status": FIXED, "verified": False}
+	stamp = "fixed_at"
 	reason_key = "fixed_reason"
 	failure = "fixed"
 	message = "Marked {label} as fixed{reason}"

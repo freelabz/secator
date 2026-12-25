@@ -12,6 +12,7 @@ if ADDONS_ENABLED['ai']:
 	from secator.ai.tools import TOOLS_BY_NAME, build_tool_schemas
 	from secator.ai.tools.base import Call
 	from secator.ai.tools.pipeline import dispatch
+	from secator.ai.tools.verdicts import vuln_status
 	from secator.ai.guardrails import PermissionEngine
 	from secator.output_types import Ai, Error, ExploitAttempt
 
@@ -171,6 +172,35 @@ class TestFindingMgmtTools(unittest.TestCase):
 		self.assertTrue(ai and ai[0].extra_data.get('finding') and ai[0].extra_data.get('attempt'))
 		self.assertIn('SQLi', ai[0].content)  # names the vuln, not the raw uuid
 
+	def test_exploited_stamps_first_verification(self):
+		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi', 'id': 'CVE-1', 'matched_at': 'http://x'}
+		e = FakeEngine([vuln])
+		with unittest.mock.patch('secator.ai.tools.verdicts.time.time', return_value=1000.5):
+			list(dispatch(Call('mark_vuln_exploited', {'_uuid': 'u1', 'poc': 'x'}), self._ctx(e)))
+		v = e.search({'_uuid': 'u1'})[0]
+		self.assertEqual((v['verified_by'], v['verified_at']), ('ai', 1000))
+		# a later success keeps the first confirmation date
+		with unittest.mock.patch('secator.ai.tools.verdicts.time.time', return_value=2000):
+			list(dispatch(Call('mark_vuln_exploited', {'_uuid': 'u1', 'poc': 'y'}), self._ctx(e)))
+		self.assertEqual(e.search({'_uuid': 'u1'})[0]['verified_at'], 1000)
+
+	def test_failed_attempt_on_exploited_vuln_does_not_stamp_verification(self):
+		# the status stays EXPLOITED (sticky), but a failure is no confirmation
+		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi', 'id': '', 'matched_at': '', 'status': 'EXPLOITED'}
+		e = FakeEngine([vuln])
+		list(dispatch(Call('mark_vuln_exploit_failed', {'_uuid': 'u1', 'reason': 'WAF'}), self._ctx(e)))
+		v = e.search({'_uuid': 'u1'})[0]
+		self.assertEqual(v['status'], 'EXPLOITED')
+		self.assertNotIn('verified_at', v)
+
+	def test_exploit_failed_does_not_stamp_verification(self):
+		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi', 'id': '', 'matched_at': ''}
+		e = FakeEngine([vuln])
+		list(dispatch(Call('mark_vuln_exploit_failed', {'_uuid': 'u1', 'reason': 'WAF'}), self._ctx(e)))
+		v = e.search({'_uuid': 'u1'})[0]
+		self.assertNotIn('verified_at', v)
+		self.assertNotIn('verified_by', v)
+
 	def test_exploited_fills_remediation_and_impact(self):
 		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'SQLi', 'id': '', 'matched_at': ''}
 		e = FakeEngine([vuln])
@@ -251,6 +281,17 @@ class TestFindingMgmtTools(unittest.TestCase):
 		self.assertTrue(ai and ai[0].extra_data.get('finding'))
 		self.assertIn('RCE', ai[0].content)
 
+	def test_fixed_stamps_fixed_at_on_status_change(self):
+		e = FakeEngine([{'_uuid': 'u5', '_type': 'vulnerability', 'name': 'RCE', 'status': 'EXPLOITED'}])
+		with unittest.mock.patch('secator.ai.tools.verdicts.time.time', return_value=1234.9):
+			list(dispatch(Call('mark_vuln_fixed', {'_uuid': 'u5'}), self._ctx(e)))
+		v = e.search({'_uuid': 'u5'})[0]
+		self.assertEqual((v['status'], v['fixed_at']), ('FIXED', 1234))
+		# marking an already FIXED vuln fixed again keeps the date it became FIXED
+		with unittest.mock.patch('secator.ai.tools.verdicts.time.time', return_value=5000):
+			list(dispatch(Call('mark_vuln_fixed', {'_uuid': 'u5'}), self._ctx(e)))
+		self.assertEqual(e.search({'_uuid': 'u5'})[0]['fixed_at'], 1234)
+
 	def test_fixed_records_no_exploit_attempt(self):
 		# FIXED is a remediation status, not an exploitation verdict — no ExploitAttempt is yielded.
 		e = self._engine({'_uuid': 'u5', '_type': 'vulnerability', 'name': 'RCE'})
@@ -277,6 +318,53 @@ class TestFindingMgmtTools(unittest.TestCase):
 			names = [s['function']['name'] for s in build_tool_schemas(mode, backend=Frontend())]
 			self.assertIn('mark_vuln_fixed', names, mode)
 		self.assertNotIn('mark_vuln_fixed', [s['function']['name'] for s in build_tool_schemas('chat', backend=Frontend())])
+
+	# --- the status before and after, on the action item ---
+	def _action(self, tool, vuln, engine=None, **args):
+		e = engine or FakeEngine([{'_type': 'vulnerability', 'name': 'RCE', 'id': '', 'matched_at': '', **vuln}])
+		out = list(dispatch(Call(tool, {'_uuid': vuln['_uuid'], **args}), self._ctx(e)))
+		ai = [o for o in out if isinstance(o, Ai) and o.ai_type == tool]
+		self.assertEqual(len(ai), 1, out)
+		return ai[0].extra_data
+
+	def _previous_status(self, tool, vuln, **args):
+		extra = self._action(tool, vuln, **args)
+		self.assertEqual(extra['status'], vuln_status(extra['finding']))   # the after-state is the doc's
+		return extra['previous_status'], extra['finding']
+
+	def test_action_status_after_a_failure_keeps_a_success(self):
+		vuln = {'_uuid': 'u1', '_type': 'vulnerability', 'name': 'RCE', 'id': '', 'matched_at': ''}
+		e = FakeEngine([vuln])
+		self._action('mark_vuln_exploited', vuln, engine=e, poc='### Description\nx')
+		extra = self._action('mark_vuln_exploit_failed', vuln, engine=e, reason='WAF')
+		self.assertEqual((extra['previous_status'], extra['status'], extra['reason']), ('EXPLOITED', 'EXPLOITED', 'WAF'))
+
+	def test_action_status_of_an_attempt_in_progress(self):
+		extra = self._action('mark_vuln_exploit_in_progress', {'_uuid': 'u1', 'status': 'EXPLOIT FAILED'})
+		self.assertEqual((extra['previous_status'], extra['status']), ('EXPLOIT FAILED', 'EXPLOITING'))
+
+	def test_previous_status_new_to_exploited(self):
+		previous, finding = self._previous_status('mark_vuln_exploited', {'_uuid': 'u1'}, poc='### Description\nx')
+		self.assertEqual((previous, finding['status']), ('', 'EXPLOITED'))
+
+	def test_previous_status_exploited_to_fixed(self):
+		previous, finding = self._previous_status('mark_vuln_fixed', {'_uuid': 'u1', 'status': 'EXPLOITED'})
+		self.assertEqual((previous, finding['status']), ('EXPLOITED', 'FIXED'))
+
+	def test_previous_status_acknowledged_to_false_positive(self):
+		previous, finding = self._previous_status('mark_vuln_false_positive', {'_uuid': 'u1', 'status': 'ACKNOWLEDGED'})
+		self.assertEqual((previous, finding['status']), ('ACKNOWLEDGED', 'FALSE_POSITIVE'))
+
+	def test_previous_status_false_positive_to_exploit_failed(self):
+		# `is_false_positive` is the source of truth, whatever the stored status says.
+		previous, finding = self._previous_status(
+			'mark_vuln_exploit_failed', {'_uuid': 'u1', 'status': '', 'is_false_positive': True})
+		self.assertEqual((previous, finding['status']), ('FALSE_POSITIVE', 'EXPLOIT FAILED'))
+
+	def test_previous_status_fixed_to_exploited(self):
+		previous, finding = self._previous_status(
+			'mark_vuln_exploited', {'_uuid': 'u1', 'status': 'FIXED'}, poc='### Description\nx')
+		self.assertEqual((previous, finding['status']), ('FIXED', 'EXPLOITED'))
 
 	# --- mark_vuln_exploit_failed ---
 	def test_exploit_failed_sets_status_without_hiding(self):
@@ -751,6 +839,7 @@ class TestItemUpdateHooks(unittest.TestCase):
 		self.assertEqual(doc['extra_data'], {'keep': 1, 'synced_id': 'ext-1'})
 		ai = [o for o in out if isinstance(o, Ai) and o.ai_type == 'update_finding'][0]
 		self.assertEqual(ai.extra_data['finding']['severity_nb'], 1)
+		self.assertEqual(ai.extra_data['previous']['severity'], 'low')   # the value before, for readers of the action
 
 	def test_failing_hook_does_not_fail_update_finding(self):
 		self._add_external_driver(fail=True)

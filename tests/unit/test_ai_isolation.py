@@ -100,7 +100,7 @@ class TestIsolatedShellRouting(unittest.TestCase):
 			results, mock_cmd = _shell("id && whoami", ctx)
 
 		ensure.assert_called_once_with(ctx)                          # sandbox container spawned
-		ran = mock_cmd.call_args.args[0][0]                          # CommandTask([exec_command], ...)
+		ran = mock_cmd.call_args.kwargs['command']                   # CommandTask([], command=exec_command, ...)
 		self.assertTrue(ran.startswith("docker exec sbx-r123 "), f"not routed to container: {ran}")
 		shell_docs = [r for r in results if isinstance(r, Ai) and r.ai_type == "shell"]
 		self.assertEqual(shell_docs[0].content, "id && whoami")      # transcript shows the ORIGINAL

@@ -2,7 +2,6 @@
 import inspect
 import json
 import queue
-import re
 import threading
 import time
 import traceback
@@ -10,23 +9,22 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 
-from secator.ai.encryption import _decrypt_dict, find_placeholders
+from secator.ai.encryption import _decrypt_dict, find_placeholders, mask_secrets
 from secator.ai.history import MAX_ACTION_TOKENS, cap_message, truncate_to_tokens
 from secator.ai.interactivity import Aborted, UserInputTimeout
 from secator.ai.llm import UNNAMED_TOOL
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
-from secator.ai.tools.base import Call, Denial, ToolError, clip, lookup, result_context
+from secator.ai.tools.base import Call, Denial, ToolError, clip, escape_wrappers, lookup, result_context
 from secator.ai.tools.permissions import UNANSWERED_ASK, Interjected, authorize
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, OutputType, Progress, Stat, State, Warning, INTERNAL_FIELDS
 from secator.utils import debug, strip_ansi_deep
 
 _DONE = object()
+STOPPED_BY_USER = "Stopped by the user."
 _POLL = 1   # seconds between two looks at whether the run was revoked while its tools produce nothing
 # Ai items the model reads back; every other Ai item is display only.
 _MODEL_AI_TYPES = ("shell_output", "response", "mode_changed", "background_job")
-# the `<` of a wrapper tag inside untrusted JSON text, whatever its case or spacing (escaped as `\u003c`)
-_WRAPPER_TAG_RE = re.compile(r"<(?=\s*(?:/\s*)?workspace_data)", re.IGNORECASE)
 _JSON_TYPES = {list: "array", str: "string", bool: "boolean", int: "number", float: "number"}
 # rejection kind -> what the retry message says about it
 _REJECTIONS = {
@@ -81,6 +79,11 @@ def execute(tool_calls, ctx):
 			try:
 				if out.kind == "interjected":
 					raise Interjected(out.steers)
+				if ctx.backend.interrupted():  # the user stopped the turn: this call and the ones after it are not run
+					yield _answer(out, ctx, Call(tool_call.function.name, id=tool_call.id),
+					              json.dumps({"error": STOPPED_BY_USER}), STOPPED_BY_USER, "interrupted")
+					out.results[-1].index = index   # in call order, like the results of the calls that ran
+					continue
 				call = yield from _admit(tool_call, ctx, out)
 			except Interjected as e:  # this call and the ones after it are not run
 				out.kind, out.steers = "interjected", e.steers
@@ -190,8 +193,8 @@ def _admit(tool_call, ctx, out):
 	if "uuid" in args and "_uuid" not in args:  # a common misspelling of the identity argument
 		args["_uuid"] = args.pop("uuid")
 	call = Call(name, args, id=call_id)
-	if ctx.jobs is not None and tool.background is not None:
-		call.background = bool(args.get("background", tool.background))
+	if ctx.jobs is not None and tool.background is not None:  # the model picks only where the tool offers it
+		call.background = bool(args.get("background", tool.background) if "background" in types else tool.background)
 	denial = None
 	if not ctx.dangerous:
 		try:
@@ -244,13 +247,14 @@ def _coerce(args, types, scalars=True):
 	return args
 
 
-def _answer(out, ctx, call, content, reason, kind, blocked=False):
+def _answer(out, ctx, call, content, reason, kind, blocked=False, command=""):
 	"""Record the result of a call that did not run and return its ``tool_result`` item."""
 	content = ctx.encryptor.encrypt(content)
 	out.results.append(Result(call, content, kind))
 	return Ai(
 		content=f"[{call.name}] {reason}", ai_type="tool_result",
-		extra_data={"error": True, "tool_name": call.name, "reason": reason, "blocked": blocked},
+		extra_data={"error": True, "tool_name": call.name, "reason": reason, "blocked": blocked,
+		            **({"command": command} if command else {})},
 		message=cap_message({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": content}),
 		_context=dict(ctx.context))
 
@@ -258,14 +262,15 @@ def _answer(out, ctx, call, content, reason, kind, blocked=False):
 def _deny(out, ctx, tool, call, denial):
 	"""Show a denial, count it toward a subagent's limit, and answer the call with it."""
 	from secator.rich import display_denial
-	shown = tool.display(call)
+	shown = mask_secrets(tool.display(call))
 	display_denial(call.description, denial, shown, subagent=ctx.session_id if ctx.subagent else None)
 	if ctx.subagent:
 		if denial.unanswered:
 			ctx.unapproved_streak += 1
 		kind = "unapproved" if denial.unanswered else "denied"
 		ctx.blocked[kind][shown or call.description] = denial.replace(f" ({UNANSWERED_ASK})", "")
-	return _answer(out, ctx, call, json.dumps({"error": denial}, separators=(",", ":")), denial, "denied", blocked=True)
+	return _answer(out, ctx, call, json.dumps({"error": denial}, separators=(",", ":")), denial, "denied", blocked=True,
+	               command=shown)
 
 
 # --- running ----------------------------------------------------------------------------------------------------
@@ -314,11 +319,12 @@ def _run_all(calls, ctx):
 	"""(call, item) pairs of the admitted calls.
 
 	One call runs on this thread (terminal, menus, Ctrl-C). Several run in a pool, and so does one call whose
-	wait must be able to end before it does: in a worker (a revoke), in a subagent (its parent may cancel it), or
-	when its tool declares a timeout.
+	wait must be able to end before it does: in a worker (a revoke), in a subagent (its parent may cancel it),
+	under a front end the user can stop a turn from, or when its tool declares a timeout.
 	"""
 	from secator.definitions import IN_WORKER
-	if len(calls) > 1 or (calls and (IN_WORKER or ctx.subagent or lookup(calls[0].name).timeout)):
+	if len(calls) > 1 or (calls and (IN_WORKER or ctx.subagent or ctx.backend.interruptible
+	                                 or lookup(calls[0].name).timeout)):
 		yield from _run_pool(calls, ctx)
 	else:
 		for call in calls:
@@ -338,7 +344,7 @@ def _run_pool(calls, ctx):
 	panel = None if live or ctx.subagent else batch_progress()
 	kept, results, stopped = {id(call): [] for call in calls}, queue.Queue(), threading.Event()
 	deadlines = {id(call): time.monotonic() + tool.timeout for call in calls if (tool := lookup(call.name)).timeout}
-	waiting, abandoned = {id(call) for call in calls}, False
+	waiting, abandoned, halted, futures = {id(call) for call in calls}, False, False, {}
 	# The calls of a batch run quietly, under the cap on subagents of one turn. Set on the run itself, which
 	# waits here meanwhile: a copy would lose what a tool leaves on it.
 	flags = ctx.silent, ctx.in_batch
@@ -347,6 +353,9 @@ def _run_pool(calls, ctx):
 		ctx.context["ai_subagent_turn_count"] = 0
 
 	def work(call):
+		if stopped.is_set():  # the turn was stopped while this call waited for a worker: it never starts
+			results.put((call, _DONE))
+			return
 		items = _run(call, ctx)
 		try:
 			for item in items:
@@ -368,6 +377,19 @@ def _run_pool(calls, ctx):
 			results.put((call, _DONE))
 		return bool(late)
 
+	def interrupt():
+		"""Answer the calls still running: the user stopped the turn. Their threads may never return."""
+		stopped.set()  # a call still queued for a worker does not start
+		running = [c for c in calls if id(c) in waiting]
+		for call in running:  # answered first: what a stopped child still sends after this is not read
+			futures[id(call)].cancel()
+			deadlines.pop(id(call), None)
+			results.put((call, Warning(message=f"{call.name}: {STOPPED_BY_USER}", _context=result_context(call, ctx))))
+			results.put((call, _DONE))
+		for call in running:
+			stop_children(ctx, call.id)
+		return True
+
 	for call in calls if panel else ():
 		tool = lookup(call.name)
 		if tool.runner_type:  # the card of a child runner; any other call is named by its row
@@ -378,11 +400,13 @@ def _run_pool(calls, ctx):
 	try:
 		with panel or nullcontext():
 			for call in calls:
-				pool.submit(work, call)
+				futures[id(call)] = pool.submit(work, call)
 			while waiting:
 				if ctx.aborted():
 					raise Aborted()
 				abandoned = bool(deadlines) and expire() or abandoned
+				if not halted and ctx.backend.interrupted():
+					halted = abandoned = interrupt()
 				try:
 					call, item = results.get(timeout=_POLL)
 				except queue.Empty:
@@ -402,7 +426,8 @@ def _run_pool(calls, ctx):
 					kept[id(call)].append(item)
 	finally:
 		stopped.set()  # the threads stop at their next item
-		pool.shutdown(wait=not (abandoned or ctx.aborted()))  # a thread that may never return is not waited for
+		# a thread that may never return is not waited for; a call still queued is dropped
+		pool.shutdown(wait=not (abandoned or ctx.aborted()), cancel_futures=True)
 		ctx.silent, ctx.in_batch = flags
 	for call in calls:
 		for item in kept[id(call)]:
@@ -415,9 +440,15 @@ def _context(item):
 	return (item.get("_context") or {}) if isinstance(item, dict) else item._context
 
 
+def _chatter(item):
+	"""Whether an item is runner chatter: stats, progress, states and infos, except an info a task marks as content
+	(`_context.content`)."""
+	return isinstance(item, (Stat, Progress, State)) or (isinstance(item, Info) and not _context(item).get("content"))
+
+
 def _reads(item, ctx):
 	"""Whether the model reads an item as part of the result of its call."""
-	if isinstance(item, (Stat, Progress, State, Info)) or (isinstance(item, Ai) and item.ai_type not in _MODEL_AI_TYPES):
+	if _chatter(item) or (isinstance(item, Ai) and item.ai_type not in _MODEL_AI_TYPES):
 		return False
 	context = _context(item)
 	# A child subagent's own items are not this call's result: the parent reads its handback.
@@ -426,7 +457,7 @@ def _reads(item, ctx):
 
 def _keep(call, item, ctx):
 	"""Record on the call what the model reads of an item; returns whether a client sees the item."""
-	if isinstance(item, (Stat, Progress, State, Info)):
+	if _chatter(item):
 		return False
 	if isinstance(item, Ai) and item.ai_type not in _MODEL_AI_TYPES:
 		return True
@@ -477,8 +508,7 @@ def _shape(call, ctx):
 	failed = call.failed or any(item.get("_type") == "error" for item in items)
 	text = format_tool_result(call.name, "error" if failed else "success", len(shown), shown, max_items=AI_MAX_RESULTS)
 	if tool.untrusted:  # values come from scanned targets: the model must read them as data
-		text = _WRAPPER_TAG_RE.sub(r"\\u003c", text)
-		text = f"<workspace_data>\n{text}\n</workspace_data>"
+		text = f"<workspace_data>\n{escape_wrappers(text)}\n</workspace_data>"
 	note, hint = tool.reread(runner_id, len(shown))
 	text = text.rstrip() + note if note else text
 	return truncate_to_tokens(text, ctx.result_budget or MAX_ACTION_TOKENS, ctx.model, hint=hint), items, runner_id

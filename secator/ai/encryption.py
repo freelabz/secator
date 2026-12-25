@@ -1,6 +1,7 @@
 """Placeholders for sensitive values in what the `ai` task sends to a model."""
 import hashlib
 import ipaddress
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
@@ -29,6 +30,9 @@ _KV_QUOTED = (r"(?:\"(?P<{0}>(?:[^\"\\\r\n]|\\.)+)\"|'(?P<{1}>(?:[^'\\\r\n]|\\.)
 # upper-case ``PWD`` is the shell's working directory in env dumps (``PWD=/home/user``), so
 # ``PWD`` only counts with a prefix (``MYSQL_PWD``, ``DB_PWD``); ``pwd`` / ``Pwd`` always count.
 _KV_PASSWORD_EQ_KEYS = r"(?:pass|(?-i:pwd|Pwd|(?<=_)PWD))"
+# Credential flags of a command line (`curl -u user:pass`, `--password pass`). A `-u` value with `://` is a URL.
+_CLI_USER_FLAG = r"(?:^|(?<=\s))(?:-u|--user|--proxy-user|-U)\s+"
+_CLI_PASS_FLAG = r"(?:^|(?<=\s))--pass(?:word)?(?:=|\s+)"
 
 
 def _kv_pattern(keys: str, eq_only_keys: Optional[str] = None) -> re.Pattern:
@@ -88,6 +92,12 @@ PII_PATTERNS = {
 	),
 	"kv_password": _kv_pattern(_KV_PASSWORD_KEYS, _KV_PASSWORD_EQ_KEYS),
 	"kv_secret": _kv_pattern(_KV_SECRET_KEYS),
+	# Command line credentials: the password of `-u user:pass`, the value of `--password`, quoted or not. The quote
+	# groups are unnamed (\1, \4): only the value groups are named.
+	"cli_password": re.compile(
+		_CLI_USER_FLAG + r"(?:([\"'])[^:\"'/]*:(?!//)(?P<v1>[^\"']+)\1|[^:\s\"'/]+:(?!//)(?P<v2>\S+))"
+		r"|" + _CLI_PASS_FLAG + r"(?:([\"'])(?P<v3>[^\"']+)\4|(?P<v4>[^\s\"']\S*))"
+	),
 	# Starts only at the beginning of a run of local-part chars (not at every \b inside it), so a
 	# long run with no ``@`` is scanned once instead of once per word boundary. Leading
 	# punctuation is trimmed from the match before encryption.
@@ -142,6 +152,7 @@ PII_TYPES = {
 	"token": "secret",
 	"kv_password": "password",
 	"kv_secret": "secret",
+	"cli_password": "password",
 	"target": "host",  # a run target the host pattern misses, matched literally (add_hosts)
 }
 
@@ -164,6 +175,14 @@ PRIVATE_SUFFIXES = frozenset({
 })
 # The public suffix list bundled with the package: a check never fetches it, nor writes a cache.
 _PUBLIC_SUFFIXES = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+
+
+# The patterns of credentials: what mask_secrets masks.
+SECRET_TYPES = ("private_key", "auth_header", "url_password", "token", "kv_password", "kv_secret", "cli_password")
+SECRET_MASK = "[REDACTED]"
+# Environment variables whose value is a secret: named like one, or a URL with credentials.
+_SECRET_ENV_NAMES = ("KEY", "SECRET", "TOKEN", "PASSWORD", "PRIVATE")
+_URL_CREDENTIALS_RE = re.compile(r"://[^\s:/@]+:[^\s@/]+@")
 
 
 def has_host_suffix(name: str) -> bool:
@@ -263,6 +282,7 @@ _VALID = {
 	"host": lambda value: has_host_suffix(value) and not _is_hash_filename(value), "ipv6": _is_ipv6,
 	"card": _is_card, "iban": _is_iban, "phone": _is_phone, "mac": _is_mac,
 	"auth_header": _is_secret_value, "kv_password": _is_secret_value, "kv_secret": _is_secret_value,
+	"cli_password": _is_secret_value,
 }
 
 # Placeholder types: the ones minted today, plus the custom types found in maps of older sessions.
@@ -494,6 +514,21 @@ class NullEncryptor:
 
 	def add_hosts(self, targets):
 		pass
+
+
+def mask_secrets(text: str, types: Iterable[str] = SECRET_TYPES) -> str:
+	"""``text`` with credentials replaced by ``SECRET_MASK``, for good: the secret values of the environment, and
+	the matches of the ``types`` patterns (the value only: a key name, a user or a host stays readable)."""
+	if not text:
+		return text
+	for name, value in os.environ.items():
+		named = any(word in name.upper() for word in _SECRET_ENV_NAMES)
+		if len(value) >= 8 and (named or _URL_CREDENTIALS_RE.search(value)):
+			text = text.replace(value, SECRET_MASK)
+	masker = SensitiveDataEncryptor()
+	for pii_type in types:
+		text = masker._sub_outside_placeholders(text, PII_PATTERNS[pii_type], pii_type)
+	return _MINTED_PLACEHOLDER_RE.sub(lambda m: SECRET_MASK if m.group() in masker.pii_map else m.group(), text)
 
 
 def _decrypt_dict(d: Dict, encryptor: Any) -> Dict:

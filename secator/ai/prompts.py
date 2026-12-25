@@ -152,8 +152,13 @@ def _options(config):
 
 
 def _configs(config_type):
+	"""The configs of a type, without the ones disabled by config."""
 	from secator.loader import get_configs_by_type
-	return sorted(get_configs_by_type(config_type), key=lambda c: c.name)
+	from secator.runners._helpers import is_disabled
+	configs = get_configs_by_type(config_type)
+	if config_type in ('task', 'workflow'):
+		configs = [c for c in configs if not is_disabled(c.name, config_type)]
+	return sorted(configs, key=lambda c: c.name)
 
 
 def build_runner_reference(config_type: str) -> str:
@@ -227,6 +232,28 @@ def build_library_reference() -> str:
 		"option_formats": OPTION_FORMATS,
 	}
 	return "\n\n".join([REFERENCE_FORMAT, *(f"<{tag}>\n{body}\n</{tag}>" for tag, body in sections.items())])
+
+
+def build_disabled_section() -> str:
+	"""One line naming the tasks, workflows and scans config disables (``<type>s.overrides.<name>.disabled``),
+	or ``''`` when none is."""
+	from secator.loader import discover_tasks
+	from secator.runners._helpers import disabled_reason, is_disabled
+	names = []
+	for cls in discover_tasks():
+		if is_disabled(cls.__name__):
+			binary = (getattr(cls, 'cmd', None) or '').split(' ')[0]
+			kind = 'task and binary' if binary == cls.__name__ else f'task, binary {binary}' if binary else 'task'
+			names.append((cls.__name__, kind, disabled_reason(cls.__name__)))
+	for kind in ('workflow', 'scan'):
+		names += [
+			(name, kind, disabled_reason(name, kind))
+			for name in getattr(CONFIG, f'{kind}s').overrides if is_disabled(name, kind)]
+	if not names:
+		return ""
+	items = '; '.join(f'{name} ({kind})' + (f': {reason}' if reason else '') for name, kind, reason in names)
+	return (f"<disabled>\nDisabled on this system (for security or license reasons unless stated): {items}. Do not "
+	        "call them or run them through run_shell, and do not retry them; pick an enabled tool instead.\n</disabled>")
 
 
 def build_scope_section(in_scope=None, out_of_scope=None) -> str:
@@ -314,13 +341,13 @@ def build_sandbox_packages(image: str) -> str:
 	if repo == _DEFAULT_SANDBOX_REPO and tag.endswith("-lite"):
 		return (
 			'- System packages / runtimes (Alpine, unprivileged user: apk via sudo):   '
-			'run_shell(command="sudo apk add --no-cache go rust cargo nmap-scripts")\n'
-			'- Java tools:   run_shell(command="sudo apk add --no-cache openjdk17-jre-headless"), then ' + java_run
+			'run_shell(command="sudo apk add -q --no-cache go rust cargo nmap-scripts")\n'
+			'- Java tools:   run_shell(command="sudo apk add -q --no-cache openjdk17-jre-headless"), then ' + java_run
 		)
 	return (
 		"- System packages / runtimes: this image's package manager is not known in advance: run "
-		"`cat /etc/os-release; id -u` once, then use its manager (`apk add --no-cache`, "
-		"`apt-get install -y`, `dnf install -y`), prefixed with `sudo` when you are not root.\n"
+		"`cat /etc/os-release; id -u` once, then use its manager (`apk add -q --no-cache`, "
+		"`apt-get install -y -qq`, `dnf install -y -q`), prefixed with `sudo` when you are not root.\n"
 		"- Java tools: install a headless JRE with that manager (e.g. openjdk17-jre-headless, "
 		"default-jre-headless or java-17-openjdk-headless), then " + java_run
 	)
@@ -524,9 +551,9 @@ def get_system_prompt(mode: str, workspace_path: str = "", backend=None, in_scop
 	else:
 		result += "\n" + stop_rules
 
-	scope_section = build_scope_section(in_scope, out_of_scope)
-	if scope_section:
-		result += "\n\n" + scope_section
+	for section in (build_scope_section(in_scope, out_of_scope), build_disabled_section()):
+		if section:
+			result += "\n\n" + section
 	if isolated is not None:
 		result += "\n\n" + build_session_context(isolated=bool(isolated))
 
@@ -561,6 +588,18 @@ def system_prompt(ctx, mode):
 		isolated=ctx.isolated, is_subagent=ctx.subagent, workspace_name=ctx.workspace_name,
 		workspace_id=ctx.context.get("workspace_id"), context_includes=ctx.context_includes,
 		subagent_permissions=permissions)
+
+
+def first_message(prompt, targets=None) -> str:
+	"""The first user message of a run: its prompt, then the targets it does not name yet. The targets are
+	otherwise only defaults of the tool calls, so the model would not know what to work on."""
+	# A whole mention only: target 10.0.0.1 is not named by "10.0.0.15", nor example.com by "notexample.com".
+	missing = [str(t) for t in targets or [] if t and not re.search(
+		rf'(?<![\w.-]){re.escape(str(t))}(?![\w/-]|\.\w)', prompt or "")]
+	if not missing:
+		return prompt
+	block = "Targets:\n" + "\n".join(f"- {t}" for t in missing)
+	return f"{prompt}\n\n{block}" if prompt else block
 
 
 def format_continue(iteration: int, max_iterations: int, instruction="continue") -> str:

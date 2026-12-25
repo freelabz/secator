@@ -2,25 +2,29 @@
 import base64
 import os
 import re
+import shlex
 import subprocess
 import threading
 
+from secator.ai.encryption import mask_secrets
 from secator.ai.guardrails.shell import secret_read
 from secator.ai.tools.base import BaseTool, ToolError, _BACKGROUND_SCHEMA, _DESCRIPTION_SCHEMA, clip
 from secator.ai.tools.runners import Task, child_context, child_run_opts
 from secator.config import CONFIG
 from secator.definitions import VERSION
 from secator.output_types import Ai, Info, Warning
+from secator.runners._helpers import disabled_reason, is_disabled
 from secator.rich import console, maybe_status
 from secator.utils import strip_ansi
 
 _MAX_OUTPUT_CHARS = 4000
 _SHELL_TIMEOUT = 30
+# Masked in an output for good: the other credentials it shows stay usable (the run's encryptor hides them).
+_OUTPUT_SECRET_TYPES = ("url_password",)
 SENSITIVE_ENV_PREFIXES = (
 	"SECATOR_", "ANTHROPIC_", "OPENAI_", "GOOGLE_", "AZURE_", "AWS_", "GCP_", "GITHUB_TOKEN", "GITLAB_TOKEN",
 	"SLACK_TOKEN", "DISCORD_TOKEN", "SECRET_", "TOKEN_", "API_KEY", "PRIVATE_KEY",
 )
-_CREDS_URL_RE = re.compile(r"[a-zA-Z][\w+.\-]*://[^\s:/@]+:[^\s@/]+@[^\s'\"]*")
 
 # Sandbox: one container per run. Shells of a run share it, so its creation is serialized.
 _SANDBOX_CREATE_LOCK = threading.Lock()
@@ -49,13 +53,26 @@ def _sanitized_env():
 	return {k: v for k, v in os.environ.items() if not sensitive(k.upper())}
 
 
-def _scrub_secrets(text):
-	"""``text`` without the secret values of the environment and without credentials in URLs."""
-	for name, value in os.environ.items():
-		named = any(s in name.upper() for s in ("KEY", "SECRET", "TOKEN", "PASSWORD", "PRIVATE"))
-		if len(value) >= 8 and (named or re.search(r"://[^\s:/@]+:[^\s@/]+@", value)):
-			text = text.replace(value, "[REDACTED]")
-	return _CREDS_URL_RE.sub("[REDACTED]", text)
+def _disabled_env():
+	"""The variables that disable, in a child process or the sandbox, the runners config disables here
+	(``_sanitized_env`` drops every ``SECATOR_*`` variable, and the sandbox has its own config)."""
+	env = {}
+	for kind in ("task", "workflow", "scan"):
+		for name in getattr(CONFIG, f"{kind}s").overrides:
+			if is_disabled(name, kind):
+				prefix = f"SECATOR_{kind.upper()}S_OVERRIDES_{name.upper()}_DISABLED"
+				env[prefix] = "1"
+				if disabled_reason(name, kind):
+					env[f"{prefix}_REASON"] = disabled_reason(name, kind)
+	return env
+
+
+def _error_cause(error):
+	"""An Error's message plus the exception line its traceback ends with, when the message
+	does not already say it (a failed hook's message only names the hook)."""
+	lines = (error.traceback or "").strip().splitlines()
+	cause = lines[-1].strip() if lines else ""
+	return f"{error.message}: {cause}" if cause and cause not in error.message else error.message
 
 
 def _docker(*args, timeout=None):
@@ -118,6 +135,7 @@ def _ensure_sandbox_container(ctx):
 			run = _docker(
 				"run", "-d", "--name", name, "--memory", _SANDBOX_MEMORY, "--pids-limit", _SANDBOX_PIDS,
 				*(["--network", _SANDBOX_NETWORK] if _SANDBOX_NETWORK else []),
+				*[arg for var, value in _disabled_env().items() for arg in ("-e", f"{var}={value}")],
 				"-v", f"{name}:/work", "-v", f"{reports}:{reports}", "-w", "/work",
 				"--entrypoint", "sleep", image, "infinity")
 		if run.returncode != 0:
@@ -150,7 +168,9 @@ def _teardown_sandbox_container(ctx):
 def _wrap_docker_exec(name, command):
 	"""The command to run on the host so that ``command`` runs in the sandbox, whatever its quoting."""
 	encoded = base64.b64encode(command.encode()).decode()
-	return f"docker exec {name} sh -lc 'echo {encoded} | base64 -d | sh'"
+	# The current disabled runners, also in a sandbox created before they were disabled
+	env = "".join(f" -e {shlex.quote(f'{var}={value}')}" for var, value in _disabled_env().items())
+	return f"docker exec{env} {name} sh -lc 'echo {encoded} | base64 -d | sh'"
 
 
 def _timeout(requested, background=False):
@@ -209,13 +229,19 @@ class RunShell(BaseTool):
 		return f"shell: {call.get('command', '')[:40]}"
 
 	def preflight(self, call, ctx):
-		"""Refuse to read the installation's secrets: no rule, approval or bypass lifts this on the host."""
+		"""Refuse to read the installation's secrets, or to run the tool of a disabled task: no rule, approval or
+		bypass lifts this on the host (a disabled task's tool is refused in the sandbox too)."""
 		command, engine = call.get("command", ""), ctx.permission_engine
 		# The permission check has read the command: its parsed form is the one checked here.
-		denial = None if ctx.isolated else secret_read(engine.parsed(command))
+		parsed = engine.parsed(command)
+		denial = None if ctx.isolated else secret_read(parsed)
+		disabled = next((v.reason for v in map(engine.check_command, parsed.commands) if v.kind == "disabled"), None)
+		denial = denial or disabled
 		if not denial:
 			return None
 		call.failed = True
+		if disabled and denial == disabled:
+			yield Warning(message=disabled)
 		yield Ai(content=command, ai_type="shell")
 		yield Ai(content=f"[denied] {denial}", ai_type="shell_output")
 		return True
@@ -243,8 +269,8 @@ class RunShell(BaseTool):
 			# The command task is built directly, so its output is kept: its hooks are the ones of a
 			# task. No tty: a command that prompts (sudo) fails at once instead of hanging the run.
 			runner = CommandTask(
-				[exec_command], hooks=hooks.get(Task, {}), context=context,
-				**{**child_run_opts(ctx), "print_cmd": False, "dangerous": False, "env": _sanitized_env(),
+				[], command=exec_command, hooks=hooks.get(Task, {}), context=context,
+				**{**child_run_opts(ctx), "print_cmd": False, "dangerous": False, "env": {**_sanitized_env(), **_disabled_env()},
 				   "tty": False, "description": call.description})
 			ctx.record_runner(runner, context["task_id"])
 			runner.max_timeout = timeout
@@ -256,7 +282,11 @@ class RunShell(BaseTool):
 			raise ToolError(f"Shell command failed: {e}")
 		# Secrets are removed before the cut: one in the dropped middle would otherwise survive.
 		call.failed = runner.return_code != 0 or runner.timed_out
-		output = clip(_scrub_secrets(strip_ansi(runner.output) or "(no output)"), _MAX_OUTPUT_CHARS)
+		raw = runner.output
+		if runner.process is None and runner.errors:
+			# The command never started (an init error, e.g. a driver hook failed): say why.
+			raw = "[not run] " + "\n".join(_error_cause(e) for e in runner.errors)
+		output = clip(mask_secrets(strip_ansi(raw) or "(no output)", _OUTPUT_SECRET_TYPES), _MAX_OUTPUT_CHARS)
 		if runner.timed_out:
 			ceiling = CONFIG.celery.task_max_timeout
 			cap = f" (max {ceiling}s)" if ceiling is not None and ceiling > 0 else ""

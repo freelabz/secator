@@ -225,7 +225,7 @@ class TestSpawnPreflight(unittest.TestCase):
 			args['commands'] = commands
 		call = Call("run_subagent", args, id=id)
 		denial = _check(call, ctx)
-		return denial, (call.state or {}).get("granted", []), backend, engine
+		return denial, (call.state.granted if call.state else []), backend, engine
 
 	def test_one_prompt_then_child_scoped_grants(self):
 		denial, granted, backend, engine = self._check(['curl', 'python3', 'perl'], targets=['10.0.0.5', '10.9.9.9'])
@@ -235,6 +235,8 @@ class TestSpawnPreflight(unittest.TestCase):
 		self.assertEqual((asked.kind, asked.ptype), ('permission', 'subagent'))
 		self.assertEqual(asked.question, "Subagent 'Probe' will run: python3, perl on 10.9.9.9. Allow?")
 		self.assertEqual(asked.value, "command(s) python3, perl; target(s) 10.9.9.9")
+		self.assertEqual(asked.command, "run_subagent(objective=obj, targets=['10.0.0.5', '10.9.9.9'], "
+		                                "commands=['curl', 'python3', 'perl'])")
 		self.assertEqual(granted, [Rule("shell", "python3"), Rule("shell", "perl"), Rule("target", "10.9.9.9")])
 		self.assertEqual(engine.runtime_allow, [])  # nothing added to the parent
 		self.assertEqual(engine.check_value("shell", "python3").decision, "ask")

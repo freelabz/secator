@@ -35,13 +35,14 @@ else:  # placeholders so class defs below still import when the ai addon is abse
 class SpyCLI(Cli):
 	"""A terminal front end that counts the prompts and gives each the same answer."""
 	def __init__(self, answer="deny"):
+		super().__init__()
 		self.ask_calls = 0
 		self._answer = answer
 
 	def ask(self, prompt):
 		yield from ()
 		self.ask_calls += 1
-		return Answer(self._answer)
+		return self._granted(prompt, Answer(self._answer))
 
 
 class SpyAuto(Frontend):

@@ -11,6 +11,7 @@ if ADDONS_ENABLED['ai']:
 		get_mode_config,
 		format_tool_result,
 		format_continue,
+		first_message,
 		build_scope_section,
 		load_prompt,
 		tool_matches_mode,
@@ -112,6 +113,22 @@ class TestPrompts(unittest.TestCase):
 		self.assertIn("exploitation verification specialist", prompt)
 		self.assertIn("proof-of-concept", prompt)
 
+	def test_get_system_prompt_exploit_uses_given_context(self):
+		"""Exploit mode starts from the facts it was given and handles several vulnerabilities in turn."""
+		prompt = get_system_prompt("exploit")
+		self.assertIn("already lists the exploits linked to it", prompt)
+		self.assertIn("ONE AT A TIME, most severe first", prompt)
+		self.assertNotIn("_uuid from query_workspace", prompt)
+		self.assertIn("stop at proof", prompt)
+
+	def test_attached_finding_blocks_rendered_once(self):
+		"""User messages can carry finding blocks: every mode explains them once."""
+		for mode in ("scan", "chat", "exploit", "monitor", "research"):
+			prompt = get_system_prompt(mode)
+			self.assertEqual(prompt.count("<attached_findings>"), 1, mode)
+			self.assertIn("use their fields and `_uuid` directly", prompt)
+			self.assertIn("the `_uuid` of the target you actually tested", prompt)
+
 	def test_get_system_prompt_exploit_no_leftover_placeholders(self):
 		"""D2: exploit renders fully — no unresolved ${include} or template $vars.
 
@@ -157,10 +174,12 @@ class TestPrompts(unittest.TestCase):
 		"""Monitor mode queries each type grouped without duplicates, re-checks in batches per host,
 		and records a verdict on every _uuid of an entity."""
 		p = get_system_prompt("monitor", workspace_path="<ws>", backend=None)
-		self.assertIn('"_duplicate": {"$ne": true}, "_context.workspace_duplicate": {"$ne": true}', p)
+		self.assertIn('"_duplicate": {"$ne": true}, "is_false_positive": {"$ne": true}', p)
+		self.assertIn("Pass include_duplicates=true to list them too.", p)
 		self.assertIn("group=True)", p)
 		self.assertIn("batches per HOST, never one finding per command", p)
 		self.assertIn("EVERY `_uuid` of the entity", p)
+		self.assertIn("NEVER act on the `_uuid`s in a finding's `_related`", p)
 		self.assertIn("do not retry it another way", p)
 
 	def test_query_tool_describes_every_group_key(self):
@@ -373,14 +392,14 @@ class TestPrompts(unittest.TestCase):
 		actions = mode_actions("chat")
 		# Chat is strictly read-only: read (query), gather read-only context (fetch_url,
 		# web_search, list_runners), plan (update_plan), delegate a same-mode helper
-		# (subagent), stop. `change_mode` lets an AUTO-resolved chat turn self-escalate — it
+		# (subagent) and message it, stop. `change_mode` lets an AUTO-resolved chat turn self-escalate — it
 		# is withheld from a user-PINNED chat in build_tool_schemas (see
 		# test_ai_tools.test_change_mode_gated_by_pin), so read-only stays read-only. Nothing
 		# else here acts on the world or the data.
 		self.assertEqual(
 			set(actions),
 			{"query", "fetch_url", "web_search", "list_runners", "get_runner", "update_plan",
-			 "subagent", "check_background_jobs", "cancel_background_job", "change_mode", "stop"},
+			 "subagent", "message_subagent", "check_background_jobs", "cancel_background_job", "change_mode", "stop"},
 		)
 		for a in ["shell", "task", "workflow", "add_finding", "update_finding", "stop_runner",
 		          "mark_vuln_exploited", "mark_vuln_false_positive", "mark_vuln_exploit_failed"]:
@@ -568,6 +587,41 @@ class TestIsolationPrompts(unittest.TestCase):
 		self.assertIn("is scoped like any other target", blk)
 		self.assertIn("java -jar", blk)
 
+	def test_every_shell_mode_renders_shell_efficiency(self):
+		for mode in self.SHELL_MODES:
+			for isolated in (True, False):
+				p = self._prompt(mode, isolated)
+				self.assertEqual(p.count("\n</shell_efficiency>"), 1, f"{mode}/{isolated}")
+				self.assertNotIn("${shell_efficiency}", p)
+				blk = p.split("<shell_efficiency>", 1)[1].split("</shell_efficiency>", 1)[0]
+				self.assertIn("/tmp/ws/.outputs/", blk)  # $runner_dir substituted
+				self.assertIn('rc=$?; echo "exit=$rc"', blk)  # shell vars are not Template vars
+				self.assertNotIn("probe=true", blk)
+				# write-and-run a self-contained script in one call (deps included)
+				self.assertIn("uv run --with", blk)
+				self.assertIn('python3 -m venv "$V"', blk)  # reusable venv, $V not a Template var
+				self.assertIn("/tmp/ws/.venv", blk)  # $runner_dir in the venv path substituted
+				# compute the argument in the command that uses it
+				self.assertIn('cat "$(find . -name pyproject.toml | head -n1)"', blk)
+				self.assertIn("${f##*/}", blk)  # POSIX parameter expansion survives templating
+				self.assertIn("xargs -0", blk)  # busybox fan-out, -0 not -d
+				self.assertLess(p.index("<shell_efficiency>"), p.index("<operating_rules>"))
+		self.assertNotIn("<shell_efficiency>", self._prompt("chat", True))  # chat has no shell
+
+	def test_discovery_greps_instead_of_cat(self):
+		blk = self._prompt("scan", True).split("<discovery>", 1)[1].split("</discovery>", 1)[0]
+		self.assertNotIn('command="cat ', blk)
+		self.assertIn("grep -nE", blk)
+		self.assertIn("grep -rlI", blk)
+		self.assertIn("list every fact you still need", load_prompt("constraints/tool_result_analysis.md"))
+
+	def test_sandbox_install_examples_are_quiet(self):
+		blk = self._block(self._prompt("exploit", True))
+		self.assertIn("pip install -q --user", blk)
+		self.assertIn("git clone -q --depth 1", blk)
+		self.assertIn("cargo install -q", blk)
+		self.assertNotIn("apk add --no-cache", blk)
+
 	def test_isolated_none_follows_config_default(self):
 		from secator.config import CONFIG
 		with patch.object(CONFIG.security, "shell_isolated", True):
@@ -586,13 +640,13 @@ class TestIsolationPrompts(unittest.TestCase):
 		from secator.ai.prompts import build_sandbox_packages
 		for image in ("freelabz/secator:1.0.0-lite", "freelabz/secator:1.0.0-lite@sha256:abc"):
 			out = build_sandbox_packages(image)
-			self.assertIn("sudo apk add --no-cache openjdk17-jre-headless", out, image)
+			self.assertIn("sudo apk add -q --no-cache openjdk17-jre-headless", out, image)
 			self.assertIn("java -jar", out, image)
 		# full flavor drops the apk sudo rule -> detect-once, like any non-default image
 		for image in ("freelabz/secator:1.0.0", "alpine:3.21", "kalilinux/kali-rolling", "myorg/freelabz/secator:1-lite"):
 			out = build_sandbox_packages(image)
 			self.assertIn("cat /etc/os-release; id -u", out, image)
-			self.assertNotIn("sudo apk add --no-cache openjdk17", out, image)
+			self.assertNotIn("sudo apk add -q --no-cache openjdk17", out, image)
 			self.assertIn("java -jar", out, image)
 
 	def test_sandbox_loopback_follows_network_mode(self):
@@ -615,7 +669,7 @@ class TestIsolationPrompts(unittest.TestCase):
 		blk = self._block(self._prompt("research", True, image="registry.local/kali:2"))
 		self.assertIn("image `registry.local/kali:2`", blk)
 		self.assertIn("cat /etc/os-release", blk)
-		self.assertNotIn("sudo apk add --no-cache go", blk)
+		self.assertNotIn("sudo apk add -q --no-cache go", blk)
 
 	def test_contribute_does_not_hardcode_image(self):
 		p = self._prompt("contribute", True, image="registry.local/custom:1")
@@ -922,7 +976,8 @@ class TestOperatingRulesRecap(unittest.TestCase):
 		self.assertIn("stop", recap)               # prose-choices failure (stop carries choices)
 		self.assertIn("description", recap)         # description-echo failure
 		self.assertIn("Persist", recap)             # early-yield failure
-		self.assertIn("Never send tool calls with no text", recap)  # silent tool-call chains
+		self.assertIn("worth narrating", recap)     # narrate real steps, skip routine ones
+		self.assertIn("silent too long", recap)     # but summarize after a batch of unnarrated steps
 		self.assertIn("in the SAME response", recap)  # announce-then-end-turn failure
 
 	def test_stop_rules_ask_open_questions_without_choices(self):
@@ -1170,3 +1225,40 @@ class TestModeToolPatterns(unittest.TestCase):
 				self.assertTrue(
 					any(fnmatch.fnmatchcase(n, pat) for n in names),
 					f"{mode}: include pattern {pat!r} matches no known tool")
+
+
+@unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
+class TestFirstMessage(unittest.TestCase):
+	"""first_message() adds the run targets to the opening user message."""
+
+	def test_targets_are_appended_when_absent_from_the_prompt(self):
+		msg = first_message("Scan it", ["example.com", "1.2.3.4"])
+		self.assertIn("Targets:", msg)
+		self.assertIn("- example.com", msg)
+		self.assertIn("- 1.2.3.4", msg)
+		self.assertTrue(msg.startswith("Scan it"))
+
+	def test_target_already_in_the_prompt_is_not_duplicated(self):
+		msg = first_message("Scan example.com now", ["example.com"])
+		self.assertEqual(msg.count("example.com"), 1)
+		self.assertNotIn("Targets:", msg)
+
+	def test_mixed_targets_only_lists_the_missing_ones(self):
+		msg = first_message("Focus on example.com", ["example.com", "1.2.3.4"])
+		self.assertIn("Targets:", msg)
+		self.assertIn("- 1.2.3.4", msg)
+		self.assertNotIn("- example.com", msg)
+
+	def test_a_longer_name_does_not_count_as_a_mention(self):
+		self.assertIn("- 10.0.0.1", first_message("Scan 10.0.0.15", ["10.0.0.1"]))
+		self.assertIn("- example.com", first_message("Scan notexample.com", ["example.com"]))
+
+	def test_a_mention_at_the_end_of_a_sentence_counts(self):
+		self.assertEqual(first_message("Scan example.com.", ["example.com"]), "Scan example.com.")
+
+	def test_no_targets_returns_the_prompt_unchanged(self):
+		self.assertEqual(first_message("Just chat", []), "Just chat")
+
+	def test_empty_prompt_still_carries_targets(self):
+		msg = first_message("", ["h"])
+		self.assertEqual(msg, "Targets:\n- h")

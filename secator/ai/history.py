@@ -8,7 +8,6 @@ from secator.output_types import Warning
 from secator.rich import console
 from secator.utils import debug
 
-OUTPUT_TOKEN_RESERVATION = 8192  # kept free for the model's reply
 COMPACTION_THRESHOLD_PCT = 85    # of the usable window
 MAX_ACTION_TOKENS = 10_000       # per tool result
 COMPACTION_KEEP_LAST = 4         # messages left as they are after the summary
@@ -35,6 +34,9 @@ TOOL_NOT_RUN_RESULT = json.dumps({
 		"before re-issuing it (for a task, workflow or scan, query the workspace for its "
 		"findings)."),
 }, separators=(',', ':'))
+
+# What a model gets in place of a message the provider blocked: sending it again is blocked again.
+BLOCKED_STUB = "[message withheld: the provider blocked it]"
 
 # Tools that end the turn, so their call has no result (`follow_up`: `stop` in older transcripts).
 _RESULTLESS_TOOLS = frozenset({"stop", "follow_up"})
@@ -113,9 +115,35 @@ def classify_user_message(content) -> Tuple[str, str]:
 		if (isinstance(data, dict) and set(data) == {"iteration", "max", "instruction"}
 				and isinstance(data["iteration"], int) and isinstance(data["instruction"], str)):
 			return "internal", ""
+	if stripped.startswith("<background_wake>"):  # a ``wake``: background jobs ended while the run waited
+		return "internal", ""
 	if stripped.startswith(SUMMARY_PREFIX):
 		return "summary", stripped[len(SUMMARY_PREFIX):].strip()
 	return "user", text.removeprefix(STEER_PREFIX)
+
+
+def tokens_by_category(messages, model: str) -> Dict[str, int]:
+	"""Tokens of ``messages`` per kind of content: the per-message counts of ``count_tokens`` (counted again
+	with the same tokenizer when missing), the assistant turns split into their text and their tool calls."""
+	import litellm
+	out = {}
+	for msg in messages:
+		count = msg.get("_token_count")
+		if count is None or msg.get("_token_model") != model:
+			count = litellm.token_counter(model=model, messages=[msg])
+		role = msg.get("role")
+		if role == "user":
+			kind = {"internal": "loop instructions", "summary": "summary"}.get(
+				classify_user_message(msg.get("content"))[0], "user messages")
+		elif role == "assistant" and msg.get("tool_calls"):
+			calls = min(count, litellm.token_counter(model=model, text=json.dumps(msg["tool_calls"])))
+			out["tool calls"] = out.get("tool calls", 0) + calls
+			count, kind = count - calls, "assistant messages"
+		else:
+			kind = {"system": "system prompt", "assistant": "assistant messages", "tool": "tool results"}.get(
+				role, role or "other")
+		out[kind] = out.get(kind, 0) + count
+	return out
 
 
 def get_context_window(model: str) -> int:
@@ -128,9 +156,14 @@ def get_context_window(model: str) -> int:
 	return info.get("max_input_tokens") or info.get("max_tokens") or CONFIG.addons.ai.context_window
 
 
+def output_token_reservation() -> int:
+	"""Tokens of the context window kept free for the model's reply."""
+	return CONFIG.addons.ai.max_output_tokens
+
+
 def _usable_tokens(model: str) -> int:
 	"""The model's context window minus the room kept for its reply."""
-	return get_context_window(model) - OUTPUT_TOKEN_RESERVATION
+	return get_context_window(model) - output_token_reservation()
 
 
 def truncate_to_tokens(content: str, max_tokens: int, model: str, hint: str = "") -> str:
@@ -142,6 +175,33 @@ def truncate_to_tokens(content: str, max_tokens: int, model: str, hint: str = ""
 	debug(f'truncating: {current} > {max_tokens} tokens', sub='runner.ai.context')
 	# Characters per token vary: cut by ratio, with a 10% margin.
 	return content[:int(len(content) * max_tokens / current * 0.9)] + f"\n\n[TRUNCATED]{hint}"
+
+
+def _blocked_tail(messages):
+	"""The messages after the last reply a blocked call was the first to send: neither the system prompt, nor a
+	summary, nor a message an earlier block flagged."""
+	start = next((i + 1 for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "assistant"), 0)
+	return [m for m in messages[start:] if m.get("role") != "system" and not m.get("_blocked")
+	        and not str(m.get("content") or "").startswith(SUMMARY_PREFIX)]
+
+
+def last_block(messages) -> int:
+	"""The generation of the latest provider block (``_blocked`` of the messages it flagged); 0 when none."""
+	return max((m["_blocked"] for m in messages if type(m.get("_blocked")) in (int, bool)), default=0)
+
+
+def block(messages) -> int:
+	"""Flag the messages after the last reply as blocked by the provider, with the next block generation; how many."""
+	tail, generation = _blocked_tail(messages), last_block(messages) + 1
+	for msg in tail:
+		msg["_blocked"] = generation
+	return len(tail)
+
+
+def _withheld(messages, sent=None):
+	"""The messages with a stub in place of the content of the blocked ones, but those of block generation ``sent``.
+	A stub, not a drop: a result stays paired with its call, and the turns keep their order."""
+	return [dict(m, content=BLOCKED_STUB) if m.get("_blocked") and m["_blocked"] != sent else m for m in messages]
 
 
 def _forget_token_count(msg):
@@ -180,10 +240,20 @@ class ChatHistory:
 			msg["_runner_type"] = runner_type
 		self.messages.append(msg)
 
-	def to_messages(self, max_tokens_total: int = 0) -> List[Dict[str, str]]:
-		"""The messages to send: trimmed to the budget, every tool call paired with a result."""
+	def block(self) -> int:
+		"""Flag the messages after the last reply as blocked by the provider; how many. They are withheld from
+		every later call, but the one the fallback model answers in the turn of the block (see ``to_messages``)."""
+		return block(self.messages)
+
+	def to_messages(self, max_tokens_total: int = 0, answering: bool = False) -> List[Dict[str, str]]:
+		"""The messages to send: trimmed to the budget, blocked ones withheld, every tool call paired with a result.
+
+		``answering``: the fallback model answers the latest block, whose messages are sent.
+		"""
 		budget = self._trim_budget(max_tokens_total)
-		msgs = list(self.trim(budget) if budget > 0 else self.messages)  # a copy: a result made up here is not history
+		# A copy: a result made up here is not history.
+		sent = last_block(self.messages) if answering else None
+		msgs = _withheld(self.trim(budget) if budget > 0 else self.messages, sent)
 		_repair_orphan_tool_uses(msgs)
 		return msgs
 
@@ -306,7 +376,7 @@ class ChatHistory:
 		room = min(window, _usable_tokens(model)) if window > 0 else _usable_tokens(model)
 		max_words = int(room * 0.3) // 2  # 30% of the window, at about two tokens per word
 		# The summary call has a window too.
-		history = truncate_to_tokens(json.dumps(to_summarize, indent=None), int(room * 0.8), model)
+		history = truncate_to_tokens(json.dumps(_withheld(to_summarize), indent=None), int(room * 0.8), model)
 		reply = summarize(SUMMARIZATION_PROMPT.format(history=history, max_words=max_words))
 		if not reply.content:
 			return None, 0, reply.error or "empty summary"

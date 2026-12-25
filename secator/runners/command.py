@@ -148,8 +148,11 @@ class Command(Runner):
 	# Sudo
 	requires_sudo = False
 
-	# Return code
+	# Return code, and run state flags (class defaults: a run that ends before its
+	# process starts, e.g. on an init error, still exposes them)
 	return_code = -1
+	killed = False
+	timed_out = False
 
 	# Exit ok
 	exit_ok = False
@@ -167,6 +170,10 @@ class Command(Runner):
 
 	# Profile
 	profile = 'small'
+
+	# Disabled tasks end in an error before starting their process; a workflow skips them.
+	# Overridable via `secator config set tasks.overrides.<task>.disabled true` (see Runner.__iter__).
+	disabled = False
 
 	# Max execution timeout (seconds). If None, defaults to CONFIG.celery.task_max_timeout.
 	# Overridable via `secator config set tasks.overrides.<task>.max_timeout <seconds>`.
@@ -305,6 +312,8 @@ class Command(Runner):
 		return res
 
 	def needs_chunking(self, sync):
+		if self.disabled:  # one error, not one per chunk
+			return False
 		return chunking_needed(len(self.inputs), sync, self.input_chunk_size, self.file_flag, self.chunk)
 
 	@classmethod

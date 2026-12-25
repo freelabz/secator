@@ -103,10 +103,7 @@ class TestHandleQuery(unittest.TestCase):
 		ai_results = [r for r in results if isinstance(r, Ai)]
 		self.assertEqual(len(ai_results), 1)
 		self.assertEqual(ai_results[0].extra_data['results'], 2)
-		# Non-local backend: hidden duplicates are excluded from the search.
-		mock_engine.search.assert_called_once_with(
-			{'port': 80, '_context.workspace_duplicate': {'$ne': True}}, limit=10, offset=0)
-		# ...but the query shown to the user stays the model's own (no injected key).
+		mock_engine.search.assert_called_once_with({'port': 80}, limit=10, offset=0)
 		self.assertEqual(ai_results[0].content, '{"port":80}')
 
 		# Query results are marked observation-only so the runner doesn't re-report them.
@@ -133,6 +130,51 @@ class TestHandleQuery(unittest.TestCase):
 		self.assertNotIn('ai_query_result', card._context)
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')
+	def test_grouped_query_pages_through_groups(self, mock_get_engine):
+		"""With group=true, offset and limit count groups: each page holds the next groups, not the same ones."""
+		from secator.output_types import Info
+		mock_engine = MagicMock()
+		mock_engine.backend.name = "mongodb"
+		# 30 vulnerabilities, each found twice: 60 findings, 30 groups
+		mock_engine.search.return_value = [
+			{'_type': 'vulnerability', 'id': f'CVE-2020-{i:04d}', 'name': f'vuln {i:02d}', 'matched_at': f'h{n}.example.com',
+			 '_uuid': f'{i}-{n}', '_context': {}} for i in range(30) for n in range(2)]
+		mock_get_engine.return_value = mock_engine
+		ctx = ActionContext(targets=['t.com'], model='m', context={'workspace_id': 'ws1'})
+
+		def page(offset):
+			items = list(dispatch(Call('query_workspace', {
+				'query': {'_type': 'vulnerability'}, 'group': True, 'limit': 12, 'offset': offset}), ctx))
+			rows = [r for r in items if isinstance(r, dict)]
+			notes = [r.message for r in items if isinstance(r, Info)]
+			return [r['_group_key'] for r in rows], notes
+		first, notes = page(0)
+		second, _ = page(12)
+		last, last_notes = page(24)
+		self.assertEqual((len(first), len(second), len(last)), (12, 12, 6))
+		self.assertFalse(set(first) & set(second) or set(second) & set(last))
+		self.assertIn('Showing groups 0-12 of 30. Re-query with offset=12', notes[0])
+		self.assertFalse(last_notes)
+
+	@patch('secator.ai.actions.ActionContext.get_query_engine')
+	def test_local_driver_pages_the_findings_of_the_run(self, mock_get_engine):
+		"""On the local driver, pages go through the run's unstored findings, which a query never marks as its copies."""
+		mock_engine = MagicMock()
+		mock_engine.backend.name = "json"
+		mock_engine.search.return_value = []
+		mock_engine.count.return_value = 5
+		mock_get_engine.return_value = mock_engine
+		ctx = ActionContext(targets=['t.com'], model='m')
+		ctx.results = [{'_type': 'url', 'url': f'http://t.com/{i}', '_uuid': str(i), '_context': {}} for i in range(5)]
+
+		def page(offset):
+			items = list(dispatch(Call('query_workspace', {'query': {'_type': 'url'}, 'limit': 2, 'offset': offset}), ctx))
+			return [r['url'] for r in items if isinstance(r, dict)]
+		self.assertEqual([page(0), page(2), page(4)],
+		                 [['http://t.com/0', 'http://t.com/1'], ['http://t.com/2', 'http://t.com/3'], ['http://t.com/4']])
+		self.assertFalse(any(r['_context'] for r in ctx.results))
+
+	@patch('secator.ai.actions.ActionContext.get_query_engine')
 	def test_query_local_driver_does_not_exclude_duplicates(self, mock_get_engine):
 		"""The local (json) driver doesn't tag duplicates, so no exclusion is injected."""
 		mock_engine = MagicMock()
@@ -146,18 +188,24 @@ class TestHandleQuery(unittest.TestCase):
 		mock_engine.search.assert_called_once_with({'_type': 'vulnerability'}, limit=100, offset=0)
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')
-	def test_query_respects_explicit_context_filter(self, mock_get_engine):
-		"""An explicit _context filter from the model is left untouched (not fought)."""
+	def test_query_hides_flagged_duplicates_unless_asked(self, mock_get_engine):
+		"""Flagged duplicates are dropped by default (unflagged findings kept); include_duplicates lists all."""
 		mock_engine = MagicMock()
 		mock_engine.backend.name = "mongodb"
-		mock_engine.search.return_value = []
+		mock_engine.search.return_value = [
+			{'_uuid': 'main', '_type': 'url', '_context': {'workspace_duplicate': False}},
+			{'_uuid': 'dup', '_type': 'url', '_context': {'workspace_duplicate': True}},
+			{'_uuid': 'untagged', '_type': 'url', '_context': {}},
+		]
 		mock_get_engine.return_value = mock_engine
 		ctx = ActionContext(targets=['t.com'], model='m', context={'workspace_id': 'ws1'})
 
-		q = {'_type': 'vulnerability', '_context.workspace_duplicate': True}
-		list(dispatch(Call('query_workspace', {'query': q}), ctx))
+		def uuids(args):
+			results = dispatch(Call('query_workspace', {'query': {'_type': 'url'}, **args}), ctx)
+			return [r['_uuid'] for r in results if isinstance(r, dict)]
 
-		mock_engine.search.assert_called_once_with(q, limit=100, offset=0)
+		self.assertEqual(uuids({}), ['main', 'untagged'])
+		self.assertEqual(uuids({'include_duplicates': True}), ['main', 'dup', 'untagged'])
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')
 	def test_query_stringified_json_is_coerced(self, mock_get_engine):
@@ -173,7 +221,7 @@ class TestHandleQuery(unittest.TestCase):
 
 		self.assertFalse([r for r in results if isinstance(r, Error)], 'stringified query must not error')
 		mock_engine.search.assert_called_once_with(
-			{'_type': 'url', 'verified': True, '_context.workspace_duplicate': {'$ne': True}}, limit=100, offset=0)
+			{'_type': 'url', 'verified': True}, limit=100, offset=0)
 
 	@patch('secator.ai.actions.ActionContext.get_query_engine')
 	def test_query_string_with_trailing_junk_is_recovered(self, mock_get_engine):
@@ -187,7 +235,7 @@ class TestHandleQuery(unittest.TestCase):
 
 		self.assertFalse([r for r in results if isinstance(r, Error)])
 		mock_engine.search.assert_called_once_with(
-			{'_type': 'url', '_context.workspace_duplicate': {'$ne': True}}, limit=100, offset=0)
+			{'_type': 'url'}, limit=100, offset=0)
 
 	def test_query_unparseable_string_returns_clean_error(self):
 		"""A non-JSON string yields an Error the LLM can act on — not a crash."""
@@ -376,6 +424,26 @@ class TestHandleAddFinding(unittest.TestCase):
 
 		self.assertEqual(len(results), 1)
 		self.assertIsInstance(results[0], Error)
+
+	def test_add_finding_schema_names_each_type_required_fields(self):
+		from dataclasses import MISSING, fields
+		from secator.ai.tools.findings import AddFinding
+		from secator.output_types import FINDING_TYPES
+		described = AddFinding.schema['function']['parameters']['properties']['_type']['description']
+		self.assertIn('(* = required)', described)
+		self.assertIn('port: port*, ip*, host, cpes;', described)
+		for cls in FINDING_TYPES:
+			if cls.get_name() in ('ai', 'exploit_attempt'):
+				continue
+			required = [f.name for f in fields(cls)
+			            if not f.name.startswith('_') and f.default is MISSING and f.default_factory is MISSING]
+			self.assertIn(f"{cls.get_name()}: {', '.join(f + '*' for f in required)}", described)
+
+	def test_add_finding_missing_field_error_is_one_line(self):
+		[error] = self._add({'_type': 'port', 'fields': {'port': 22, 'host': 'localhost'}})
+
+		self.assertIsInstance(error, Error)
+		self.assertEqual(error.message, "port: missing ip*. Required: port*, ip*.")
 
 	def test_add_finding_decrypts_values(self):
 		ctx = ActionContext(targets=['t.com'], model='m', encryptor=_PrefixEncryptor(), tools={'add_finding'})

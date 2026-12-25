@@ -1,8 +1,9 @@
 """Tools on workspace findings: query_workspace, add_finding, update_finding, add_note."""
 import copy
 import json
-from dataclasses import fields
+from dataclasses import MISSING, fields
 from datetime import datetime, timezone
+from typing import List, NamedTuple
 
 from secator.ai.prompts import AI_MAX_RESULTS
 from secator.ai.tools.base import (
@@ -16,15 +17,31 @@ _FINDING_IMMUTABLE_FIELDS = {"_uuid", "_type", "_id", "_context", "id"}
 # Fields add_finding / update_finding never take from the model: the scope lives on `_context`, a verdict is
 # only set by the mark_vuln_* tools (which require their proof), the sort keys are derived from other fields.
 _AGENT_READONLY_FIELDS = frozenset({
-	"workspace_id", "verified", "status", "is_false_positive", "is_acknowledged", "verdict", "confidence_nb",
-	"severity_nb"})
+	"workspace_id", "verified", "verified_by", "verified_at", "fixed_at", "status", "is_false_positive",
+	"is_acknowledged", "verdict", "confidence_nb", "severity_nb"})
 _CONFIDENCE_NB = {"high": 1, "medium": 2, "low": 3}
 # Operators that evaluate code or arbitrary expressions on every document.
 _FORBIDDEN_QUERY_OPERATORS = frozenset({"$where", "$expr", "$function", "$accumulator"})
 _MAX_QUERY_REGEX = 2048
+# Findings a grouped query reads at most, to build its groups.
+_GROUP_SCAN_LIMIT = 5000
 _FINDING_CLASSES = {cls.get_name(): cls for cls in FINDING_TYPES}
 # `ai` is the conversation's own record: editing it would rewrite the transcript.
 _FINDING_TYPE_NAMES = frozenset(_FINDING_CLASSES) - {"ai"}
+# The fields a type has no default for: add_finding names them up front, so a first call carries them.
+_REQUIRED_FIELDS = {
+	name: [f.name for f in fields(cls)
+	       if not f.name.startswith("_") and f.default is MISSING and f.default_factory is MISSING]
+	for name, cls in _FINDING_CLASSES.items()}
+
+
+def _fields_hint(name, optional=3):
+	"""``port*, ip*, host, cpes``: a type's required fields (``*``), then a few of the fields it displays."""
+	shown = [f for f in _FINDING_CLASSES[name]._table_fields if f not in _REQUIRED_FIELDS[name]
+	         and f not in _AGENT_READONLY_FIELDS and f not in ("extra_data", "tags") and not f.endswith("_path")]
+	return ", ".join([f"{f}*" for f in _REQUIRED_FIELDS[name]] + shown[:optional])
+
+
 # The fields that tell two findings of a type apart: a note keyed on them outlives the `_uuid` of one scan.
 _NOTE_IDENTITY_FIELDS = {
 	name: [f.name for f in fields(cls) if f.compare and not f.name.startswith("_")]
@@ -245,6 +262,78 @@ def _union_live_results(persisted, live, query, limit):
 	return persisted[:limit] if limit else persisted
 
 
+class _Page(NamedTuple):
+	"""The rows of a query_workspace page, and the notes the model gets with them."""
+	rows: List
+	notes: List[str]
+
+
+def _without_duplicates(results, include_duplicates):
+	"""The results without the flagged duplicates; findings without the flag are kept."""
+	if include_duplicates:
+		return results
+	return [r for r in results
+	        if not ((r.get("_context") if isinstance(r, dict) else r._context) or {}).get("workspace_duplicate")]
+
+
+def _cut(rows, offset, limit):
+	return rows[offset:offset + limit] if limit > 0 else rows[offset:]
+
+
+def _full(page, limit):
+	"""Whether a page holds ``limit`` rows: there may be more."""
+	return limit > 0 and page == limit
+
+
+def _next_page_notes(offset, limit, total, unit="results"):
+	"""Where the next page starts, when more than this full page follow."""
+	if total <= offset + limit:
+		return []
+	return [f"Showing {unit} {offset}-{offset + limit} of {total}. "
+	        f"Re-query with offset={offset + limit} for the next page."]
+
+
+def _flat_page(engine, query, offset, limit, live, include_duplicates):
+	"""A page of findings. ``live`` (local driver, else None): this run's unstored findings, merged before the cut.
+
+	A full page, counted before duplicates are hidden, means there may be more.
+	"""
+	if live is None:
+		results = engine.search(query, limit=limit, offset=offset)
+		page, unstored = len(results), 0
+	else:
+		stored = engine.search(query, limit=offset + limit if limit > 0 else 0, offset=0)
+		merged = _union_live_results(stored, live, query, 0)
+		unstored = len(merged) - len(stored)
+		results = _cut(merged, offset, limit)
+		page = len(results)
+	notes = _next_page_notes(offset, limit, engine.count(query) + unstored) if _full(page, limit) else []
+	return _Page(_without_duplicates(results, include_duplicates), notes)
+
+
+def _grouped_page(engine, query, offset, limit, live, include_duplicates, group_cls):
+	"""A page of groups: every finding of the query is read (up to ``_GROUP_SCAN_LIMIT``) to build them."""
+	from secator.query.utils import group_findings
+	results = engine.search(query, limit=_GROUP_SCAN_LIMIT + 1)
+	capped = len(results) > _GROUP_SCAN_LIMIT
+	results = results[:_GROUP_SCAN_LIMIT]
+	if live is not None:
+		results = _union_live_results(results, live, query, 0)
+	results = _without_duplicates(results, include_duplicates)
+	if group_cls._group_by:
+		rows = group_findings(results, list(group_cls._group_by), group_cls._group_aggregate, with_members=True)
+	else:
+		rows = [_single_row(result) for result in results]
+	page = _cut(rows, offset, limit)
+	notes = []
+	if capped:
+		notes.append(f"Only the first {_GROUP_SCAN_LIMIT} findings were grouped: more match, so groups, counts and "
+		             "totals are incomplete. Narrow the query (a field filter, or one runner via `_context.<type>_id`).")
+	if _full(len(page), limit):
+		notes += _next_page_notes(offset, limit, len(rows), unit="groups")
+	return _Page(page, notes)
+
+
 def _integer(value, default):
 	return int(value) if isinstance(value, (int, float)) else default
 
@@ -269,6 +358,7 @@ class QueryWorkspace(BaseTool):
 		"limit": _param("integer", "Maximum number of results to return.", default=100),
 		"offset": _param("integer", (
 			"Skip the first N results; use with limit to page through large result sets. "
+			"With group=true, offset and limit count rows (groups), not findings. "
 			"When a full page is returned, the response says the next offset to use."), default=0),
 		"group": _param("boolean", (
 			"Return one row per entity instead of every finding: the duplicates of a "
@@ -280,6 +370,10 @@ class QueryWorkspace(BaseTool):
 			"_group_count, _group_uuids (EVERY member's _uuid) and _group_members ({value: [_uuids]}, "
 			"values: matched_at for vulnerability/exploit, match for technology/tag, host for ip, "
 			"else _source)."), default=False),
+		"include_duplicates": _param("boolean", (
+			"Duplicates (extra copies of a finding, listed in its `_related` and sharing its identity) are "
+			"hidden by default, so a page may hold fewer rows than limit. Notes and updates on the main "
+			"finding cover its duplicates. Set true to list them too."), default=False),
 	}, ["query", "description"])
 
 	def empty_result(self, call):
@@ -290,7 +384,6 @@ class QueryWorkspace(BaseTool):
 		                  separators=(',', ':'))
 
 	def run(self, call, ctx):
-		from secator.query.utils import group_findings
 		query = call.get("query", {})
 		if isinstance(query, str):  # what the boundary could not parse: a model at times appends a brace or prose
 			try:
@@ -319,36 +412,25 @@ class QueryWorkspace(BaseTool):
 			raise ToolError(f"group=True is not supported for {group_cls.get_name()} (no group key).")
 		description = str(call.description).strip()
 		described = {"description": description} if description else {}
+		# The local driver writes at the end of the run: this run's findings are merged in.
+		live = (ctx.results or []) if is_local else None
+		include_duplicates = bool(call.get("include_duplicates"))
 		try:
 			shown = json.dumps(query, separators=(',', ':'))
-			search = query
-			# Hidden duplicates are skipped, so the model never acts on a copy clients do not show; a
-			# `_context` filter of its own is respected.
-			if not is_local and "_context" not in query and "_context.workspace_duplicate" not in query:
-				search = {**query, "_context.workspace_duplicate": {"$ne": True}}
-			results = engine.search(search, limit=limit, offset=offset)
-			if is_local:  # this driver writes at the end of the run
-				results = _union_live_results(results, ctx.results or [], query, limit)
-			page = len(results)
-			if group and group_cls._group_by:
-				results = group_findings(results, list(group_cls._group_by), group_cls._group_aggregate, with_members=True)
-			elif group:
-				results = [_single_row(result) for result in results]
+			if group:
+				page = _grouped_page(engine, query, offset, limit, live, include_duplicates, group_cls)
+			else:
+				page = _flat_page(engine, query, offset, limit, live, include_duplicates)
 			yield Ai(content=shown, ai_type="query", extra_data={
-				"results": len(results), "limit": limit, "offset": offset, **({"group": True} if group else {}), **described})
-			if limit > 0 and page == limit:
-				total = engine.count(search)
-				if total > offset + page:
-					note = (f"Showing results {offset}-{offset + page} of {total}. "
-					        f"Re-query with offset={offset + limit} for the next page.")
-					if group:
-						note += " (group=True summarizes each fetched page; re-group each page.)"
-					yield Info(message=note)
+				"results": len(page.rows), "limit": limit, "offset": offset, **({"group": True} if group else {}),
+				**described})
+			for note in page.notes:
+				yield Info(message=note, _context=result_context(call, ctx))
 			context = {**result_context(call, ctx), "ai_query_result": True}
-			for result in results:
-				if isinstance(result, OutputType):
-					result = result.toDict()
-				result["_context"].update(context)
+			for result in page.rows:
+				# a copy: on the local driver the row is the run's own finding, which must stay unmarked
+				result = result.toDict() if isinstance(result, OutputType) else dict(result)
+				result["_context"] = {**(result.get("_context") or {}), **context}
 				yield result
 		except Exception as e:
 			yield Ai(content=str(query), ai_type="query", extra_data={"results": "failed", "limit": limit, **described})
@@ -365,7 +447,9 @@ class AddFinding(BaseTool):
 		"'matched_at': 'http://x/login', 'severity': 'high'}). "
 		"Bad: add_finding(_type='vulnerability', name='x') — name/matched_at/... must go inside `fields`."
 	), {
-		"_type": _param("string", "The finding type (e.g. vulnerability, exploit, url, port)."),
+		"_type": _param("string", "The finding type, then its main `fields` (* = required): " + "; ".join(
+			f"{name}: {_fields_hint(name)}" for name in _FINDING_CLASSES
+			if name in _FINDING_TYPE_NAMES - {"exploit_attempt"}) + "."),
 		"fields": _param("object", (
 			"The finding's fields for this `_type` (fields vary by type, so put ALL of them "
 			"here, e.g. {\"name\": \"SQLi in login\", \"matched_at\": \"http://x/login\", "
@@ -405,14 +489,16 @@ class AddFinding(BaseTool):
 		# The scope is set here, never by the model: the finding belongs to this run's workspace.
 		data["_context"] = result_context(call, ctx)
 		data = _coerce_finding_fields(cls, data)
-		errors = cls.validate_fields(data, require_all=True)
+		missing = [f"{f}*" for f in _REQUIRED_FIELDS[finding_type] if f not in data]
+		errors = ([f"missing {', '.join(missing)}"] if missing else []) + cls.validate_fields(data)
+		required = f"Required: {', '.join(f'{f}*' for f in _REQUIRED_FIELDS[finding_type])}."
 		if errors:
-			raise ToolError(f"Invalid {finding_type} fields: {'; '.join(errors)}.\nExpected schema:\n{cls.schema()}")
+			raise ToolError(f"{finding_type}: {'; '.join(errors)}. {required}")
 		try:
 			finding = cls(**data)
 			card = Ai(content=str(finding), ai_type="add_finding", extra_data={"finding": finding.toDict()})
 		except Exception as e:
-			raise ToolError(f"Failed to create {finding_type}: {e}\nExpected schema:\n{cls.schema()}")
+			raise ToolError(f"Failed to create {finding_type}: {e}. {required}")
 		yield card
 		yield finding
 
@@ -502,8 +588,11 @@ class UpdateFinding(BaseTool):
 			raise ToolError(f"Failed to update finding: {e}")
 		if not updated:
 			raise ToolError(f"No finding updated for _uuid={uuid}.")
+		# The values before the call, so readers of the action can show the change; `finding` is the doc after it.
+		previous = {key: (existing.get("extra_data") or {}).get(key[len("extra_data."):])
+		            if key.startswith("extra_data.") else existing.get(key) for key in sorted(update)}
 		yield Ai(content=f"Updated finding {uuid} ({', '.join(sorted(update))}).", ai_type="update_finding",
-		         extra_data={"finding": updated})
+		         extra_data={"finding": updated, "previous": previous})
 
 
 def _note_stringify(value):

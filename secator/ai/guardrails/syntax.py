@@ -27,6 +27,8 @@ _DESCRIPTOR_RE = re.compile(r'\d*-?')
 _ARITHMETIC = ('ArithmExp', 'ArithmCmd', 'LetClause', 'CStyleLoop')
 # Builtins that set the variables they are given; the last three may set any.
 _SETTERS = frozenset({'read', 'mapfile', 'readarray', 'getopts', 'printf', 'unset', 'let', 'eval', 'source', '.'})
+_MOVERS = frozenset({'pushd', 'popd', 'eval'})  # may change the directory to one that is not followed
+_BUILTIN_RUNNERS = ('builtin', 'command')  # run the builtin they are given: a `cd` through them moves the shell
 _SETS_ANY = frozenset({'eval', 'source', '.'})
 _ANY = object()
 _PLAIN_PARAM = frozenset({'Type', 'Pos', 'End', 'Dollar', 'Rbrace', 'Short', 'Param'})
@@ -35,7 +37,8 @@ _QUOTED_ESCAPE_RE = re.compile(r'\\([$`"\\\n])')
 _ANSI_C_RE = re.compile(r'\\(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|(.))', re.S)
 _ANSI_C_CHARS = {'n': '\n', 't': '\t', 'r': '\r', 'a': '\a', 'b': '\b', 'e': '\x1b', 'E': '\x1b', 'f': '\f', 'v': '\v'}
 _BRACE_RE = re.compile(r'\{([^{}]*)\}')
-_CD_OPTION_RE = re.compile(r'-[LPe@]+|--')
+_CD_OPTION_RE = re.compile(r'-[LPe@]+')
+_STACK_TILDE_RE = re.compile(r'~(?:[+-]\d*|\d+)(?:/|$)')  # `~+`, `~-`, `~2`: directories only the running shell knows
 # bash runs what follows such a comment as a new command; the parser reads it as a continuation.
 _COMMENT_CONTINUATION_RE = re.compile(r'(?:^|\s)#[^\n]*\\\n')
 _ROUGH_SEPARATOR_RE = re.compile(r'\$\(|[;&|\n(){}`]+')
@@ -95,6 +98,14 @@ def resolve_path(path, cwd=''):
 		return path
 
 
+def enter(target, cwds):
+	"""The directories a directory operand leads to from each of the given ones: None for one that is not known."""
+	known = not target.dynamic and target != '-'
+	if known and target.startswith(('/', '~')):
+		return (resolve_path(target),)
+	return tuple(resolve_path(target, cwd) if known and cwd is not None else None for cwd in cwds)
+
+
 def parse(command):
 	"""The shfmt syntax tree of a command line."""
 	shfmt = shutil.which('shfmt')
@@ -106,8 +117,11 @@ def parse(command):
 	return json.loads(res.stdout)
 
 
-def read(command, cwds=('',)):
-	"""Read a command line; one the parser rejects, or read without a parser, is read roughly and marked inexact."""
+def read(command, cwds=('',), nested=False):
+	"""Read a command line; one the parser rejects, or read without a parser, is read roughly and marked inexact.
+
+	A nested line is one another command runs: what ran before it is not known here.
+	"""
 	script = Script()
 	try:
 		tree = parse(command)
@@ -118,16 +132,16 @@ def read(command, cwds=('',)):
 	else:
 		if _COMMENT_CONTINUATION_RE.search(command):
 			script.unknown.append('a comment ending in a backslash')
-		_Reader(script, command, cwds).stmts(tree.get('Stmts'))
+		_Reader(script, command, cwds, nested).stmts(tree.get('Stmts'))
 		return script
 	script.exact = False
-	_read_roughly(command, script, cwds)
+	_read_roughly(command, script, cwds, nested)
 	return script
 
 
-def _read_roughly(command, script, cwds):
+def _read_roughly(command, script, cwds, nested):
 	"""Best-effort commands and redirects of a script the parser cannot read: enough to apply deny rules."""
-	reader = _Reader(script, command, cwds)
+	reader = _Reader(script, command, cwds, nested)
 
 	def rough(text):
 		return word(_ROUGH_HOME_RE.sub(lambda match: os.path.expanduser('~'), text))
@@ -146,8 +160,8 @@ def _read_roughly(command, script, cwds):
 		                     for op, dest in redirects]
 		if tokens:
 			script.commands.append(Command([rough(token) for token in tokens], cwds=reader.cwds))
-		if tokens and tokens[0] == 'cd':
-			reader.cd(script.commands[-1].words[1:])
+		if tokens:
+			reader.move(script.commands[-1].words)
 
 
 def _ansi_c(text):
@@ -209,11 +223,20 @@ def _assigned(node):
 			yield from _assigned(child)
 
 
+def _builtin(words):
+	"""The words of a command without the `builtin` / `command` it is run through."""
+	while words[0] in _BUILTIN_RUNNERS:
+		options = ('-p',) if words[0] == 'command' else ()
+		rest = list(itertools.dropwhile(lambda arg: arg in options, words[1:]))
+		words = rest[rest[:1] == ['--']:] or ['']
+	return words
+
+
 class _Reader:
 	"""Walks the parse tree once, keeping what a shell would: the directory, and the variables set to literals."""
 
-	def __init__(self, script, command, cwds):
-		self.script, self.source, self.cwds = script, command.encode(), tuple(cwds)
+	def __init__(self, script, command, cwds, nested=False):
+		self.script, self.source, self.cwds, self.nested = script, command.encode(), tuple(cwds), nested
 		self.env = {}         # variable -> the literal values it may hold here
 		self.entered = None   # the directories of a `cd` that was the last command read
 
@@ -224,22 +247,40 @@ class _Reader:
 		for node in nodes or ():
 			self.stmt(node)
 
+	def isolated(self, run, *args):
+		"""Read a part a subshell runs: a `cd` inside it does not outlive it."""
+		cwds, entered = self.cwds, self.entered
+		run(*args)
+		self.cwds, self.entered = cwds, entered
+
+	def subshell(self, node):
+		self.isolated(self.body, node)
+
 	def stmt(self, node):
 		cmd = node.get('Cmd')
 		first = len(self.script.commands)
+		outer = self.cwds
 		if cmd:
 			handler = _NODES.get(cmd['Type'])
 			if handler is None:
 				self.script.unknown.append(_UNMODELLED.get(cmd['Type'], f"a `{cmd['Type']}` construct"))
 				handler = _Reader.body
 			handler(self, cmd)
+			if cmd['Type'] in ('WhileClause', 'ForClause') and set(self.cwds) - set(outer):
+				# a round starts where the one before it ended, which may be anywhere after several
+				self.cwds = tuple(dict.fromkeys(outer + self.cwds + (None,)))
+				handler(self, cmd)
 			if cmd['Type'] not in ('CallExpr', 'BinaryCmd'):
 				self.entered = None
-		for redirect in node.get('Redirs', ()):
-			self.redirect(redirect, self.script.commands[first:])
+		for redirect in node.get('Redirs', ()):  # opened before the command runs
+			self.redirect(redirect, self.script.commands[first:], outer)
+		certain = cmd and cmd['Type'] in ('CallExpr', 'BinaryCmd') and not node.get('Redirs')
+		if not certain:  # a construct may skip its body, a redirect that fails stops the command
+			self.cwds = tuple(dict.fromkeys(outer + self.cwds))
 		if node.get('Background') or node.get('Negated'):
 			self.entered = None
-		if node.get('Background'):
+		if node.get('Background'):  # run in a subshell
+			self.cwds = outer
 			self.forget(node)
 
 	def forget(self, node):
@@ -293,13 +334,14 @@ class _Reader:
 		self.forget(node)
 
 	def binary(self, node):
-		start = len(self.script.commands)
+		start, outer = len(self.script.commands), self.cwds
 		self.stmt(node['X'])
 		before, piped = self.cwds, node['Op'] in ('|', '|&')
 		simple = node['X'].get('Cmd', {}).get('Type') == 'CallExpr' and len(self.script.commands) > start
 		upstream = self.script.commands[-1] if simple else True
-		if piped:
+		if piped:  # each side of a pipe runs in a subshell
 			self.forget(node['X'])
+			before = self.cwds = outer
 		elif node['Op'] == '&&' and self.entered:
 			self.cwds = self.entered
 		first = len(self.script.commands)
@@ -308,7 +350,7 @@ class _Reader:
 			self.script.commands[first].stdin = upstream
 		if node['Op'] != '&&':
 			self.entered = None
-		self.cwds = tuple(dict.fromkeys(before + self.cwds))
+		self.cwds = outer if piped else tuple(dict.fromkeys(before + self.cwds))
 		self.forget(node)
 
 	def declare(self, node):
@@ -345,27 +387,47 @@ class _Reader:
 		variants = [self.words(arg) for arg in args]
 		if math.prod(len(v) for v in variants) > _MAX_VARIANTS:
 			variants = [v if len(v) == 1 else [word(self.raw(arg), '')] for v, arg in zip(variants, args)]
+		before = self.entered
 		self.entered = None
+		moved = False
 		for words in itertools.product(*variants):
 			self.script.commands.append(Command(list(words), assigns, self.cwds))
-			if words[0] == 'cd':
-				self.cd(words[1:])
+			moved = self.move(words) or moved
+		if not moved:  # a command that does not change the directory leaves a prior `cd` in effect
+			self.entered = before
 		if any(name in _SETTERS for name in variants[0]):
 			self.forget(node)
 
+	def move(self, words):
+		"""Follow a command that changes the directory; True when it is one."""
+		name, *args = _builtin(words)
+		if name == 'cd':
+			self.cd(args)
+		elif name in _MOVERS:
+			self.cwds = tuple(dict.fromkeys(self.cwds + (None,)))
+		return name == 'cd' or name in _MOVERS
+
 	def cd(self, args):
 		"""Enter a directory: it joins the possible ones, as a `cd` that fails leaves the shell where it was."""
-		operands = [arg for arg in args if not _CD_OPTION_RE.fullmatch(arg)]
+		operands = list(itertools.dropwhile(_CD_OPTION_RE.fullmatch, args))
+		ended = operands[:1] == ['--']
+		operands = operands[ended:]
 		target = operands[0] if operands else word('~')
-		known = not target.dynamic and target != '-'
-		if known and target.startswith(('/', '~')):
-			entered = (resolve_path(target),)
-		else:
-			entered = tuple(resolve_path(target, cwd) if known and cwd is not None else None for cwd in self.cwds)
+		entered = enter(target, self.cwds)
 		self.entered = tuple(dict.fromkeys((self.entered or ()) + entered))
-		self.cwds = tuple(dict.fromkeys(self.cwds + entered))
+		if len(entered) == 1:
+			entered *= len(self.cwds)
+		# A directory that exists now is entered for sure only by a `cd` the shell cannot refuse (one operand, known
+		# options) that nothing but other `cd`s ran before: any other command may have removed or closed it.
+		plain = len(operands) < 2 and (ended or not target.startswith('-'))
+		first = not self.nested and all(_builtin(c.words)[0] == 'cd' for c in self.script.commands)
+		cwds = ()
+		for cwd, there in zip(self.cwds, entered):
+			sure = plain and first and there is not None and os.path.isdir(there) and os.access(there, os.X_OK)
+			cwds += (there,) if sure else (cwd, there)
+		self.cwds = tuple(dict.fromkeys(cwds))
 
-	def redirect(self, node, commands):
+	def redirect(self, node, commands, cwds):
 		op, target = node.get('Op'), node.get('Word') or {}
 		accesses = _REDIRECTS.get(op)
 		if accesses is None:
@@ -378,7 +440,7 @@ class _Reader:
 		substitution = [part.get('Type') for part in target.get('Parts', ())] == ['ProcSubst']
 		if substitution or (op in ('>&', '<&') and all(_DESCRIPTOR_RE.fullmatch(name) for name in names)):
 			return
-		self.script.redirects += [(access, name, self.cwds) for name in names for access in accesses]
+		self.script.redirects += [(access, name, cwds) for name in names for access in accesses]
 
 	def words(self, node):
 		"""Every value a word may take: several when it holds a brace list or a variable set to literals."""
@@ -392,6 +454,8 @@ class _Reader:
 		"""One word from (text, kind) pieces: kind 0 is literal, 1 a quoted expansion, 2 an unquoted one."""
 		text = ''.join(piece for piece, _ in pieces)
 		kinds = [kind for _, kind in pieces]
+		if _STACK_TILDE_RE.match(text):
+			return word(text, '', 2 in kinds)
 		if not any(kinds):
 			return word(text)
 		prefix = ''.join(piece for piece, _ in itertools.takewhile(lambda piece: not piece[1], pieces))
@@ -417,7 +481,7 @@ class _Reader:
 		if kind == 'ParamExp':
 			return self.param(node, quoted)
 		if kind in ('CmdSubst', 'ProcSubst'):
-			self.stmts(node.get('Stmts'))
+			self.isolated(self.stmts, node.get('Stmts'))  # runs in a subshell
 			self.forget(node)
 			self.entered = None
 		elif kind == 'ArithmExp':
@@ -448,6 +512,6 @@ class _Reader:
 
 _NODES = {
 	'CallExpr': _Reader.call, 'BinaryCmd': _Reader.binary, 'DeclClause': _Reader.declare, 'ForClause': _Reader.loop,
-	'TestClause': _Reader.test, 'Subshell': _Reader.body, 'Block': _Reader.body, 'IfClause': _Reader.body,
+	'TestClause': _Reader.test, 'Subshell': _Reader.subshell, 'Block': _Reader.body, 'IfClause': _Reader.body,
 	'WhileClause': _Reader.body, 'CaseClause': _Reader.body, 'TimeClause': _Reader.body,
 }

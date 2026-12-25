@@ -82,12 +82,14 @@ tasks:
 def test_workflow(run_ai, lab):
 	install_workflow('ai_e2e_probe', WORKFLOW)
 	run = run_ai('basic_workflow', [
-		tools(call('run_workflow', id='wf1', name='ai_e2e_probe', targets=[lab.url, lab.url2], description='Probe',
-		           background=False)),
+		tools(call('run_workflow', id='wf1', name='ai_e2e_probe', targets=[lab.url, lab.url2], description='Probe')),
+		say('Waiting for the workflow.'),  # a workflow always runs as a background job
+		tools(call('check_background_jobs', id='chk')),
 		say('done'),
 	])
 	assert run.status == 'SUCCESS'
-	data = _result_items(run, 'wf1')
+	assert 'Started background job bg-1' in run.tool_result('wf1')
+	data = _result_items(run, 'chk')
 	urls = sorted(r['url'] for r in data['results'] if r.get('_type') == 'url')
 	assert urls == sorted([lab.url, lab.url2])
 	workflows = run.children('ai_e2e_probe')

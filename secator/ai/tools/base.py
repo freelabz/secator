@@ -1,4 +1,5 @@
 """Tool contract of the ai task: the call, the tool, the context tools run in, the registry."""
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
@@ -7,6 +8,10 @@ from secator.ai.history import TOOL_ACK_RESULT
 from secator.output_types import Ai, Warning
 from secator.output_types.ai import AI_TYPES
 from secator.rich import console
+
+# the `<` of a wrapper tag inside untrusted text, whatever its case or spacing (escaped as `\u003c`)
+_WRAPPER_TAG_RE = re.compile(
+	r"<(?=\s*(?:/\s*)?(?:workspace_data|background_wake|(?:lost_)?background_jobs))", re.IGNORECASE)
 
 _TARGETS_SCHEMA = {
 	"type": "array",
@@ -18,7 +23,7 @@ _DESCRIPTION_SCHEMA = {
 	"type": "string",
 	"description": "A short plain-English statement of your INTENT — WHY you are running this, in 4-10 words. "
 	               "Do NOT paste the command, and do NOT just repeat the task name; describe the PURPOSE. "
-	               "BAD (never do this): 'nmap', 'httpx', 'curl -sk http://...'. "
+	               "BAD (never do this): 'naabu', 'httpx', 'curl -sk http://...'. "
 	               "GOOD: 'Scan for open services and versions', 'Probe which HTTP methods are allowed', "
 	               "'Fire the reflected-XSS payload at level 1'. Shown to the user in place of the bare task name."
 }
@@ -26,10 +31,9 @@ _DESCRIPTION_SCHEMA = {
 _BACKGROUND_SCHEMA = {
 	"type": "boolean",
 	"description": "Run this call as a BACKGROUND job: it is approved like any call, started, and your turn goes on "
-	               "WITHOUT waiting for it (the other calls of the batch still run normally). Read its results later "
-	               "with check_background_jobs; stop it with cancel_background_job. Use it ONLY for long or unbounded "
-	               "work (nuclei on many hosts, a long fuzz, a big workflow, a server or `docker compose up`); keep "
-	               "quick calls in the foreground."
+	               "WITHOUT waiting for it. Read its results later with check_background_jobs; stop it with "
+	               "cancel_background_job. Use it ONLY for long or unbounded commands (a server, a listener, "
+	               "`docker compose up`, a long scan); keep quick commands in the foreground."
 }
 
 
@@ -114,7 +118,7 @@ class BaseTool:
 	own_asks: bool = False      # its preflight puts the pending asks to the user in one prompt
 	truncation_hint: str = ""   # how to get the rest of a result cut to the token budget
 	timeout: int = 0            # seconds a call may run before it is answered as timed out; 0: no limit
-	background = None           # whether a call runs as a background job unless it says; None: never
+	background = None           # whether a call runs as a job; the model picks where it offers `background`. None: never
 
 	def permission(self, call):
 		"""What the permission engine checks for this call."""
@@ -129,8 +133,8 @@ class BaseTool:
 		return TOOL_ACK_RESULT
 
 	def display(self, call):
-		"""What a permission prompt or a denial shows for this call."""
-		return ""
+		"""What a permission prompt or a denial shows for this call: the tool and its arguments."""
+		return f"{self.name}({', '.join(f'{k}={v}' for k, v in call.items() if k != 'description')})"
 
 	def reread(self, runner_id, count):
 		"""How the model reads the rest of a result of ``count`` items: (a note added to it, the hint when it is cut)."""
@@ -143,6 +147,10 @@ class BaseTool:
 	def preflight(self, call, ctx):
 		"""Checks and asks before the batch runs (a function or a generator of items): a ``Denial``, True or None."""
 		return None
+
+	def reserve(self, call, ctx):
+		"""Before a call starts as a background job, on the batch's thread: count it against the run's caps;
+		raises ``ToolError`` past one."""
 
 	def run(self, call, ctx):
 		"""Generator of the call's items; raises ``ToolError`` on failure."""
@@ -217,7 +225,7 @@ class ActionContext:
 	jobs: Any = None              # the run's background jobs; None: every call runs in the foreground
 	result_budget: int = 0        # token budget of one model-facing result; 0 means the default
 	spawned_runners: Dict = field(default_factory=dict, repr=False)   # runner id -> runner this run started
-	subagent_sessions: set = field(default_factory=set, repr=False)   # session ids of its subagents
+	subagents: Dict = field(default_factory=dict, repr=False)   # `sa-` id -> ``SubagentHandle`` of each subagent
 	unapproved_streak: int = 0    # subagent: denials in a row that nobody could approve
 	blocked: Dict = field(default_factory=lambda: {"unapproved": {}, "denied": {}}, repr=False)
 	_query_engine: Any = field(default=None, repr=False)
@@ -243,6 +251,11 @@ class ActionContext:
 			from secator.query import QueryEngine
 			self._query_engine = QueryEngine(self.context.get("workspace_id", ""), context=dict(self.context))
 		return self._query_engine
+
+
+def escape_wrappers(text):
+	"""Untrusted ``text`` that can no longer open or close the tag the model gets it in."""
+	return _WRAPPER_TAG_RE.sub(r"\\u003c", text)
 
 
 def clip(text, max_chars):

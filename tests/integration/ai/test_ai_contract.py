@@ -7,6 +7,7 @@ added to the conversation, and the usage totals. See ``contract.py`` for the nor
 
 Record: ``SECATOR_TEST_UPDATE_GOLDENS=1 pytest tests/integration/ai/test_ai_contract.py``.
 """
+import threading
 import time
 from unittest import mock
 
@@ -14,7 +15,7 @@ import pytest
 
 from tests.integration.ai.conftest import install_workflow
 from tests.integration.ai.contract import (
-	COMPLETION_TOKENS, PROMPT_TOKENS, TOKENS, Golden, RemoteActor, answer, snapshot, steer, stored)
+	COMPLETION_TOKENS, PROMPT_TOKENS, TOKENS, Golden, RemoteActor, answer, mode_tools, snapshot, steer, stored)
 from tests.integration.ai.contract_tools import FakeWeb, LabProbe, stored_ai, tool_rows, unregister_ai_tool
 from tests.integration.ai import scripted
 from tests.integration.ai.scripted import Turn, call, raw_call, say, tools
@@ -59,6 +60,35 @@ def scenario(request, run_ai, model, lab):
 
 	with mock.patch.object(scripted, '_scenario_tag', tag_or_scenario):
 		yield Scenario(name, run_ai, model, lab)
+
+
+_ACTION_TOOLS = [
+	'add_finding', 'add_note', 'cancel_background_job', 'change_mode', 'check_background_jobs', 'fetch_url', 'get_runner',
+	'list_runners', 'mark_vuln_exploit_failed', 'mark_vuln_exploit_in_progress', 'mark_vuln_exploited',
+	'mark_vuln_false_positive', 'mark_vuln_fixed', 'message_subagent', 'query_workspace', 'run_shell', 'run_subagent',
+	'run_task', 'run_workflow', 'stop_runner', 'update_finding', 'update_plan', 'web_search']
+
+
+def test_mode_tools():
+	"""The tools each mode offers a top-level run. The goldens record a request's tools against these, so a new
+	tool changes this list only."""
+	assert mode_tools() == {
+		'scan': _ACTION_TOOLS,
+		'chat': [
+			'cancel_background_job', 'change_mode', 'check_background_jobs', 'fetch_url', 'get_runner', 'list_runners',
+			'message_subagent', 'query_workspace', 'run_subagent', 'update_plan', 'web_search'],
+		'exploit': _ACTION_TOOLS,
+		'contribute': [
+			'cancel_background_job', 'check_background_jobs', 'fetch_url', 'get_runner', 'list_runners',
+			'message_subagent', 'query_workspace', 'run_shell', 'run_subagent', 'run_task', 'run_workflow',
+			'stop_runner', 'update_plan', 'web_search'],
+		'monitor': [
+			'add_note', 'cancel_background_job', 'check_background_jobs', 'mark_vuln_false_positive', 'mark_vuln_fixed',
+			'query_workspace', 'run_shell', 'update_finding'],
+		'research': [t for t in _ACTION_TOOLS if t != 'change_mode'],
+	}
+	spawning = {'run_subagent', 'message_subagent', 'change_mode'}
+	assert mode_tools(subagent=True)['scan'] == [t for t in _ACTION_TOOLS if t not in spawning]
 
 
 # ---------------------------------------------------------------------------
@@ -272,35 +302,69 @@ def test_sensitive_placeholders(scenario, lab):
 # ---------------------------------------------------------------------------
 
 def _spawn(child_tag, call_id='sub', **kw):
+	"""A subagent always runs as a background job: the parent reads its handback with check_background_jobs."""
 	return tools(call('run_subagent', id=call_id, objective=f'[scenario:{child_tag}] Check the lab home page.',
-	                  targets=['127.0.0.1'], description='Subagent', **{'background': False, **kw}))
+	                  targets=['127.0.0.1'], description='Subagent', **kw))
+
+
+@pytest.fixture
+def after_jobs():
+	"""``after_jobs(turn)``: the parent's next turn, given once its background jobs ran start to end while it
+	waited on the model. Threads would interleave the docs of the parent and of its jobs: one order is recorded."""
+	from secator.ai.tools.jobs import Jobs
+	go, registries, submit, work = threading.Event(), [], Jobs.submit, Jobs._work
+
+	def submitting(self, call, ctx):  # called in the turn that starts the job
+		registries.append(self)
+		return submit(self, call, ctx)
+
+	def held(self, job, ctx):
+		go.wait(60)
+		return work(self, job, ctx)
+
+	def after(turn):
+		def wait(req):
+			go.set()
+			deadline = time.monotonic() + 60
+			while time.monotonic() < deadline and any(jobs.running() for jobs in registries):
+				time.sleep(0.02)
+			assert not any(jobs.running() for jobs in registries), 'background jobs still running after 60s'
+			return turn
+		return wait
+
+	with mock.patch.object(Jobs, 'submit', submitting), mock.patch.object(Jobs, '_work', held):
+		yield after
+
+
+def _check(after_jobs):
+	return after_jobs(tools(call('check_background_jobs', id='chk')))
 
 
 @pytest.mark.parametrize('persisted', ['nothing', 'finding'])
-def test_subagent_handback(scenario, model, lab, persisted):
+def test_subagent_handback(scenario, model, lab, after_jobs, persisted):
 	child = f'{scenario.tag}-child'
 	work = (_shell('child_sh', 'echo child-work') if persisted == 'nothing'
 	        else _add_vuln('Child vuln', f'{lab.url}/admin', call_id='child_add'))
 	model.script([work, say('Lab home checked.')], tag=child)
-	scenario.run([_spawn(child), say('done')], child_tags=[child])
+	scenario.run([_spawn(child), _check(after_jobs), say('done')], child_tags=[child])
 	assert model.remaining(child) == 0
 	scenario.check()
 
 
-def test_subagent_blocked_on_approvals(scenario, model):
+def test_subagent_blocked_on_approvals(scenario, model, after_jobs):
 	"""A subagent whose calls all need an approval nobody can give stops early and hands back."""
 	child = f'{scenario.tag}-child'
 	model.script([_shell(f'ask{i}', f'python3 -c "print({i})"') for i in range(3)], tag=child)
-	scenario.run([_spawn(child), say('done')], child_tags=[child])
+	scenario.run([_spawn(child), _check(after_jobs), say('done')], child_tags=[child])
 	assert model.remaining(child) == 0
 	scenario.check()
 
 
-def test_subagent_declared_grants(scenario, model):
+def test_subagent_declared_grants(scenario, model, after_jobs):
 	"""Commands declared at the spawn need an approval too: nobody can give it in this run."""
 	child = f'{scenario.tag}-child'
 	model.script([_shell('declared', 'python3 -c "print(1)"'), say('Nothing to report.')], tag=child)
-	scenario.run([_spawn(child, commands=['python3']), say('done')], child_tags=[child])
+	scenario.run([_spawn(child, commands=['python3']), _check(after_jobs), say('done')], child_tags=[child])
 	assert model.remaining(child) == 0
 	scenario.check()
 
@@ -441,14 +505,14 @@ def test_context_overflow_gives_up(scenario):
 
 def test_auto_compaction(scenario, monkeypatch):
 	"""A long history is summarised by a side call once it nears the context window."""
-	from secator.ai.history import COMPACTION_THRESHOLD_PCT, OUTPUT_TOKEN_RESERVATION
+	from secator.ai.history import COMPACTION_THRESHOLD_PCT, output_token_reservation
 	from secator.config import CONFIG
 
 	def shrink_window(req):
 		import litellm
 		used = litellm.token_counter(model='gpt-4o-mini', messages=req.messages)
 		monkeypatch.setattr(CONFIG.addons.ai, 'context_window',
-		                    OUTPUT_TOKEN_RESERVATION + int((used + 3000) * 100 / COMPACTION_THRESHOLD_PCT))
+		                    output_token_reservation() + int((used + 3000) * 100 / COMPACTION_THRESHOLD_PCT))
 		return _shell('big0', 'seq 1 1500')
 
 	turns = [shrink_window] + [_shell(f'big{i}', 'seq 1 1500') for i in range(1, 6)] + [say('done')]
@@ -467,11 +531,11 @@ tasks:
 """
 
 
-def test_workflow(scenario, lab):
+def test_workflow(scenario, lab, after_jobs):
 	install_workflow('ai_contract_probe', WORKFLOW)
 	scenario.run([
-		tools(call('run_workflow', id='wf', name='ai_contract_probe', targets=[lab.url], description='Probe',
-		           background=False)),
+		tools(call('run_workflow', id='wf', name='ai_contract_probe', targets=[lab.url], description='Probe')),
+		_check(after_jobs),  # a workflow always runs as a background job
 		say('done'),
 	])
 	scenario.check()
@@ -556,11 +620,11 @@ def test_remote_permission_prompt(remote_run, lab, reply):
 
 
 @pytest.mark.parametrize('reply', ['allow', 'deny'])
-def test_remote_subagent_grants(scenario, remote_run, model, reply):
+def test_remote_subagent_grants(scenario, remote_run, model, after_jobs, reply):
 	"""The commands a subagent declares are asked once, before the spawn; the grant is the child's."""
 	child = f'{scenario.tag}-child'
 	model.script([_shell('declared', 'python3 -c "print(1)"'), say('Nothing to report.')], tag=child)
-	remote_run([_spawn(child, commands=['python3']), _shell('own', 'python3 -c "print(2)"'), say('done')],
+	remote_run([_spawn(child, commands=['python3']), after_jobs(_shell('own', 'python3 -c "print(2)"')), say('done')],
 	           [answer('permission', reply)], child_tags=[child], unused=1)
 	if reply == 'deny':
 		model.script([], tag=child)  # never spawned

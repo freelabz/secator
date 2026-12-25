@@ -11,6 +11,7 @@ import pytest
 pytest.importorskip("textual")
 
 from secator.tui.ai import AITUI  # noqa: E402
+from secator.tui.app import PendingAsk  # noqa: E402
 
 
 def _rows(app):
@@ -84,7 +85,7 @@ async def _choice_body():
 	app = AITUI(None, session="ai", mode="chat")
 	async with app.run_test(size=(120, 30)) as pilot:
 		await pilot.pause(0.05)
-		app._show_prompt("Pick one", (threading.Event(), {}, ["a", "b"], "stopped"), False)
+		app._show_prompt("Pick one", PendingAsk(threading.Event(), {}, ["a", "b"], "stopped"), False)
 		await pilot.pause(0.1)
 		host = app.query_one("#choice-host")
 		meta = app.query_one("#meta-bar").region

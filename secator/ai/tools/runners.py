@@ -2,7 +2,7 @@
 import json
 import signal
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from secator.ai.prompts import AI_MAX_RESULTS
 from secator.ai.tools.base import (
@@ -10,6 +10,7 @@ from secator.ai.tools.base import (
 from secator.config import CONFIG
 from secator.output_types import Ai, Info
 from secator.runners import Task, Workflow
+from secator.runners._helpers import disabled_message, is_disabled
 from secator.runners.task import TaskNotFoundError
 from secator.template import TemplateLoader
 from secator.tree import build_runner_tree, get_flat_node_list
@@ -33,6 +34,7 @@ class Child:
 	template: TemplateLoader
 	runner_cls: type
 	opts: dict
+	private_opts: dict = field(default_factory=dict)   # run options its card never shows: credentials, wiring
 
 
 def resolves_to_ai_task(name):
@@ -142,13 +144,15 @@ def resolve_task(name, tool="run_task"):
 	try:
 		task_cls = Task.get_task_class(name)
 	except TaskNotFoundError:
-		if name in {t["name"] for t in find_templates() if t.get("type") == "workflow"}:
+		if name in {t["name"] for t in find_templates() if t.get("type") == "workflow"} and not is_disabled(name, "workflow"):
 			hint = f" '{name}' IS a workflow — call it with run_workflow, not run_task."
 		else:
-			available = sorted(t.__name__ for t in discover_tasks() if t.__name__ not in _SHELL_COMMAND_TASKS)
+			available = sorted(
+				t.__name__ for t in discover_tasks() if t.__name__ not in _SHELL_COMMAND_TASKS and not is_disabled(t.__name__))
 			hint = f" Pick one of the available tasks: {', '.join(available)}."
 		raise ToolError(f"Task '{name}' not found — not a valid secator task.{hint}")
 	_refuse_shell_tasks(name, [task_cls], tool)
+	_refuse_disabled(name, "task", tool)
 	template = TemplateLoader(input={
 		"type": "task",
 		"name": name,
@@ -164,7 +168,8 @@ def resolve_workflow(name):
 	from secator.loader import find_templates
 	template = TemplateLoader(name=f"workflows/{name}")
 	if not template.get("name"):
-		available = sorted(t["name"] for t in find_templates() if t.get("type") == "workflow")
+		available = sorted(
+			t["name"] for t in find_templates() if t.get("type") == "workflow" and not is_disabled(t["name"], "workflow"))
 		raise ToolError(f"Workflow '{name}' not found — not a valid secator workflow. "
 		                f"Pick one of the available workflows: {', '.join(available)}.")
 	try:
@@ -181,6 +186,7 @@ def resolve_workflow(name):
 				except TaskNotFoundError:
 					pass
 	_refuse_shell_tasks(name, classes, "run_workflow")
+	_refuse_disabled(name, "workflow", "run_workflow")
 	return Child("workflow", name, template, Workflow, {})
 
 
@@ -188,6 +194,12 @@ def _refuse_shell_tasks(name, classes, tool):
 	shell_classes = tuple(Task.get_task_class(n) for n in _SHELL_COMMAND_TASKS)
 	if classes is None or any(issubclass(cls, shell_classes) for cls in classes):
 		raise ToolError(f"'{name}' cannot run via {tool}: use run_shell to run shell or msfconsole commands.")
+
+
+def _refuse_disabled(name, runner_type, tool):
+	if is_disabled(name, runner_type):
+		raise ToolError(f"{runner_type.capitalize()} '{name}': {disabled_message(runner_type, name)} Do not use it again: "
+		                f"pick another {runner_type} from the library reference.", level="warning")
 
 
 def build_runner(child, targets, call, ctx, context=None):
@@ -200,6 +212,7 @@ def build_runner(child, targets, call, ctx, context=None):
 		"print_cmd_icon": "└",
 		"tty": not ctx.subagent and ctx.sync and not ctx.backend.owns_display,
 		**child.opts,
+		**child.private_opts,
 		"description": call.description,
 	}
 	if child.runner_type == "workflow":
@@ -223,7 +236,7 @@ def runner_card(child, targets, call, runner_id, context, **extra):
 	"""The item that shows a child runner starting."""
 	return Ai(content=child.name, ai_type=child.runner_type, _context=context, extra_data={
 		"targets": targets,
-		"opts": {k: v for k, v in child.opts.items() if k not in ("api_key", "api_base", "pii_map")},
+		"opts": dict(child.opts),
 		"runner_id": runner_id,
 		"runner_type": child.runner_type,
 		"description": call.description,
@@ -292,12 +305,6 @@ def _runner_schema(name, description, name_description, opts_description):
 		"name": _param("string", name_description),
 		"targets": _TARGETS_SCHEMA,
 		"description": _DESCRIPTION_SCHEMA,
-		"background": _param("boolean", (
-			"Run this call as a BACKGROUND job: it is approved like any call, started, and your turn goes on WITHOUT "
-			"waiting for it. When omitted, heavy runs default to the background (every workflow, and a task that is "
-			"long-running, chunked or on many targets, e.g. nuclei, or ffuf with a big wordlist) and light ones run "
-			"in the foreground. Read a job's results with check_background_jobs; stop it with cancel_background_job. "
-			"Pass false only for a quick check whose result you need right now.")),
 		"opts": _param("object", opts_description),
 	}, ["name", "targets", "description"])
 
@@ -306,13 +313,13 @@ class RunTask(BaseTool):
 	name = "run_task"
 	action = runner_type = "task"
 	untrusted = stored = True
-	background = False   # set per call in preflight: a call without `background` runs a heavy child as a job
+	background = False   # set per call in preflight: a heavy child always runs as a job
 	schema = _runner_schema("run_task", (
-		"Run a secator security task (e.g. nmap, httpx, nuclei) against targets. To spawn an AI subagent use run_subagent (NOT name='ai'). "  # noqa: E501
+		"Run a secator security task (e.g. naabu, httpx, nuclei) against targets. To spawn an AI subagent use run_subagent (NOT name='ai'). "  # noqa: E501
 		"Shell and Metasploit console commands go through run_shell (the command and msfconsole tasks are refused here). "  # noqa: E501
-		"Example (good): run_task(name='nmap', targets=['10.0.0.1'], opts={'ports':'1-1000'}, description='Scan common ports'). "  # noqa: E501
-		"Bad: run_task(name='nmap') — no targets; run_task() — no args."
-	), "The task name (e.g. nmap, httpx, nuclei, ffuf).",
+		"Example (good): run_task(name='naabu', targets=['10.0.0.1'], opts={'ports':'1-1000'}, description='Scan common ports'). "  # noqa: E501
+		"Bad: run_task(name='naabu') — no targets; run_task() — no args."
+	), "The task name (e.g. naabu, httpx, nuclei, ffuf).",
 		"Optional task-specific options (e.g. ports, rate_limit). Control/security flags are ignored.")
 
 	def display(self, call):
@@ -350,10 +357,10 @@ class RunTask(BaseTool):
 	def preflight(self, call, ctx):
 		call.state = self.resolve(call.get("name", ""))
 		call.state.opts = {**_sanitize_child_opts(call.get("opts", {})), "dangerous": False}
-		# Heavy work runs as a background job unless the model says otherwise: a long scan must not block the turn.
+		# Heavy work always runs as a background job: a long scan must not block the turn.
 		# A subagent keeps waiting for its children: it is a job of its parent already. A dynamic profile (e.g. a
 		# fuzzer's wordlist size) is worked out here, at admission.
-		if ctx.jobs is not None and not ctx.subagent and call.get("background") is None:
+		if ctx.jobs is not None and not ctx.subagent:
 			call.background = _is_heavy_runner(
 				call.state.runner_type, call.state.name, call.state.opts, call.get("targets", ctx.targets))
 

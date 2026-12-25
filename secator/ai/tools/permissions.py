@@ -1,4 +1,5 @@
 """Permissions of a tool call: the engine's verdict, the approvals asked to the front end, the denial texts."""
+from secator.ai.encryption import mask_secrets
 from secator.ai.guardrails.engine import CHECK_FAULTS
 from secator.ai.interactivity import Prompt
 from secator.ai.tools.base import Denial, lookup
@@ -44,11 +45,11 @@ def _denial_text(verdict, after_prompt=False):
 
 def ask(ctx, question, permission_type, value, deny_message, command=""):
 	"""Put one approval to the front end; generator returning a ``Denial`` or None. Only "allow" approves."""
-	answer = yield from ctx.backend.ask(Prompt(
-		"permission", question, ["allow", "allow_all", "deny"], ptype=permission_type, value=value, command=command))
+	answer = yield from ctx.backend.ask(Prompt("permission", question, ["allow", "allow_all", "deny"],
+	                                           ptype=permission_type, value=value, command=mask_secrets(command)))
 	if answer is not None and answer.steers:
 		raise Interjected(answer.steers)
-	if not ctx.backend.interactive:
+	if answer is None and not ctx.backend.interactive:
 		return Denial(f"{deny_message} ({UNANSWERED_ASK})", unanswered=True)
 	return None if answer is not None and answer.text == "allow" else Denial(deny_message)
 
@@ -82,8 +83,6 @@ def authorize(call, ctx):
 				command=pending.value if is_shell else tool.display(call))
 			if denial:
 				return denial
-			if is_shell:
-				engine.approved_shell_commands.add(pending.value.strip())
 		verdict = engine.check_action(request)
 		if verdict.decision == "deny":
 			return Denial(_denial_text(verdict, after_prompt=True))

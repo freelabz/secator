@@ -3,13 +3,16 @@ import re
 import threading
 import uuid
 from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import urlparse
 
 from secator.ai.guardrails import Rule
 from secator.ai.guardrails.targets import normalize_target
 from secator.ai.prompts import normalize_mode
-from secator.ai.tools.base import BaseTool, Denial, ToolError, USAGE_COUNTERS, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA
-from secator.ai.tools.base import result_context
+from secator.ai.tools.base import (
+	BaseTool, Denial, ToolError, USAGE_COUNTERS, _DESCRIPTION_SCHEMA, _TARGETS_SCHEMA)
+from secator.ai.tools.base import _function, _param, result_context
 from secator.ai.tools.runners import build_runner, follow, resolve_task, runner_card
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, FINDING_TYPES, Info
@@ -66,6 +69,57 @@ def _evidence(ctx, targets, limit=40):
 	return "\n".join(lines)
 
 
+@dataclass
+class SubagentHandle:
+	"""One subagent of the run: what its spawn settled, kept to message or resume it, and its live channel."""
+	id: str           # the `sa-` id the model names it by
+	session: str      # the session its conversation is stored under
+	mode: str
+	granted: list = field(default_factory=list)   # rules the user approved for it at its spawn, kept on resume
+	channel: Any = None   # ``ParentChannel`` of its run in this process; None before it starts and after a restart
+
+	@classmethod
+	def new(cls, mode):
+		session = str(uuid.uuid4())
+		return cls(f"sa-{session[:8]}", session, mode)
+
+	@property
+	def running(self):
+		return self.channel is not None and not self.channel.ended
+
+
+def _stored_handle(ctx, subagent_id):
+	"""The handle of a subagent this session spawned in an earlier process, read from its card in the store."""
+	parent_session = ctx.context.get("session_id") or ctx.session_id
+	if not subagent_id or not parent_session:
+		return None
+	docs = ctx.get_query_engine().search({
+		"_type": "ai", "_context.session_id": parent_session, "extra_data.subagent_id": subagent_id}, limit=1) or []
+	if not docs:
+		return None
+	extra = (docs[0].toDict() if hasattr(docs[0], "toDict") else docs[0])["extra_data"]
+	granted = [Rule(*rule) for rule in extra.get("subagent_granted") or []]
+	return SubagentHandle(subagent_id, extra["subagent_session_id"], extra["opts"].get("mode", ""), granted)
+
+
+def _handle(ctx, subagent_id):
+	"""The handle of one of the run's subagents; raises ``ToolError`` when it is not one."""
+	handle = ctx.subagents.get(subagent_id) or _stored_handle(ctx, subagent_id)
+	if handle is None:
+		raise ToolError(f"{subagent_id!r} is not one of your subagents: use an `sa-` id from <background_jobs>.")
+	ctx.subagents[subagent_id] = handle
+	return handle
+
+
+def _child_mode(ctx, mode):
+	"""The mode a subagent runs in: ``mode``, or the run's own; always chat in a user-pinned chat session."""
+	return "chat" if _pinned_chat(ctx) else mode or ctx.mode or "chat"
+
+
+def _pinned_chat(ctx):
+	return not ctx.mode_is_auto and ctx.mode == "chat"
+
+
 def _take_slot(ctx):
 	"""Count one more subagent against the run's cap and the batch's; raises ``ToolError`` at either."""
 	if ctx.subagent:
@@ -74,7 +128,9 @@ def _take_slot(ctx):
 	with _SLOT_LOCK:
 		total = int(ctx.context.get("ai_subagent_count", 0) or 0)
 		turn = int(ctx.context.get("ai_subagent_turn_count", 0) or 0)
-		if total >= max_total:
+		if max_total == 0:
+			raise ToolError("Subagent spawn denied: subagents are disabled on this run.", "warning")
+		if max_total > 0 and total >= max_total:
 			raise ToolError(
 				f"Subagent spawn denied: this run already spawned its maximum of {max_total} "
 				f"subagents. Do NOT call run_subagent again; carry out the remaining work yourself.", "warning")
@@ -117,15 +173,17 @@ class RunSubagent(BaseTool):
 	action = "subagent"
 	auto_allow = untrusted = True   # its handback carries what the child read from the targets
 	own_asks = True
-	background = True   # a subagent works for minutes: its parent goes on meanwhile
+	background = True   # a subagent works for minutes: its parent always goes on meanwhile
 	schema = {"type": "function", "function": {
 		"name": "run_subagent",
 		"description": (
 			"Spawn an autonomous AI subagent with a fresh context window that works the objective "
 			"non-interactively, on the same model as you, and hands back a summary — the ONLY way to spawn a subagent (do NOT "
-			"use run_task with name='ai'). Use it to parallelize or offload a focused sub-task.\n"
+			"use run_task with name='ai'). Use it ONLY to offload a big multi-step piece of work, or when the user asks "
+			"for a subagent; a single query, lookup, check or short command you do yourself.\n"
 			"Mode: in an AUTO or scan session you MAY set `mode` to pick the subagent's mode "
-			"(e.g. hand a confirmed vuln to an `exploit` subagent). In a user-PINNED read-only `chat` "
+			"(e.g. hand a confirmed vuln to an `exploit` subagent); in an AUTO session it switches itself when its work "
+			"needs it. In a user-PINNED read-only `chat` "
 			"session the subagent is forced to `chat`; do NOT set a different `mode` there.\n"
 			"Example (good): run_subagent(objective='Validate and exploit CVE-2021-41773 on "
 			"10.0.0.9, record a PoC', targets=['10.0.0.9'], commands=['curl', 'python3'], "
@@ -145,18 +203,12 @@ class RunSubagent(BaseTool):
 				"commands": {
 					"type": "array",
 					"items": {"type": "string"},
-					"description": "Shell commands (plain binary names, e.g. ['nmap', 'curl']) the subagent will "
+					"description": "Shell commands (plain binary names, e.g. ['nuclei', 'curl']) the subagent will "
 					               "run with run_shell. The subagent can't ask the user for approval: the user is "
 					               "asked ONCE, before the spawn, for the declared commands and targets that need "
 					               "it; anything not declared and not already allowed is denied to the subagent."
 				},
 				"description": _DESCRIPTION_SCHEMA,
-				"background": {
-					"type": "boolean",
-					"description": "Defaults to TRUE: the subagent runs as a background job and you keep working; its "
-					               "handback (summary and what it persisted) comes back through check_background_jobs. "
-					               "Set false only when your very next step needs its result."
-				},
 				"mode": {
 					"type": "string",
 					"enum": ["chat", "scan", "exploit"],
@@ -172,24 +224,24 @@ class RunSubagent(BaseTool):
 	def preflight(self, call, ctx):
 		"""Settle the child's mode, then ask once for the commands and targets it declared and would be denied."""
 		mode = normalize_mode(call.get("mode") or "") or None
-		pinned_chat = not ctx.mode_is_auto and ctx.mode == "chat"
-		if pinned_chat and mode not in (None, "chat"):
+		if _pinned_chat(ctx) and mode not in (None, "chat"):
 			raise ToolError(
 				"A subagent cannot be spawned in a different mode than the current 'chat' mode. "
 				"Ask the user to change the current mode to 'auto' so the subagent can pick its mode.")
-		call.state = {"mode": "chat" if pinned_chat else mode or ctx.mode or "chat", "granted": []}
+		# Its session, and the id the model names it by, are known before it starts: its job's records show it.
+		call.state = SubagentHandle.new(_child_mode(ctx, mode))
 		if ctx.dangerous or call.verdict is None:
 			return None
 		engine = ctx.permission_engine
 		commands = call.get("commands") or []
 		commands = [commands] if isinstance(commands, str) else commands
 		if not isinstance(commands, list):
-			return Denial('Subagent spawn denied: `commands` must be a list of command names (e.g. ["nmap", "curl"]).')
+			return Denial('Subagent spawn denied: `commands` must be a list of command names (e.g. ["nuclei", "curl"]).')
 		commands = list(dict.fromkeys(str(c).strip() for c in commands if str(c).strip()))
 		invalid = [c for c in commands if not _COMMAND_RE.match(c)]
 		if invalid:
 			return Denial(f"Subagent spawn denied: invalid command name(s) {', '.join(invalid)}. Declare plain "
-			              f"binary names (e.g. nmap, curl): no paths, wildcards or arguments.")
+			              f"binary names (e.g. nuclei, curl): no paths, wildcards or arguments.")
 		# In the sandbox any command is allowed: there is nothing to ask.
 		checks = {} if engine.isolated else {name: engine.check_command([name]) for name in commands}
 		denied = [name for name, check in checks.items() if check.decision == "deny" and check.kind != "no_rule"]
@@ -222,6 +274,9 @@ class RunSubagent(BaseTool):
 			              unanswered=True) if need_targets else None
 		return (yield from self._ask(call, ctx, need_commands, need_targets))
 
+	def label(self, call):
+		return f"subagent {call.state.id}" if isinstance(call.state, SubagentHandle) else self.action
+
 	def _ask(self, call, ctx, commands, targets):
 		from secator.ai.tools.permissions import ask
 		label, on = call.description, f" on {', '.join(targets)}" if targets else ""
@@ -231,95 +286,282 @@ class RunSubagent(BaseTool):
 		denial = yield from ask(
 			ctx, f"{question}. Allow?", "subagent", "; ".join(asked),
 			f"Subagent not spawned: the user did not approve its {' and '.join(asked)}. "
-			f"Do the work without them, or ask the user.")
+			f"Do the work without them, or ask the user.", command=self.display(call))
 		if not denial:  # the approval is this child's alone: the run's own engine is unchanged
-			call.state["granted"] = [Rule("shell", name) for name in commands] + [Rule("target", t) for t in targets]
+			call.state.granted = [Rule("shell", name) for name in commands] + [Rule("target", t) for t in targets]
 		return denial
 
-	def run(self, call, ctx):
+	def reserve(self, call, ctx):
 		_take_slot(ctx)
-		held = True
-		try:
-			objective = call.get("objective") or call.get("prompt") or ""
-			targets = call.get("targets", ctx.targets)
-			child = resolve_task("ai", self.name)
-			child.opts = opts = {
-				"prompt": build_subagent_prompt(objective, targets, _evidence(ctx, targets)),
-				"mode": call.state["mode"], "subagent": True, "interactive": False}
-			# The child runs on the parent's ACTIVE model and credentials, whatever it was told: while the parent
-			# is on its fallback the child starts there too. On the fallback it has nothing further to fall back
-			# to (the main model already declined this work), so its own fallback is cleared.
-			opts["model"] = ctx.active_model
-			opts["fallback_model"] = "" if ctx.model_override else ctx.fallback_model
-			for key in ("api_key", "api_base"):
-				if value := getattr(ctx, key):
-					opts[key] = value
-			opts["sensitive"] = ctx.encryptor.enabled
-			if ctx.encryptor.enabled:
-				opts.update(prompt=ctx.encryptor.encrypt_known(opts["prompt"]), pii_map=dict(ctx.encryptor.pii_map))
-			opts["max_iterations"] = ctx.budget.limit
-			opts["dangerous"] = bool(ctx.dangerous)
-			if ctx.dry_run:
-				yield Info(message=f"[DRY RUN] Would run task: ai on {targets}")
-				return
-			context = result_context(call, ctx)
-			parent_session, session = context.get("session_id"), str(uuid.uuid4())
-			context.update(
-				parent_session_id=parent_session, session_id=session,
-				# The parent's live approvals (read by the child, never written) and this spawn's own.
-				ai_inherited_runtime_allow=ctx.permission_engine.live_runtime_allow(),
-				ai_subagent_granted_allow=list(call.state["granted"]))
-			runner, context = build_runner(child, targets, call, ctx, context)
-			held = False  # the child exists: it keeps its slot
-		finally:
-			if held:
-				_release_slot(ctx)
-		ctx.subagent_sessions.add(session)
-		# The card and the handback belong to the parent's conversation.
-		card_context = {**{k: v for k, v in context.items() if k not in ("subagent", "parent_session_id")},
-		                "session_id": parent_session}
-		if ctx.context.get("parent_session_id"):
-			card_context["parent_session_id"] = ctx.context["parent_session_id"]
-		yield runner_card(child, targets, call, context["task_id"], card_context,
-		                  subagent=call.description, subagent_session_id=session)
-		yield from self._handback(follow(runner, ctx), session, {**card_context, "tool_call_id": call.id or None})
 
-	def _handback(self, items, session, context):
-		"""The child's findings, then one response: its summary, what it persisted, what it spent."""
-		last_response = turn_text = summary = ""
-		persisted, found, errors, totals, found_count = [], [], [], {}, 0
-		for item in items:
-			# Every item of the child carries its running totals: the last ones count every model call it made.
-			totals = item._context if "ai_tokens" in item._context else totals
-			# How the run itself failed (its context carries the spawning call's id), not a tool error it recovered from.
-			if isinstance(item, Error) and item._context.get("tool_call_id") in (None, context.get("tool_call_id")):
-				errors.append(str(item.message)[:300])
-			if isinstance(item, tuple(FINDING_TYPES)) and not isinstance(item, Ai):
-				found_count += 1
-				if len(found) < 10:
-					found.append(f"{item._type} {item}")
-				yield item
-			if not isinstance(item, Ai):
-				continue
-			if item.ai_type == "response":
-				turn_text = (item.content or "").strip()
-				last_response = turn_text or last_response
-			elif item.ai_type == "stopped":  # the end of the run: what that turn wrote, and the `stop` reason
-				reason = (item.content or "").strip()
-				if reason not in ("", "completed"):  # a bare `stop` has no summary
-					summary = "\n\n".join(dict.fromkeys(text for text in (turn_text, reason) if text))
-			elif item.ai_type in _PERSISTING_TYPES:
-				persisted.append(item.ai_type)
-		if not summary:  # no summary (turn cap, model error): its last reply and what it produced
-			summary = last_response or "(subagent produced no summary)"
-			if found:
-				more = f" (+{found_count - len(found)} more)" if found_count > len(found) else ""
-				summary += f"\nProduced {found_count} finding(s): " + "; ".join(found) + more
-			if errors:
-				summary += "\nLast errors: " + " | ".join(errors[-3:])
-		note = " Persisted: NOTHING (subagent made no add_finding/mark_vuln_* call)."
-		if persisted:
-			note = " Persisted: " + ", ".join(f"{t} ×{n}" if n > 1 else t for t, n in Counter(persisted).items()) + "."
-		usage = {key: cast(totals.get(total) or 0) for key, total, cast in USAGE_COUNTERS}
-		yield Ai(content=summary + "\n[subagent handback]" + note,
-		         ai_type="response", extra_data={"subagent_session_id": session, "usage": usage}, _context=context)
+	def run(self, call, ctx):
+		objective = call.get("objective") or call.get("prompt") or ""
+		targets = call.get("targets", ctx.targets)
+		prompt = build_subagent_prompt(objective, targets, _evidence(ctx, targets))
+		yield from spawn(call, ctx, call.state, prompt, targets, objective, call.description)
+
+
+def spawn(call, ctx, handle, prompt, targets, objective, description):
+	"""Run the subagent of ``handle`` on ``prompt`` as a child ai run in this process, and hand its result back.
+
+	A session with a stored conversation resumes from it, ``prompt`` as its next turn: a fresh spawn has nothing
+	stored yet. A background ``call`` already took its slot when it started (``reserve``).
+	"""
+	from secator.ai.interactivity import ParentChannel
+	if not call.background:
+		_take_slot(ctx)
+	held = True
+	try:
+		child = resolve_task("ai", RunSubagent.name)
+		child.opts = opts = {"prompt": prompt, "mode": _child_mode(ctx, handle.mode), "subagent": True,
+		                     "interactive": False}
+		# In process: its channel to its parent is a live object, and its parent's background job runs it.
+		child.private_opts = private = {"sync": True}
+		# The child runs on the parent's ACTIVE model and credentials, whatever it was told: while the parent
+		# is on its fallback the child starts there too. On the fallback it has nothing further to fall back
+		# to (the main model already declined this work), so its own fallback is cleared.
+		opts["model"] = ctx.active_model
+		opts["fallback_model"] = "" if ctx.model_override else ctx.fallback_model
+		for key in ("api_key", "api_base"):
+			if value := getattr(ctx, key):
+				private[key] = value
+		opts["sensitive"] = ctx.encryptor.enabled
+		if ctx.encryptor.enabled:
+			opts["prompt"] = ctx.encryptor.encrypt_known(opts["prompt"])
+			private["pii_map"] = dict(ctx.encryptor.pii_map)
+		opts["max_iterations"] = ctx.budget.limit
+		opts["dangerous"] = bool(ctx.dangerous)
+		if ctx.dry_run:
+			yield Info(message=f"[DRY RUN] Would run task: ai on {targets}")
+			return
+		context = result_context(call, ctx)
+		parent_session = context.get("session_id")
+		context.update(
+			parent_session_id=parent_session, session_id=handle.session,
+			# The parent's live approvals (read by the child, never written) and this spawn's own.
+			ai_inherited_runtime_allow=ctx.permission_engine.live_runtime_allow(),
+			ai_subagent_granted_allow=list(handle.granted))
+		runner, context = build_runner(child, targets, call, ctx, context)
+		held = False  # the child exists: it keeps its slot
+	finally:
+		if held:
+			_release_slot(ctx)
+	# Its requests that need nobody are answered at once.
+	handle.channel = channel = ParentChannel(decide=lambda prompt: parent_decision(ctx, prompt))
+	ctx.subagents[handle.id] = handle
+	# The card and the handback belong to the parent's conversation; the card is how a later run finds it again.
+	card_context = {**{k: v for k, v in context.items() if k not in ("subagent", "parent_session_id")},
+	                "session_id": parent_session}
+	if ctx.context.get("parent_session_id"):
+		card_context["parent_session_id"] = ctx.context["parent_session_id"]
+	yield runner_card(child, targets, call, context["task_id"], card_context,
+	                  subagent=description, subagent_session_id=handle.session, objective=objective,
+	                  subagent_id=handle.id, subagent_granted=[list(rule) for rule in handle.granted])
+	with channel.opened(handle.session):
+		yield from _handback(
+			follow(runner, ctx), handle.session, {**card_context, "tool_call_id": call.id or None}, channel)
+
+
+def _handback(items, session, context, channel):
+	"""The child's findings, then one response: its summary, what it persisted, what it spent."""
+	last_response = turn_text = summary = ""
+	persisted, found, errors, totals, found_count = [], [], [], {}, 0
+	for item in items:
+		# Every item of the child carries its running totals: the last ones count every model call it made.
+		totals = item._context if "ai_tokens" in item._context else totals
+		# How the run itself failed (its context carries the spawning call's id), not a tool error it recovered from.
+		if isinstance(item, Error) and item._context.get("tool_call_id") in (None, context.get("tool_call_id")):
+			errors.append(str(item.message)[:300])
+		if isinstance(item, tuple(FINDING_TYPES)) and not isinstance(item, Ai):
+			found_count += 1
+			if len(found) < 10:
+				found.append(f"{item._type} {item}")
+			yield item
+		if not isinstance(item, Ai):
+			continue
+		if item.ai_type == "response":
+			turn_text = (item.content or "").strip()
+			last_response = turn_text or last_response
+		elif item.ai_type == "stopped":  # the end of the run: what that turn wrote, and the `stop` reason
+			reason = (item.content or "").strip()
+			if reason not in ("", "completed"):  # a bare `stop` has no summary
+				summary = "\n\n".join(dict.fromkeys(text for text in (turn_text, reason) if text))
+		elif item.ai_type in _PERSISTING_TYPES:
+			persisted.append(item.ai_type)
+	if not summary:  # no summary (turn cap, model error): its last reply and what it produced
+		summary = last_response or "(subagent produced no summary)"
+		if found:
+			more = f" (+{found_count - len(found)} more)" if found_count > len(found) else ""
+			summary += f"\nProduced {found_count} finding(s): " + "; ".join(found) + more
+		if errors:
+			summary += "\nLast errors: " + " | ".join(errors[-3:])
+	note = " Persisted: NOTHING (subagent made no add_finding/mark_vuln_* call)."
+	if persisted:
+		note = " Persisted: " + ", ".join(f"{t} ×{n}" if n > 1 else t for t, n in Counter(persisted).items()) + "."
+	unread = channel.close()  # closed first: a message after this count is refused, not lost
+	if unread:
+		note += f" {unread} message(s) from you arrived after it finished and were not read."
+	usage = {key: cast(totals.get(total) or 0) for key, total, cast in USAGE_COUNTERS}
+	yield Ai(content=summary + "\n[subagent handback]" + note,
+	         ai_type="response", extra_data={"subagent_session_id": session, "usage": usage}, _context=context)
+
+
+def subagent_requests(ctx):
+	"""The permission requests of the run's subagents that wait for an answer, as (subagent id, request)."""
+	return [(handle.id, request) for handle in list(ctx.subagents.values()) if handle.channel is not None
+	        for request in handle.channel.pending()]
+
+
+def request_notes(ctx):
+	"""A note for each permission request of a subagent the front end has not shown yet."""
+	for subagent_id, request in subagent_requests(ctx):
+		if not request.shown:
+			request.shown = True
+			yield Ai(content=f"Permission request from subagent {subagent_id}: {request.prompt.question}",
+			         ai_type="note", _context=dict(ctx.context), extra_data={
+				         "subagent_id": subagent_id, "request_id": request.id,
+				         "command": request.prompt.command or request.prompt.value})
+
+
+def requests_block(ctx):
+	"""The block the model gets at the start of each turn about the permission requests of its subagents that
+	wait for an answer; empty when none waits."""
+	lines = []
+	for subagent_id, request in subagent_requests(ctx):
+		prompt = request.prompt
+		request.offered = True   # it reaches the model this turn: it no longer wakes the parent on its own
+		shown = f" ({prompt.command})" if prompt.command and prompt.command != prompt.question else ""
+		lines.append(f"PERMISSION REQUEST {request.id} from {subagent_id}, waiting: {prompt.question}{shown}")
+	if not lines:
+		return ""
+	return ("<subagent_requests>\n" + "\n".join(lines) + "\nAnswer each with message_subagent(subagent_id, request_id, "
+	        "decision='allow' or 'deny'): an allow asks the user.\n</subagent_requests>")
+
+
+def awaiting_decision(ctx):
+	"""Whether a subagent waits for a permission the parent has not yet been given a turn to decide. A request is
+	marked offered once it reaches the model (see ``requests_block``), so this wakes a parked parent once per
+	request, not on every poll."""
+	return any(not request.offered for _, request in subagent_requests(ctx))
+
+
+def _allows(engine, ptype, value):
+	"""Whether the run's own engine allows what a subagent asks for: the exact value (a shell command: approved as a
+	whole; its parts are the child's own rules, the same). Reads only: it runs on the subagent's thread too."""
+	if ptype == "shell":
+		return value.strip() in engine.approved_shell_commands
+	return engine.check_value(ptype, value).decision == "allow"
+
+
+def parent_decision(ctx, prompt):
+	"""A subagent's request that needs nobody: True when this run's rules allow it, False when this run has no user
+	to approve it (the model of the run alone can never approve), None when its model and its user decide."""
+	if _allows(ctx.permission_engine, prompt.ptype, prompt.value):
+		return True
+	return None if ctx.backend.interactive else False
+
+
+# outcome of an answer to a permission request -> what the model is told
+_RELAYED = {
+	"allow": "Approved: {s} runs the call.",
+	"deny": "Denied: {s} is told its call was not approved.",
+	"user_deny": "Denied: the user did not approve it; {s} is told its call was not approved.",
+	"unanswered": "Denied: you do not have this permission yourself and no user can approve it in this run; {s} is "
+	              "told its call was not approved.",
+}
+
+
+@dataclass
+class Message:
+	"""What a message_subagent call settled at admission."""
+	handle: SubagentHandle
+	text: str
+	resume: bool = False   # the subagent is not running: the message resumes it, as a background job
+	request: Any = None    # the permission request it answers
+	outcome: str = ""      # how it answers it: a key of ``_RELAYED``
+
+
+class MessageSubagent(BaseTool):
+	name = "message_subagent"
+	auto_allow = True   # an allow is never the model's alone: see preflight
+	background = False  # a resume runs as a background job: set by preflight
+	schema = _function("message_subagent", (
+		"Send a message to one of your subagents (its `sa-` id is in <background_jobs>), e.g. to redirect it, narrow "
+		"its work or give it new context. A RUNNING subagent reads it at its next turn, as a message from you; its "
+		"answer comes in its handback. A subagent that already FINISHED is woken and resumed from where it left "
+		"off, with your message as its next turn; its answer comes back as a new background job you read with "
+		"check_background_jobs. It never waits. Also answers a running subagent's permission request (`request_id` "
+		"and `decision`): an allow counts only for what you are allowed yourself, otherwise the user is asked. "
+		"Example: message_subagent(subagent_id='sa-1a2b3c4d', text='Now also check the /admin panel')."
+	), {
+		"subagent_id": _param("string", "The subagent's id (e.g. 'sa-1a2b3c4d')."),
+		"text": _param("string", "The message (optional when answering a request)."),
+		"request_id": _param("string", "A pending permission request of that subagent (e.g. 'r-1')."),
+		"decision": _param("string", "The answer to `request_id`.", enum=["allow", "deny"]),
+	}, ["subagent_id"])
+
+	def label(self, call):
+		return f"subagent {call.state.handle.id}" if isinstance(call.state, Message) else self.name
+
+	def preflight(self, call, ctx):
+		"""Find the subagent, and settle how the message reaches it. The answer to a permission request: the model
+		alone can only deny; an allow is relayed when this run's own engine already allows that exact action, or
+		when its user approves the request when asked now."""
+		handle = _handle(ctx, str(call.get("subagent_id") or "").strip())
+		call.state = message = Message(handle, str(call.get("text") or "").strip())
+		request_id = str(call.get("request_id") or "").strip()
+		if not request_id:
+			if not message.text:
+				raise ToolError("Empty message: nothing was sent.")
+			if not handle.running:  # it finished, or this run restarted: its stored session is resumed
+				if ctx.jobs is None:
+					raise ToolError(f"{handle.id} has finished and cannot be resumed here (no background jobs). "
+					                "Its handback has its result; spawn a new subagent for more work.")
+				message.resume = call.background = True
+			return None
+		if not handle.running:
+			raise ToolError(f"{handle.id} finished: it no longer waits for {request_id}. Its handback has its result.")
+		request = next((r for r in handle.channel.pending() if r.id == request_id), None)
+		if request is None:
+			raise ToolError(f"{handle.id} has no pending permission request {request_id!r}.")
+		if call.get("decision") not in ("allow", "deny"):
+			raise ToolError("Answer a permission request with decision 'allow' or 'deny'.")
+		prompt, outcome = request.prompt, "deny"
+		if call["decision"] == "allow":
+			outcome = "allow" if _allows(ctx.permission_engine, prompt.ptype, prompt.value) else "unanswered"
+		if outcome == "unanswered" and ctx.backend.interactive:  # the user decides, in this run's own prompt
+			from secator.ai.tools.permissions import ask
+			# The terminal menu titles a target / path ask by its value: the subagent is named under it too.
+			command = prompt.command if prompt.ptype == "shell" else f"subagent {handle.id}: {prompt.command}"
+			denial = yield from ask(
+				ctx, f"Permission request from subagent {handle.id}: {prompt.question}", prompt.ptype, prompt.value,
+				f"Action denied: the request of subagent {handle.id} was not approved", command=command)
+			outcome = "user_deny" if denial else "allow"
+		message.request, message.outcome = request, outcome
+		return None
+
+	def reserve(self, call, ctx):
+		_take_slot(ctx)
+
+	def run(self, call, ctx):
+		from secator.ai.interactivity import Answer, Subagent
+		message = call.state
+		handle, request = message.handle, message.request
+		if message.resume:
+			# What the user approved for it at its spawn still holds; anything new it needs is asked through its parent.
+			yield from spawn(call, ctx, handle, Subagent.steer_prefix + message.text, ctx.targets, message.text,
+			                 f"resume {handle.id}")
+			return
+		if request is not None and request.done.is_set():
+			raise ToolError(f"{handle.id} no longer waits for {request.id}: it was stopped or answered.")
+		answer = Answer("allow" if message.outcome == "allow" else "deny") if request is not None else None
+		if not handle.channel.post(message.text, request, answer):
+			retry = f"it no longer waits for {request.id}." if request is not None else "send it again to resume it."
+			raise ToolError(f"{handle.id} finished before your message reached it: {retry}")
+		yield from ()   # the subagent records the message when it reads it, and shows the answer
+
+	def empty_result(self, call):
+		message = call.state
+		if message.request is not None:
+			return _RELAYED[message.outcome].format(s=message.handle.id)
+		return f"Delivered to {message.handle.id}: it reads it at its next turn."

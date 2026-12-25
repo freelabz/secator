@@ -9,9 +9,10 @@ from unittest import mock
 import pytest
 
 from secator.ai import agent as agent_module, interactivity
-from secator.ai.agent import CEILING, LIMITS, NUDGE, Agent, Budget, Run, State
+from secator.ai.agent import CEILING, EXTENSIONS_SPENT, LIMITS, NUDGE, Agent, Budget, Run, State
 from secator.ai.guardrails import PermissionEngine
 from secator.ai.history import STEER_PREFIX, ChatHistory
+from secator.ai.commands import Action
 from secator.ai.interactivity import Aborted, Answer, Frontend, Remote, Steer, UserInputTimeout
 from secator.ai.llm import Reply
 from secator.ai.mode import detect_mode, fast_detect_mode
@@ -115,7 +116,7 @@ class Script(Frontend):
 	def say(self, item):
 		self.said.append(item)
 
-	def status(self, text):
+	def status(self, text, short=""):
 		return contextlib.nullcontext()
 
 	def heard(self, what):
@@ -305,7 +306,8 @@ class TestMode:
 		 {'run_shell', 'run_task', 'run_workflow', 'add_finding', 'update_finding', 'mark_vuln_exploited'}),
 		('chat', False, False, {'query_workspace', 'stop'}, {'change_mode', 'run_shell'}),
 		('scan', True, False, {'run_shell', 'run_task', 'stop'}, set()),
-		('scan', True, True, {'run_shell', 'stop'}, {'change_mode', 'run_subagent'}),
+		('scan', True, True, {'run_shell', 'change_mode', 'stop'}, {'run_subagent'}),   # child of an auto run
+		('scan', False, True, {'run_shell', 'stop'}, {'change_mode', 'run_subagent'}),
 		('exploit', False, False, {'run_shell', 'stop'}, set()),
 	])
 	def test_set_mode_offers_the_tools_and_the_system_prompt_of_the_mode(
@@ -371,7 +373,9 @@ class TestStart:
 		items, state = step(agent, State.START)
 		assert state is State.PREPARE and agent.live
 		assert ai_types(items) == ['prompt']
-		assert (items[0].content, items[0].message) == ('hello there', {'role': 'user', 'content': 'hello there'})
+		# The opening message carries the run targets so the model has them from the start.
+		opening = 'hello there\n\nTargets:\n- example.com'
+		assert (items[0].content, items[0].message) == (opening, {'role': 'user', 'content': opening})
 		assert [m['role'] for m in run.history.messages] == ['system', 'user']
 		assert run.history.model == MODEL
 		assert (run.session_name, run.context['session_name']) == ('hello there', 'hello there')
@@ -387,7 +391,8 @@ class TestStart:
 		items, next_state = step(agent, State.START)
 		assert (next_state, notices(items)) == (state, expected)
 		assert agent.live is (state is State.PREPARE)
-		assert users(run) == ([first] if first else [])
+		# A non-empty opening message carries the run targets.
+		assert users(run) == ([f'{first}\n\nTargets:\n- example.com'] if first else [])
 
 	@pytest.mark.parametrize('prompt, name', [('x' * 81, 'x' * 80 + '...'), ('x' * 80, 'x' * 80)])
 	def test_session_is_named_after_the_prompt(self, tmp_path, prompt, name):
@@ -609,8 +614,8 @@ class TestResume:
 class TestPrepare:
 
 	@pytest.mark.parametrize('resumed, banner', [
-		(False, f'Using model: {MODEL}, mode: chat'),
-		(True, f'Resumed session from DB (2 messages), model: {MODEL}, mode: chat'),
+		(False, None),
+		(True, 'Resumed session (2 messages)'),
 	])
 	def test_banner_once_then_one_iteration_towards_the_model(self, tmp_path, resumed, banner):
 		frontend = Script()
@@ -618,7 +623,7 @@ class TestPrepare:
 		agent = started(run)
 		run.history.add_user('hi')
 		items, state = step(agent, State.PREPARE)
-		assert (state, notices(items), run.budget.used) == (State.MODEL, [('Info', banner)], 1)
+		assert (state, notices(items), run.budget.used) == (State.MODEL, [('Info', banner)] if banner else [], 1)
 		assert frontend.heard('report') == [('report',)]
 		items, state = step(agent, State.PREPARE)
 		assert (state, items, run.budget.used) == (State.MODEL, [], 2)
@@ -945,6 +950,28 @@ class TestModel:
 		assert run.model_override == 'other' and run.model == MODEL   # still sticky until the next user turn
 		assert run.context['ai_tokens'] == 2 * USAGE['tokens']
 		assert [m['role'] for m in run.history.messages] == ['system', 'user', 'assistant']
+
+	@pytest.mark.parametrize('fallback', ['other', ''])
+	def test_a_blocked_message_is_answered_by_the_fallback_then_withheld(self, tmp_path, llm, fallback):
+		run = make_run(tmp_path, Script([Answer('next')], interactive=True), announced=True, fallback_model=fallback)
+		agent = started(run)
+		run.history.add_user('look at example.com')
+		llm.replies = [Reply(stop='blocked', error='flagged', model=MODEL, usage=USAGE)]
+		items, state = step(agent, State.MODEL)
+		assert [(i.ai_type, i.content) for i in items if isinstance(i, Ai) and i.ai_type == 'message_blocked'] == [
+			('message_blocked', 'Withheld from later turns: the provider blocked the last message.')]
+		assert run.history.messages[-1]['_blocked']
+		if fallback:  # the fallback answers the blocked turn as it is
+			llm.replies = [Reply(content='Answered.', model='other', usage=USAGE)]
+			assert step(agent, State.MODEL)[1] is State.SETTLE
+			assert llm.calls[-1].messages[-1]['content'] == 'look at example.com'
+		assert step(agent, State.WAIT)[1] is State.PREPARE
+		llm.replies = [Reply(content='ok', model=MODEL, usage=USAGE)]
+		step(agent, State.MODEL)
+		sent = llm.calls[-1]
+		assert sent.model == MODEL and 'look at example.com' not in json.dumps(sent.messages)
+		assert [m['content'] for m in sent.messages if m['role'] == 'user'] == [
+			'[message withheld: the provider blocked it]', 'next']
 
 	def test_unavailable_with_no_fallback_in_an_interactive_run_asks_instead_of_failing(self, tmp_path, llm):
 		run = make_run(tmp_path, Script(interactive=True), announced=True)
@@ -1303,6 +1330,27 @@ class TestWait:
 		monkeypatch.setattr(frontend, 'ask', ask)
 		assert step(agent, State.WAIT) == ([pending], State.DONE)
 
+	@pytest.mark.parametrize('mode, floor, limit', [
+		('scan', 100, 100),        # the config floor over the mode's own cap
+		('research', 3, 12),       # the mode's cap over a lower floor
+		('monitor', 50, 50),       # a mode with no cap of its own: the floor
+		('scan', 0, CEILING),      # a floor of 0 is no cap
+	])
+	def test_iterations_reset_starts_a_fresh_batch_and_goes_on(self, tmp_path, mode, floor, limit):
+		agent, run, _ = self.agent(tmp_path, Answer('', action=Action.RESET), mode=mode, budget=Budget(9, used=9))
+		with mock.patch.dict(CONFIG.addons.ai, {'max_iterations': floor}):
+			items, state = step(agent, State.WAIT)
+			assert agent._mode_limit() == limit   # the cap a run starts with in this mode
+		assert (state, run.budget.used, run.budget.limit) == (State.PREPARE, 0, limit)
+		assert [i.message for i in items] == [f'Iterations reset: 0/{limit}.']
+		assert run.history.messages[-1]["role"] == "user"   # the model is asked to go on
+
+	def test_iterations_reset_ends_a_run_extended_too_often(self, tmp_path):
+		agent, run, _ = self.agent(tmp_path, Answer('', action=Action.RESET), budget=Budget(9, used=9))
+		run.budget.counts['extension'] = LIMITS['extension']
+		items, state = step(agent, State.WAIT)
+		assert (state, [i.message for i in items], run.budget.used) == (State.DONE, [EXTENSIONS_SPENT], 9)
+
 	def test_answer_is_the_next_turn_and_buys_iterations(self, tmp_path):
 		agent, run, _ = self.agent(tmp_path, Answer('look at port 80', extend=5), budget=Budget(3, used=3))
 		run.budget.counts['nudge'] = 1
@@ -1340,19 +1388,20 @@ class TestWait:
 	def test_a_message_instead_of_an_answer_keeps_the_override(self, tmp_path):
 		# A steer adds to the work the fallback is already doing: the turn is not over, the override stays.
 		steer = Steer('also check port 443', 'u1')
-		agent, run, _ = self.agent(tmp_path, Answer('', steers=(steer,)), model_override='other', override_reason='refused')
+		answer = Answer('', action=Action.STEERS, steers=(steer,))
+		agent, run, _ = self.agent(tmp_path, answer, model_override='other', override_reason='refused')
 		assert step(agent, State.WAIT) == ([], State.PREPARE)
 		assert (run.model_override, run.override_reason) == ('other', 'refused')
 
 	def test_messages_instead_of_an_answer_are_plain_user_turns(self, tmp_path):
 		steers = (Steer('new idea', 'u1'), Steer('and this', 'u2'))
-		agent, run, frontend = self.agent(tmp_path, Answer('', steers=steers))
+		agent, run, frontend = self.agent(tmp_path, Answer('', action=Action.STEERS, steers=steers))
 		assert step(agent, State.WAIT) == ([], State.PREPARE)
 		assert users(run) == ['new idea', 'and this']
 		assert [steer for steer, _ in frontend.consumed] == list(steers)
 
 	def test_compaction_asked_at_the_prompt_asks_again(self, tmp_path, llm):
-		agent, run, _ = self.agent(tmp_path, Answer('', compact=True))
+		agent, run, _ = self.agent(tmp_path, Answer('', action=Action.COMPACT))
 		for n in range(4):
 			run.history.add_user(f'question {n}')
 			run.history.add_assistant(f'answer {n}')
@@ -1362,7 +1411,7 @@ class TestWait:
 
 	def test_fallback_reruns_the_last_turn_and_stays_on_the_fallback_for_the_turn(self, tmp_path, llm):
 		agent, run, _ = self.agent(
-			tmp_path, Answer('', fallback=True), fallback_model='other', question='I cannot do that.')
+			tmp_path, Answer('', action=Action.FALLBACK), fallback_model='other', question='I cannot do that.')
 		run.history.add_user('exploit example.com')
 		run.history.messages.append({'role': 'assistant', 'tool_calls': [{
 			'id': 'c1', 'type': 'function', 'function': {'name': 'run_shell', 'arguments': '{}'}}]})
@@ -1387,7 +1436,8 @@ class TestWait:
 		assert run.context['ai_tokens'] == USAGE['tokens']
 
 	def test_fallback_when_already_on_the_fallback_is_a_no_op(self, tmp_path):
-		agent, run, _ = self.agent(tmp_path, Answer('', fallback=True), fallback_model='other', model_override='other')
+		agent, run, _ = self.agent(
+			tmp_path, Answer('', action=Action.FALLBACK), fallback_model='other', model_override='other')
 		run.history.add_user('do it')
 		run.history.add_assistant('I cannot do that.')
 		before = copy.deepcopy(run.history.messages)
@@ -1401,7 +1451,7 @@ class TestWait:
 		('other', [], 'Nothing to retry yet: /fallback re-runs the last turn on the fallback model.'),
 	])
 	def test_nothing_to_retry_asks_again(self, tmp_path, fallback, turns, notice):
-		agent, run, _ = self.agent(tmp_path, Answer('', fallback=True), fallback_model=fallback)
+		agent, run, _ = self.agent(tmp_path, Answer('', action=Action.FALLBACK), fallback_model=fallback)
 		for role, content in zip(('user', 'assistant'), turns):
 			run.history.messages.append({'role': role, 'content': content})
 		before = copy.deepcopy(run.history.messages)
@@ -1410,7 +1460,7 @@ class TestWait:
 			State.WAIT, [('Warning', notice)], before, '')
 
 	def test_retry_after_a_flagged_refusal_keeps_the_history(self, tmp_path):
-		agent, run, _ = self.agent(tmp_path, Answer('', fallback=True), fallback_model='other')
+		agent, run, _ = self.agent(tmp_path, Answer('', action=Action.FALLBACK), fallback_model='other')
 		run.history.add_user('first')
 		run.history.add_assistant('answer')
 		run.history.add_user('exploit example.com')   # declined with a flagged refusal: no reply in the history
@@ -1528,7 +1578,7 @@ class TestDriver:
 		items = list(agent.run())
 		assert agent.state is State.DONE
 		assert [type(i).__name__ if not isinstance(i, Ai) else i.ai_type for i in items] == [
-			'prompt', 'Info', 'response', 'response', 'stopped']
+			'prompt', 'response', 'response', 'stopped']
 		assert [i.extra_data['iteration'] for i in items if isinstance(i, Ai) and i.ai_type == 'response'] == [1, 2]
 		assert [m['role'] for m in llm.calls[1].messages] == ['system', 'user', 'assistant', 'tool', 'user']
 		assert run.context['ai_tokens'] == 2 * USAGE['tokens']
@@ -1592,7 +1642,7 @@ class TestDriver:
 		agent = Agent(run)
 		items = list(agent.run())
 		assert agent.state is State[state]
-		assert notices(items)[1:] == yielded and notices(frontend.said) == said
+		assert notices(items) == yielded and notices(frontend.said) == said
 		assert frontend.heard('park') == [('park',)]
 		assert markers(run) == [('completed' if marked else 'aborted', 'd1')]
 
@@ -1624,7 +1674,6 @@ class TestDriver:
 		agent = Agent(run)
 		gen = agent.run()
 		assert next(gen).ai_type == 'prompt'
-		assert isinstance(next(gen), Info)
 		gen.close()
 		assert (agent.state, frontend.heard('park'), markers(run)) == (State.ABORTED, [('park',)], [('aborted', 'd1')])
 

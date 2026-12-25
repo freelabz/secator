@@ -23,7 +23,8 @@ _ASSIGNMENT_RE = re.compile(r'[A-Za-z_]\w*=', re.A)
 _NUMBERS_RE = re.compile(r'[\d,\-]*')
 _URL_ORIGIN_RE = re.compile(r'https?://[^/?#\s]+/')
 _PIECE_RE = re.compile(r'\[[^\]]*\]|[^:,]+')
-_FORM_FILE_RE = re.compile(r'[^=@<]*(?:=[@<]|@)([^;,]+)')
+_FORM_FILE_RE = re.compile(r'[^=@<]*(?:=[@<]|@)([^;,]+)')   # curl -F: name=@file / name=<file / @file
+_URLENCODE_FILE_RE = re.compile(r'[^=@]*@(.+)', re.DOTALL)   # curl --data-urlencode: @file / name@file only
 _DIG_WORD_RE = re.compile(
 	r'\+.*|a|aaaa|any|axfr|caa|cname|dnskey|ds|hinfo|ixfr|mx|naptr|ns|nsec|ptr|rrsig|soa|srv|sshfp|tlsa|txt|uri|in|ch|'
 	r'type\d+', re.I | re.S)
@@ -182,6 +183,7 @@ def _unfold(cmd, parsed, contained, depth, fed=False):
 		parsed.env += [name for token in words for name in _IDENTIFIER_RE.findall(token) if _SENSITIVE_RE.search(name)]
 	if fed and not wrapper:
 		facts += _fed(spec, cmd.stdin)
+	cwds, chdirs = cmd.cwds, ()   # where the command a wrapper runs starts
 	for kind, value in facts:
 		if kind == 'target':
 			parsed.targets.append(value)
@@ -198,13 +200,16 @@ def _unfold(cmd, parsed, contained, depth, fed=False):
 			parsed.env += [value] if _SENSITIVE_RE.search(value) else []
 		elif kind == 'assign':
 			_assignment(value.partition('=')[0], tail(value, value.partition('=')[2]), parsed)
+		elif kind == 'cwd':
+			chdirs += syntax.enter(value, cmd.cwds)  # given twice, one is kept: all are possible
+			cwds = tuple(dict.fromkeys(chdirs))
 		elif kind in ('command', 'fed', 'contained'):
-			inner = replace(cmd, words=value, assigns=())
+			inner = replace(cmd, words=value, assigns=(), cwds=cwds)
 			_unfold(inner, parsed, contained or kind == 'contained', depth + 1, fed or kind == 'fed')
 		elif kind == 'script' and value.dynamic:
 			parsed.unknown.append('a command line built at run time')
 		elif kind == 'script':
-			script = syntax.read(value, cmd.cwds)
+			script = syntax.read(value, cwds, nested=True)
 			if not script.exact:
 				parsed.unknown.append('a command line that could not be parsed')
 			_absorb(script, parsed, contained, depth + 1)
@@ -473,6 +478,7 @@ _PLACERS = {
 	'target': _target, 'targets': _split(re.compile(r'[^,]+')), 'pieces': _split(_PIECE_RE), 'resolver': _resolver,
 	'list': _list, 'exec': lambda value: [('command', [value])], 'ask': lambda value: [('unknown', f'option `{value}`')],
 	'unmodelled': lambda value: [('unknown', f'option `{value}`')], 'here': lambda value: [('write', word('.'))],
+	'cwd': lambda value: [('read', value), ('cwd', value)],
 	'named': _named, 'env': _env_name, 'dig': _dig, 'remote': _remote('read'), 'remote_w': _remote('write'),
 	'repo': _repo, 'pathish': lambda value: [('read', value)] if targets.is_path(value) else [],
 	'operand': lambda value: [
@@ -480,6 +486,9 @@ _PLACERS = {
 	'inputs': _inputs,
 	'atfile': lambda value: [('read', tail(value, value[1:]))] if value.startswith('@') and value != '@-' else [],
 	'form': lambda value: [('read', word(m.group(1))) for m in [_FORM_FILE_RE.match(value)] if m],
+	# --data-urlencode reads a file only as `@file` or `name@file`; a `<`/`=@` in the value is literal content.
+	'urlencode': lambda value: [
+		('read', word(m.group(1))) for m in [_URLENCODE_FILE_RE.match(value)] if m and m.group(1) != '-'],
 	'cookie': lambda value: [] if '=' in value else [('read', value)],
 	'sshopt': _keyed(_SSH_OPTIONS, 'data'), 'wgetrc': _keyed(_WGETRC, 'ask'), 'gitconf': _gitconf,
 	'sed': _program(_sed, 'a sed script built at run time'), 'awk': _program(_awk, 'an awk program built at run time'),

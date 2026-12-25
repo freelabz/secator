@@ -9,7 +9,7 @@ import pytest
 from secator.ai.agent import CEILING, State
 from secator.tasks.ai import is_revoked
 from secator.ai.encryption import NullEncryptor, SensitiveDataEncryptor
-from secator.ai.interactivity import Cli, Frontend, Remote, Tui
+from secator.ai.interactivity import Cli, Frontend, ParentChannel, Remote, Subagent, Tui
 from secator.ai.llm import Reply
 from secator.ai.prompts import MODES
 from secator.config import CONFIG
@@ -31,7 +31,8 @@ OPTS = [
 	('name', {'type': str, 'default': '', 'short': 'n', 'internal_name': 'session_name'},
 	 'Name for the AI session or subagent'),
 	('prompt', {'type': str, 'default': '', 'short': 'p'}, 'Prompt'),
-	('mode', {'type': str, 'default': ''}, 'Mode: scan, chat, exploit, contribute, monitor, research'),
+	('mode', {'type': str, 'default': '', 'choices': list(MODES)},
+	 'Mode: scan, chat, exploit, contribute, monitor, research'),
 	('model', {'type': str, 'default': CONFIG.addons.ai.default_model}, 'LLM model'),
 	('api_key', {'type': str, 'default': '', 'sensitive': True}, 'API key for LLM provider (defaults to configured key)'),
 	('api_base', {'type': str, 'default': ''}, 'API base URL (defaults to configured base)'),
@@ -85,6 +86,18 @@ class FakeTui:
 
 	def tui_set_model_source(self, source):
 		self.model_source = source
+
+	def tui_set_saver(self, save):
+		self.save = save
+
+	def tui_set_usage_source(self, source):
+		self.usage_source = source
+
+	def tui_set_exporter(self, exporter):
+		self.exporter = exporter
+
+	def tui_set_decrypt(self, decrypt, session_id=None):
+		self.decrypt = decrypt
 
 	def tui_set_meta(self, **meta):
 		self.meta = meta
@@ -191,6 +204,26 @@ class TestWire:
 		assert (task.print_item, task.print_line) == ((False, False) if frontend is Tui else (True, True))
 		assert [session_id for _, session_id in tui.sources] == ([run.session_id] if frontend is Tui else [])
 
+	@pytest.mark.parametrize('interactive, frontend', [('auto', Frontend), ('local', Tui)])
+	def test_run_started_by_a_workflow_in_the_tui(self, make_task, tui, interactive, frontend):
+		"""An `auto` run a workflow started stays unattended under the TUI: it never waits on a prompt."""
+		assert type(wire(make_task(interactive=interactive, has_parent=True)).backend) is frontend
+
+	@pytest.mark.parametrize('subagent, session_id, frontend', [
+		(True, 'sess-child', Subagent),
+		(True, 'sess-other', Frontend),   # no parent in this process opened a channel to that session
+		(False, 'sess-child', Cli),
+	])
+	def test_only_a_channel_its_parent_opened_makes_a_subagent_front_end(self, make_task, subagent, session_id,
+	                                                                       frontend):
+		set_tui(None)
+		task = make_task(subagent=subagent, context={'session_id': session_id})
+		with ParentChannel().opened('sess-child') as channel:
+			run = wire(task)
+		assert type(run.backend) is frontend
+		assert frontend is not Subagent or run.backend.channel is channel
+		assert 'sess-child' not in ParentChannel.live
+
 	def test_front_end_waits_as_long_as_configured(self, make_task):
 		with mock.patch.dict(CONFIG.addons.ai, {'user_response_timeout': 42}):
 			assert wire(make_task(interactive='remote')).backend.timeout == 42
@@ -220,6 +253,11 @@ class TestWire:
 		run = wire(task)
 		assert (run.mode, run.mode_is_auto) == expected
 		assert (task.context['ai_model'], task.context['ai_mode_is_auto']) == ('some-model', expected[1])
+
+	@pytest.mark.parametrize('parent_auto, expected', [(True, ('chat', True)), (False, ('chat', False))])
+	def test_subagent_of_an_auto_run_starts_in_its_mode_and_stays_auto(self, make_task, parent_auto, expected):
+		task = make_task(mode='chat', model='some-model', subagent=True, context={'ai_mode_is_auto': parent_auto})
+		assert (lambda run: (run.mode, run.mode_is_auto))(wire(task)) == expected
 
 	@pytest.mark.parametrize('subagent, before, after', [
 		(False, {}, (0, 0, 0, 0.0)),
@@ -350,12 +388,22 @@ class TestYielder:
 class TestRun:
 	"""The task around a run of the agent."""
 
+	def test_targets_reach_the_opening_user_message(self, make_task, llm):
+		"""A run with targets puts them in the first user message, not only in its scope."""
+		task = make_task(inputs=['example.com', '1.2.3.4'], prompt='Scan it', mode='scan',
+		                 interactive='auto', model=MODEL, max_iterations=1, sensitive=False)
+		llm.replies = [Reply(content='done', model=MODEL, usage=USAGE)]
+		list(task.yielder())
+		first_user = next(m for m in llm.calls[0].messages if m['role'] == 'user')
+		assert 'Targets:' in first_user['content']
+		assert '- example.com' in first_user['content'] and '- 1.2.3.4' in first_user['content']
+
 	def test_run_of_the_agent_is_the_output_of_the_task(self, make_task, llm):
 		task = make_task(prompt='hi', mode='chat', interactive='auto', model=MODEL)
 		llm.replies = [Reply(content='hello', model=MODEL, usage=USAGE)]
 		items = list(task.yielder())
-		assert [type(i).__name__ for i in items] == ['Ai', 'Info', 'Ai']
-		assert (items[2].ai_type, items[2].content) == ('response', 'hello')
+		assert [type(i).__name__ for i in items] == ['Ai', 'Ai']
+		assert (items[1].ai_type, items[1].content) == ('response', 'hello')
 		assert task.context['ai_tokens'] == USAGE['tokens'] and not task.revoked
 
 	def test_front_end_that_reads_a_store_it_cannot_reach_is_a_warning(self, make_task, llm):

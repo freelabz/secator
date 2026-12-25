@@ -92,7 +92,7 @@ def display_denial(description, reason, command="", subagent=None):
 		except Exception:  # noqa: BLE001 - a display feed must never crash a run
 			pass
 	from secator.output_types import Warning
-	msg = f"{reason}\n[gray42]{command}[/gray42]" if command else reason
+	msg = f"{reason}\n[gray42]{escape(command)}[/gray42]" if command else reason
 	console.print(Warning(message=msg))
 
 

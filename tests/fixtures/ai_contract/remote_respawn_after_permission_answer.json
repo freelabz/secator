@@ -11,21 +11,15 @@
    {
     "_type": "ai",
     "ai_type": "prompt",
-    "content": "[scenario:remote_respawn_after_permission_answer] run the scenario",
+    "content": "[scenario:remote_respawn_after_permission_answer] run the scenario\n\nTargets:\n- 127.0.0.1",
     "context": "",
     "extra_data": {},
     "message": {
-     "content": "[scenario:remote_respawn_after_permission_answer] run the scenario",
+     "content": "[scenario:remote_respawn_after_permission_answer] run the scenario\n\nTargets:\n- 127.0.0.1",
      "role": "user"
     },
     "status": "",
     "stored": "yes"
-   },
-   {
-    "_type": "info",
-    "context": "",
-    "message": "Using model: gpt-4o-mini, mode: scan",
-    "stored": "no"
    },
    {
     "_type": "ai",
@@ -70,6 +64,7 @@
       "allow_all",
       "deny"
      ],
+     "command": "curl -s http://localhost:<PORT>/ >/dev/null && echo reached",
      "multiple": false,
      "permission_type": "target",
      "prompt_uuid": "<str>",
@@ -84,6 +79,7 @@
        "allow_all",
        "deny"
       ],
+      "command": "curl -s http://localhost:<PORT>/ >/dev/null && echo reached",
       "multiple": false,
       "permission_type": "target",
       "prompt_uuid": "<str>",
@@ -98,7 +94,7 @@
     {
      "new": [
       {
-       "content": "[scenario:remote_respawn_after_permission_answer] run the scenario",
+       "content": "[scenario:remote_respawn_after_permission_answer] run the scenario\n\nTargets:\n- 127.0.0.1",
        "role": "user"
       }
      ],
@@ -109,31 +105,12 @@
       "content": ""
      },
      "roles": "su",
-     "tools": [
-      "add_finding",
-      "add_note",
-      "cancel_background_job",
-      "change_mode",
-      "check_background_jobs",
-      "fetch_url",
-      "get_runner",
-      "list_runners",
-      "mark_vuln_exploit_failed",
-      "mark_vuln_exploit_in_progress",
-      "mark_vuln_exploited",
-      "mark_vuln_false_positive",
-      "mark_vuln_fixed",
-      "query_workspace",
-      "run_shell",
-      "run_subagent",
-      "run_task",
-      "run_workflow",
-      "stop",
-      "stop_runner",
-      "update_finding",
-      "update_plan",
-      "web_search"
-     ]
+     "tools": {
+      "+": [
+       "stop"
+      ],
+      "as": "scan"
+     }
     }
    ]
   },
@@ -169,7 +146,7 @@
    {
     "_type": "info",
     "context": "",
-    "message": "Resumed session from DB (3 messages), model: gpt-4o-mini, mode: scan",
+    "message": "Resumed session (3 messages)",
     "stored": "no"
    },
    {
@@ -293,6 +270,7 @@
     "context": "",
     "extra_data": {
      "choices": [],
+     "command": "",
      "multiple": false,
      "permission_type": "",
      "prompt_uuid": "<str>",
@@ -303,6 +281,7 @@
     "stored": {
      "extra_data": {
       "choices": [],
+      "command": "",
       "multiple": false,
       "permission_type": "",
       "prompt_uuid": "<str>",
@@ -317,7 +296,7 @@
     {
      "new": [
       {
-       "content": "[scenario:remote_respawn_after_permission_answer] run the scenario",
+       "content": "[scenario:remote_respawn_after_permission_answer] run the scenario\n\nTargets:\n- 127.0.0.1",
        "role": "user"
       },
       {
@@ -339,31 +318,12 @@
       "content": ""
      },
      "roles": "suat",
-     "tools": [
-      "add_finding",
-      "add_note",
-      "cancel_background_job",
-      "change_mode",
-      "check_background_jobs",
-      "fetch_url",
-      "get_runner",
-      "list_runners",
-      "mark_vuln_exploit_failed",
-      "mark_vuln_exploit_in_progress",
-      "mark_vuln_exploited",
-      "mark_vuln_false_positive",
-      "mark_vuln_fixed",
-      "query_workspace",
-      "run_shell",
-      "run_subagent",
-      "run_task",
-      "run_workflow",
-      "stop",
-      "stop_runner",
-      "update_finding",
-      "update_plan",
-      "web_search"
-     ]
+     "tools": {
+      "+": [
+       "stop"
+      ],
+      "as": "scan"
+     }
     },
     {
      "new": [
@@ -402,11 +362,11 @@
    {
     "_type": "ai",
     "ai_type": "prompt",
-    "content": "[scenario:remote_respawn_after_permission_answer] run the scenario",
+    "content": "[scenario:remote_respawn_after_permission_answer] run the scenario\n\nTargets:\n- 127.0.0.1",
     "context": "",
     "extra_data": {},
     "message": {
-     "content": "[scenario:remote_respawn_after_permission_answer] run the scenario",
+     "content": "[scenario:remote_respawn_after_permission_answer] run the scenario\n\nTargets:\n- 127.0.0.1",
      "role": "user"
     },
     "status": ""
@@ -454,6 +414,7 @@
       "allow_all",
       "deny"
      ],
+     "command": "curl -s http://localhost:<PORT>/ >/dev/null && echo reached",
      "multiple": false,
      "permission_type": "target",
      "prompt_uuid": "<str>",
