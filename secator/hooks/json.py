@@ -128,17 +128,26 @@ def update_finding(self, item):
 	in-file scan is needed here. A redelivered/racing writer that does append a second line with the
 	same _uuid is resolved last-wins by the query backend on read.
 	"""
-	if not is_output_type(item):
-		return item
-	# add_result mints _uuid on the normal path, but update_finding can also be called on
-	# items that never routed through it (the on_item hook invoked directly, re-emits) — mint
-	# defensively so every appended record carries a stable _uuid for last-wins dedup on read.
-	if not item._uuid:
-		item._uuid = str(uuid.uuid4())
-	record = item.toDict()
-	record['_uuid'] = item._uuid
-	append_ndjson(_ndjson_path(self), orjson.dumps(record, default=str).decode())
+	update_findings(self, [item])
 	return item
+
+
+def update_findings(self, items):
+	"""Append a batch of findings to this runner's results.ndjson, in one locked write."""
+	lines = []
+	for item in items:
+		if not is_output_type(item):
+			continue
+		# add_result mints _uuid on the normal path, but update_finding can also be called on
+		# items that never routed through it (the on_item hook invoked directly, re-emits) — mint
+		# defensively so every appended record carries a stable _uuid for last-wins dedup on read.
+		if not item._uuid:
+			item._uuid = str(uuid.uuid4())
+		record = item.toDict()
+		record['_uuid'] = item._uuid
+		lines.append(orjson.dumps(record, default=str).decode())
+	if lines:
+		append_ndjson(_ndjson_path(self), '\n'.join(lines))
 
 
 HOOKS = {
@@ -146,6 +155,7 @@ HOOKS = {
 		'on_init': [update_runner],
 		'on_start': [update_runner],
 		'on_item': [update_finding],
+		'on_items': [update_findings],
 		'on_interval': [update_runner],
 		'on_end': [update_runner, release_report_lock],
 		'on_run_end': [finalize_store, announce_report],
@@ -154,6 +164,7 @@ HOOKS = {
 		'on_init': [update_runner],
 		'on_start': [update_runner],
 		'on_item': [update_finding],
+		'on_items': [update_findings],
 		'on_interval': [update_runner],
 		'on_end': [update_runner, release_report_lock],
 		'on_run_end': [finalize_store, announce_report],
@@ -162,6 +173,7 @@ HOOKS = {
 		'on_init': [update_runner],
 		'on_start': [update_runner],
 		'on_item': [update_finding],
+		'on_items': [update_findings],
 		'on_interval': [update_runner],
 		'on_end': [update_runner, release_report_lock],
 		'on_run_end': [finalize_store, announce_report],
