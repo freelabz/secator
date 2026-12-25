@@ -4,7 +4,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
-from secator.ai.tools.base import BaseTool, ToolError, _function, _param, lookup, result_context
+from secator.ai.tools.base import BaseTool, ToolError, _function, _param, escape_wrappers, lookup, result_context
 from secator.ai.tools.findings import _FINDING_TYPE_NAMES
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, OutputType
@@ -16,6 +16,11 @@ WAKE = (
 	"<background_wake>\nBackground jobs ended while you waited:\n{lines}\nRead them with check_background_jobs, "
 	"report what each found and what to do next, then stop. Start new work only if the user's request still needs "
 	"it.\n</background_wake>")
+
+
+def _data(text):
+	"""Text a job controls (its label, description, error) as one line the model reads as data."""
+	return escape_wrappers(" ".join(str(text).split()))
 
 
 @dataclass(frozen=True)
@@ -55,8 +60,8 @@ class Job:
 		"""One line of the status block."""
 		elapsed = int((self.ended or time.monotonic()) - self.started)
 		unread = len(self.items) - self.read
-		return (f"{self.id} [{self.status}, {elapsed}s] {lookup(self.call.name).label(self.call)} - "
-		        f"{self.call.description}" + (f" ({unread} unread item(s))" if unread else ""))
+		return (f"{self.id} [{self.status}, {elapsed}s] {_data(lookup(self.call.name).label(self.call))} - "
+		        f"{_data(self.call.description)}" + (f" ({unread} unread item(s))" if unread else ""))
 
 	def record(self, context, content=""):
 		"""The ``background_job`` item of the job as it stands."""
@@ -213,7 +218,7 @@ class Jobs:
 			ctx.emit(Ai(content=f"Background job {extra.get('job_id')} lost: the run that started it ended first",
 			            ai_type="background_job", extra_data={**extra, "status": LOST}, _context={
 				            key: context[key] for key in ("tool_call_id", "tool_call_name") if key in context}))
-			lines.append(f"- {extra.get('job_id')} {extra.get('tool')} - {extra.get('description')} "
+			lines.append(f"- {extra.get('job_id')} {extra.get('tool')} - {_data(extra.get('description'))} "
 			             f"(tool_call_id {context.get('tool_call_id')})")
 		self.lost = (
 			"<lost_background_jobs>\nThe run that started these background jobs ended before they did; this run "
@@ -244,8 +249,8 @@ def wake(ends):
 		elapsed = format_elapsed(end.elapsed)
 		findings = ", ".join(f"{n} {t}" for t, n in end.counts.items()) or "no findings"
 		shown.append(f"{end.job_id} {end.name} {end.status} ({sum(end.counts.values())} findings, {elapsed})")
-		told.append(f"- {end.job_id} {end.tool} ({end.name}): {end.status} after {elapsed}, {findings}"
-		            + (f", last error: {end.error}" if end.error else ""))
+		told.append(f"- {end.job_id} {end.tool} ({_data(end.name)}): {end.status} after {elapsed}, {findings}"
+		            + (f", last error: {_data(end.error)}" if end.error else ""))
 	return "\n".join(shown), WAKE.format(lines="\n".join(told))
 
 

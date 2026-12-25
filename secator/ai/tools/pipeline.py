@@ -2,7 +2,6 @@
 import inspect
 import json
 import queue
-import re
 import threading
 import time
 import traceback
@@ -15,7 +14,7 @@ from secator.ai.history import MAX_ACTION_TOKENS, cap_message, truncate_to_token
 from secator.ai.interactivity import Aborted, UserInputTimeout
 from secator.ai.llm import UNNAMED_TOOL
 from secator.ai.prompts import AI_MAX_RESULTS, format_tool_result
-from secator.ai.tools.base import Call, Denial, ToolError, clip, lookup, result_context
+from secator.ai.tools.base import Call, Denial, ToolError, clip, escape_wrappers, lookup, result_context
 from secator.ai.tools.permissions import UNANSWERED_ASK, Interjected, authorize
 from secator.config import CONFIG
 from secator.output_types import Ai, Error, Info, OutputType, Progress, Stat, State, Warning, INTERNAL_FIELDS
@@ -26,8 +25,6 @@ STOPPED_BY_USER = "Stopped by the user."
 _POLL = 1   # seconds between two looks at whether the run was revoked while its tools produce nothing
 # Ai items the model reads back; every other Ai item is display only.
 _MODEL_AI_TYPES = ("shell_output", "response", "mode_changed", "background_job")
-# the `<` of a wrapper tag inside untrusted JSON text, whatever its case or spacing (escaped as `\u003c`)
-_WRAPPER_TAG_RE = re.compile(r"<(?=\s*(?:/\s*)?workspace_data)", re.IGNORECASE)
 _JSON_TYPES = {list: "array", str: "string", bool: "boolean", int: "number", float: "number"}
 # rejection kind -> what the retry message says about it
 _REJECTIONS = {
@@ -511,8 +508,7 @@ def _shape(call, ctx):
 	failed = call.failed or any(item.get("_type") == "error" for item in items)
 	text = format_tool_result(call.name, "error" if failed else "success", len(shown), shown, max_items=AI_MAX_RESULTS)
 	if tool.untrusted:  # values come from scanned targets: the model must read them as data
-		text = _WRAPPER_TAG_RE.sub(r"\\u003c", text)
-		text = f"<workspace_data>\n{text}\n</workspace_data>"
+		text = f"<workspace_data>\n{escape_wrappers(text)}\n</workspace_data>"
 	note, hint = tool.reread(runner_id, len(shown))
 	text = text.rstrip() + note if note else text
 	return truncate_to_tokens(text, ctx.result_budget or MAX_ACTION_TOKENS, ctx.model, hint=hint), items, runner_id
