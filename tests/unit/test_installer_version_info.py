@@ -108,8 +108,9 @@ class TestGetVersionInfoCrashedTool(unittest.TestCase):
 
 class TestDroopescanInstallCmd(unittest.TestCase):
 
-	def test_cement_inject_is_forced(self):
-		# cement is already a droopescan dependency: without --force, `pipx inject` is a no-op and
-		# the cement 2.6.x that imports the removed `imp` module stays installed.
+	def test_cement_is_overridden_with_runpip(self):
+		# droopescan pins cement<2.6.99, whose 2.6.x imports the removed `imp` module. pipx >= 1.22
+		# rejects an injected package that breaks that pin, so pip has to override it in the venv.
 		from secator.tasks.droopescan import droopescan
-		self.assertIn('pipx inject --force droopescan cement==2.10.14', droopescan.install_cmd)
+		self.assertIn('pipx runpip droopescan install cement==2.10.14', droopescan.install_cmd)
+		self.assertNotIn('pipx inject', droopescan.install_cmd)
