@@ -199,13 +199,15 @@ def _unfold(cmd, parsed, contained, depth, fed=False):
 			parsed.env += [value] if _SENSITIVE_RE.search(value) else []
 		elif kind == 'assign':
 			_assignment(value.partition('=')[0], tail(value, value.partition('=')[2]), parsed)
+		elif kind == 'cwd':
+			cmd = replace(cmd, cwds=syntax.enter(value, cmd.cwds))
 		elif kind in ('command', 'fed', 'contained'):
 			inner = replace(cmd, words=value, assigns=())
 			_unfold(inner, parsed, contained or kind == 'contained', depth + 1, fed or kind == 'fed')
 		elif kind == 'script' and value.dynamic:
 			parsed.unknown.append('a command line built at run time')
 		elif kind == 'script':
-			script = syntax.read(value, cmd.cwds)
+			script = syntax.read(value, cmd.cwds, nested=True)
 			if not script.exact:
 				parsed.unknown.append('a command line that could not be parsed')
 			_absorb(script, parsed, contained, depth + 1)
@@ -474,6 +476,7 @@ _PLACERS = {
 	'target': _target, 'targets': _split(re.compile(r'[^,]+')), 'pieces': _split(_PIECE_RE), 'resolver': _resolver,
 	'list': _list, 'exec': lambda value: [('command', [value])], 'ask': lambda value: [('unknown', f'option `{value}`')],
 	'unmodelled': lambda value: [('unknown', f'option `{value}`')], 'here': lambda value: [('write', word('.'))],
+	'cwd': lambda value: [('read', value), ('cwd', value)],
 	'named': _named, 'env': _env_name, 'dig': _dig, 'remote': _remote('read'), 'remote_w': _remote('write'),
 	'repo': _repo, 'pathish': lambda value: [('read', value)] if targets.is_path(value) else [],
 	'operand': lambda value: [
