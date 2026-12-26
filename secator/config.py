@@ -466,7 +466,6 @@ class WebSearchConfig(StrictModel):
 
 
 class ShodanAddon(StrictModel):
-	enabled: bool = False
 	api_key: Secret = ''
 
 
