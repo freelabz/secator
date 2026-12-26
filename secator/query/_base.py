@@ -119,6 +119,36 @@ def normalize_query_operators(query):
 	return out
 
 
+RUNNER_TYPES = ('task', 'workflow', 'scan')
+KNOWN_SEVERITIES = ('critical', 'high', 'medium', 'low')
+
+
+def _normalize_runner_ids(runner_ids_by_type: dict) -> dict:
+	"""Return non-empty {runner_type: list(ids)} restricted to known runner types."""
+	normalized = {}
+	for runner_type, runner_ids in (runner_ids_by_type or {}).items():
+		if runner_type not in RUNNER_TYPES:
+			continue
+		ids = list(runner_ids or [])
+		if ids:
+			normalized[runner_type] = ids
+	return normalized
+
+
+def _record_vulnerability_count(
+	counts: dict, runner_type: str, runner_id: Any, severity: Any, amount: int = 1
+) -> None:
+	"""Accumulate known-severity vulnerability counts into counts[runner_type][str(runner_id)]."""
+	if runner_id is None or amount <= 0:
+		return
+	sev = str(severity or '').strip().lower()
+	if sev not in KNOWN_SEVERITIES:
+		return
+	by_id = counts.setdefault(runner_type, {})
+	severity_counts = by_id.setdefault(str(runner_id), {})
+	severity_counts[sev] = severity_counts.get(sev, 0) + amount
+
+
 class QueryBackend(ABC):
 	"""Abstract base class for query backends."""
 
@@ -310,6 +340,64 @@ class QueryBackend(ABC):
 		"""Count matching findings with enforced base query."""
 		safe_query = self._merge_query(query)
 		return self._execute_count(safe_query)
+
+	@classmethod
+	def _normalize_runner_ids(cls, runner_ids_by_type: dict) -> dict:
+		return _normalize_runner_ids(runner_ids_by_type)
+
+	@staticmethod
+	def _record_vulnerability_count(
+		counts: dict, runner_type: str, runner_id: Any, severity: Any, amount: int = 1
+	) -> None:
+		_record_vulnerability_count(counts, runner_type, runner_id, severity, amount)
+
+	@staticmethod
+	def _vulnerability_query(runner_ids_by_type: dict) -> dict:
+		"""Build one vulnerability query for the requested runner ids."""
+		clauses = [
+			{f'_context.{runner_type}_id': {'$in': ids}}
+			for runner_type, ids in _normalize_runner_ids(runner_ids_by_type).items()
+		]
+		if not clauses:
+			return {}
+		query = {'_type': 'vulnerability'}
+		query.update(clauses[0] if len(clauses) == 1 else {'$or': clauses})
+		return query
+
+	def _iter_count_batches(self, query: dict):
+		"""Stream batches for vulnerability counting (subclasses may exclude heavy fields)."""
+		yield from self.iterate(query)
+
+	def vuln_counts_by_runner(self, runner_ids_by_type: dict) -> dict:
+		"""Return known vulnerability severities grouped by runner type and id.
+
+		The default implementation makes one filtered, streaming query for all requested
+		runners. Backends with native grouping should override it to aggregate in storage.
+		Returns ``{}`` if aggregation fails so partial totals are never shown.
+		"""
+		query = self._vulnerability_query(runner_ids_by_type)
+		if not query:
+			return {}
+		runner_id_sets = {
+			runner_type: {str(runner_id) for runner_id in ids}
+			for runner_type, ids in _normalize_runner_ids(runner_ids_by_type).items()
+		}
+		counts = {}
+		try:
+			for batch in self._iter_count_batches(query):
+				for finding in batch:
+					context = finding.get('_context') or {}
+					severity = finding.get('severity')
+					for runner_type, runner_ids in runner_id_sets.items():
+						runner_id = context.get(f'{runner_type}_id')
+						if runner_id is not None and str(runner_id) in runner_ids:
+							_record_vulnerability_count(counts, runner_type, runner_id, severity)
+			return counts
+		except Exception as e:
+			from secator.output_types import Warning
+			from secator.rich import console
+			console.print(Warning(message=f'{self.name} vulnerability count aggregation failed: {e}'))
+			return {}
 
 	@abstractmethod
 	def _execute_count(self, query: dict) -> int:

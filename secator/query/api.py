@@ -1,7 +1,7 @@
 # secator/query/api.py
 
 import json
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Iterator, Optional
 from urllib.parse import urlencode
 
 
@@ -171,20 +171,54 @@ class ApiBackend(QueryBackend):
             raise RuntimeError(f"API finding update failed for all {len(errors)} matching finding(s): {errors[-1]}")
         return written
 
+    _VULN_COUNT_EXCLUDE_FIELDS = [
+        'description', 'remediation', 'impact', 'poc', 'references', 'extra_data', '_related',
+    ]
+
+    def _iter_search_all(
+        self, query: dict, page_size: int = 1000, exclude_fields: list = None
+    ) -> Iterator[Dict[str, Any]]:
+        """Yield findings matching ``query`` page by page, retaining only their IDs."""
+        seen = set()
+        while True:
+            page = self._search_items(
+                query,
+                limit=page_size,
+                exclude_fields=exclude_fields,
+                offset=len(seen),
+                raise_errors=True,
+            )
+            new = [d for d in page if isinstance(d, dict) and d.get("_id") not in seen]
+            if not new:
+                return
+            seen.update(d.get("_id") for d in new)
+            yield from new
+
     def _search_all(self, query: dict, page_size: int = 1000) -> List[Dict[str, Any]]:
         """Every finding matching ``query`` (raw, with ``_id``), across all search pages.
 
         Snapshotting all matches before writing keeps writes that change a finding's eligibility
-        from shifting the pages being read. Pages until an empty one (the API may serve fewer
-        than ``page_size`` per page), and stops if a page brings no new finding."""
-        docs, seen = [], set()
-        while True:
-            page = self._search_items(query, limit=page_size, offset=len(docs), raise_errors=True)
-            new = [d for d in page if isinstance(d, dict) and d.get("_id") not in seen]
-            if not new:
-                return docs
-            seen.update(d.get("_id") for d in new)
-            docs.extend(new)
+        from shifting the pages being read. Count-only callers can use ``_iter_search_all`` to
+        avoid retaining full finding documents in memory.
+        """
+        return list(self._iter_search_all(query, page_size=page_size))
+
+    def _execute_iterate(self, query: dict, batch_size: int = 1000, exclude_fields: list = None):
+        """Stream API search pages in batches without buffering every finding in memory."""
+        batch = []
+        for doc in self._iter_search_all(query, page_size=batch_size, exclude_fields=exclude_fields):
+            doc.pop('_id', None)
+            batch.append(doc)
+            if len(batch) >= batch_size:
+                yield batch
+                batch = []
+        if batch:
+            yield batch
+
+    def _iter_count_batches(self, query: dict):
+        """Stream findings for counting without fetching heavy body fields."""
+        safe_query = self._merge_query(query)
+        yield from self._execute_iterate(safe_query, exclude_fields=self._VULN_COUNT_EXCLUDE_FIELDS)
 
     def _execute_create_note(self, note: dict) -> int:
         """POST the note to the remote notes endpoint.
