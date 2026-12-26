@@ -37,10 +37,11 @@ class TestFeroxbusterInstall(unittest.TestCase):
 		threading.Thread(target=server.serve_forever, daemon=True).start()
 		self.assertIn(SCRIPT_URL, feroxbuster.install_cmd)
 		cmd = feroxbuster.install_cmd.replace(SCRIPT_URL, f'http://127.0.0.1:{server.server_port}/')
-		cmd = cmd.replace('--retry 5', '--retry 2 --retry-delay 1')
+		cmd = cmd.replace('sleep "$n"', 'sleep 0')
 		with tempfile.TemporaryDirectory() as tmp:
 			env = {**os.environ, 'TMPDIR': tmp, 'no_proxy': '127.0.0.1'}
 			ret = subprocess.run(cmd, shell=True, capture_output=True, text=True, env=env)
+			self.assertEqual(os.listdir(tmp), [], 'temporary script not removed')
 		return ret, len(requests)
 
 	def test_http_error_is_retried(self):
@@ -54,7 +55,7 @@ class TestFeroxbusterInstall(unittest.TestCase):
 		self.assertNotEqual(ret.returncode, 0)
 		self.assertIn('403', ret.stderr)
 		self.assertNotIn('syntax error', ret.stderr)
-		self.assertEqual(count, 3)
+		self.assertEqual(count, 5)
 
 
 if __name__ == '__main__':
