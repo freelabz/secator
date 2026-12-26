@@ -119,6 +119,9 @@ ai = [
 	# validates the international phone numbers `--sensitive` encrypts (numbering plan per country)
 	'phonenumberslite >= 9.0.44, < 10',
 ]
+shodan = [
+	'shodan < 2'
+]
 
 [project.scripts]
 secator = 'secator.cli:cli'

@@ -120,6 +120,9 @@ class TestTasks(unittest.TestCase, CommandOutputTester):
 			name = cls.__name__
 			if name == 'msfconsole':  # skip msfconsole test as it's stuck
 				return None
+			if name == 'shodan' and not os.environ.get('SHODAN_API_KEY'):  # queries the live Shodan API
+				console.print(f'\tTesting task {name} ... [dim gold3] skipped (SHODAN_API_KEY not set)[/]')
+				return None
 			input = INPUTS_TASKS.get(name)
 			if input is None and len(cls.input_types) > 0:
 				input = INPUTS_TASKS.get(cls.input_types[0], [])
