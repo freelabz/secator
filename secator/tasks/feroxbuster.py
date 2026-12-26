@@ -71,8 +71,12 @@ class feroxbuster(HttpFuzzer):
 		'*': ['curl', 'bash']
 	}
 	install_version = 'v2.11.0'
+	# Download to a file instead of piping to bash, so that an HTTP error page is retried, never executed.
 	install_cmd = (
-		f'cd /tmp && curl -sL https://raw.githubusercontent.com/epi052/feroxbuster/master/install-nix.sh | bash -s {CONFIG.dirs.bin}'  # noqa: E501
+		'cd /tmp && script=$(mktemp) && '
+		'curl -sSfL --retry 5 --retry-all-errors -o "$script" '
+		'https://raw.githubusercontent.com/epi052/feroxbuster/master/install-nix.sh && '
+		f'bash "$script" {CONFIG.dirs.bin}'
 	)
 	github_handle = 'epi052/feroxbuster'
 	proxychains = False
