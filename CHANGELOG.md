@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.67.0](https://github.com/freelabz/secator/compare/v0.66.0...v0.67.0) (2026-12-26)
+
+
+### Features
+
+* **ai:** redesign the AI session resume picker ([#1960](https://github.com/freelabz/secator/issues/1960)) ([80e4c1c](https://github.com/freelabz/secator/commit/80e4c1c38812dccd6152524b007c09cec75710a5))
+* **ai:** unified agent and TUI work: subagent messaging, resume and wake, slash commands, TUI polish, guardrail and model-call fixes ([#1956](https://github.com/freelabz/secator/issues/1956)) ([c89e67b](https://github.com/freelabz/secator/commit/c89e67bdbaccaaf87398943662d85f0a8b4f8cce))
+* **cli:** secator ai command with setup, test and resume ([#1935](https://github.com/freelabz/secator/issues/1935)) ([2f38e35](https://github.com/freelabz/secator/commit/2f38e35adecb67a59447b238f66ed22129a9b4ab))
+* **data:** add .NET Framework to the technology catalog ([#1937](https://github.com/freelabz/secator/issues/1937)) ([d84374e](https://github.com/freelabz/secator/commit/d84374e68e13b7d33fff1c01b39f3c792b796193))
+* **scans:** add an AI agents scan ([#1931](https://github.com/freelabz/secator/issues/1931)) ([92e8ffe](https://github.com/freelabz/secator/commit/92e8ffee0b0c19198363fa08d059192a8c7b2f0d))
+
+
+### Bug Fixes
+
+* **ai:** resolve directory changes conservatively in the shell permission check and escape background job text ([#1963](https://github.com/freelabz/secator/issues/1963)) ([99fe0bb](https://github.com/freelabz/secator/commit/99fe0bb7fc7386337eba357324d162c1b14bf8db))
+* **droopescan:** install on pipx 1.22 (cement override, osx interpreter) ([#1959](https://github.com/freelabz/secator/issues/1959)) ([4980d27](https://github.com/freelabz/secator/commit/4980d2754bd1e1fed5c5ad426f4ce3c5580b3a58))
+* **loader:** reject an external task that reuses a built-in task name ([#1961](https://github.com/freelabz/secator/issues/1961)) ([7e02f5a](https://github.com/freelabz/secator/commit/7e02f5afafd87c8562e5672055aa2e66c04e6cb3))
+* **thread:** treat a missing target as a no-op instead of an error ([#1958](https://github.com/freelabz/secator/issues/1958)) ([a2808c1](https://github.com/freelabz/secator/commit/a2808c19dd1d26eeea1ab8bcadfc26765e232413))
+
+
+### Reverts
+
+* feat(cli): secator ai command with setup, test and resume ([#1941](https://github.com/freelabz/secator/issues/1941)) ([f59de90](https://github.com/freelabz/secator/commit/f59de902a1c019462d4a88653b80672a550d9889))
+
+
+### Documentation
+
+* **ai:** external tools are offered only through extra_tools ([#1940](https://github.com/freelabz/secator/issues/1940)) ([fee25f7](https://github.com/freelabz/secator/commit/fee25f7b953b5610c48c59470116eab367f49adf))
+
 ## [0.66.0](https://github.com/freelabz/secator/compare/v0.65.0...v0.66.0) (2026-12-14)
 
 
