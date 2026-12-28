@@ -226834,6 +226834,7 @@ CVE-2023-54428	Graphviz before 16.1.1 Use-After-Free via flat_reorder in makefla
 CVE-2023-54429	http-proxy 0.5.10 through 1.18.1 Denial of Service via Trailer Request Header	
 CVE-2023-5443	User Enumeration in EDM Informatic's E-Invoice Software	
 CVE-2023-54430	eventsource 1.0.0 before 3.0.0 Improper Certificate Validation via EventSource Constructor	
+CVE-2023-54431	Spug through 4.1.2 OS Command Injection via deploy_id in Deploy Request Upload	
 CVE-2023-5444	CSRF in ePO leading to privilege escalation	
 CVE-2023-5445	ePolicy Orchestrator Open Redirect	
 CVE-2023-5447	Use-After-Free in Service for Hardware Support App for Fingerprint Driver	
@@ -272795,6 +272796,7 @@ CVE-2025-15672	Chama < 1.0.13 - Unauthenticated PHP Object Injection
 CVE-2025-15673	Import and export users and customers < 2.4.3 - Admin+ Arbitrary File Read	
 CVE-2025-15674	Content Protector (Passster) < 4.3.7 - Contributor+ Protected Content Disclosure via Core REST API	
 CVE-2025-15675	Charitable < 1.8.5.3 - Admin+ Stored XSS via Photo Field ALT Text	
+CVE-2025-15676	URL Image Importer < 1.2.3 - Author+ SSRF	
 CVE-2025-15677	GeoDirectory < 2.8.110 - Editor+ Stored XSS via Place Categories	
 CVE-2025-15678	Nexter Blocks < 5.0.2 - Author+ Stored XSS via SVG Upload	
 CVE-2025-15679	BMC root account active without password on BullSequana XH3406 and XH3515	
@@ -310907,6 +310909,7 @@ CVE-2026-10074	Interinfo｜DreamMaker - Arbitrary File Read
 CVE-2026-100740	D-Link DIR-895L L2TP Control Channel tunnel.c tunnel_set_params out-of-bounds write	
 CVE-2026-100741	Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection') in hMailServer	
 CVE-2026-100742	miniOrange OTP Login, Verification and SMS Notifications < 5.5.8 - Unauthenticated Authentication Bypass	
+CVE-2026-100743	miniOrange OTP Login, Verification and SMS Notifications - Unauthenticated User Login	
 CVE-2026-100744	coollabsio Coolify Route-Level Middleware CanUpdateResource.php authorization	
 CVE-2026-100745	Edimax BR-6428nC Wireless Wizard formWizSurvey stack-based overflow	
 CVE-2026-100746	coollabsio Coolify GitHub App Setup redirect missing authentication	
@@ -311276,6 +311279,8 @@ CVE-2026-10116	Open5GS ue-authentications Endpoint ogs-timer.c ogs_sbi_xact_add 
 CVE-2026-101160	WP Ultimate Review < 2.4.4 - Unauthenticated DoS via Non-Numeric Review Rating	
 CVE-2026-101161	WP Ultimate Review < 2.4.4 - Unauthenticated DoS via Unset Display Settings in wp-reviews Shortcode	
 CVE-2026-101162	WP Ultimate Review < 2.4.4 - Author+ Stored XSS via Review Overview Settings	
+CVE-2026-101163	SVG Support < 2.6.2 - Authenticated Stored XSS via SVG Upload over XML-RPC	
+CVE-2026-101164	SVG Support < 2.6.2 - Authenticated Stored XSS via SMIL Animation Bypass	
 CVE-2026-101165	Mollie Payments for WooCommerce < 8.2.0 - Unauthenticated Payment Surcharge Bypass	
 CVE-2026-101166	Mollie Payments for WooCommerce < 8.2.0 - Unauthenticated Unpublished Product Purchase	
 CVE-2026-101167	Unauthenticated Privilege Escalation in Dataprom Informatics DataPer Access Control and Security Systems	
@@ -315022,6 +315027,7 @@ CVE-2026-105948	Octopus Server incorrect validation of permissions
 CVE-2026-105949	Cruise-control: streams for apache kafka cruise control: authentication bypass	
 CVE-2026-10595	Path Traversal Vulnerability in parisneo/lollms	
 CVE-2026-105950	getformwork URI Sanitizer DomSanitizer.php sanitizeNodeAttribute cross site scripting	
+CVE-2026-105951	Pods < 3.3.9.3 - Subscriber+ Stored XSS via Unescaped Field Output	
 CVE-2026-105952	Pods < 3.3.9.3 - Subscriber+ Incorrect Authorization via '_podsfix_action' Parameter	
 CVE-2026-105954	Pods < 3.3.9.3 - Subscriber+ Pod Item Overwrite via Missing Object-Level Authorization	
 CVE-2026-105957	SourceCodester Performance Indicator System view_product.php sql injection	
@@ -319089,6 +319095,7 @@ CVE-2026-110942	Authentication Bypass by Spoofing in GitLab
 CVE-2026-110944	Resource exhaustion vulnerability in HTTP request handling impacts Qt HTTP Server (QHttpServer)	
 CVE-2026-110945	Download Manager (Free & Pro) - Contributor+ Protected Asset Download via Asset Manager Shortcode	
 CVE-2026-110946	Download Manager (Free & Pro) - Subscriber+ Commenter Email Disclosure and Comment Injection via IDOR	
+CVE-2026-110947	Download Manager < 3.3.78 - Contributor+ Sensitive Information Disclosure via wpdm_all_packages cols Attribute	
 CVE-2026-110948	Download Manager (Free & Pro) - Unauthenticated Protected File Download via Media Preview Download Key	
 CVE-2026-110949	Download Manager (Free & Pro) - Unauthenticated Missing Authorization via Password Validation	
 CVE-2026-11095	Google Chromium - Code Execution	
@@ -320003,6 +320010,7 @@ CVE-2026-111973	RSS Feed Retriever <= 1.6.10 - Unauthenticated SSRF via 'url' Pa
 CVE-2026-111974	GiveWP < 4.19.0.1 - Unauthenticated Donation Amount Restriction Bypass via Currency	
 CVE-2026-111975	GiveWP < 4.19.2.1 - Unauthenticated Anonymous Donor Information Disclosure	
 CVE-2026-111976	GiveWP < 4.19.0.1 - Unauthenticated Unpublished Donation Form Disclosure via Form View Route	
+CVE-2026-111977	GiveWP < 4.19.1.1 - Subscriber+ Donation Capture via Unverified Donor Email	
 CVE-2026-111978	GiveWP < 4.19.0.1 - Give Manager+ Path Traversal via Core Settings Import	
 CVE-2026-111979	GiveWP < 4.19.0.1 - Give Worker+ Stored XSS via Form Template Primary Color	
 CVE-2026-11198	Google Chromium - Authentication Bypass	
@@ -320233,6 +320241,9 @@ CVE-2026-11222	Google Chromium Spoofing
 CVE-2026-112220	Elementor < 4.4.1 - Unauthenticated Stored XSS via Lightbox Action Link in Comments	
 CVE-2026-112221	WordPress SureCart plugin <= 4.9.5 - Cross Site Scripting (XSS)	
 CVE-2026-112222	WordPress Surfer plugin <= 1.8.0.744 - Broken Access Control	
+CVE-2026-112225	Elementor < 4.4.1 - Author+ Attachment Metadata Modification via Missing Authorization	
+CVE-2026-112226	Elementor < 4.4.1 - Contributor+ Unpublished Post Information Disclosure via load_more_templates	
+CVE-2026-112227	Elementor < 4.4.1 - Subscriber+ Post Edit Lock Takeover via Heartbeat	
 CVE-2026-112229	Popup Builder < 4.4.7 - Reflected XSS via 'post' Parameter	
 CVE-2026-11223	Google Chromium - Insufficient Validation	
 CVE-2026-112230	Popup Builder < 4.4.6 - Unauthenticated Popup Trashing via post_type Parameter	
@@ -321472,6 +321483,7 @@ CVE-2026-113479	Loose comparison of authentication hashes
 CVE-2026-11348	Authentication Bypass in HAVELSAN's Open Source Project Liman MYS	
 CVE-2026-113481	Media Library Assistant < 3.44 - Subscriber+ Missing Authorization via mla-fill-compat-fields	
 CVE-2026-113482	Media Library Assistant < 3.44 - Contributor+ Stored XSS via mla_item_parameter Shortcode Attribute	
+CVE-2026-113483	Media Library Assistant < 3.44 - Author+ PHP Object Injection via Attachment Quick Edit	
 CVE-2026-113484	Media Library Assistant < 3.46 - Contributor+ Non-Public Post Disclosure via mla_gallery Shortcode	
 CVE-2026-113485	Media Library Assistant < 3.42 - Bulk Attachment Deletion via CSRF	
 CVE-2026-113486	Media Library Assistant < 3.42 - Trashed Attachment Deletion via CSRF	
@@ -322224,6 +322236,8 @@ CVE-2026-11441	theonedev Pull Request issues canAccessIssue improper authorizati
 CVE-2026-114410	ShortPixel Image Optimizer 6.5.6 - 6.6.1 - Subscriber+ PHP Object Injection via URL Replacer	
 CVE-2026-114411	ShortPixel Image Optimizer < 6.6.2 - Unauthenticated Stored XSS via Comment Author URL and CDN Rewriter	
 CVE-2026-114412	ShortPixel Image Optimizer < 6.6.2 - Editor+ Path Traversal	
+CVE-2026-114413	ShortPixel Image Optimizer < 6.6.2 - Contributor+ Cross-Attachment AI Alt-Text Modification via ai/requestalt	
+CVE-2026-114414	ShortPixel Image Optimizer < 6.6.2 - Contributor+ Cross-Attachment AI Preview Access via getNewAiImagePreview	
 CVE-2026-11442	Allegra exportReport Directory Traversal Information Disclosure	
 CVE-2026-114420	LDAP wildcard injection exposes GINA recipient accounts	
 CVE-2026-114421	Empty initial password permits GINA account takeover	
@@ -323123,6 +323137,7 @@ CVE-2026-11534	imvks786 student_management_system add.php cross site scripting
 CVE-2026-115340	Insecure Storage of Web Transfer Credentials in Progress WS_FTP Server	
 CVE-2026-115341	Unauthorized File Disclosure via Path Traversal in Thin Client Web Transfer in Progress WS_FTP Server	
 CVE-2026-115342	OpenVPN - Arbitrary Configuration	
+CVE-2026-115343	JetBackup < 3.1.25.1.5 - Subscriber+ PHP Object Injection via Domain Migration	
 CVE-2026-115344	JetBackup < 3.1.25.1.5 - Unauthenticated Stored XSS via Domain Migration	
 CVE-2026-115345	Photoshop Desktop - Out-of-bounds Read	
 CVE-2026-115346	Avada - Website Builder For WordPress & WooCommerce <= 7.16.2 - Unauthenticated Arbitrary File Upload	
@@ -324079,6 +324094,7 @@ CVE-2026-116489	Timescale pgvectorscale before 0.9.1 Type Confusion via Unqualif
 CVE-2026-11649	Google Chromium V8 Use-After-Free	
 CVE-2026-116492	Frappe CRM before 1.89.1 Missing Authorization via Phone Lookup API	
 CVE-2026-116494	Forminator Forms <= 1.58.3 - Unauthenticated Account Approval Bypass via Merge Tag Injection	
+CVE-2026-116495	Real Cookie Banner 5.3.6 - 5.4.0 - Unauthenticated Stored XSS via Comment	
 CVE-2026-116496	Real Cookie Banner < 5.4.3 - Admin+ Stored XSS via Cookie Policy Headline Settings	
 CVE-2026-116497	Gssproxy: gssproxy: null pointer dereference in gssx_init_sec_context crashes daemon	
 CVE-2026-116498	Popup Builder < 4.4.8 - Unauthenticated Stored XSS via Shortcode Event Attribute	
@@ -324684,6 +324700,7 @@ CVE-2026-117588	WP Google Review Slider < 18.11 - Google API Settings Update via
 CVE-2026-117589	Flying Scripts 1.2.5 - Unauthenticated Stored XSS via Comment Content	
 CVE-2026-117590	Flying Scripts < 1.2.7 - Admin+ Stored XSS via Timeout Setting	
 CVE-2026-117593	Management System Authentication Bypass in ITG Computer's vSRM	
+CVE-2026-117595	Elementor < 4.4.1 - Contributor+ Stored XSS via Atomic Element Link	
 CVE-2026-1176	itsourcecode School Management System index.php sql injection	
 CVE-2026-117601	Electrum: Malicious server can replace a just-broadcast tx and try to trick user into RBF-ing it	
 CVE-2026-117602	Electrum before 4.7.2 External Plugin Authorization Bypass Local Code Execution	
@@ -325285,6 +325302,7 @@ CVE-2026-11840	Zohocorp ManageEngine Password Manager Pro - Authenticated SQL In
 CVE-2026-118403	Premium Packages < 7.3.1 - Unauthenticated Guest Order Status Disclosure	
 CVE-2026-118404	Premium Packages < 7.3.1 - Unauthenticated Cross-User Saved Cart Disclosure via IDOR	
 CVE-2026-118405	Apache Roller: Exposure of other users' email addresses through the user search	
+CVE-2026-118406	Premium Packages < 7.3.2 - Subscriber+ Guest Order Billing Overwrite via Cross-Context Token Reuse	
 CVE-2026-118407	Premium Packages < 7.3.1 - Subscriber+ Guest Order Takeover	
 CVE-2026-118408	Apache Roller: Unpublished entries of other weblogs readable through preview	
 CVE-2026-118409	Apache Roller: Commenter email addresses recoverable through public search	
@@ -326881,6 +326899,7 @@ CVE-2026-120359	FindBin::libs: Path Traversal via ld_lib
 CVE-2026-12036	Lenovo VantageCoreAddin - Arbitrary File Deletion	
 CVE-2026-120361	FindBin::Bin versions from 4.0.1 before 5.4.0 for Perl execute code from the script's directory name	
 CVE-2026-120362	Email::Address::XS vulnerable to XSS via display name	
+CVE-2026-120363	Email::MIME has a decoded display name	
 CVE-2026-120364	WordPress Vidplex plugin <= 1.0.3 - Cross Site Scripting (XSS)	
 CVE-2026-120365	WordPress WP Customer Area plugin <= 8.4.3 - Cross Site Scripting (XSS)	
 CVE-2026-120367	Apache Axis2/Java: unbounded JSON request body buffering	
@@ -326907,6 +326926,8 @@ CVE-2026-120407	Contact Form 7 < 6.2.5 - Editor+ Sensitive User Data Disclosure 
 CVE-2026-120408	All-in-One Video Gallery < 5.1.0 - Subscriber+ Stored XSS via 'image' Post Meta	
 CVE-2026-120409	All-in-One Video Gallery < 5.1.1 - Unauthenticated Password-Protected Video Source Disclosure	
 CVE-2026-12041	Chatra Live Chat + ChatBot + Cart Saver - Authenticated (Administrator+) Stored Cross-Site Scripting	
+CVE-2026-120410	Product Filter for WooCommerce by WBW < 4.0.2 - Unauthenticated Protected Product Metadata Disclosure	
+CVE-2026-120411	Product Filter for WooCommerce by WBW - Unauthenticated Product Status Disclosure	
 CVE-2026-120413	Yoast SEO < 28.9 - Unauthenticated Private Content Disclosure via Headless REST Head Endpoint	
 CVE-2026-120415	undici vulnerable to cross-origin credential disclosure	
 CVE-2026-120416	AndyFactory newspaper4k Image Extractor image_extractor.py Article.parse server-side request forgery	
@@ -327061,7 +327082,18 @@ CVE-2026-120598	Langflow OSS is affected by multiple
 CVE-2026-1206	Elementor Website Builder - Information Disclosure	
 CVE-2026-12060	Hepta Platforms｜Heptabase - Exposed Dangerous	
 CVE-2026-120601	Langflow OSS is affected by multiple	
+CVE-2026-120603	Email::MIME versions before 1.955 for Perl collapse whitespace	
+CVE-2026-120604	Email::MIME: Perl does not return the content of message parts without headers	
+CVE-2026-120605	Email::MIME has an invalid message sanitization	
+CVE-2026-120606	Email::MIME versions before 1.955 for Perl allow CPU exhaustion via long runs of whitespace in header values	
+CVE-2026-120608	Email::MIME versions before 1.955 for Perl decode RFC 2047 encoded words	
+CVE-2026-120609	Email::MIME vulnerable to Cross-site Scripting via multipart boundary	
 CVE-2026-12061	Natural Language Toolkit (NLTK): ReDoS in NLTK ReviewsCorpusReader FEATURES regex	
+CVE-2026-120610	Email::MIME versions before 1.955 for Perl allow memory exhaustion via large message parts	
+CVE-2026-120614	Email::MIME::ContentType versions from 1.023 before 1.029 for Perl allow CPU exhaustion	
+CVE-2026-120615	Email::MIME vulnerable to bare carriage return via bare carriage return	
+CVE-2026-120616	Email::MIME does not apply MAX_PARTS limit to the whole message	
+CVE-2026-120617	Email::MIME::ContentType versions before 1.029 for Perl allow CPU exhaustion via headers with many parameters	
 CVE-2026-12062	Zoho Corporation ManageEngine ADAudit Plus - SQL Injection	
 CVE-2026-120627	Private Internet Access Extension for Firefox - PIA Privilege Escalation	
 CVE-2026-120628	Langflow OSS is affected by multiple	
@@ -327776,6 +327808,7 @@ CVE-2026-12148	IBM MQ Deserialization of Untrusted Data
 CVE-2026-121480	Insufficient authorization controls in personal notifications	
 CVE-2026-121481	Integer Overflow in EVP_EncodeBlock with Very Large Input Lengths	
 CVE-2026-121482	Verifying a maliciously crafted CMS or PKCS#7 SignedData message with CRL checking enabled	
+CVE-2026-121486	Ninja Job Board < 2.0.0 - Contributor+ Stored XSS via Job Meta Fields	
 CVE-2026-121487	Ninja Job Board < 2.0.0 - Arbitrary Post Deletion via CSRF	
 CVE-2026-121488	Ninja Job Board < 2.0.0 - Unauthenticated Stored XSS via File Upload Field	
 CVE-2026-121489	Apache Juneau: Path traversal in DirectoryResource allows reading files outside the configured root directory	
@@ -330285,7 +330318,10 @@ CVE-2026-124814	Ultimate Addons for Elementor Forms < 1.0.8 - Unauthenticated Ar
 CVE-2026-124815	Clockinator Lite < 1.1.0 - Unauthenticated SQLi via Record Deletion Actions	
 CVE-2026-124817	Clockinator Lite < 1.1.0 - Unauthenticated Leave Record Modification	
 CVE-2026-12482	Keras: tar extraction permits symlink-based path traversal	
+CVE-2026-124820	Ultimate Addons for Elementor Forms <= 1.0.9 - Unauthenticated Uploaded Form File Deletion	
+CVE-2026-124821	Ultimate Addons for Elementor Forms <= 1.0.9 - Unauthenticated Deactivated User Re-activation	
 CVE-2026-124822	Easy DragDrop File Uploader < 1.1.10 - Unauthenticated Arbitrary File Deletion via Path Traversal	
+CVE-2026-124824	IndyPress <= 1.1.0 - Unauthenticated Arbitrary File Upload	
 CVE-2026-124825	389-ds-base: 389-ds-base: integer truncation in content synchronization plugin causes denial of service	
 CVE-2026-124826	GoUrl Bitcoin Payment Gateway < 1.6.7 - Admin+ SQLi via 'orderby' and 'order' Parameters	
 CVE-2026-124827	Server-side file-write via RasterField assignment	
@@ -331156,6 +331192,7 @@ CVE-2026-125858	WordPress CleverReach® WP plugin <= 1.5.26 - Broken Access Cont
 CVE-2026-125859	WordPress GiveWP plugin <= 4.19.2 - Broken Access Control	
 CVE-2026-12586	Lenxel WP <= 1.0.31 - Unauthenticated Account Takeover via Arbitrary Password Reset	
 CVE-2026-125866	Ultimate Member < 2.14.3 - Reflected XSS via Rating Field	
+CVE-2026-125869	Connector for VozCaster < 1.19.1 - Account Takeover via CSRF	
 CVE-2026-12587	badge_number - Unauthorised Access	
 CVE-2026-125870	BookStack before 26.09.3 Broken Access Control via ImageController	
 CVE-2026-125871	MISP sourcecache module SSRF allows fetching arbitrary internal URLs via attribute enrichment	
@@ -335416,6 +335453,7 @@ CVE-2026-132060	Webcomic <= 5.0.8 - Unauthenticated Non-Public Comic Media Discl
 CVE-2026-132063	2C2P Redirect API for WooCommerce <= 7.0.3 - Unauthenticated Order Cancellation via Invalid Checksum Handling	
 CVE-2026-132066	Amazon Product in a Post <= 5.2.2 - Unauthenticated Arbitrary Post Creation	
 CVE-2026-132067	Amazon Product in a Post <= 5.2.2 - Unauthenticated Custom Button Deletion	
+CVE-2026-132068	JetHost Total Care < 2.5.2 - Unauthenticated wp-config.php Backup Disclosure	
 CVE-2026-132069	MISP Authorization Bypass: Sync Users Can Modify and Read Non-Member Sharing Groups	
 CVE-2026-13207	Frangoteam FUXA SCADA/HMI Authentication Bypass by Spoofing	
 CVE-2026-132073	Keywords to Links Converter < 2.2.5 - Subscriber+ Persistent Denial of Service	
@@ -336656,6 +336694,7 @@ CVE-2026-133546	Komodo Disabled User Can Perform Account Management via /auth
 CVE-2026-13355	Meta Box AIO - Authenticated (Subscriber+) Privilege Escalation to Administrator	
 CVE-2026-133550	Apache SpamAssassin: Code execution from crafted rule configuration files in sa-compile	
 CVE-2026-133553	Crun: crun: tmpcopyup follows a second path lookup and copies image files onto the host	
+CVE-2026-133554	ash: nil actor short-circuit	
 CVE-2026-133555	Code execution via the :log option of forged DBConnection.Stream structs in db_connection	
 CVE-2026-133557	Possible arbitrary code execution via the DNS-over-QUIC acknowledgment callback	
 CVE-2026-133559	CISA Malcolm Improper Certificate Validation	
@@ -337904,6 +337943,7 @@ CVE-2026-135179	Strong Testimonials < 3.3.16 - Contributor+ Stored XSS via Thumb
 CVE-2026-13518	Tenda JD12L addressNat fromAddressNat stack-based overflow	
 CVE-2026-135180	Xcore WooCommerce API Extension < 1.15.3 - Unauthenticated Order Document Disclosure via documents Endpoint	
 CVE-2026-135181	Xcore WooCommerce API Extension < 1.15.3 - Unauthenticated Post Creation, Modification and Disclosure	
+CVE-2026-135182	Strong Testimonials < 3.3.22 - Contributor+ Arbitrary Post Menu Order Update	
 CVE-2026-135184	UsersWP < 1.2.83 - Contributor+ Stored XSS via uwp_user_meta Shortcode css_class Attribute	
 CVE-2026-13519	Tenda JD12L NatStaticSetting fromNatStaticSetting stack-based overflow	
 CVE-2026-135191	WP phpMyAdmin < 5.2.3.04 - Unauthenticated phpMyAdmin Exposure	
@@ -338116,6 +338156,7 @@ CVE-2026-135416	D-Link DIR-600L hedwig.cgi hedwigcgi_main missing authentication
 CVE-2026-135418	jprocms Database Backup Download Endpoint download DbBackupFileServiceImpl.downloadFile path traversal	
 CVE-2026-135419	itsourcecode Airline Reservation System navbar.php cross site scripting	
 CVE-2026-13542	itsourcecode Hospital Management System doctorprofile.php sql injection	
+CVE-2026-135422	Kaya QR Code Generator 1.5.3 - 1.7.2 - Contributor+ Stored XSS via QR Code Image Link	
 CVE-2026-135428	Automura for Gravity Forms before 1.0.1 Reflected XSS via automura_gf_file Parameter	
 CVE-2026-135429	Tabbycat 2.9.0 through 2.12.1 Unauthenticated Tournament Modification via REST API	
 CVE-2026-13543	Documenso Google OAuth Login handle-oauth-callback-url.ts improper authentication	
@@ -339153,6 +339194,7 @@ CVE-2026-136707	Smart Slider 3 < 3.5.1.42 - Author+ Stored XSS via Posts Generat
 CVE-2026-136708	Travelly < 2.3.2 - Contributor+ Itinerary Modification on Arbitrary Posts	
 CVE-2026-136709	Ajax Load More < 8.0.3 - Subsite Admin+ Network-Wide RCE via Repeater Template	
 CVE-2026-136710	Ajax Load More < 8.0.3 - Admin+ Arbitrary File Read via Theme Repeater Export	
+CVE-2026-136711	Ajax Load More < 8.0.3 - Unauthenticated Password-Protected and Unpublished Content Disclosure	
 CVE-2026-136716	Drupal core - Highly critical - Access bypass - SA-CORE-2026-019	
 CVE-2026-136717	LifterLMS < 10.2.1 - Unauthenticated Quiz Answer Key Disclosure via REST API	
 CVE-2026-136718	Pagelayer < 2.2.3 - Contributor+ SSRF via Scrape Website Content Ability	
@@ -339803,7 +339845,9 @@ CVE-2026-137620	RT-Thread DM365 SPI Driver spi-davinci.c davinci_spi_get_prescal
 CVE-2026-137621	RT-Thread Bouffalo ADC Driver drv_adc.c bl_adc_get_value array index	
 CVE-2026-137625	Product Enquiry for WooCommerce < 3.2.1 - Shop Manager+ Stored XSS via Variable Product Title	
 CVE-2026-13763	HTTP/2 Stream Parser Confusion Body-Inspection Bypass in AWS Application Load Balancer with AWS WAF	
+CVE-2026-137634	Captivate Sync < 3.3.5 - Unauthenticated Podcast Episode Trashing	
 CVE-2026-137637	Redux Framework < 4.5.20 - Contributor+ PHP Object Injection via Post Meta	
+CVE-2026-137638	Redux Framework < 4.5.20 - Author+ Stored XSS via SVG Upload	
 CVE-2026-137639	Redux Framework < 4.5.20 - Authenticated Incorrect Authorization via Cross-Panel Options Save	
 CVE-2026-13764	Masterstudy - Education WordPress Theme - Authenticated (Subscriber+) Privilege Escalation	
 CVE-2026-137641	Starter Templates < 4.7.12 - Contributor+ Spectra Settings Import	
@@ -340261,6 +340305,7 @@ CVE-2026-138225	D-Link R95 DHMAPI SOAP ssi SetQoSHostInfo os command injection
 CVE-2026-138226	D-Link R95 DHMAPI SOAP interface ssi SetSecureDNSSettings os command injection	
 CVE-2026-138227	D-Link R95 DHMAPI ssi SetTimeSettings os command injection	
 CVE-2026-138228	Apache SpamAssassin: Excessive DNS queries from a crafted message	
+CVE-2026-138229	RapidChat 1.0.0 – Unauthenticated Exposure of Staff-Only Private Notes via Guest Conversation Preview	
 CVE-2026-13823	Google Chromium Glic Use-After-Free	
 CVE-2026-138230	Apache Grails Web Common, Grails Web Common: Denial of service via long numbers	
 CVE-2026-138233	Apache SpamAssassin: Excessive memory consumption from crafted address header fields	
@@ -342371,6 +342416,7 @@ CVE-2026-14085	Google Chromium Cross-origin Information Disclosure
 CVE-2026-140858	Eclipse Vert.x: SMTP CR/LF Character Injection via SMTP CR/LF Character	
 CVE-2026-140859	JMA Standard Receipt Software WebORCA On-Premises Edition Authorization Bypass	
 CVE-2026-14086	Google Chromium HID Insufficient Policy Enforcement	
+CVE-2026-140865	Ash: bulk create, update and destroy actions	
 CVE-2026-140867	Ash: Unauthorized aggregate read in aggregates	
 CVE-2026-140868	Proxy-Authorization header not stripped on cross-origin redirects leaks proxy credentials	
 CVE-2026-14087	Google Chrome - Heap Buffer Overflow	
@@ -342714,6 +342760,8 @@ CVE-2026-141400	css-what: Deeply nested selectors overflow the parser call stack
 CVE-2026-141401	css-what accepts and re-emits raw CSS structural delimiters in selectors (scope-escape / CSS injection	
 CVE-2026-141403	Apache Airflow FAB provider: FAB auth manager	
 CVE-2026-141404	Apache HTTP Server: mod_http2 assertion in stream setup	
+CVE-2026-141405	WP User Frontend < 4.3.16 - Subscriber+ Email Disclosure of Users Excluded from a User Directory	
+CVE-2026-141406	Social Share Block < 2.5.1 - Author+ Stored CSS Injection via Block Attributes	
 CVE-2026-141407	PPWP – Password Protect Pages 1.9.11 - 1.9.29 - Subscriber+ Sitewide Protection Bypass via REST API	
 CVE-2026-14141	Google Chrome Spoofing	
 CVE-2026-141416	Bootstrap: Unauthenticated XSS in Datepicker Data API	
@@ -342792,6 +342840,7 @@ CVE-2026-141511	Mongoose: Out-of-Bounds Read in mg_mqtt_next_topic Leading to De
 CVE-2026-141514	minimatch: Proto Key Bypasses Cache-Key Weighting in minimatch's Shared Matcher Cache	
 CVE-2026-141516	AutomatorWP <= 6.1.3 - Authenticated (Subscriber+) SQL Injection via 'user_email' Parameter	
 CVE-2026-141517	Improper resolution of path equivalence in the containment of Strands Box on macOS	
+CVE-2026-141519	Media Sync < 1.5.5 - Author+ Media File Deletion via Path Normalization Bypass	
 CVE-2026-14152	Google Chromium Out-of-Bounds Read	
 CVE-2026-141520	Media Sync 1.5.0 - 1.5.3 - Author+ Path Traversal via File Import	
 CVE-2026-141523	Ruby JSON: Out of Bound Write in parser when `allow_control_characters: true` is enabled	
@@ -343129,6 +343178,7 @@ CVE-2026-141856	Google Chrome - Use-After-Free
 CVE-2026-141857	Web Authentication - Use-After-Free	
 CVE-2026-141858	Google Chromium WebRTC Use-After-Free	
 CVE-2026-141859	Google Chromium Use-After-Free	
+CVE-2026-14186	Track Orders for WooCommerce < 1.2.8 - Unauthenticated Order Data Disclosure via IDOR	
 CVE-2026-141860	Google Chromium Use-After-Free	
 CVE-2026-141861	Google Chromium Use-After-Free	
 CVE-2026-141862	Google Chromium V8 Type Confusion	
@@ -343213,6 +343263,7 @@ CVE-2026-141995	SQL Injection Vulnerability in eSSL eTimeTrackLite
 CVE-2026-141996	undici vulnerable to TLS certificate validation bypass via servername reused on cross-origin redirects	
 CVE-2026-141997	undici vulnerable to Denial of Service via reachable assertion in the HTTP/1.1 response parser	
 CVE-2026-1420	Tenda AC23 WifiExtraSet buffer overflow	
+CVE-2026-14200	WPBot – AI ChatBot < 8.2.0 - Unauthenticated Remote File Download and Extraction via Missing Authorization	
 CVE-2026-142001	TEI import format - File Disclosure	
 CVE-2026-142005	Unauthenticated Java deserialization in the legacy JATO user interface of Wren:AM	
 CVE-2026-142009	OpenCart Category category.php index cross site scripting	
@@ -343335,6 +343386,7 @@ CVE-2026-142159	datagouv-mcp before 1.0.0 SSRF via get_dataservice_openapi_spec 
 CVE-2026-14216	Amelia < 2.4.7 - Unauthenticated Notification Queue Dispatch	
 CVE-2026-142163	E-mail OTP Login - Critical - Improper authentication - SA-CONTRIB-2026-340	
 CVE-2026-142166	OS Command Injection in HAVELSAN's Liman MYS	
+CVE-2026-14217	Amelia < 2.3 - Subscriber+ Payment Integration Settings Update	
 CVE-2026-142178	CrateDB through 6.5.2 Information Disclosure via Blob HTTP Redirect	
 CVE-2026-142179	Fireware OS Path Traversal in Certificate Import Allows Arbitrary File Write	
 CVE-2026-14218	Amelia < 2.4.1 - Subscriber+ Arbitrary Appointment Rescheduling via IDOR	
@@ -346178,6 +346230,7 @@ CVE-2026-145443	HomeView Software Information Disclosure
 CVE-2026-145449	macOS Sequoia Out-of-bounds Read	
 CVE-2026-14545	TrueBooker Appointment Booking < 1.2.4 - Unauthenticated Account Takeover via Password Reset	
 CVE-2026-145459	Apple iOS - Code Execution	
+CVE-2026-14546	myCred < 3.1.1 - Unauthenticated Sell Count Reset via Missing Authorization	
 CVE-2026-14547	Estatik Real Estate Plugin < 4.3.3 - Unauthenticated Arbitrary-Recipient Mail Relay via Request Form	
 CVE-2026-145476	MCP Atlassian: JQL Injection	
 CVE-2026-145477	MCP Atlassian: Stored XSS via Confluence comments	
@@ -347429,12 +347482,15 @@ CVE-2026-146978	MailerLite – Signup forms (official) < 1.7.27 - Authenticated 
 CVE-2026-146979	Deeply Nested HTML Makes HtmlSanitizer Crash the PHP Process	
 CVE-2026-14698	SourceCodester Syllabus-Aligned Learning Management and Examination System - Arbitrary File Upload	
 CVE-2026-146980	Session takeover through the goto URL of agent cross-domain SSO (/cdcservlet)	
+CVE-2026-146981	Kustom Checkout for WooCommerce - Unauthenticated Order Key Update via Order Key	
+CVE-2026-146982	MailerLite – Signup forms (official) 1.7.0 - 1.7.26 - Contributor+ Stored XSS via Embedded Form Name	
 CVE-2026-146983	IOMAD lib.php local_iomad_pluginfile information disclosure	
 CVE-2026-146984	IOMAD externallib.php information disclosure	
 CVE-2026-146985	MetaSlider < 3.114.0 - Editor+ Arbitrary Post Deletion	
 CVE-2026-146986	MetaSlider < 3.115.0 - Editor+ Stored XSS via Slide Link URL	
 CVE-2026-146987	MetaSlider < 3.115.0 - Author+ Stored XSS via Slide URL Attachment Meta	
 CVE-2026-146988	MetaSlider < 3.114.0 - Editor+ Stored XSS via cropMultiply Setting	
+CVE-2026-146989	MetaSlider < 3.116.0 - Contributor+ Stored XSS via Slideshow Element ID in Admin Bar Script	
 CVE-2026-14699	zcaceres markdownify-mcp Markdownify.ts assertPathAllowed symlink	
 CVE-2026-146990	MetaSlider < 3.116.0 - Editor+ Stored XSS via Slideshow Theme Title	
 CVE-2026-146991	MetaSlider < 3.116.0 - Editor+ Stored XSS via carouselMargin Setting	
@@ -347612,6 +347668,7 @@ CVE-2026-147170	MISP Heap Buffer Overflow via simdjson PHP Extension Forks When 
 CVE-2026-147171	XWiki Platform vulnerable to unauthorized access to users' notifications through the REST API	
 CVE-2026-147172	Atarim < 5.2.2 - Contributor+ Stored XSS via Page Builder Widget Content	
 CVE-2026-147173	Ebook Store < 6.33 - Contributor+ Arbitrary File Read	
+CVE-2026-147174	Ebook Store 6.25 - 6.32 - Unauthenticated Order Refund Forgery via PayPal Webhook Signature Bypass	
 CVE-2026-147175	Ebook Store < 6.33 - Contributor+ Private Ebook Title Disclosure	
 CVE-2026-147176	Ebook Store < 6.20 - Unauthenticated Paid Ebook Download via wc_order_download	
 CVE-2026-147177	WowRevenue < 2.3.1 - Coupon Creation/Modification via CSRF	
@@ -347698,6 +347755,7 @@ CVE-2026-147322	Pango 1.49.1 before 1.58.3 Out-of-Bounds Write via Break Attribu
 CVE-2026-147323	Pango 1.49.3 before 1.58.3 Stack Buffer Overflow via Letter-Spacing Attributes During Shaping	
 CVE-2026-147324	MISP authorisation bypass allowing cross-organisation record modification	
 CVE-2026-147325	Pulpcore: directory allowlists accept sibling paths	
+CVE-2026-147326	HitPay Payment Gateway for WooCommerce < 4.2.4 - Unauthenticated Payment Confirmation Forgery	
 CVE-2026-14733	SourceCodester Class and Exam Timetabling System edit_coursea.php sql injection	
 CVE-2026-14734	SourceCodester Class and Exam Timetabling System edit_product.php sql injection	
 CVE-2026-147343	MISP Unbounded Input Storage via Anonymous Failed Login and Self-Registration Endpoints	
@@ -347899,6 +347957,7 @@ CVE-2026-147597	TrendAI Vision One Service Gateway - Privilege Escalation
 CVE-2026-147598	TrendAI Vision One Service Gateway Authentication Bypass	
 CVE-2026-1476	Out-of-band SQL injection in Quatuor Performance Evaluation	
 CVE-2026-14760	radareorg radare2 regprofile disasm.c r_core_seek_arch_bits use after free	
+CVE-2026-147603	ash: keyset cursors built before field policies in Ash.Actions.Read allow disclosure of protected field values	
 CVE-2026-147604	Authorization code is accepted as a bearer access token in boruta	
 CVE-2026-147605	Broken Access Control in "News system" (news)	
 CVE-2026-147609	Broken Access Control in "News system" (news)	
@@ -348032,6 +348091,7 @@ CVE-2026-14777	SourceCodester Onlne Examination & Learning Management System ann
 CVE-2026-14778	SourceCodester Onlne Examination & Learning Management System - Unauthenticated Arbitrary File Deletion	
 CVE-2026-147781	MP3 Audio Player <= 5.17.3 - Unauthenticated Path Traversal to Arbitrary File Read via 'import_file' Parameter	
 CVE-2026-147783	WebSocket message size limit bypass via empty fragments in hackney	
+CVE-2026-147785	ash: unchecked at_path in Ash.Filter input parsing allows disclosure of private embedded attributes	
 CVE-2026-147787	HTTP Message Signatures Directory Bypass	
 CVE-2026-147788	HTTP Message Signatures - Input Injection	
 CVE-2026-147789	Themify Builder - Authenticated (Author+) Arbitrary Post Meta Creation	
@@ -348800,6 +348860,7 @@ CVE-2026-148997	Apache Tika: tika-grpc does not enforce client-certificate requi
 CVE-2026-148999	Simple Colorbox <= 1.6.3 - Unauthenticated Stored DOM-Based Cross-Site Scripting	
 CVE-2026-1490	Spam protection, Honeypot, Anti-Spam by CleanTalk <= 6.71 - Authorization Bypass	
 CVE-2026-14900	Cost Calculator Builder PRO <= 4.0.3 - Unauthenticated Remote Code Execution via 'orderDetails' Parameter	
+CVE-2026-149000	IDonate < 2.2.0 - Unauthenticated Limited LFI via 'country' Parameter	
 CVE-2026-149018	SQL injection through values the driver puts into SQL text	
 CVE-2026-149019	psqlODBC SQL Injection	
 CVE-2026-14902	Ivanti Xtraction Open Redirect	
@@ -350209,6 +350270,7 @@ CVE-2026-15089	Commerce guest registration - Critical - Unsupported - SA-CONTRIB
 CVE-2026-150890	WordPress Contact Form Entries plugin < 1.6.1 - Cross Site Scripting (XSS)	
 CVE-2026-150891	WordPress LifterLMS plugin < 11.1.5 - Content Injection	
 CVE-2026-150893	WordPress GenerateBlocks plugin < 2.5.2 - Content Injection	
+CVE-2026-150896	WordPress Aculect AI Companion plugin < 0.8.4 - Broken Access Control	
 CVE-2026-150897	WordPress Everest Forms plugin < 3.7.0 - Content Injection	
 CVE-2026-150898	WordPress LatePoint plugin < 5.7.12 - Content Injection	
 CVE-2026-1509	Avada (Fusion) Builder <= 3.15.1 - Authenticated (Subscriber+) Limited Arbitrary WordPress Action Execution	
@@ -351262,6 +351324,7 @@ CVE-2026-15254	Simply Schedule Appointments < 1.6.12.11 - Contributor+ Sensitive
 CVE-2026-152540	WordPress Simply Static plugin < 3.9.7 - Cross Site Scripting (XSS)	
 CVE-2026-152544	WordPress Snow Monkey Forms plugin < 13.0.5 - Content Injection	
 CVE-2026-152547	WordPress Mega Elements plugin < 1.3.5 - Content Injection	
+CVE-2026-152549	WordPress Order Delivery Date for WooCommerce plugin < 5.0.1 - Cross Site Request Forgery (CSRF)	
 CVE-2026-15255	RegistrationMagic < 6.0.9.4 - Unauthenticated Form Submission Disclosure via IDOR	
 CVE-2026-152551	WordPress WP Store Locator plugin < 3.1.3 - Cross Site Scripting (XSS)	
 CVE-2026-152552	WordPress WP Store Locator plugin < 3.1.3 - Cross Site Scripting (XSS)	
@@ -351308,6 +351371,7 @@ CVE-2026-152604	SourceCodester Food Ordering System database.sql information dis
 CVE-2026-152605	awinogrodzki next-firebase-auth-edge Token tokens.ts getTokensFromObject session expiration	
 CVE-2026-152606	SourceCodester Food Ordering System Staff Login login.php excessive authentication	
 CVE-2026-15261	TI WooCommerce Wishlist < 2.13.0 - Unauthenticated Private Wishlist Disclosure via share_key	
+CVE-2026-152611	CP Blocks < 1.1.5 - Contributor+ Arbitrary ZIP File Overwrite and Deletion via Path Traversal	
 CVE-2026-152618	Gitea Actions job log memory exhaustion through repeated log cursors	
 CVE-2026-152619	GLPI 10.0.0 before 11.0.15 and 12.0.x Rule Collection Reset by Read-Only Users and via CSRF	
 CVE-2026-15262	Admin Columns for ACF Fields <= 0.3.2 - Contributor+ Stored XSS via ACF Field Value Column	
@@ -351993,6 +352057,7 @@ CVE-2026-154031	Librepo: librepo: integer overflow
 CVE-2026-15404	Bulk Page Generator <= 2.5.7 - Authenticated (Contributor+) Stored Cross-Site Scripting via Post Title	
 CVE-2026-154040	Movable Type SQL Injection	
 CVE-2026-154041	EC-CUBE Authentication Bypass	
+CVE-2026-154051	AshJsonApi: Authenticated XSS via filter parameter	
 CVE-2026-15406	Eventin <= 4.1.22 - Authenticated (Custom+) Local File Inclusion via 'event_layout' Parameter	
 CVE-2026-154061	Dell SupportAssist for Aluminium OS - Sensitive Information Exposure	
 CVE-2026-154062	Dell SupportAssist for Aluminium OS Improper Input Validation	
@@ -352132,6 +352197,7 @@ CVE-2026-154303	GEO Plugin by Squirrly SEO - Authenticated (Contributor+) Arbitr
 CVE-2026-154305	Gitea stale approval bypass through reverting pull request push	
 CVE-2026-15431	HP Support Assistant – Potential Escalation of Privilege	
 CVE-2026-154311	Gitea Actions run list CPU exhaustion through repeated run IDs	
+CVE-2026-154312	ash: public-only field selection	
 CVE-2026-154316	Gitea Actions token publishes undeletable packages under system user	
 CVE-2026-154319	URL Shortify <= 2.8.1 - Authenticated (Administrator+) SQL Injection via 'group_id' Parameter	
 CVE-2026-15432	Observable Timing Discrepancy in Tink-Java and Tink-Android ChunkedMacVerification	
@@ -352660,8 +352726,12 @@ CVE-2026-155220	O2OA x_query_assemble_designer ActionEdit.java execute authoriza
 CVE-2026-155221	Code execution via compilation of bundled Java sources in Amazon Deep Java Library	
 CVE-2026-155222	Server-side request forgery in remote URL loading in Amazon Deep Java Library	
 CVE-2026-155223	Krayin CRM before 2.2.7 Unauthenticated Ownership Injection via Web Forms	
+CVE-2026-155227	WP All Import < 4.2.2 - Admin+ SQLi via Import Template duplicate_indicator Option	
+CVE-2026-155228	WP All Import < 4.2.2 - Admin+ Arbitrary File Read via Attachment Path Traversal	
+CVE-2026-155229	WindCodex SwitchUser < 1.0.1 - Contributor+ Privilege Escalation on Multisite	
 CVE-2026-15523	CodeAstro Simple Online Leave Management System dashboard.php sql injection	
 CVE-2026-155231	Tanium addressed an information disclosure vulnerability in Tanium Client and Tanium Server	
+CVE-2026-155234	SSO for Entra ID < 4.0.0 - Unauthenticated Account Takeover via Unverified Entra ID mail Attribute	
 CVE-2026-15524	alioshr memory-bank-mcp list-project-files-validation-factory.ts path traversal	
 CVE-2026-155240	Node Feature Discovery Operator Node-label changes can be copied into the API	
 CVE-2026-155241	Tanium addressed an arbitrary file deletion vulnerability in Comply	
@@ -352964,6 +353034,7 @@ CVE-2026-155762	Lexar F35 Pro plaintext storage of a password
 CVE-2026-155765	Speech-tools: speech-tools: heap out-of-bounds write in waveform loaders from unchecked sample counts	
 CVE-2026-155766	Tanium addressed an improper access controls vulnerability in Performance	
 CVE-2026-15577	Git Sync connection configuration can be modified with read-only access	
+CVE-2026-155776	Beaver Builder < 2.12.0.2 - Admin+ PHP Object Injection via Global Settings Import	
 CVE-2026-155777	Tanium addressed a heap-based buffer overflow vulnerability in Driver	
 CVE-2026-155778	Tanium addressed an improper input validation vulnerability in Driver	
 CVE-2026-15578	Qemu-kvm: vnc: tight png channel-max truncation causes remote denial of service	
@@ -353008,6 +353079,7 @@ CVE-2026-155831	WebP Convert prior to 2.10.3 Improper Certificate Validation in 
 CVE-2026-155832	NocoBase plugin-block-template prior to 2.2.59 Privilege Escalation via blockTemplates:link	
 CVE-2026-155833	NocoBase plugin-collection-fdw Code Execution via Sequelize dialectModulePath	
 CVE-2026-15584	Redhatinsights/incluster-checks: incluster-checks: privileged host-chroot debug pods created	
+CVE-2026-155842	Ash: Unauthenticated atomic fields read in ash-project ash	
 CVE-2026-15585	Path Traversal in AKIN Software's Wolvox9 ERP	
 CVE-2026-15586	OTP Brute-Force Account Takeover in Idvlabs Software's Ontime	
 CVE-2026-155863	Tanium addressed a path traversal vulnerability in TanOS	
@@ -353638,14 +353710,24 @@ CVE-2026-156681	Joomla Extension - stackideas.com - Disclosure of attachment thu
 CVE-2026-156682	Joomla Extension - stackideas.com - Disclosure of attachments of restricted posts stored on Amazon S3	
 CVE-2026-156683	Joomla Extension - stackideas.com - Missing ownership check in the profile form	
 CVE-2026-156684	Joomla Extension - stackideas.com - Plaintext storage of passwords changed through the profile form	
+CVE-2026-156685	Joomla Extension - joomsky.com - Missing ownership check when saving resume sections	
+CVE-2026-156686	Joomla Extension - joomsky.com - Resume takeover through the submitted user id	
+CVE-2026-156687	Joomla Extension - joomsky.com - SQL injection in saved job searches in JS Jobs extension 1.0.0-1.5.9	
+CVE-2026-156688	Joomla Extension - joomsky.com - Reflected XSS in the job list in JS Jobs extension 1.4.8-1.5.9	
+CVE-2026-156689	Joomla Extension - joomsky.com - Data erasure request in the name of another user	
 CVE-2026-15669	louisho5 picobot exec Tool exec.go ExecTool.Execute os command injection	
+CVE-2026-156690	Joomla Extension - joomsky.com - User enumeration through the user detail check	
+CVE-2026-156691	Joomla Extension - joomsky.com - Unauthenticated SQL injection	
 CVE-2026-156692	Joomla Extension - stackideas.com - Unauthenticated SQL injection in comment loading	
 CVE-2026-156693	Joomla Extension - hunyadi.info.hu - Path traversal in gallery folder handling	
 CVE-2026-156694	Joomla Extension - vcmb.fr - PHP code injection through element values in the QuickMode form editor	
 CVE-2026-156695	Joomla Extension - vcmb.fr - Unprotected storage of files uploaded through the HTML5 uploader	
 CVE-2026-156696	BreezingForms NG extension Arbitrary File Disclosure via QuickMode Form Editor	
+CVE-2026-156699	Joomla Extension - boldt-webservice.de - Unauthenticated modification and deletion of subscriber records	
 CVE-2026-1567	IBM InfoSphere Information Server is affected by an XML external entity injection (XXE)	
 CVE-2026-15670	SMS Alert <= 3.9.7 - Authenticated (Administrator+) SQL Injection via 'orderby' Parameter	
+CVE-2026-156700	Joomla Extension - hikashop.com - Customer account takeover through the PayPal Checkout express flow	
+CVE-2026-156701	Joomla Extension - hikashop.com - Guest orders attached to registered customers	
 CVE-2026-156708	Linux Kernel ipc/msg: keep expelled receivers from taking new messages	
 CVE-2026-156709	ieee802154: look up the wpan_phy dump ifindex in the caller's netns	
 CVE-2026-15671	SMS Alert <= 3.9.7 - Authenticated (Administrator+) SQL Injection via 'id' Parameter	
@@ -354560,6 +354642,7 @@ CVE-2026-157918	OpenJPEG OpenJPIP through 2.5.4 NULL Pointer Dereference via rec
 CVE-2026-157919	Tencent libpag through 4.5.106 Excessive Memory Allocation via EditableIndices Tag	
 CVE-2026-15792	Possible panic when incorrect parameters sent from frontend	
 CVE-2026-157920	Tencent libpag through 4.5.106 Excessive Memory Allocation via ImageScaleModes Tag	
+CVE-2026-157922	Joomla Extension - hikashop.com - Privilege escalation to Super User through mass actions	
 CVE-2026-157929	Ever Gauzy before 111.336.2 Insufficient Session Expiration via Password Reset	
 CVE-2026-15793	Git source checkout from a bundle file could lead to command injection	
 CVE-2026-157930	Bagisto 2.4.8 through 2.4.14 and 2.5.0 before 2.5.3 CSRF via /webmcp/wishlist/add	
@@ -354816,6 +354899,7 @@ CVE-2026-158689	Net::Netmask versions before 3.000 for Perl accept addresses and
 CVE-2026-158691	Net::Netmask versions before 3.000 for Perl accept IPv4 addresses with trailing dots	
 CVE-2026-158693	URI::Template versions from 0.14_01 before 0.25 for Perl allow checks on template values to be bypassed	
 CVE-2026-1587	Open5GS SGWC s11-handler.c sgwc_s11_handle_modify_bearer_request denial of service	
+CVE-2026-158706	Joomla Extension - extensionsforjoomla.com - Unauthenticated creation and overwriting of text files	
 CVE-2026-158711	Grimmory before 3.7.0 Path Traversal via Folder-Based Audiobook File Move	
 CVE-2026-158712	SeaweedFS through 4.59 Missing Authorization via Multipart .uploads Part Keys	
 CVE-2026-158713	SeaweedFS through 4.59 Unenforced Retention and Legal Hold on Versioning-Only Buckets	
@@ -355101,6 +355185,8 @@ CVE-2026-159200	WordPress Portfolio – WordPress Portfolio Plugin plugin < 4.0.
 CVE-2026-159204	n8n 2.22.0 before 2.50.19, 3.x before 3.7.5 and 3.8.0 before 3.8.1 Information Disclosure	
 CVE-2026-15921	nvm path traversal via a malicious mirror's LTS codename writes outside the alias directory	
 CVE-2026-159219	dtSearch Engine - Remote Code Execution	
+CVE-2026-159221	DBMail Unauthenticated IMAP Client Login	
+CVE-2026-159222	DBMail Out-of-bounds Write	
 CVE-2026-15923	Infinite loop denial of service in Zephyr SDIO byte-I/O from a card-supplied zero max_blk_size	
 CVE-2026-159231	Osmocom libosmo-sigtran Stack Buffer Overflow	
 CVE-2026-15924	Use-after-free / double-free from unsynchronized concurrent access to the TLS client session cache	
@@ -355149,6 +355235,7 @@ CVE-2026-159308	WordPress Five Star Restaurant Reservations plugin < 2.11.0 - Co
 CVE-2026-15931	Simple Membership < 4.7.8 - Unauthenticated Stored XSS via PayPal Subscription Subscriber Name	
 CVE-2026-159312	WordPress SureDash plugin < 1.13.7 - Cross Site Scripting (XSS)	
 CVE-2026-159313	WordPress MCP Server for WordPress plugin < 2.0.10 - Cross Site Scripting (XSS)	
+CVE-2026-159316	WordPress Simply Static plugin < 3.9.8 - Cross Site Scripting (XSS)	
 CVE-2026-159318	WordPress Booking System Trafft plugin < 1.0.21 - Cross Site Scripting (XSS)	
 CVE-2026-15932	Support Genix Lite < 1.4.48 - Unauthenticated Arbitrary File Read via Path Traversal	
 CVE-2026-159325	WordPress Smart Admin Assistant plugin < 2.4.6 - Cross Site Request Forgery (CSRF)	
@@ -355196,8 +355283,12 @@ CVE-2026-159397	WordPress Simple Points and Rewards plugin < 3.1.4 - Broken Acce
 CVE-2026-159399	WordPress AI Text to Speech plugin < 3.3.2 - Cross Site Scripting (XSS)	
 CVE-2026-1594	itsourcecode Society Management System add_expenses.php sql injection	
 CVE-2026-159401	WordPress Black Widgets For Elementor plugin < 2.0.1 - Cross Site Scripting (XSS)	
+CVE-2026-159403	WordPress Wappointment plugin < 2.7.10 - Broken Access Control	
 CVE-2026-159404	WordPress WP Directory Kit plugin < 1.6.12 - Cross Site Scripting (XSS)	
+CVE-2026-159405	WordPress Contact Form by Supsystic plugin < 1.13.5 - Cross Site Scripting (XSS)	
+CVE-2026-159407	WordPress B2BKing plugin < 5.2.90 - Cross Site Scripting (XSS)	
 CVE-2026-15941	Relevanssi <= 4.27.1 and Relevanssi Premium <= 2.30.2 - Authenticated (Contributor+) SQL Injection	
+CVE-2026-159412	WordPress Sell Downloads plugin < 1.2.9 - Cross Site Scripting (XSS)	
 CVE-2026-159416	jsonpath through 1.3.0 Uncontrolled Recursion via Descendant Operator in traverser	
 CVE-2026-159417	Convex Auth before 0.0.99 Account Takeover via Phone Sign-in Provider	
 CVE-2026-159418	Tianji before 2.1.1 SSRF via Custom Monitor Script request Helper	
@@ -355361,6 +355452,7 @@ CVE-2026-159660	COROS APEX 2 Pro Bluetooth Low Energy File-Transfer Protocol out
 CVE-2026-159661	COROS APEX 2 Pro Bluetooth Command Processing stack-based overflow	
 CVE-2026-159662	OpenAirInterface oai-cn5g-amf AMF NGAP Paging Path FiveGSTmsi.cpp encode uncaught exception	
 CVE-2026-159666	WordPress Getsitecontrol	
+CVE-2026-159667	WordPress Themify Event Post plugin < 1.3.9 - Cross Site Scripting (XSS)	
 CVE-2026-159668	WordPress Podlove Podcast Publisher plugin < 4.5.11 - Cross Site Scripting (XSS)	
 CVE-2026-159669	WordPress Podlove Podcast Publisher plugin < 4.5.11 - Broken Access Control	
 CVE-2026-15967	MOVEit Transfer refresh-token processing does not enforce updated account restrictions	
@@ -355406,6 +355498,8 @@ CVE-2026-15974	SGLang SSRF and Local File Read via Multimodal Generation Endpoin
 CVE-2026-159740	WordPress Hash Form plugin < 1.5.4 - Cross Site Scripting (XSS)	
 CVE-2026-159741	WordPress Super Product Filter plugin < 2.1.4 - Cross Site Scripting (XSS)	
 CVE-2026-15975	Allocation of Resources Without Limits or Throttling in GitLab	
+CVE-2026-159753	WordPress ShopBuilder – Elementor WooCommerce Builder Addons plugin < 3.5.1 - Content Injection	
+CVE-2026-159754	WordPress ShopBuilder – Elementor WooCommerce Builder Addons plugin < 3.5.1 - Cross Site Scripting (XSS)	
 CVE-2026-15976	SGLang RCE via /update_weights_from_disk	
 CVE-2026-15977	SGLang Credential Leakage via /server_info	
 CVE-2026-15978	SGLang Model Weight Exfiltration via NCCL Keys	
@@ -355514,14 +355608,74 @@ CVE-2026-16013	liftoff-sr CIPster cipepath.cc deserialize_symbolic out-of-bounds
 CVE-2026-160130	COROS Sport Watch and Bike Computer Firmware before 3.2108.0 Hard-coded BLE Key	
 CVE-2026-160131	@smenikdov/libreoffice-convert before 1.0.6 OS Command Injection via convertWordFiles	
 CVE-2026-160132	css-select through 7.0.0 Denial of Service via General Sibling Combinator	
+CVE-2026-160134	simalexan api-lambda-get-one-dynamodb index.js handler missing authentication	
+CVE-2026-160135	Flowable flowable-app-rest flowable-ldap LDAPQueryBuilder.java buildQueryByUserId ldap injection	
+CVE-2026-160136	heshengtao super-agent-party Extension Management API extensions.py missing authentication	
+CVE-2026-160137	simalexan api-lambda-stripe-charge API Gateway Endpoint charge.js missing authentication	
+CVE-2026-160138	Lightdash Query Builder utils.ts removeComments redos	
+CVE-2026-160139	Chartbrew Variable Substitution sql.variables.js processVariablesInString redos	
 CVE-2026-16014	code-projects Hospital Bed Management System Login Form sql injection	
+CVE-2026-160140	getredash Redash __init__.py gen_query_hash redos	
+CVE-2026-160141	doramart DoraCMS users.js excessive authentication	
+CVE-2026-160142	doramart DoraCMS Admin Route admin.js setTempData path traversal	
+CVE-2026-160143	doramart DoraCMS Admin Panel Content Template Management admin.js path traversal	
+CVE-2026-160144	doramart DoraCMS admin.js uncaught exception	
+CVE-2026-160145	doramart DoraCMS Users Route users.js updateOneByID authorization	
+CVE-2026-160146	doramart DoraCMS admin.js path traversal	
+CVE-2026-160147	ngzxing IntellectKindergarten_Managamenet_System profileParentProcess.php sql injection	
+CVE-2026-160148	ggml-org llama.cpp llama-model-loader.cpp get_arr numeric truncation error	
+CVE-2026-160149	Baiyuetribe kamiFaka JWT Signing Key db.py hard-coded key	
 CVE-2026-16015	poco-ai poco-claw executor_manager API tasks.py create_task missing authentication	
+CVE-2026-160150	benavlabs FastAPI-boilerplate Config config.py hard-coded key	
+CVE-2026-160151	jimmy201602 WebTerminal JWT Authentication settings.py hard-coded key	
+CVE-2026-160152	lsgwr spring-boot-online-exam Backend JWT Authentication JwtUtils.java hard-coded key	
+CVE-2026-160153	gothinkster spring-boot-realworld-example-app application.properties hard-coded key	
+CVE-2026-160154	stick-i scblogs JWT Authentication public-security.yaml hard-coded key	
+CVE-2026-160155	GACWR OpenUBA auth.py hard-coded key	
+CVE-2026-160156	daydreamdev MeetingFilm JWT Authentication application.yml hard-coded key	
+CVE-2026-160157	C-176 LeoBlog JWTUtil JWTUtil.java hard-coded key	
+CVE-2026-160158	Caoyongqi912 case_auto_hub JWT Authentication config.py hard-coded key	
+CVE-2026-160159	BrodyGaudel bank customer-service application.properties hard-coded key	
 CVE-2026-16016	poco-ai poco-claw task.py run_task server-side request forgery	
+CVE-2026-160160	geekape geek-navigation JWT Authentication Middleware config.default.ts hard-coded key	
+CVE-2026-160161	DJWOMS blog_FastAPI Configuration config.py hard-coded key	
+CVE-2026-160162	DJWOMS useful auth settings.py hard-coded key	
+CVE-2026-160163	DEENUU1 property-aggregator auth .env_example hard-coded key	
+CVE-2026-160164	go-eagle Jwt Authentication app.yaml ParseRequest hard-coded key	
+CVE-2026-160165	fantasticit think JWT Authentication dev.yaml hard-coded key	
+CVE-2026-160166	blackholll loonflow Jwt Authentication Middleware config.py.sample hard-coded key	
+CVE-2026-160167	TastSong CrazyCar Server Util.java hard-coded key	
+CVE-2026-160168	lfb nodejs-koa-blog JWT Authentication .env.production hard-coded key	
+CVE-2026-160169	itsourcecode Online Accreditation Management System index.php sql injection	
 CVE-2026-16017	mosaxiv clawlet cron Chat Tool tool_cron.go remove authorization	
+CVE-2026-160170	JeecgBoot Excel User Import ImportSysUserCache.java removeImportLowAppMap memory leak	
+CVE-2026-160171	Open5GS SMF/AMF conv.c ogs_sbi_bitrate_from_string assertion	
+CVE-2026-160172	koala-framework Assets Loader Loader.php getFileContents path traversal	
+CVE-2026-160173	koala-framework Kwf_Model_Db_Row/Kwf_Uploads_Row Row.php __get deserialization	
+CVE-2026-160174	D-Link DCS-1100/DCS-1130L mydlink Cloud Agent signalc certificate validation	
+CVE-2026-160175	D-Link DCS-6501LH mydlink Local-View Server rec missing authentication	
+CVE-2026-160176	D-Link DCS-6501LH aoni_ipc mydlink_set_hostname os command injection	
+CVE-2026-160177	NASA Trick - Missing Authentication for Critical Function	
+CVE-2026-160178	oumi-ai oumi Model Merger model_merger.py MegatronModelMerger._load_state_dicts deserialization	
+CVE-2026-160179	NASA Trick Variable Server VariableReference.cpp stageValue heap-based overflow	
+CVE-2026-160180	Linksys E5600 mod_session improper authentication	
+CVE-2026-160181	Tencent APIJSON APIJSONBoot-MultiDataSource DemoController.java execute server-side request forgery	
+CVE-2026-160182	koala-framework Feed.php __construct server-side request forgery	
+CVE-2026-160183	StacklokLabs model-context-shell shell_engine.py validate_command os command injection	
+CVE-2026-160184	HestiaCP SSH Key Deletion v-delete-user-ssh-key os command injection	
+CVE-2026-160185	HestiaCP v-change-web-domain-ftp-path os command injection	
+CVE-2026-160186	yaagl yet-another-anime-game-launcher self-update updater.ts downloadProgram code download	
+CVE-2026-160187	enricoros big-AGI openai.access.ts openAIAccess insufficiently protected credentials	
+CVE-2026-160188	appleboy Gorush server.go routerEngine missing authentication	
 CVE-2026-160189	Improper Authentication in Apinizer API Gateway	
 CVE-2026-16019	SQL Injection in Faydam Innovation's FAYDAM Datalogger	
 CVE-2026-160190	Missing Authentication for Critical Functions in Apinizer API Gateway Cache Module	
 CVE-2026-160191	PruvaSoft Apinizer API GW - Authentication Bypass	
+CVE-2026-160192	WonderCMS index.php createDb information disclosure	
+CVE-2026-160193	Ylianst MeshCentral 2FA/OTP webserver.js PerformWSSessionAuth excessive authentication	
+CVE-2026-160194	koala-framework Redirect.php redirect	
+CVE-2026-160195	matrix-org matrix-rust-sdk Widget API matrix.rs send authorization	
+CVE-2026-160196	OrchestratorInc agent-orchestrator Terminal Mux WebSocket terminal_mux.go terminalMuxHandler authorization	
 CVE-2026-1602	Ivanti Endpoint Manager - SQL Injection	
 CVE-2026-16020	Stored XSS Fazile BACAK's DefterAsist Financial Advisor Platform	
 CVE-2026-160203	Project Zomboid before Build 42.23 Lua Sandbox Escape via saveSpawnPointsFile	
@@ -355573,17 +355727,72 @@ CVE-2026-16030	MStore API < 4.21.0 - Unauthenticated Account Takeover via Fireba
 CVE-2026-160301	Catalyst::Plugin::CSRFToken vulnerable to BREACH compression oracle	
 CVE-2026-16031	Time-Based Blind SQL Injection in Koha	
 CVE-2026-16032	LWS Optimize < 4.1.2 - Unauthenticated Stored XSS via Real User Monitoring	
+CVE-2026-160329	Django-CRM through 3.1.1 Server-Side Template Injection via Signature Preview	
 CVE-2026-16033	Arbitrary file read+write on host via templates/ symlink in malicious image	
+CVE-2026-160330	Halo before 2.27.2 Path Traversal via Post spec.template	
+CVE-2026-160331	Shelf.nu before 2.5.1 Cross-Organization Tag Disclosure via Asset Create/Edit	
+CVE-2026-160332	Dozzle before 11.6.0 DNS Rebinding via Missing Host Header Validation	
+CVE-2026-160333	Dozzle before 11.6.0 Cross-Site Request Forgery via Notification and Container Action Routes	
+CVE-2026-160349	MooX::Cmd: empty command line arguments in new_with_cmd	
 CVE-2026-16035	miniOrange 2FA < 6.2.7 - Subscriber+ Arbitrary-Recipient OTP Send	
+CVE-2026-160350	MooX::Cmd versions before 0.009 for Perl allow argument injection via white space in a command line argument	
 CVE-2026-16036	miniOrange 2FA < 6.2.7 - 2FA Bypass via Password-Only Second-Factor Rebinding	
 CVE-2026-16037	Callback Authentication Bypass via Timing Attack in PayTR's PayTR Virtual Pos iFrame API WHMCS Module	
 CVE-2026-16038	MStore API < 4.21.0 - Unauthenticated Payment Bypass via Multiple Payment Gateways	
+CVE-2026-160384	Pandora LibreOffice document preview permits outbound network access and untrusted link following	
+CVE-2026-160385	Pandora 7z Archive Extraction Symlink/Link Following	
+CVE-2026-160386	Pandora exposes LibreOffice SDBC database drivers during untrusted document preview conversion	
+CVE-2026-160387	Pandora Analysis Page Seed URL Parameter Not Properly Validated or Encoded	
+CVE-2026-160389	Lookyloo API Resource Exhaustion via Unbounded Anonymous Query Parameters	
 CVE-2026-16039	MStore API < 4.21.0 - Subscriber+ Order and Customer PII Disclosure via IDOR	
+CVE-2026-160390	APITable before 1.14.0-beta.1 SSRF via Automation Send Web Request Action	
+CVE-2026-160391	asdf before 0.20.3 Path Traversal via .tool-versions Version String	
+CVE-2026-160392	Sdcb Chats before 1.17.1.811 Default Cryptographic Key via ENCRYPTION_PASSWORD	
+CVE-2026-160393	Sdcb Chats before 1.17.1.811 Stored XSS via Uploaded File Content-Type	
+CVE-2026-160394	smtp4dev before 3.17.0 Stored XSS via SVG MIME Part Preview	
+CVE-2026-160395	Cronicle through 0.9.150 Privilege Escalation via JOB_LOG Symlink Following	
+CVE-2026-160396	Crush before 1.2.0 Argument Injection via Glob-Expanded git grep -O Flag	
+CVE-2026-160397	Expr before 1.18.2 Memory Budget Bypass via toJSON, string and flatten	
+CVE-2026-160398	Gumroad before 2026.12.25.5 Open Redirect via next Parameter in SafeRedirectPathService	
+CVE-2026-160399	KnpLabs php-github-api before 3.17.0 Path Traversal via Unencoded Names	
+CVE-2026-16040	MStore API < 4.21.0 - Subscriber+ Arbitrary Order Modification via IDOR	
+CVE-2026-160400	m3u-editor before 0.14.13 XSS via /logo-proxy SVG Content-Type Bypass	
+CVE-2026-160401	m3u-editor before 0.14.13 Authorization Bypass via /webdav-media/ Channel URL	
+CVE-2026-160402	m3u-editor before 0.14.13 SSRF via AIOStreams Media Proxy	
+CVE-2026-160403	m3u-editor before 0.14.11 Missing Authentication via /networks/{user}/playlist.m3u	
+CVE-2026-160404	Ne-Lexa php-zip before 4.1.1 File Name Mismatch via Unicode Path Extra Field	
+CVE-2026-160405	OpenSpout 3.4.0 before 4.33.1 and 5.0.0 before 5.16.1 Memory Exhaustion via XLSX spans	
+CVE-2026-160406	pikepdf 10.10.0 before 10.19.0 MAX_IMAGE_PIXELS Bypass via Transcoded JPEG Images	
+CVE-2026-160407	EMCP Tools before 3.23.5 and Lite before 1.0.20 Protected Post Meta Write	
+CVE-2026-160408	Maloja 3.2.5 before 3.2.13 Denial of Service via Legacy Audioscrobbler Handshake	
+CVE-2026-160409	railroad-diagrams 4.0.0 before 4.0.1 XSS via DSL and KDL Style Text	
 CVE-2026-16041	MStore API < 4.21.0 - Unauthenticated Product Review Creation	
+CVE-2026-160410	ReportGenerator before 5.6.4 XSS via Class Name in HtmlSummary Report	
+CVE-2026-160411	rumenx/php-sitemap before 1.2.0 XML Injection via addSitemap loc	
+CVE-2026-160412	Kan before 0.9.0 Workspace Admin Takeover via memberPublicId in Invite callbackURL	
+CVE-2026-160413	Spug 4.0.0 through 4.1.2 Path Traversal File Write via Pipeline Upload	
+CVE-2026-160414	OpenSign through 3.3.3 Account Takeover via Email Address Default Password	
+CVE-2026-160415	Volumio before 4.264 Unauthenticated OS Command Injection via Socket.IO callMethod	
+CVE-2026-160416	Bazarr 1.3.1 before 1.6.3-beta.11 Path Traversal via Backup Download Endpoint	
+CVE-2026-160417	xmlseclibs before 3.2.1 and 4.0.0 before 5.0.3 Signature Forgery via Empty HMAC Key	
+CVE-2026-160418	AIOStreams 2.37.0 before 2.38.0 Join Lock Bypass via Forged Resume Ticket	
+CVE-2026-160419	AIOStreams 2.34.0 before 2.39.0 Improper Authentication via DELETE /api/v1/user/sessions	
 CVE-2026-16042	LWS Optimize < 3.4 - Subscriber+ Cache Deletion	
+CVE-2026-160420	SoapyRemote before 0.5.5 Integer Underflow via Client-Supplied Stream MTU	
+CVE-2026-160421	SoapyRemote before 0.5.5 Divide By Zero via Empty Stream Channel List	
 CVE-2026-16043	Qemu-kvm: hcd-xhci-sysbus: interrupter register oob access in non-default configuration	
 CVE-2026-16044	Insufficient validation of guest board admin privileges on archive import	
+CVE-2026-160445	Mouthful 1.1.1 through 1.2.0 Authentication Bypass via Password Login on OAuth-Only Instances	
+CVE-2026-160446	L-Shop 1.0.0-beta2 Payment Callback Forgery via Disabled Robokassa Payer	
+CVE-2026-160447	VaulTLS 1.2.0 before 1.5.0 Unauthenticated Certificate Revocation via ACME revoke-cert	
+CVE-2026-160448	Grav API Plugin 1.0.0 before 1.1.41 Incorrect Authorization via blueprint-upload	
+CVE-2026-160449	Portabase 1.38.0 before 1.39.3 Master Key Disclosure via Legacy Backup Restore	
 CVE-2026-16045	Delegated OAuth tokens could revoke unrelated OAuth application authorizations	
+CVE-2026-160450	Wagtail 8.0 through 8.1.1 Missing Authorization via API v3 copy_for_translation	
+CVE-2026-160451	django-allauth 65.22.0 through 65.23.3 Insufficient Session Expiration via OIDC Authorization Code	
+CVE-2026-160452	Yunion Cloudpods through 4.1.0-rc.4 Arbitrary File Read via VMDK Extent and qcow2 Data File	
+CVE-2026-160453	LibreNMS before 26.10.0 Stored XSS via Device Display Name in Top Devices Widget	
+CVE-2026-160454	Headplane before 0.8.4 Privilege Escalation to Owner via reassign_user new_role	
 CVE-2026-16046	Missing run-state validation on finished playbook runs	
 CVE-2026-16047	Board channel linking without read channel permission validation	
 CVE-2026-16048	Channel member roles accept out-of-scope roles	
@@ -355595,9 +355804,45 @@ CVE-2026-16052	Cookie Attribute Injection via Unescaped Semicolons in http.cooki
 CVE-2026-16053	Zohocorp ManageEngine M365 Manager Plus and M365 Security Plus Authenticated Path Traversal	
 CVE-2026-16054	Drag and Drop Multiple File Upload for WooCommerce < 1.1.8 - Unauthenticated File Deletion via Nonce Oracle	
 CVE-2026-16055	Contest Gallery < 30.0.7 - Unauthenticated Login-Protection and 2FA Bypass via post_cg_login	
+CVE-2026-160550	Conquest DICOM Server before 1.5.0h Path Traversal via Ladle Webserver Routes	
+CVE-2026-160551	SadFile through 2.0 Authentication Bypass via islogin Execution After Redirect	
+CVE-2026-160552	canSnippet through 2.0.0 SQL Injection via tag Parameter in tags.php	
+CVE-2026-160553	Gossa through 1.1.2 Hidden File Protection Bypass via /rpc Path	
+CVE-2026-160554	ZanborPanel through 2.5 SQL Injection via code Parameter in callback_zarinpal.php	
+CVE-2026-160555	brook-web through 1.1 Unauthenticated OS Command Injection via /api/addport	
+CVE-2026-160556	omxremote through 0.2.0 Path Traversal via file Parameter in /remove	
+CVE-2026-160557	PyScada through 0.8.3 Missing Authorization via form/write_property2	
+CVE-2026-160558	OSHMI through 6.32 Local File Read via file: Scheme Bypass in proxy.php	
+CVE-2026-160559	OSHMI through 6.32 SQL Injection via q Parameter in tagfind.php	
 CVE-2026-16056	Contest Gallery < 30.0.7 - Subscriber+ OpenAI Prompt History Disclosure via post_cg_get_openai_prompts	
+CVE-2026-160560	iot-master 0.7.0 Missing Authorization via POST /api/password/:id	
+CVE-2026-160561	iot-master 0.7.0 Unauthenticated File Upload via POST /api/upload	
+CVE-2026-160562	SiYuan through 3.9.1 Stored XSS via Database Rollup Block Identifiers	
+CVE-2026-160563	SiYuan through 3.9.1 Information Disclosure via Publish Block-Level Access Rules	
+CVE-2026-160564	SiYuan 3.6.0 through 3.9.1 Information Disclosure via Publish Search Query Embed	
+CVE-2026-160565	SiYuan 3.6.0 through 3.9.1 Information Disclosure via Published Database Template Fields	
+CVE-2026-160566	SiYuan 3.6.0 through 3.9.1 Information Disclosure via Published Database Groups	
+CVE-2026-160567	OpenCOOP opencode-plugin before 1.15.0 Missing Authentication via MCP Transport	
+CVE-2026-160568	OpenProject before 17.9.7 Incorrect Authorization via Git Smart HTTP receive-pack	
+CVE-2026-160569	ESPnet before 202609.post2 RCE via Unsafe YAML Load of ParallelWaveGAN Config	
 CVE-2026-16057	Contest Gallery < 30.0.7 - Author+ Arbitrary Post Deletion via post_cg_youtube_delete_from_library	
+CVE-2026-160570	GoDoxy 0.30.1 before 0.36.1 Authentication Bypass via Non-Canonical Paths	
+CVE-2026-160571	Alerta 8.0.0 before 9.3.1 Incorrect Authorization via Telegram Webhook Blackout	
+CVE-2026-160572	Flask-CORS through 6.0.5 CORS Origin Bypass via Unanchored Regex Match	
+CVE-2026-160573	Solon before 3.10.4 Unsafe Deserialization via Redis-Backed Javabin Cache and Sessions	
+CVE-2026-160574	Seroval before 1.5.6 Denial of Service via Uncontrolled Recursion in serializeAsync	
+CVE-2026-160575	istanbul-middleware-ts before 1.1.5 Path Traversal via /merge Coverage File Paths	
+CVE-2026-160576	Posta before v0.24.0 SMTP Credential Disclosure via SMTP Server Host Change	
+CVE-2026-160577	Lektor through 3.3.14 and 3.4.0b15 Path Traversal via Child Slug Artifact Name	
+CVE-2026-160578	NASA CryptoLib through 1.5.2 Out-of-Bounds Read via Crypto_TC_ProcessSecurity_Cam	
+CVE-2026-160579	NASA CryptoLib through 1.5.2 AES-GCM Nonce Reuse via IV Counter Rollover	
 CVE-2026-16058	YayCurrency < 3.3.5 - Unauthenticated Order and Vendor Financial Data Disclosure via Dokan Integration	
+CVE-2026-160580	Tududi before 2.1.8 Incorrect Authorization via Stale Inherited Share Permissions	
+CVE-2026-160581	LimeSurvey 4.4.0 before 7.16.0 Privilege Escalation via Survey Group Reassignment	
+CVE-2026-160582	Movary 0.70.0 before 0.84.2 SSRF via Mastodon Account Name	
+CVE-2026-160583	CyberPanel through 3.0.22 Authorization Bypass via IncBackups Schedule Job ID	
+CVE-2026-160584	ECC 1.10.0 before 2.2.2 OS Command Injection via mcp-health-check Hook	
+CVE-2026-160588	OverblogGraphQLBundle 1.0.0 before 1.11.0 Authorization Bypass via Ignored public: false Setting	
 CVE-2026-1606	Improper Control of Generation of Code ('Code Injection') in GitLab	
 CVE-2026-16060	Insert or Embed Articulate Content into WordPress <= 4.3000000027 - Editor+ Arbitrary File Upload	
 CVE-2026-16061	Rest Routes <= 5.5.5 - Unauthenticated SQLi via custom-tables/tables/{table_name}	
@@ -387653,6 +387898,8 @@ CVE-2026-55797	Argo CD repo-server command injection via crafted SSH repository 
 CVE-2026-55798	Pillow: WindowsViewer.get_command OS command injection via unescaped shell path	
 CVE-2026-55799	Apache Ranger: Remote Code Execution Vulnerability in GraalScriptEngineCreator	
 CVE-2026-5580	CodeAstro Online Classroom Parameter addvideos.php sql injection	
+CVE-2026-55801	MinIO AIStor - Remote Code Execution	
+CVE-2026-55802	MinIO AIStor - Authentication Bypass	
 CVE-2026-55803	Drupal core - Critical - PHP object injection - SA-CORE-2026-005	
 CVE-2026-55804	Drupal core - Moderately critical - Gadget chain - SA-CORE-2026-006	
 CVE-2026-55805	Drupal core - Moderately critical - Cross-site scripting - SA-CORE-2026-012	
@@ -387663,7 +387910,14 @@ CVE-2026-55809	Flag attendance field - Critical - PHP object injection - SA-CONT
 CVE-2026-5581	Multi Uploader for Gravity Forms <= 1.1.8 - Missing Authorization to Unauthenticated Arbitrary Media Deletion	
 CVE-2026-55810	Plotly.js Graphing - Critical - PHP object injection - SA-CONTRIB-2026-050	
 CVE-2026-55814	Apache Ranger: Download APIs expose plugin data without authentication	
+CVE-2026-55815	MinIO AIStor - Authentication Bypass	
+CVE-2026-55816	MinIO AIStor - Authenticated Arbitrary File Read via ZIP Archive Listing	
+CVE-2026-55817	MinIO AIStor SSRF via ZIP archive	
+CVE-2026-55818	MinIO AIStor - Denial of Service	
+CVE-2026-55819	MinIO AIStor SSRF via fetched URL fetched by its administrative server-update operation	
 CVE-2026-5582	FuseWP <= 1.1.24.2 - Cross-Site Request Forgery to Sync Rule Status Toggle	
+CVE-2026-55820	MinIO AIStor X-Forwarded-For Authentication Bypass	
+CVE-2026-55821	MinIO AIStor: PutObjectTagging in PutObjectTagging	
 CVE-2026-55823	Frappe: Possibility of SQL injection in reportview	
 CVE-2026-55824	Contao crawler leaks auth credentials to external hosts	
 CVE-2026-55825	Contao: Possible path traversal in job download URIs	
