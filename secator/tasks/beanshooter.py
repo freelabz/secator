@@ -60,27 +60,22 @@ class beanshooter(Command):
 	)
 
 	@staticmethod
+	def on_cmd_opts(self, opts):
+		return self.split_port_input(opts, 'jmx_port')
+
+	@staticmethod
 	def on_cmd(self):
-		if len(self.inputs) > 1 or len(self.inputs) == 0:
+		if len(self.inputs) != 1:
 			return
-		split = self.inputs[0].split(':')
-		if len(split) == 2:
-			replaced = self.inputs[0].replace(':', ' ')
-		elif len(split) == 1:
-			host = split[0]
-			port = self.get_opt_value('jmx_port')
-			replaced = f'{host} {port}'
 		mode = shlex.quote(self.get_opt_value('mode'))
 		self.cmd = self.cmd.replace('beanshooter ', f'beanshooter {mode} ')
-		self.cmd = self.cmd.replace(self.inputs[0], replaced)
+		self.cmd = self.cmd.replace(self.inputs[0], f"{self.inputs[0]} {self.get_opt_value('jmx_port')}")
 
 	@staticmethod
 	def on_cmd_done(self):
 		json_output = parse_beanshooter_output(_strip_ansi(self.output))
 		# self._print(json_output)
-		target = self.inputs[0]
-		if ':' not in self.inputs[0]:
-			target = self.inputs[0] + ':' + str(self.get_opt_value('jmx_port'))
+		target = f"{self.inputs[0]}:{self.get_opt_value('jmx_port')}"
 		for key, value in json_output.items():
 			if key == 'warnings':
 				for warning in value:

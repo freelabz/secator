@@ -1,10 +1,9 @@
 import re
 
 from secator.decorators import task
-from secator.definitions import HOST, HOST_PORT, IP, STRING, THREADS, HEADER, DELAY, FOLLOW_REDIRECT, PROXY, RATE_LIMIT, RETRIES, TIMEOUT, USER_AGENT, OPT_NOT_SUPPORTED  # noqa: E501
+from secator.definitions import HOST, HOST_PORT, IP, THREADS, HEADER, DELAY, FOLLOW_REDIRECT, PROXY, RATE_LIMIT, RETRIES, TIMEOUT, USER_AGENT, OPT_NOT_SUPPORTED  # noqa: E501
 from secator.output_types import Vulnerability, Tag, Warning
 from secator.tasks._categories import Vuln
-from secator.utils import autodetect_type
 
 
 STATUS_REGEX = re.compile(r'\s*(?P<os>.+?)\s\((?P<version>[^)]*)\)\s\(name:(?P<name>[^)]*)\)\s\(domain:(?P<domain>[^)]*)\)\s\(EncryptionReq:(?P<enc>[^)]*)\)(?:\s\(NTLM:(?P<ntlm>[^)]*)\))?')  # noqa: E501
@@ -18,7 +17,7 @@ class nxc_mssql(Vuln):
 	cmd = 'nxc mssql'
 	encoding = 'ansi'  # nxc colorizes output; strip ANSI before parsing (CI forces color)
 	input_chunk_size = 1
-	input_types = [HOST, HOST_PORT, IP, STRING]
+	input_types = [HOST, HOST_PORT, IP]
 	output_types = [Vulnerability, Tag]
 	ignore_return_code = True
 	opt_prefix = '--'
@@ -86,17 +85,8 @@ class nxc_mssql(Vuln):
 
 	@staticmethod
 	def on_cmd_opts(self, opts):
-		if len(self.inputs) > 1:  # parent
-			return opts
-		if self.inputs:
-			self.full_target = self.inputs[0]
-		if self.inputs and autodetect_type(self.inputs[0]) == HOST_PORT:
-			host, port = tuple(self.inputs[0].split(':'))
-			self.cmd = self.cmd.replace(self.inputs[0], host)
-			self.inputs[0] = host
-			opts['mssql_port']['value'] = int(port)
 		self.login = False
-		return opts
+		return self.split_port_input(opts, 'mssql_port')
 
 	@staticmethod
 	def on_line(self, line):

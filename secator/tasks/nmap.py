@@ -10,7 +10,7 @@ from secator.decorators import task
 
 # fmt: off
 from secator.definitions import (
-	CIDR_RANGE, DELAY, HOST, IP, OPT_NOT_SUPPORTED, OUTPUT_PATH, PORTS, PROXY, RATE_LIMIT, RETRIES, SCRIPT, STRING,
+	CIDR_RANGE, DELAY, HOST, IP, OPT_NOT_SUPPORTED, OUTPUT_PATH, PORTS, PROXY, RATE_LIMIT, RETRIES, SCRIPT,
 	THREADS, TIMEOUT, TOP_PORTS
 )
 # fmt: on
@@ -30,7 +30,7 @@ class nmap(ReconPort):
 	"""Network Mapper is a free and open source utility for network discovery and security auditing."""
 
 	cmd = 'nmap'
-	input_types = [HOST, IP, CIDR_RANGE, STRING]
+	input_types = [HOST, IP, CIDR_RANGE]
 	output_types = [Port, Ip, Vulnerability, Technology, Exploit, Progress]
 	tags = ['port', 'scan']
 	input_chunk_size = 1

@@ -12,7 +12,7 @@ from secator.definitions import (
 # fmt: on
 from secator.output_types import Vulnerability, Technology, Url, Tag, Warning
 from secator.tasks._categories import Vuln
-from secator.utils import autodetect_type
+from secator.utils import split_host_port
 
 
 @task()
@@ -53,11 +53,12 @@ class apachetomcatscanner(Vuln):
 	@staticmethod
 	def before_init(self):
 		# The tool has no host:port syntax: run one target per process and pass the port via --target-ports.
-		if len(self.inputs) != 1 or autodetect_type(self.inputs[0]) != HOST_PORT:
+		if len(self.inputs) != 1:
 			return
-		host, port = self.inputs[0].rsplit(':', 1)
-		self.inputs[0] = host.strip('[]')
-		self.cmd += f' -tp {port}'
+		host, port = split_host_port(self.inputs[0])
+		if port.isdigit() and 0 < int(port) < 65536 and (':' not in host or self.inputs[0].startswith('[')):
+			self.inputs[0] = host
+			self.cmd += f' -tp {port}'
 
 	@staticmethod
 	def on_cmd(self):

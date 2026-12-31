@@ -103,6 +103,7 @@ GIT_REPOSITORY = 'git_repository'
 HEADER = 'header'
 HOST = 'host'
 HOST_PORT = 'host:port'
+HOST_PATH = 'host_path'
 IBAN = 'iban'
 ID = 'id'
 IMPACT = 'impact'
@@ -167,6 +168,7 @@ INPUT_TYPES = [
 	IP,
 	CIDR_RANGE,
 	HOST,
+	HOST_PATH,
 	MAC_ADDRESS,
 	EMAIL,
 	IBAN,

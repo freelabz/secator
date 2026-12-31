@@ -9,7 +9,6 @@ from secator.definitions import (
 )
 from secator.output_types import Port, Ip, Tag, Vulnerability, Info, Error, Technology
 from secator.tasks._categories import Vuln
-from secator.utils import autodetect_type
 
 
 @task()
@@ -66,14 +65,7 @@ class nfswolf(Vuln):
 
 	@staticmethod
 	def on_cmd_opts(self, opts):
-		if len(self.inputs) > 1:  # parent
-			return opts
-		if self.inputs and autodetect_type(self.inputs[0]) == HOST_PORT:
-			host, port = tuple(self.inputs[0].split(':'))
-			self.cmd = self.cmd.replace(self.inputs[0], host)
-			self.inputs[0] = host
-			opts['nfs_port']['value'] = int(port)
-		return opts
+		return self.split_port_input(opts, 'nfs_port')
 
 	@staticmethod
 	def on_cmd_done(self):
