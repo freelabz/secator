@@ -9,7 +9,6 @@ from secator.ai.guardrails import PermissionEngine
 from secator.ai.interactivity import ParentChannel, Subagent, create_frontend
 from secator.ai.prompts import MODES, normalize_mode, system_prompt
 from secator.ai.session import show_session_picker
-from secator.ai.setup import setup_ai
 from secator.ai.tools.base import USAGE_COUNTERS
 from secator.config import CONFIG
 from secator.decorators import task
@@ -56,6 +55,8 @@ class ai(PythonRunner):
 	# Never redelivered on worker loss: a replay spends the chat's tokens again, and the user's
 	# next message resumes it from its saved history.
 	max_retries = 0
+	# Flags the CLI runs in the terminal before any runner (see cli_helper): a setup wizard, a model check, listings.
+	local_flags = ("setup", "test", "modes", "providers", "models")
 	opts = {
 		"name": {"type": str, "default": "", "short": "n", "internal_name": "session_name", "help": "Name for the AI session or subagent"},  # noqa: E501
 		"prompt": {"type": str, "default": "", "short": "p", "help": "Prompt"},
@@ -100,6 +101,13 @@ class ai(PythonRunner):
 			"help": "Mark as subagent (suppresses interactive prompts and progress display)"},
 		"max_workers": {"type": int, "default": 3, "internal": True, "help": "Max concurrent tasks for batch execution"},
 		"resume": {"is_flag": True, "default": False, "help": "Resume a previous AI session"},
+		# Local terminal flows (`local_flags`), run by the CLI before any runner.
+		"setup": {"is_flag": True, "default": False, "help": "Run the interactive AI setup wizard (provider, key, model), then exit"},  # noqa: E501
+		"test": {"is_flag": True, "default": False, "help": "Check that the configured model replies, then exit (non-zero on failure)"},  # noqa: E501
+		# Listings: a bare flag lists them all, a value shows one mode / the models of one provider.
+		"modes": {"type": str, "default": "", "is_flag": False, "flag_value": "all", "help": "List the AI modes, or show one with its tools, then exit"},  # noqa: E501
+		"providers": {"is_flag": True, "default": False, "help": "List the AI providers, then exit"},
+		"models": {"type": str, "default": "", "is_flag": False, "flag_value": "all", "help": "List the models of the configured provider, or of the one given, then exit"},  # noqa: E501
 		"show_map": {
 			"is_flag": True, "default": False,
 			"help": "Print the placeholder -> real value map and exit (shows real values; never saved to a report)"},
@@ -164,12 +172,6 @@ class ai(PythonRunner):
 			table.add_row(Text(ph), ph_type, Text(value))  # literal: a stored value may hold markup
 		console.print(table)
 
-	@classmethod
-	def requires_local_execution(cls, inputs, run_opts):
-		"""`ai setup` runs an interactive setup wizard and must never be dispatched to a worker."""
-		# inputs may be the raw string 'setup' (single input) or a ['setup'] list
-		return inputs == 'setup' or inputs == ['setup']
-
 	@property
 	def errors(self):
 		"""Errors of the run itself: a tool's failure is the result of its call, the conversation goes on."""
@@ -180,8 +182,8 @@ class ai(PythonRunner):
 		if not ADDONS_ENABLED['ai']:
 			yield Error(message='Missing ai addon: please run "secator install addons ai".')
 			return
-		if self.inputs == ['setup']:
-			setup_ai()
+		if any(self.run_opts.get(flag) for flag in self.local_flags):  # terminal flows: the CLI runs them, never a runner
+			yield Error(message=f'--{", --".join(self.local_flags)} run in a terminal: use `secator ai --<flag>`.')
 			return
 		ctx, credential_error = self._wire()
 		if normalize_mode(ctx.model) in MODES:
@@ -197,9 +199,9 @@ class ai(PythonRunner):
 		if not ctx.subagent and (config.oauth2_client_id or config.oauth2_client_secret) and not config.oauth2_endpoint:
 			yield Warning(message=(
 				'OAuth2 client credentials are set but addons.ai.oauth2_endpoint is empty, so OAuth2 is skipped. '
-				'Set the token URL: `secator config set addons.ai.oauth2_endpoint <url>` or `secator x ai setup`.'))
+				'Set the token URL: `secator config set addons.ai.oauth2_endpoint <url>` or `secator ai --setup`.'))
 		if not ctx.model:
-			yield Error(message='No AI model configured. Run `secator ai setup` or set `addons.ai.default_model`.')
+			yield Error(message='No AI model configured. Run `secator ai --setup` or set `addons.ai.default_model`.')
 			return
 		store = ctx.get_query_engine().backend.name
 		if ctx.backend.persistent and store not in ("mongodb", "api"):
@@ -286,7 +288,7 @@ class ai(PythonRunner):
 			permission_engine=engine, run_item_update_hooks=partial(self.run_hooks, 'on_item_update', sub='item'),
 			aborted=lambda: is_revoked(context.get("celery_id")), budget=Budget(opt("max_iterations")),
 			prompt=prompt, session_name=session_name, resume=opt("resume") and not subagent,
-			intent_model=opt("intent_model"), temperature=opt("temperature"), window=opt("max_tokens_total"),
+			intent_model=opt("intent_model") or opt("model"), temperature=opt("temperature"), window=opt("max_tokens_total"),
 			extra_tools=opt("extra_tools"), workspace=str(self.reports_folder), workspace_name=self.workspace_name,
 			context_includes=includes, context_warnings=opt("context_warnings"),
 			emit=lambda item: self.add_result(item, print=False),

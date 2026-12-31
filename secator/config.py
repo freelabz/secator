@@ -481,8 +481,8 @@ class AiAddon(StrictModel):
 	# rule; off = configured key is reused for any base.
 	# Env: SECATOR_ADDONS_AI_CUSTOM_DISALLOW_CONFIG_TOKEN.
 	custom_disallow_config_token: bool = False
-	default_model: str = 'claude-sonnet-4-6'
-	intent_model: str = 'claude-haiku-4-5'
+	default_model: str = ''
+	intent_model: str = ''  # empty: the main model
 	# Extra (non-core) AI tools ALWAYS added on top of a mode's baseline for every AI run,
 	# by tool name or fnmatch glob (e.g. `sysreptor_*`). A custom installation uses this to
 	# make its own tools (loaded from the templates dir / `SECATOR_AI_TOOLS_DIRS` / a bundle)

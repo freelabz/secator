@@ -146,6 +146,16 @@ for config in SCANS:
 		console.print(Warning(message=f'Skipping scan {config.name!r}: {e}'))
 
 
+# ----#
+# AI #
+# ----#
+
+
+# `secator ai` is `secator x ai`: the same command, so the same options, targets and flags.
+if 'ai' in task.commands:
+	cli.add_command(task.commands['ai'])
+
+
 # --------#
 # WORKER #
 # --------#
@@ -2502,7 +2512,7 @@ r list [blue]-d[/] [bright_magenta]1h[/]              [grey42]# list reports fro
 r list [blue]-i[/]                 [grey42]# list reports that are 'interesting' (i.e: that contain vulns)[/]
 
 [grey42]# Query workspace results...[/]
-q "Show me the top 5 vulnerabilities in my workspace"          [grey42]# using AI (run `secator x ai setup` first to set your model)[/]
+q "Show me the top 5 vulnerabilities in my workspace"          [grey42]# using AI (run `secator ai --setup` first to set your model)[/]
 q [bright_magenta]"port.host == 'localhost' && port.port == 6379"[/]              [grey42]# find what's running on a specific port[/]
 q [bright_magenta]"port.port in [22,2222] || port.service_name ~= 'ssh'"[/]       [grey42]# ... or all ports 22 or 2222, or which identified service contains 'ssh'[/]
 q [bright_magenta]"port.state == 'open' && port.service_confidence == 'high'"[/]  [grey42]# ... or only high confidence, opened ports[/]
@@ -2779,8 +2789,9 @@ def install_ai():
 		cmd=f'{sys.executable} -m pip install secator[ai]',
 		title='AI addon',
 		next_steps=[
-			'Run [bold green4]secator x ai setup[/] to configure your AI model and API key.',
-			'Run [bold green4]secator x ai -p "your prompt"[/] to run AI-powered pentesting.',
+			'Run [bold green4]secator ai --setup[/] to configure your AI model and API key.',
+			'Run [bold green4]secator ai --test[/] to check that your AI model replies.',
+			'Run [bold green4]secator ai -p "your prompt"[/] to run AI-powered pentesting.',
 		],
 	)
 

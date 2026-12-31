@@ -125,3 +125,43 @@ def build_tool_schemas(mode, is_subagent=False, backend=None, mode_is_auto=True,
 			tool_matches_mode(t.name, patterns, external=t.external)
 			or (t.name in extras and not mode_excludes_tool(t.name, patterns)))]
 	return schemas + backend.extra_tools()
+
+
+def print_modes(name=""):
+	"""`secator ai --modes [name]`: the modes with what each is for, or one mode with its tools."""
+	from types import SimpleNamespace
+	from rich.markup import escape
+	from rich.table import Table
+	from secator.ai.prompts import MODE_ALIASES, MODE_HELP
+
+	def tool_names(mode):  # what the model gets when the mode is pinned with --mode, as in the usage below
+		schemas = build_tool_schemas(mode, mode_is_auto=False, backend=SimpleNamespace(extra_tools=list))
+		return [schema["function"]["name"] for schema in schemas]
+	modes = {"auto": {}, **MODES}
+	if name:
+		mode = normalize_mode(name)
+		if mode not in modes:
+			raise ValueError(f"Unknown mode {escape(name)!r}. Available modes: {', '.join(modes)}.")
+		modes = {mode: modes[mode]}
+	table = Table(show_lines=True)
+	table.add_column("Mode", style="bold gold3")
+	table.add_column("Description", overflow="fold")
+	if name:
+		table.add_column("Tools", overflow="fold")
+	aliases = {mode: alias for alias, mode in MODE_ALIASES.items()}
+	for mode, cfg in modes.items():
+		label = mode + (" [dim](default)[/]" if mode == "auto" else "")
+		label += f" [dim](alias: {aliases[mode]})[/]" if mode in aliases else ""
+		row = [label, MODE_HELP.get(mode) or cfg.get("description", "")]
+		if name:
+			row.append(", ".join(tool_names(mode)) if mode != "auto" else "those of the mode it picks")
+		table.add_row(*row)
+	console.print(table)
+	mode = next(iter(modes)) if name else "exploit"
+	prompt = '"Prove the SQL injection on /login"' if mode == "exploit" else '"<your request>"'
+	console.print(
+		"\n[bold]Usage[/] [dim](the default is auto; --mode pins one, -p / --prompt gives the first message)[/]\n"
+		f"  secator ai example.com --mode {mode} -p {prompt}\n"
+		f"  secator x ai example.com --mode {mode} --prompt prompt.md    [dim]# a prompt can be a file[/]")
+	if not name:
+		console.print('  secator ai --mode chat -p "Summarize the critical findings"')

@@ -447,9 +447,9 @@ class TestAIConfig(unittest.TestCase):
 		ai = config.addons.ai
 		self.assertIsNotNone(ai)
 		self.assertEqual(ai.api_key, '')
-		# Test model configuration
-		self.assertEqual(ai.default_model, 'claude-sonnet-4-6')
-		self.assertEqual(ai.intent_model, 'claude-haiku-4-5')
+		# No model until one is set (`secator ai --setup`)
+		self.assertEqual(ai.default_model, '')
+		self.assertEqual(ai.intent_model, '')
 		# Test generation parameters
 		self.assertEqual(ai.temperature, 0.7)
 		# Test other settings
