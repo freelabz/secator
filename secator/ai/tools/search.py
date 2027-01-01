@@ -18,6 +18,10 @@ _DDG_URL = 'https://html.duckduckgo.com/html/'
 _DDG_IA_URL = 'https://api.duckduckgo.com/'
 _SPLOITUS_URL = 'https://sploitus.com/search'
 _TAVILY_URL = 'https://api.tavily.com/search'
+_KEENABLE_URL = 'https://api.keenable.ai/v1/search'
+_KEENABLE_TIMEOUT = 10
+_KEENABLE_SNIPPET_CHARS = 600
+_KEENABLE_TITLE_CHARS = 200
 # The DuckDuckGo HTML endpoint answers a bare client with a challenge page: send what a browser sends.
 _DDG_HEADERS = {
 	'User-Agent': _UA,
@@ -178,15 +182,65 @@ def tavily_search(query, max_results, api_key):
 	} for hit in (data.get('results') or [])[:max_results]]
 
 
+def keenable_search(query, max_results=5, api_key=''):
+	"""Keyed Keenable search; [] when no key, as ``tavily_search`` does, and on any error."""
+	if not api_key:
+		return []
+	max_results = clamp(max_results, 1, 20, 5)
+	net = _net()
+	try:
+		resp = requests.post(
+			_KEENABLE_URL,
+			json={'query': query, 'max_results': max_results},
+			headers={'Content-Type': 'application/json', 'X-API-Key': api_key},
+			timeout=_KEENABLE_TIMEOUT,
+			proxies=net['proxies'],
+			verify=net['verify'],
+		)
+		resp.raise_for_status()
+		data = resp.json()
+	except Exception as e:  # noqa: BLE001 - fail soft: fall back to DuckDuckGo
+		debug(f'keenable search failed: {e}', sub='ai.web_search')
+		return []
+	hits = data.get('results') if isinstance(data, dict) else None
+	if not isinstance(hits, list):
+		return []
+	results = []
+	for hit in hits:
+		if len(results) >= max_results:
+			break
+		if not isinstance(hit, dict):
+			continue
+		url = hit.get('url')
+		if not isinstance(url, str) or not url:
+			continue
+		text = hit.get('snippet') or ''
+		title = hit.get('title') or ''
+		snippet = ' '.join(text.split()) if isinstance(text, str) else ''
+		results.append({
+			'_type': 'web_result',
+			'title': title.strip()[:_KEENABLE_TITLE_CHARS] if isinstance(title, str) else '',
+			'url': url,
+			'snippet': snippet[:_KEENABLE_SNIPPET_CHARS],
+		})
+	return results
+
+
 def web_search(query, mode='answer', max_results=5, exploit_type='exploits', sort='default'):
 	"""(rows, engine) of a search: Sploitus for exploits, Tavily for an answer when keyed, else DuckDuckGo."""
 	if mode == 'exploit':
 		return sploitus_search(query, max_results, sort, exploit_type), 'sploitus'
-	api_key = CONFIG.addons.ai.web_search.tavily_api_key
-	if mode == 'answer' and api_key:
-		results = tavily_search(query, max_results, api_key)
+	ws_cfg = CONFIG.addons.ai.web_search
+	tavily_key = ws_cfg.tavily_api_key
+	if mode == 'answer' and tavily_key:
+		results = tavily_search(query, max_results, tavily_key)
 		if results:
 			return results, 'tavily'
+	keenable_key = ws_cfg.keenable_api_key
+	if keenable_key:
+		results = keenable_search(query, max_results, api_key=keenable_key)
+		if results:
+			return results, 'keenable'
 	results = duckduckgo_search(query, max_results)
 	if results:
 		return results, 'duckduckgo'
