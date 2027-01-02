@@ -1,0 +1,14 @@
+{
+  "domain": "example.com",
+  "tags": ["ipv6"],
+  "subdomains": ["www", "mail", "internal"],
+  "more": false,
+  "data": [
+    {"subdomain": "", "type": "A", "value": "10.0.0.1", "last_seen": "2026-11-01T00:00:00+00:00"},
+    {"subdomain": "www", "type": "A", "value": "10.0.0.1", "last_seen": "2026-11-01T00:00:00+00:00"},
+    {"subdomain": "", "type": "AAAA", "value": "2001:db8::1", "last_seen": "2026-11-01T00:00:00+00:00"},
+    {"subdomain": "", "type": "MX", "value": "mail.example.com", "last_seen": "2026-11-01T00:00:00+00:00"},
+    {"subdomain": "", "type": "TXT", "value": "v=spf1 -all", "last_seen": "2026-11-01T00:00:00+00:00"},
+    {"subdomain": "internal", "type": "A", "value": "10.0.0.5", "last_seen": "2026-11-01T00:00:00+00:00"}
+  ]
+}

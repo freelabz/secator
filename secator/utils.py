@@ -1190,13 +1190,18 @@ def format_token_count(tokens, icon='', compact=False):
 	return f'{prefix}{tokens} tokens'
 
 
+def _one_line(value):
+	"""Collapse whitespace in a string, so a multi-line value (e.g. a banner) stays on its finding's line."""
+	return ' '.join(value.split()) if isinstance(value, str) else value
+
+
 def format_object(obj, color='magenta', skip_keys=[], predicate=lambda x: True):
 	if isinstance(obj, list) and obj:
-		return ' [' + ', '.join([f'[{color}]{rich_escape(item)}[/]' for item in obj if predicate(item)]) + ']'
+		return ' [' + ', '.join([f'[{color}]{rich_escape(_one_line(item))}[/]' for item in obj if predicate(item)]) + ']'
 	elif isinstance(obj, dict) and obj.keys():
 		obj = {k: v for k, v in obj.items() if k.lower().replace('-', '_') not in skip_keys if predicate(v)}
 		if obj:
-			return ' [' + ', '.join([f'[bold {color}]{rich_escape(k)}[/]: [{color}]{rich_escape(trim_string(v))}[/]' for k, v in obj.items()]) + ']'  # noqa: E501
+			return ' [' + ', '.join([f'[bold {color}]{rich_escape(k)}[/]: [{color}]{rich_escape(trim_string(_one_line(v)))}[/]' for k, v in obj.items()]) + ']'  # noqa: E501
 	return ''
 
 

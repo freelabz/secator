@@ -1,5 +1,6 @@
 import unittest
-from secator.utils import extract_domain_info, autodetect_type, parse_raw_http_request
+from secator.output_types import Port
+from secator.utils import extract_domain_info, autodetect_type, format_object, parse_raw_http_request
 from secator.definitions import HOST, IP, HOST_PORT, URL, CIDR_RANGE, SLUG, EMAIL
 from secator.definitions import UUID, PATH
 from secator.definitions import MAC_ADDRESS
@@ -80,6 +81,22 @@ class TestExtractRootDomain(unittest.TestCase):
 			with self.subTest(target=target):
 				result = autodetect_type(target)
 				self.assertEqual(result, expected, f"Failed for target: {target}")
+
+
+class TestFormatObject(unittest.TestCase):
+
+	def test_multiline_values_stay_on_one_line(self):
+		banner = 'HTTP/1.1 200 OK\r\nServer: nginx\r\nAccept-Ranges: bytes\r\n\r\n'
+		self.assertEqual(
+			format_object({'banner': banner, 'port': 443}, 'yellow'),
+			' [[bold yellow]banner[/]: [yellow]HTTP/1.1 200 O ... Ranges: bytes[/], [bold yellow]port[/]: [yellow]443[/]]')
+		self.assertEqual(format_object(['a\nb', 1], 'yellow'), ' [[yellow]a b[/], [yellow]1[/]]')
+
+	def test_port_with_banner_renders_on_one_line(self):
+		banner = 'HTTP/1.1 200 OK\r\n\r\n'
+		port = Port(port=443, ip='10.0.0.1', extra_data={'banner': banner})
+		self.assertEqual(len(repr(port).splitlines()), 1)
+		self.assertEqual(port.extra_data['banner'], banner)  # the stored value is untouched
 
 
 class TestParseRawHttpRequest(unittest.TestCase):
