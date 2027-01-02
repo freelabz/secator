@@ -100,6 +100,43 @@ class MongoDBBackend(QueryBackend):
 			console.print(Warning(message=f'MongoDB count failed: {e}'))
 			return 0
 
+	def vuln_counts_by_runner(self, runner_ids_by_type: dict) -> dict:
+		"""Aggregate vulnerability severities by runner id in MongoDB."""
+		grouped_ids = self._normalize_runner_ids(runner_ids_by_type)
+		if not grouped_ids:
+			return {}
+		counts = {}
+		try:
+			db = self._get_client().main
+			for runner_type, runner_ids in grouped_ids.items():
+				query = self._merge_query({
+					'_type': 'vulnerability',
+					f'_context.{runner_type}_id': {'$in': runner_ids},
+				})
+				pipeline = [
+					{'$match': query},
+					{'$group': {
+						'_id': {
+							'runner_id': f'$_context.{runner_type}_id',
+							'severity': '$severity',
+						},
+						'count': {'$sum': 1},
+					}},
+				]
+				for row in db.findings.aggregate(pipeline):
+					group = row.get('_id') or {}
+					self._record_vulnerability_count(
+						counts,
+						runner_type,
+						group.get('runner_id'),
+						group.get('severity'),
+						row.get('count', 0),
+					)
+			return counts
+		except Exception as e:
+			console.print(Warning(message=f'MongoDB vulnerability count aggregation failed: {e}'))
+			return {}
+
 	def _execute_update(self, query: dict, update: dict) -> int:
 		"""Update every document matching query in MongoDB.
 
