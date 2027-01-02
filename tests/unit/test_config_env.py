@@ -3,6 +3,7 @@
 Each test builds a fresh ``Config`` (defaults + env overrides) so it never depends on, or changes,
 the shared ``CONFIG`` other tests use.
 """
+import json
 import os
 import re
 import unittest
@@ -39,6 +40,11 @@ class TestListValues(unittest.TestCase):
 	def test_json_array_from_env(self):
 		config = _fresh({'SECATOR_ADDONS_AI_EXTRA_TOOLS': '["word_count", "other"]'})
 		self.assertEqual(list(config.addons.ai.extra_tools), ['word_count', 'other'])
+
+	def test_json_array_keeps_commas_inside_items(self):
+		mounts = ['type=bind,src=/opt/tools,dst=/opt/tools,readonly', 'type=volume,src=lists,dst=/lists']
+		config = _fresh({'SECATOR_ADDONS_AI_ISOLATED_CONTAINER_MOUNTS': json.dumps(mounts)})
+		self.assertEqual(list(config.addons.ai.isolated_container_mounts), mounts)
 
 
 class TestNonConfigEnvVars(unittest.TestCase):
@@ -130,6 +136,13 @@ class TestOverrideValidation(unittest.TestCase):
 		config, printed = self._notices({'SECATOR_DIRS_WORDLISTS': '~secator_no_such_user_xyz/wordlists'})
 		self.assertEqual(config.dirs.wordlists, config.dirs.data / 'wordlists')
 		self.assertIn('SECATOR_DIRS_WORDLISTS (override failed, ignored)', printed)
+
+	def test_choice_value(self):
+		config = _fresh({'SECATOR_ADDONS_AI_ISOLATED_CONTAINER_PULL': 'never'})
+		self.assertEqual(config.addons.ai.isolated_container_pull, 'never')
+		config, printed = self._notices({'SECATOR_ADDONS_AI_ISOLATED_CONTAINER_PULL': 'always'})
+		self.assertEqual(config.addons.ai.isolated_container_pull, 'missing')
+		self.assertIn('SECATOR_ADDONS_AI_ISOLATED_CONTAINER_PULL (override failed, ignored)', printed)
 
 	def test_dynamic_dict_key(self):
 		config = _fresh({'SECATOR_TASKS_OVERRIDES_NMAP_MAX_TIMEOUT': '500'})

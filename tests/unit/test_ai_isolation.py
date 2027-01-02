@@ -276,6 +276,25 @@ class TestSandboxStartAndBootstrap(unittest.TestCase):
 		self.assertFalse(any("Pulling image" in s for s in self.statuses))
 		self.assertIn("ready", self.printed[-1].message)
 
+	def test_default_run_has_no_pull_or_mount_flags(self):
+		_, calls, _, _ = self._create()
+		run = next(c for c in calls if c[:2] == ["docker", "run"])
+		self.assertNotIn("--pull", run)
+		self.assertNotIn("--mount", run)
+
+	def test_mounts_and_no_pull_policy(self):
+		from secator.config import CONFIG
+		mounts = ["type=bind,src=/opt/tools,dst=/opt/tools,readonly", "type=volume,src=lists,dst=/lists"]
+		config = patch.dict(CONFIG.addons.ai, isolated_container_mounts=mounts, isolated_container_pull="never")
+		with config:
+			_, calls, _, _ = self._create(image_present=False)
+		run = next(c for c in calls if c[:2] == ["docker", "run"])
+		self.assertEqual(run[run.index("--pull") + 1], "never")
+		self.assertEqual([run[i + 1] for i, arg in enumerate(run) if arg == "--mount"], mounts)
+		self.assertLess(run.index("--mount"), run.index("--entrypoint"))
+		self.assertNotIn(["docker", "image", "inspect"], [c[:3] for c in calls])  # no pull, nothing to probe
+		self.assertIn("Starting the isolated container", self.statuses[0])
+
 	def test_running_container_is_silent(self):
 		status = patch.object(shell, "maybe_status")
 		printed = patch.object(shell.console, "print")
