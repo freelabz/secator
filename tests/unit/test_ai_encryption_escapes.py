@@ -17,7 +17,7 @@ class TestEncryptAfterEscapes(unittest.TestCase):
 	def _check(self, raw, value, pii_type):
 		"""Serialize ``raw`` like a tool result, encrypt it, and check ``value`` is masked."""
 		text = json.dumps({"content": raw})
-		out = self.enc.encrypt(text)
+		out = self.enc.encrypt(text, serialized=True)
 		self.assertNotIn(value, out)
 		self.assertIn(self.enc._hash_value(value, pii_type), out)
 		self.assertEqual(self.enc.decrypt(out), text)
@@ -83,6 +83,27 @@ class TestEncryptAfterEscapes(unittest.TestCase):
 			with self.subTest(raw=raw):
 				out = self.enc.encrypt(raw)
 				self.assertEqual(out, raw.replace(secret, self.enc._hash_value(secret, "password")))
+
+	def test_unquoted_secret_ends_at_line_break(self):
+		# A serialized newline ends an unquoted value: the next line is not part of the secret.
+		for raw in ("password=hunter2xyz\nnext line", "secret_key: hunter2xyz\r\nnext", "password=hunter2xyz\n[x]"):
+			with self.subTest(raw=raw):
+				out = self._check(raw, "hunter2xyz", "password" if raw.startswith("password") else "secret")
+				self.assertIn("\\n", out)
+		# ``\\n`` is a backslash then the letter n: it stays inside the value.
+		self._check("password=ab\\ncd next", "ab\\\\ncd", "password")
+		# ... also when it opens the value: the leading pair is one escape, not a line break.
+		for raw, kind in (("password=\\nS3cur3Value", "password"), ("password=\\rS3cur3Value", "password"),
+		                  ("api_key: \\nS3cur3Value", "secret")):
+			with self.subTest(raw=raw):
+				self._check(raw, "\\\\" + raw[-12:], kind)
+
+	def test_raw_text_keeps_a_backslash_n_inside_the_value(self):
+		# Text that is not serialized (a user message): a backslash then n is part of the secret.
+		for raw, secret, kind in (("password=\\nS3cur3Value", "\\nS3cur3Value", "password"),
+		                          ("api_key: ab\\ncd", "ab\\ncd", "secret")):
+			with self.subTest(raw=raw):
+				self.assertEqual(self.enc.encrypt(raw), raw.replace(secret, self.enc._hash_value(secret, kind)))
 
 	def test_escaped_quote_inside_escaped_quotes(self):
 		# JSON in JSON: an escaped quote inside the value is ``\\\\\\"`` and does not close it.
